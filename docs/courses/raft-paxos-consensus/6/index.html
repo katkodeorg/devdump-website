@@ -1,0 +1,365 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Build it: a minimal Raft in one Python process (Raft and Paxos consensus, lesson 6) | DevDump</title>
+    <meta name="description" content="Lessons 3 to 5 gave the rules one at a time. Here they are assembled into one program you can run and break. The design keeps every source of randomness under control: - each server is a Python object, the network is a list of pending messages, and time is an integer tick; - no threads and no…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/raft-paxos-consensus/6" />
+    <meta property="og:title" content="Build it: a minimal Raft in one Python process (Raft and Paxos consensus, lesson 6)" />
+    <meta property="og:description" content="Lessons 3 to 5 gave the rules one at a time. Here they are assembled into one program you can run and break. The design keeps every source of randomness under control: - each server is a Python object, the network is a list of pending messages, and time is an integer tick; - no threads and no…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/raft-paxos-consensus/6" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/raft-paxos-consensus.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Build it: a minimal Raft in one Python process","url":"https://devdump.katkode.com/courses/raft-paxos-consensus/6","isPartOf":{"@type":"Course","name":"Raft and Paxos consensus","url":"https://devdump.katkode.com/courses/raft-paxos-consensus"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/raft-paxos-consensus.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/raft-paxos-consensus">Raft and Paxos consensus</a> · lesson 6 of 12</p><h1>Build it: a minimal Raft in one Python process</h1>
+<p>Lessons 3 to 5 gave the rules one at a time. Here they are assembled into one program you can run and break. The design keeps every source of randomness under control:</p>
+<ul><li>each server is a Python object, the network is a list of pending messages, and time is an integer tick;</li><li>no threads and no sockets, so a run with the same seed repeats exactly;</li><li>each server keeps a <code>disk</code> dict that survives <code>crash()</code>, while everything else is rebuilt on restart.</li></ul>
+<p>The code blocks below are the whole program. Paste the six parts of <code>raftsim.py</code> in order into one file (about 190 lines) and put the drivers <code>chaos.py</code>, <code>fig8.py</code> and <code>vote.py</code> next to it. Every output in this lesson comes from exactly this code.</p>
+<figure><pre><code># raftsim.py, part 1 of 6: one server, its disk and its crashes
+import random
+
+class Node:
+    def __init__(self, nid, peers, cfg):
+        self.id, self.peers, self.cfg = nid, peers, cfg
+        # persistent: survives crash(); log[0] is a sentinel
+        self.disk = {&quot;term&quot;: 0, &quot;voted_for&quot;: None, &quot;log&quot;: [(0, None)]}
+        self.up = True
+        self.reset_volatile()
+
+    def reset_volatile(self):           # lost on every crash
+        self.state, self.commit, self.applied = &quot;follower&quot;, 0, 0
+        self.votes, self.next, self.match = set(), {}, {}
+        self.timer, self.hb = self.new_timeout(), 0
+
+    term = property(lambda self: self.disk[&quot;term&quot;])
+    log = property(lambda self: self.disk[&quot;log&quot;])
+    def last(self): return len(self.log) - 1, self.log[-1][0]
+    def new_timeout(self):              # elect to 2 x elect ticks
+        e = self.cfg[&quot;elect&quot;]
+        return self.cfg[&quot;rng&quot;].randint(e, 2 * e)
+
+    def crash(self):
+        self.up = False
+        if not self.cfg[&quot;persist_vote&quot;]:
+            self.disk[&quot;voted_for&quot;] = None    # the bug, on purpose
+    def restart(self):
+        self.up = True
+        self.reset_volatile()
+
+    def step_down(self, term):
+        if term &gt; self.term:
+            self.disk[&quot;term&quot;], self.disk[&quot;voted_for&quot;] = term, None
+        self.state = &quot;follower&quot;</code></pre><figcaption>raftsim.py, part 1. self.disk holds Figure 2's persistent state (currentTerm, votedFor, log) and survives crash(); reset_volatile rebuilds commitIndex, lastApplied, nextIndex and matchIndex, the volatile state of lesson 3. persist_vote=False wipes votedFor on crash to show the bug.</figcaption></figure>
+<figure><pre><code>    # raftsim.py, part 2 of 6 (inside class Node): elections, leading
+    def start_election(self):
+        self.disk[&quot;term&quot;] += 1
+        self.disk[&quot;voted_for&quot;] = self.id
+        self.state, self.votes = &quot;candidate&quot;, {self.id}
+        self.timer = self.new_timeout()
+        li, lt = self.last()
+        return [(p, (&quot;RV&quot;, self.term, self.id, li, lt)) for p in self.peers]
+
+    def tick(self):
+        if not self.up: return []
+        if self.state == &quot;leader&quot;:
+            self.hb -= 1
+            if self.hb &gt; 0: return []
+            self.hb = self.cfg[&quot;heartbeat&quot;]
+            return self.broadcast()
+        self.timer -= 1
+        return self.start_election() if self.timer &lt;= 0 else []
+
+    def broadcast(self): return [self.append_to(p) for p in self.peers]
+
+    def append_to(self, p):             # entries from nextIndex on
+        prev = self.next[p] - 1
+        ents = self.log[prev + 1:prev + 1 + self.cfg[&quot;batch&quot;]]
+        return (p, (&quot;AE&quot;, self.term, self.id, prev, self.log[prev][0],
+                    ents, self.commit))
+
+    def propose(self, cmd):
+        if self.state != &quot;leader&quot;: return []
+        self.log.append((self.term, cmd))
+        self.match[self.id] = len(self.log) - 1
+        return self.broadcast()
+
+    def become_leader(self):
+        self.state, self.hb = &quot;leader&quot;, self.cfg[&quot;heartbeat&quot;]
+        n = len(self.log)
+        self.next = {p: n for p in self.peers}
+        self.match = {p: 0 for p in self.peers}
+        self.match[self.id] = n - 1
+        if self.cfg[&quot;noop&quot;]: return self.propose(&quot;noop&quot;)
+        return self.broadcast()</code></pre><figcaption>Part 2, inside class Node. start_election is lesson 3's rule: new term, vote for itself, persist, ask everyone. append_to builds AppendEntries from each follower's nextIndex with prevLogIndex and prevLogTerm (lesson 4), one entry each (batch 1). No leader no-op unless noop=True.</figcaption></figure>
+<figure><p><strong>Animation: A vote in the lab: S2 answers S5 in state (d)</strong></p><ol><li>S2 is a follower in term 4 that voted for S1. Its log ends with index 2, term 2. S5's RequestVote arrives: term 5, last index 2, last term 3.</li><li>The message carries a higher term, so S2 adopts term 5 and clears votedFor. That is why a vote in term 4 does not block a vote in term 5.</li><li>Up-to-date check: the candidate's last term 3 is greater than S2's last term 2, so S5's log counts as at least as up to date whatever the lengths.</li><li>Same term, up to date, no vote yet in term 5: S2 records the vote (persisted in disk) and resets its timer. S1 would refuse the same request: its last term 4 beats 3.</li></ol></figure>
+<figure><pre><code>    # raftsim.py, part 3 of 6 (inside class Node): votes and replies
+    def handle(self, m):
+        if not self.up: return []
+        kind, term = m[0], m[1]
+        if term &gt; self.term: self.step_down(term)
+        if kind == &quot;AE&quot;: return self.on_append(m)
+        if kind == &quot;RV&quot;:
+            _, _, cand, li, lt = m
+            mli, mlt = self.last()
+            uptodate = lt &gt; mlt or (lt == mlt and li &gt;= mli)
+            ok = (term == self.term and uptodate
+                  and self.disk[&quot;voted_for&quot;] in (None, cand))
+            if ok:
+                self.disk[&quot;voted_for&quot;] = cand
+                self.timer = self.new_timeout()
+            return [(cand, (&quot;RVR&quot;, self.term, self.id, ok))]
+        if self.state == &quot;candidate&quot; and kind == &quot;RVR&quot;:
+            if term == self.term and m[3]:
+                self.votes.add(m[2])
+                if len(self.votes) * 2 &gt; len(self.peers) + 1:
+                    return self.become_leader()
+        if self.state == &quot;leader&quot; and kind == &quot;AER&quot; and term == self.term:
+            return self.on_reply(*m[2:])
+        return []
+
+    def on_reply(self, frm, ok, idx):   # leader: AppendEntries reply
+        if ok:
+            self.match[frm] = max(self.match[frm], idx)
+            self.next[frm] = self.match[frm] + 1
+            self.advance_commit()
+            if self.next[frm] &gt;= len(self.log): return []
+        else:
+            self.next[frm] = max(1, self.next[frm] - 1)
+        return [self.append_to(frm)]</code></pre><figcaption>Part 3, inside class Node. A higher term makes any server step down first. A vote needs the same term, lesson 5's up-to-date check and no other vote this term; a strict majority makes a candidate leader. On a reply the leader raises matchIndex, or steps nextIndex back by one.</figcaption></figure>
+<figure><pre><code>    # raftsim.py, part 4 of 6 (inside class Node): log and commit rules
+    def on_append(self, m):             # follower: AppendEntries
+        _, term, ldr, prev, pterm, ents, lcommit = m
+        if term &lt; self.term:
+            return [(ldr, (&quot;AER&quot;, self.term, self.id, False, 0))]
+        self.state, self.timer = &quot;follower&quot;, self.new_timeout()
+        if prev &gt;= len(self.log) or self.log[prev][0] != pterm:
+            return [(ldr, (&quot;AER&quot;, self.term, self.id, False, prev))]
+        i = prev + 1
+        for e in ents:                  # truncate only on conflict
+            if i &lt; len(self.log) and self.log[i][0] != e[0]:
+                del self.log[i:]
+            if i &gt;= len(self.log): self.log.append(e)
+            i += 1
+        last_new = prev + len(ents)
+        if lcommit &gt; self.commit:
+            self.commit = max(self.commit, min(lcommit, last_new))
+        return [(ldr, (&quot;AER&quot;, self.term, self.id, True, last_new))]
+
+    def advance_commit(self):           # leader, after each success
+        s = sorted(self.match.values(), reverse=True)
+        n = s[len(s) // 2]              # stored on a majority
+        if n &gt; self.commit and (self.log[n][0] == self.term
+                                or not self.cfg[&quot;current_term_only&quot;]):
+            self.commit = n</code></pre><figcaption>Part 4, inside class Node. The follower rejects unless it holds prevLogIndex with prevLogTerm, truncates only at a real conflict, and takes min(leaderCommit, last new index). The leader commits the majority index only if it is from its own term; current_term_only=False removes that check.</figcaption></figure>
+<p>A <strong>safety checker</strong> watches every tick. It records the leader of each term, and it records the first command applied at each index by any server, crashed or not. Two leaders in one term breaks Election Safety; two different commands at one index breaks State Machine Safety. Checking applied commands across servers matters more than checking logs, because logs may legitimately disagree on uncommitted entries.</p>
+<figure><pre><code># raftsim.py, part 5 of 6: the safety checker
+class Checker:                          # runs after every tick
+    def __init__(self):
+        self.leader_of, self.chosen, self.bad = {}, {}, []
+
+    def check(self, nodes, t):
+        for n in nodes:
+            if n.up and n.state == &quot;leader&quot;:        # Election Safety
+                prev = self.leader_of.setdefault(n.term, n.id)
+                if prev != n.id:
+                    self.bad.append(f&quot;t={t} Election Safety: S{prev} &quot;
+                                    f&quot;and S{n.id} both lead term {n.term}&quot;)
+            while n.up and n.applied &lt; n.commit:    # apply, then compare
+                n.applied += 1
+                e = n.log[n.applied]
+                prev = self.chosen.setdefault(n.applied, e)
+                if prev != e:                       # State Machine Safety
+                    self.bad.append(f&quot;t={t} State Machine Safety: index &quot;
+                                    f&quot;{n.applied} applied as {prev} and {e}&quot;)</code></pre><figcaption>Part 5: the checker. It also applies committed entries (lastApplied moves here), keeps the first entry applied at each index, and flags any different entry applied at that index later, on any server.</figcaption></figure>
+<figure><pre><code># raftsim.py, part 6 of 6: the simulated cluster and network
+class Cluster:
+    def __init__(self, n=5, seed=1, **kw):
+        cfg = dict(elect=10, heartbeat=3, batch=1, persist_vote=True,
+                   current_term_only=True, noop=False,
+                   rng=random.Random(seed))
+        cfg.update(kw)
+        self.cfg, self.rng = cfg, cfg[&quot;rng&quot;]
+        ids = list(range(1, n + 1))
+        self.nodes = {i: Node(i, [p for p in ids if p != i], cfg)
+                      for i in ids}
+        self.net, self.cut, self.t, self.chk = [], set(), 0, Checker()
+
+    def send(self, frm, msgs):          # each message takes 1 to 3 ticks
+        for to, m in msgs:
+            self.net.append((self.t + self.rng.randint(1, 3), frm, to, m))
+
+    def tick(self, drop=0.0):           # deliver due messages, run timers
+        self.t += 1
+        due = [x for x in self.net if x[0] &lt;= self.t]
+        self.net = [x for x in self.net if x[0] &gt; self.t]
+        for _, frm, to, m in due:
+            cut = (frm, to) in self.cut or (to, frm) in self.cut
+            if not cut and self.rng.random() &gt;= drop:
+                self.send(to, self.nodes[to].handle(m))
+        for n in self.nodes.values():
+            self.send(n.id, n.tick())
+        self.chk.check(self.nodes.values(), self.t)
+
+    def leader(self):                   # newest-term live leader
+        ls = [n for n in self.nodes.values() if n.up and n.state == &quot;leader&quot;]
+        return max(ls, key=lambda n: n.term) if ls else None</code></pre><figcaption>Part 6: messages wait in a list for 1 to 3 ticks, and cut links or random loss drop them. All randomness comes from one seeded generator, so a seed replays exactly.</figcaption></figure>
+<p>The chaos driver (<code>chaos.py</code>) runs 5 servers for 3000 ticks per seed. Election timeouts are 10 to 20 ticks, heartbeats every 3 ticks, one entry per AppendEntries. On each tick it may crash a server (0.4% chance, keeping at least 3 up), restart one (0.6%), cut a random link (0.3%) or heal every link (0.3%). Each message takes 1 to 3 ticks and is lost with probability 5%, and the leader gets a new command with probability 0.2 per tick. The output below is real; leaders seen counts distinct (term, leader) pairs.</p>
+<figure><pre><code>import sys
+from raftsim import Cluster
+
+def run(seed, ticks=3000, **kw):
+    c = Cluster(n=5, seed=seed, **kw)
+    rng, cmd, leaders = c.rng, 0, set()
+    for _ in range(ticks):
+        r, ids = rng.random(), list(c.nodes)
+        if r &lt; 0.004:                       # crash one, keep 3 up
+            n = c.nodes[rng.choice(ids)]
+            if n.up and sum(x.up for x in c.nodes.values()) &gt; 3: n.crash()
+        elif r &lt; 0.010:                     # restart a crashed one
+            down = [n for n in c.nodes.values() if not n.up]
+            if down: rng.choice(down).restart()
+        elif r &lt; 0.013:                     # cut one link
+            c.cut.add(tuple(rng.sample(ids, 2)))
+        elif r &lt; 0.016:                     # heal every link
+            c.cut.clear()
+        L = c.leader()
+        if L and rng.random() &lt; 0.2:        # new client command
+            cmd += 1; c.send(L.id, L.propose(f&quot;c{cmd}&quot;))
+        if L: leaders.add((L.term, L.id))
+        c.tick(drop=0.05)
+    return c, len(leaders)
+
+kw = {k: v == &quot;True&quot; for k, v in (a.split(&quot;=&quot;) for a in sys.argv[1:])}
+bad, seen, applied, first = 0, 0, 0, None
+for seed in range(200):
+    c, nl = run(seed, **kw)
+    seen, applied = seen + nl, applied + len(c.chk.chosen)
+    if c.chk.bad:
+        bad += 1
+        first = first or (seed, c.chk.bad[0])
+print(&quot;settings&quot;, kw or &quot;default&quot;)
+print(f&quot;200 seeds x 3000 ticks: {seen} leaders seen, {applied} &quot;
+      &quot;entries applied&quot;)
+print(&quot;runs with a safety violation:&quot;, bad)
+if first: print(f&quot;first: seed {first[0]}: {first[1]}&quot;)</code></pre><figcaption>chaos.py. Run it as is, then with current_term_only=False or persist_vote=False on the command line.</figcaption></figure>
+<figure><pre><code>$ python3 chaos.py
+settings default
+200 seeds x 3000 ticks: 3019 leaders seen, 101984 entries applied
+runs with a safety violation: 0
+$ python3 chaos.py current_term_only=False
+settings {'current_term_only': False}
+200 seeds x 3000 ticks: 3019 leaders seen, 102407 entries applied
+runs with a safety violation: 5
+first: seed 41: t=2139 State Machine Safety: index 268 applied as (2, 'c270') and (1, 'c268')
+$ python3 chaos.py persist_vote=False
+settings {'persist_vote': False}
+200 seeds x 3000 ticks: 3019 leaders seen, 101984 entries applied
+runs with a safety violation: 0</code></pre><figcaption>Real output, 200 seeds per setting.</figcaption></figure>
+<figure><p><strong>Animation: Runs with a safety violation, out of 200 chaos seeds</strong></p><ol><li>Full Raft: 0 of 200 runs break a safety property, across 3019 elected (term, leader) pairs and about 102,000 applied entries.</li><li>Remove the current-term restriction from the commit rule and 5 runs apply two different commands at the same index: Figure 8 happens on its own under random faults.</li><li>Forget votedFor on crash and random chaos finds nothing in 200 seeds. That does not make the bug harmless, as the next scripted run shows.</li></ol></figure>
+<section><p><strong>Predict:</strong> Not persisting votedFor is a real bug, yet 200 random seeds found no violation. Why is it so hard to hit by chance?</p><details><summary>Answer</summary><p>It needs a precise sequence inside <strong>one term</strong>: a server votes, crashes and restarts before the term ends, and a second candidate of the same term asks it for a vote and also gathers a majority. Random crashes rarely land in that window, and most elections finish in a few ticks. Paxos Made Live reports the same lesson from Google: some bugs took weeks of simulated execution at very high failure rates to find. So pair random runs with <strong>scripted schedules</strong> for the cases you know are dangerous.</p></details></section>
+<figure><pre><code>from raftsim import Cluster
+
+def only(c, g):                 # only links inside g work
+    c.cut = {(a, b) for a in c.nodes for b in c.nodes
+             if a != b and not (a in g and b in g)}
+def settle(c, n=10):
+    for _ in range(n): c.tick()
+def elect(c, i, g):
+    only(c, g); c.send(i, c.nodes[i].start_election()); settle(c)
+def put(c, i, cmd): c.send(i, c.nodes[i].propose(cmd))
+def logs(c): return &quot;  &quot;.join(f&quot;S{i}:&quot; + &quot;,&quot;.join(str(t) for t, _
+                              in n.log[1:]) for i, n in c.nodes.items())
+
+def figure8(rule):
+    c = Cluster(5, 0, elect=10**9, heartbeat=10**9, current_term_only=rule)
+    S = c.nodes
+    elect(c, 1, S); put(c, 1, &quot;a&quot;); settle(c)
+    elect(c, 1, S)
+    only(c, {1, 2}); put(c, 1, &quot;b&quot;); settle(c)
+    print(&quot;(a)&quot;, logs(c))
+    S[1].crash(); elect(c, 5, {3, 4, 5})
+    only(c, {5}); put(c, 5, &quot;c&quot;); settle(c)
+    print(&quot;(b)&quot;, logs(c))
+    S[5].crash(); S[1].restart(); S[1].disk[&quot;term&quot;] = 3
+    elect(c, 1, {1, 2, 3, 4})           # repair copies 2 to S3, S4
+    only(c, {1}); put(c, 1, &quot;d&quot;); c.net.clear()   # d never sent
+    print(&quot;(c)&quot;, logs(c), &quot;| S1 commitIndex =&quot;, S[1].commit)
+    S[1].crash(); S[5].restart()
+    elect(c, 5, {2, 3, 4, 5})           # loses: term 4 taken
+    elect(c, 5, {2, 3, 4, 5})           # term 5: last term 3 beats 2
+    print(&quot;    S5 state:&quot;, S[5].state, &quot;term&quot;, S[5].term)
+    put(c, 5, &quot;e&quot;); settle(c, 30)
+    print(&quot;(d)&quot;, logs(c))
+    print(&quot;violations:&quot;, c.chk.bad or &quot;none&quot;)
+
+if __name__ == &quot;__main__&quot;:
+    for rule in (False, True):
+        print(&quot;--- current-term-only commit rule =&quot;, rule); figure8(rule)</code></pre><figcaption>fig8.py turns election timers off and picks which links work at each step, replaying Figure 8 from lesson 5 twice: with the current-term restriction removed, then restored. It sets S1's term to 3 by hand so that its next election is term 4. vote.py reuses two of its helpers: only, which picks the working links, and settle, which lets messages flow for a few ticks.</figcaption></figure>
+<figure><p><strong>Animation: Figure 8 replayed by the lab, commit rule removed</strong></p><ol><li>(a) Real output of fig8.py. S1 leads term 2 and its entry b (term 2) at index 2 reaches only S2. Cells are entry terms.</li><li>(b) S1 crashes. S5 wins term 3 with votes from S3 and S4 and appends its own entry c at index 2, which reaches nobody.</li><li>(c) S5 crashes; S1 restarts and wins term 4 with S2, S3 and S4. Its log repair copies entry 2 to S3 and S4, so entry 2 sits on 4 of 5 servers. With the rule removed, S1 sets commitIndex = 2 and applies b. Its term-4 entry d is never sent.</li><li>(d) S1 crashes, S5 restarts and wins term 5 (its last term 3 beats their 2). It overwrites index 2 with c and commits. The checker fires: index 2 applied as b on S1 and as c elsewhere.</li><li>Same script with the rule restored: in (c) S1 keeps commitIndex at 0 because entry 2 is from term 2, so b is never applied, and the overwrite in (d) breaks nothing.</li></ol></figure>
+<figure><pre><code>$ python3 fig8.py
+--- current-term-only commit rule = False
+(a) S1:1,2  S2:1,2  S3:1  S4:1  S5:1
+(b) S1:1,2  S2:1,2  S3:1  S4:1  S5:1,3
+(c) S1:1,2,4  S2:1,2  S3:1,2  S4:1,2  S5:1,3 | S1 commitIndex = 2
+    S5 state: leader term 5
+(d) S1:1,2,4  S2:1,3,5  S3:1,3,5  S4:1,3,5  S5:1,3,5
+violations: [&quot;t=92 State Machine Safety: index 2 applied as (2, 'b') and (3, 'c')&quot;, &quot;t=93 State Machine Safety: index 2 applied as (2, 'b') and (3, 'c')&quot;, &quot;t=95 State Machine Safety: index 2 applied as (2, 'b') and (3, 'c')&quot;]
+--- current-term-only commit rule = True
+(a) S1:1,2  S2:1,2  S3:1  S4:1  S5:1
+(b) S1:1,2  S2:1,2  S3:1  S4:1  S5:1,3
+(c) S1:1,2,4  S2:1,2  S3:1,2  S4:1,2  S5:1,3 | S1 commitIndex = 0
+    S5 state: leader term 5
+(d) S1:1,2,4  S2:1,3,5  S3:1,3,5  S4:1,3,5  S5:1,3,5
+violations: none</code></pre><figcaption>Real output of fig8.py. Each list is one server's log, written as entry terms.</figcaption></figure>
+<figure><pre><code>$ cat vote.py
+from raftsim import Cluster
+from fig8 import only, settle
+
+for persist in (True, False):
+    c = Cluster(n=3, seed=0, elect=10**9, heartbeat=10**9,
+                persist_vote=persist)
+    S = c.nodes
+    only(c, {1, 2}); c.send(1, S[1].start_election()); settle(c)
+    c.send(3, S[3].start_election())    # S3 also times out in term 1
+    S[2].crash(); S[2].restart()
+    only(c, {2, 3}); settle(c)
+    print(f&quot;persist votedFor={persist}:&quot;,
+          {f&quot;S{i}&quot;: (n.state, n.term) for i, n in S.items()},
+          c.chk.bad or &quot;no violation&quot;)
+$ python3 vote.py
+persist votedFor=True: {'S1': ('leader', 1), 'S2': ('follower', 1), 'S3': ('candidate', 1)} no violation
+persist votedFor=False: {'S1': ('leader', 1), 'S2': ('follower', 1), 'S3': ('leader', 1)} ['t=14 Election Safety: S1 and S3 both lead term 1', ...]</code></pre><figcaption>vote.py on 3 servers: S1 and S3 both time out in term 1; S2 votes for S1, crashes, restarts and then gets S3's request. Persisted, S2 refuses and S3 stays a candidate; forgotten, S2 votes again and both lead term 1. Real output, repeated checker lines shortened.</figcaption></figure>
+<aside><strong>Key:</strong> <p>Every safety rule in Raft can be switched off in a few characters and the program still elects leaders and commits entries. Only a checker that compares applied commands across servers, fed by random and scripted faults, tells you it is wrong.</p></aside>
+<section><p><strong>Quiz:</strong> Your Raft passes 200 random chaos seeds with zero violations. What may you conclude?</p><ol type="A"><li>It is correct, since 200 seeds cover every interleaving</li><li>Only that these runs found no violation: rare schedules such as a crash between a vote and a second request in one term need scripted tests or far more runs</li><li>It is correct for 5 servers but may fail for 3</li><li>Its liveness is proven, but not its safety</li></ol><details><summary>Answer</summary><p><strong>Only that these runs found no violation: rare schedules such as a crash between a vote and a second request in one term need scripted tests or far more runs</strong>. The lab shows a real bug (votedFor not persisted) that 200 random seeds missed and a 14-line script exposed at once. Random testing samples schedules; it does not enumerate them. Model checkers such as TLC, run on Raft's published TLA+ specification, do enumerate them for small clusters.</p></details></section>
+<section><p><strong>Quiz:</strong> In fig8.py with the current-term rule removed, which single event is the first wrong step?</p><ol type="A"><li>S5 winning term 3 with votes from S3 and S4</li><li>S1's log repair copying entry 2 to S3 and S4 in state (c)</li><li>S1 setting commitIndex to 2 in state (c) because entry 2 sat on 4 of 5 servers</li><li>S5 overwriting index 2 in state (d)</li></ol><details><summary>Answer</summary><p><strong>S1 setting commitIndex to 2 in state (c) because entry 2 sat on 4 of 5 servers</strong>. The elections, the log repair and the overwrite are all legal Raft behavior: entry 2 was never committed by a current-term entry. The bug is counting replicas of a term-2 entry while leading term 4, which let S1 apply b. With the rule restored, S1 keeps commitIndex 0 and nothing breaks.</p></details></section>
+<p>For a larger version, MIT's 6.5840 <a href="https://pdos.csail.mit.edu/6.824/labs/lab-raft1.html">Lab 3</a> builds Raft in Go in four parts (leader election, log, persistence, log compaction), and the <a href="https://github.com/jepsen-io/maelstrom/blob/main/doc/06-raft/index.md">Maelstrom guide</a> builds a Raft key-value store tested by Jepsen; the <em>Jepsen-style fault testing</em> course covers that tool. The <em>Deterministic simulation testing</em> course turns this seeded, single-threaded style into a general method. Next, lesson 7 adds what this lab leaves out: snapshots.</p>
+<p><a href="/courses/raft-paxos-consensus/5">← Raft safety: the election restriction and the Figure 8 trap</a>  ·  <a href="/courses/raft-paxos-consensus/7">Log compaction: snapshots and InstallSnapshot →</a></p>
+</main></div>
+  </body>
+</html>

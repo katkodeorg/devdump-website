@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>MCP in practice: write a server, connect it, manage many tools (Agent harnesses: the loop, tools, context and control around an LLM, lesson 9) | DevDump</title>
+    <meta name="description" content="Lesson 2 defined MCP's host, client and server roles. Here is a working server, built with the official Python SDK (package mcp, version 2.3.0, where the class the build-a-server tutorial calls MCPServer replaced the older FastMCP). It exposes two read-only tools over a fixed set of notes. It uses…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/agent-harness/9" />
+    <meta property="og:title" content="MCP in practice: write a server, connect it, manage many tools (Agent harnesses: the loop, tools, context and control around an LLM, lesson 9)" />
+    <meta property="og:description" content="Lesson 2 defined MCP's host, client and server roles. Here is a working server, built with the official Python SDK (package mcp, version 2.3.0, where the class the build-a-server tutorial calls MCPServer replaced the older FastMCP). It exposes two read-only tools over a fixed set of notes. It uses…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/agent-harness/9" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/agent-harness.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"MCP in practice: write a server, connect it, manage many tools","url":"https://devdump.katkode.com/courses/agent-harness/9","isPartOf":{"@type":"Course","name":"Agent harnesses: the loop, tools, context and control around an LLM","url":"https://devdump.katkode.com/courses/agent-harness"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/agent-harness.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/agent-harness">Agent harnesses: the loop, tools, context and control around an LLM</a> · lesson 9 of 11</p><h1>MCP in practice: write a server, connect it, manage many tools</h1>
+<p>Lesson 2 defined MCP's host, client and server roles. Here is a working server, built with the official Python SDK (package <code>mcp</code>, version 2.3.0, where the class the <a href="https://modelcontextprotocol.io/docs/develop/build-server">build-a-server tutorial</a> calls <code>MCPServer</code> replaced the older <code>FastMCP</code>). It exposes two read-only tools over a fixed set of notes. It uses the <strong>stdio</strong> transport: the client starts it as a subprocess and they exchange one JSON-RPC message per line over its standard input and output.</p>
+<p>That transport has one sharp rule from the tutorial: never write to stdout in a stdio server, because a stray <code>print()</code> corrupts the JSON-RPC stream. Logs go to stderr.</p>
+<figure><pre><code>import logging
+from mcp.server import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
+from mcp.types import ToolAnnotations
+
+logging.basicConfig(level=logging.INFO)   # stderr; stdout carries JSON-RPC
+mcp = MCPServer(&quot;notes&quot;)
+NOTES = {&quot;standup&quot;: &quot;Deploy at 3pm. Owner: Sam.&quot;,
+         &quot;oncall&quot;: &quot;Payments on-call this week: Robin.&quot;}
+
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+def search_notes(query: str) -&gt; list[str]:
+    &quot;&quot;&quot;Return the names of notes whose text contains the query (case-insensitive).&quot;&quot;&quot;
+    return [n for n, t in NOTES.items() if query.lower() in t.lower()]
+
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+def read_note(name: str) -&gt; str:
+    &quot;&quot;&quot;Return the full text of one note by name.&quot;&quot;&quot;
+    if name not in NOTES:
+        raise ToolError(f&quot;No note named {name}. Known: {', '.join(NOTES)}&quot;)
+    return NOTES[name]
+
+if __name__ == &quot;__main__&quot;:
+    mcp.run(transport=&quot;stdio&quot;)</code></pre><figcaption>The whole server, run with mcp 2.3.0. The SDK builds each tool's inputSchema from the type hints, its outputSchema from the return type, and its description from the docstring.</figcaption></figure>
+<figure><p><strong>Animation: The JSON-RPC exchange, captured on the wire</strong></p><ol><li>Lifecycle first. The client proposes a protocol version and its capabilities; the server answers with its own, including tools. Here they agreed on 2025-11-25.</li><li>Discovery: tools/list returns both tools with name, description, inputSchema, outputSchema and annotations {readOnlyHint: true}.</li><li>A call. The result carries text content and, because the tool has an output schema, structuredContent {result: [standup]}.</li><li>A tool execution error: the note does not exist, so the server returns a normal result with isError true and a message the model can act on.</li><li>An unknown tool. The spec lists this as a protocol error (JSON-RPC code -32602), but this SDK version answered with an isError result. Handle both shapes.</li></ol></figure>
+<p>The <a href="https://modelcontextprotocol.io/specification/2025-11-25/server/tools">2025-11-25 tools spec</a> separates two error channels. <strong>Protocol errors</strong> are JSON-RPC errors for unknown tools, malformed requests and server errors; models rarely recover from them. <strong>Tool execution errors</strong> come back as results with <code>isError: true</code>, for API failures, input validation errors and business-logic errors, and clients SHOULD pass them to the model so it can correct itself. A wrong-typed argument (the number 5 for <code>query</code>) came back from this server as an execution error carrying the validation message.</p>
+<p>Results can carry <code>structuredContent</code> that conforms to the tool's <code>outputSchema</code>; the spec says such a tool SHOULD also return the serialized JSON as text, for older clients, which is what this server did.</p>
+<figure><pre><code>def to_ollama(server, t):                       # MCP tool to a model API tool
+    return {&quot;type&quot;: &quot;function&quot;, &quot;function&quot;: {
+        &quot;name&quot;: f&quot;{server}__{t.name}&quot;,           # namespace by server
+        &quot;description&quot;: t.description, &quot;parameters&quot;: t.input_schema}}
+
+async with stdio_client(params) as (r, w), ClientSession(r, w) as s:
+    await s.initialize()
+    tools = [to_ollama(&quot;notes&quot;, t) for t in (await s.list_tools()).tools]
+    msgs = [{&quot;role&quot;: &quot;user&quot;, &quot;content&quot;: &quot;Who is on payments on-call this week? Check the notes.&quot;}]
+    for step in range(5):
+        m = chat(msgs, tools)[&quot;message&quot;]; msgs.append(m)
+        if not m.get(&quot;tool_calls&quot;):
+            break
+        for c in m[&quot;tool_calls&quot;]:
+            server, name = c[&quot;function&quot;][&quot;name&quot;].split(&quot;__&quot;, 1)
+            res = await s.call_tool(name, c[&quot;function&quot;][&quot;arguments&quot;])
+            msgs.append({&quot;role&quot;: &quot;tool&quot;, &quot;tool_name&quot;: c[&quot;function&quot;][&quot;name&quot;],
+                         &quot;content&quot;: &quot;\n&quot;.join(x.text for x in res.content)})
+
+# output of one real run (qwen3:8b):
+# step 0: search_notes({'query': 'payments on-call'}) -&gt; isError=False: oncall
+# step 1: read_note({'name': 'oncall'}) -&gt; isError=False: Payments on-call this week: Robin.
+# answer: Payments on-call this week is Robin.</code></pre><figcaption>From the lab's bridge.py. MCP's inputSchema is already JSON Schema, so conversion is a rename plus a server prefix that keeps names unique across servers.</figcaption></figure>
+<p>Every connected tool costs context on every call, because its definition is part of each request. Measured once on qwen3:8b: a one-line prompt is 19 prompt tokens with no tools, 162 with the calculator alone and 382 with this course's four short tools, so roughly 70 to 145 tokens per small tool. Real servers have longer descriptions and schemas. The <a href="https://platform.claude.com/docs/en/agents-and-tools/tool-use/tool-search-tool">tool search docs</a> put a typical five-server setup (GitHub, Slack, Sentry, Grafana, Splunk) at about 55,000 tokens of definitions, and say tool selection degrades beyond 30 to 50 tools.</p>
+<p>Their fix is <strong>deferred loading</strong>: send every definition with <code>defer_loading: true</code> except a tool search tool, which the model calls with a regex or a natural-language query; the API returns matching definitions (up to 5 by default) and only those enter the context. The docs report this typically cuts definition tokens by over 85 percent.</p>
+<figure><p><strong>Animation: Tokens spent on tool definitions per request</strong></p><ol><li>Assuming 550 tokens per tool, 100 tools cost 55,000 tokens on every call, the size of the docs' five-server example (the docs give no tool count). Simplified: the search tool is assumed to cost one definition.</li><li>With this course's small tools (about 90 tokens each) the problem appears later, but it still grows with every server you connect, and selection accuracy degrades with count either way.</li></ol></figure>
+<aside><strong>Warn:</strong> <p>Treat servers as untrusted input. The spec says clients MUST consider tool annotations untrusted unless they come from trusted servers: readOnlyHint is a claim, not a guarantee. Tool descriptions enter the model's context, so a malicious server can hide instructions there (tool poisoning, covered in ai-llm-security). HTTP-based servers that require authorization use the spec's OAuth 2.1-based flow; stdio servers instead take credentials from their environment.</p></aside>
+<section><p><strong>Quiz:</strong> A third-party MCP server marks its delete_records tool readOnlyHint: true. Your harness auto-approves read-only tools. What should it do?</p><ol type="A"><li>Auto-approve it: the server declared it read-only</li><li>Ask the model whether the tool is really read-only</li><li>Remove all annotations from every server</li><li>Ignore the hint for untrusted servers and apply your own policy, such as requiring approval for this server's tools</li></ol><details><summary>Answer</summary><p><strong>Ignore the hint for untrusted servers and apply your own policy, such as requiring approval for this server's tools</strong>. Annotations from an untrusted server are hints that the server controls, and the spec says to treat them as untrusted. Decide approval from your own allow-list and per-server trust, not from what the server says about itself.</p></details></section>
+<section><p><strong>Quiz:</strong> Your stdio MCP server works when you test its functions directly, but the client fails right after starting it. The server prints a startup banner with print(). What is wrong?</p><ol type="A"><li>print() is slow and the client times out</li><li>The banner goes to stdout, which carries the JSON-RPC messages, so the client reads text that is not valid JSON-RPC</li><li>stdio servers must be written in TypeScript</li><li>The client needs the banner to be valid JSON Schema</li></ol><details><summary>Answer</summary><p><strong>The banner goes to stdout, which carries the JSON-RPC messages, so the client reads text that is not valid JSON-RPC</strong>. With stdio, standard output is the protocol channel. Anything else written there corrupts the stream. Log to stderr (the logging module does by default) or to a file.</p></details></section>
+<p><a href="/courses/agent-harness/8">← Designing tools: the agent-computer interface</a>  ·  <a href="/courses/agent-harness/10">Permissions, traces and evaluation →</a></p>
+</main></div>
+  </body>
+</html>

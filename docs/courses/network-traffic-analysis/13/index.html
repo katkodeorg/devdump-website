@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>DNS as a control channel: tunnels, generated names and SUNBURST (Network traffic analysis: Wireshark, Zeek and Suricata, lesson 13) | DevDump</title>
+    <meta name="description" content="The prerequisite course showed DNS tunnelling query by query: long, random-looking first labels, TXT records, high entropy. At network scale that view drowns in noise: content delivery networks and security products also generate long random-looking names. The more reliable view is per domain: how…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/network-traffic-analysis/13" />
+    <meta property="og:title" content="DNS as a control channel: tunnels, generated names and SUNBURST (Network traffic analysis: Wireshark, Zeek and Suricata, lesson 13)" />
+    <meta property="og:description" content="The prerequisite course showed DNS tunnelling query by query: long, random-looking first labels, TXT records, high entropy. At network scale that view drowns in noise: content delivery networks and security products also generate long random-looking names. The more reliable view is per domain: how…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/network-traffic-analysis/13" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/network-traffic-analysis.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"DNS as a control channel: tunnels, generated names and SUNBURST","url":"https://devdump.katkode.com/courses/network-traffic-analysis/13","isPartOf":{"@type":"Course","name":"Network traffic analysis: Wireshark, Zeek and Suricata","url":"https://devdump.katkode.com/courses/network-traffic-analysis"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/network-traffic-analysis.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/network-traffic-analysis">Network traffic analysis: Wireshark, Zeek and Suricata</a> · lesson 13 of 15</p><h1>DNS as a control channel: tunnels, generated names and SUNBURST</h1>
+<p>The prerequisite course showed DNS tunnelling query by query: long, random-looking first labels, TXT records, high entropy. At network scale that view drowns in noise: content delivery networks and security products also generate long random-looking names. The more reliable view is <strong>per domain</strong>: how many <em>different</em> names under one domain does a client look up, how many clients do it, and is the domain new to you?</p>
+<p>Tiny example: in an hour, one workstation looks up <code>www.example.com</code> 90 times (one name, many times: normal caching behaviour). Another looks up 120 different names under one domain, each used once. The second pattern is how data moves through DNS, because every new piece of data needs a new name, or the resolver would answer from its cache.</p>
+<figure><pre><code>import random, string
+from collections import defaultdict
+
+def base_domain(q):
+    return &quot;.&quot;.join(q.split(&quot;.&quot;)[-2:])        # simplified: real tools use the Public Suffix List
+
+random.seed(11)
+rand = lambda n: &quot;&quot;.join(random.choices(string.ascii_lowercase + string.digits, k=n))
+log = []                                       # (client, query) pairs, as if read from dns.log
+for _ in range(400):
+    log.append((&quot;10.0.4.21&quot;, random.choice([&quot;www.example.com&quot;, &quot;mail.example.com&quot;,
+                &quot;cdn.example.org&quot;, &quot;api.example.org&quot;, &quot;login.example.net&quot;])))
+for _ in range(120):                            # tunnel: a new long label every query
+    log.append((&quot;10.0.4.17&quot;, rand(40) + &quot;.t.example.net&quot;))
+for _ in range(30):                             # SUNBURST-shaped: short bursts of unique labels
+    log.append((&quot;10.0.9.5&quot;, rand(random.randint(16, 32)) + &quot;.appsync-api.us-east-1.avsvmcloud.com&quot;))
+
+stats = defaultdict(lambda: {&quot;queries&quot;: 0, &quot;names&quot;: set(), &quot;clients&quot;: set()})
+for client, q in log:
+    s = stats[base_domain(q)]
+    s[&quot;queries&quot;] += 1; s[&quot;names&quot;].add(q); s[&quot;clients&quot;].add(client)
+
+print(f&quot;{'domain':16s} {'queries':&gt;7s} {'unique names':&gt;12s} {'clients':&gt;7s}&quot;)
+for d, s in sorted(stats.items(), key=lambda kv: -len(kv[1][&quot;names&quot;])):
+    print(f&quot;{d:16s} {s['queries']:7d} {len(s['names']):12d} {len(s['clients']):7d}&quot;)
+
+# domain           queries unique names clients
+# example.net          194          121       2
+# avsvmcloud.com        30           30       1
+# example.org          154            2       1
+# example.com          172            2       1</code></pre><figcaption>Synthetic lab data. Sorting domains by the number of unique names puts the tunnel and the SUNBURST-shaped traffic at the top, even though example.net also carries a normal login name.</figcaption></figure>
+<p><strong>Generated names.</strong> Some malware does not even need a fixed domain. MITRE ATT&amp;CK technique T1568.002 describes <strong>DGAs</strong> (domain generation algorithms) that &quot;dynamically identify a destination domain for command and control traffic rather than relying on a list of static IP addresses or domains&quot;, making the channel harder to block or take over. Defenders look for bursts of lookups for never-seen names, many of which fail with NXDOMAIN because the attacker registered only a few of them.</p>
+<p><strong>Case: SUNBURST (2020).</strong> On 13 December 2020 the security company FireEye's Mandiant team <a href="https://cloud.google.com/blog/topics/threat-intelligence/evasive-attacker-leverages-solarwinds-supply-chain-compromises-with-sunburst-backdoor/">disclosed</a> (the analysis now lives on Google Cloud's blog) that SolarWinds' digitally signed Orion IT-management software had shipped a backdoored component, which it named SUNBURST. The same day CISA (the US Cybersecurity and Infrastructure Security Agency) issued <a href="https://www.cisa.gov/news-events/directives/ed-21-01-mitigate-solarwinds-orion-code-compromise">Emergency Directive 21-01</a> ordering federal agencies to disconnect affected Orion products, versions 2019.4 through 2020.2.1 HF1. The backdoor's network behaviour is a masterclass in quiet DNS command and control.</p>
+<p>What Mandiant's two reports describe:</p>
+<ol><li><strong>Patience.</strong> It ran only if its file had been written at least 12 to 14 days earlier (&quot;a dormant period of up to two weeks&quot;), and first checked connectivity by resolving <code>api.solarwinds.com</code>, a SolarWinds name that raises no eyebrows on an Orion server.</li><li><strong>Generated subdomains.</strong> It resolved DGA-built names under <code>avsvmcloud[.]com</code>, ending in one of four suffixes such as <code>.appsync-api.us-east-1.avsvmcloud[.]com</code>. The first label joined a victim ID with &quot;a reversible encoding of the victims local machine domain name&quot;, so the query itself reported which organisation it was in.</li><li><strong>Orders in DNS answers.</strong> The authoritative server for the domain acted as a &quot;C2 coordinator&quot;. An A record in certain address ranges meant keep beaconing, others switched the backdoor to active mode, and ranges including 20.140.0.0/15 and the private ranges triggered a permanent <strong>killswitch</strong>. A <strong>CNAME</strong> answer, after an activating A record, named the HTTPS server for real commands.</li></ol>
+<ol><li><strong>Irregular timing.</strong> Between generated lookups it waited &quot;any random value from the ranges 1 to 3 minutes, 30 to 120 minutes, or on error conditions up to 420 to 540 minutes&quot;. Its HTTP traffic imitated the Orion Improvement Program protocol and waited at least a minute between callouts.</li></ol>
+<figure><p><strong>Animation: SUNBURST's two-stage control channel (simplified from Mandiant)</strong></p><ol><li>After 12 to 14 dormant days, the backdoor checks connectivity with an ordinary-looking lookup through the company's own DNS resolver.</li><li>It resolves a generated name. The resolver forwards it to the attacker's authoritative server: the query itself carries the encoded victim domain.</li><li>The answer's IP range is the order. Here: keep beaconing. The backdoor sleeps minutes to hours, then asks again with a new name.</li><li>For a chosen victim: an A record in an activating range, then a CNAME naming the HTTPS command server. (These answers also come back through the internal resolver; the arrows skip it.)</li><li>Second stage: HTTPS to the CNAME target, disguised as the Orion Improvement Program, at least a minute between callouts.</li><li>For uninteresting victims: an A record in a killswitch range (such as 20.140.0.0/15) disables the backdoor for good.</li></ol></figure>
+<p><strong>What a defender's DNS logs show.</strong> Mandiant recommended &quot;reviewing DNS logs to confirm the presence of a victim's domain in SUNBURST C2 coordinator traffic&quot;; researchers, for example at the security company Kaspersky, <a href="https://securelist.com/sunburst-connecting-the-dots-in-the-dns-requests/99862/">decoded the subdomains</a> to work out which organisations had been profiled. It also noted that CNAME resolutions for subdomains of avsvmcloud[.]com suggest follow-on activity. In log terms:</p>
+<ul><li>A server that rarely browses (an Orion server) suddenly querying a domain no other host uses, with a <strong>unique name every time</strong>: the per-domain view above flags it, where per-query entropy and timing statistics struggle (minutes-to-hours random waits defeat regularity scores).</li><li><strong>CNAME answers</strong> for that domain, followed by HTTPS to the named host.</li></ul>
+<p><strong>Where to log DNS matters.</strong> A sensor on the internet link sees the <em>resolver</em> making every query. To know which client asked, log at the internal resolver, or put a sensor between clients and resolver. Encrypted DNS to outside resolvers (DoH, DoT) bypasses both, so block or monitor it on managed networks.</p>
+<aside><strong>Key:</strong> <p>Judge DNS by domain, not by query: unique names per domain, clients per domain, first-seen date, and the answer types (TXT, NXDOMAIN, CNAME chains). Tunnels and DGA-driven channels need a new name for every message; normal software keeps asking for the same few names.</p></aside>
+<section><p><strong>Quiz:</strong> Your Zeek sensor sits on the internet link, outside the internal DNS resolver. A DNS tunnel runs from one workstation. What does dns.log show as the client?</p><ol type="A"><li>The internal resolver's IP address, because the resolver makes the outbound query on the client's behalf</li><li>The workstation's IP address</li><li>The attacker's IP address</li><li>Nothing, because Zeek ignores recursive queries</li></ol><details><summary>Answer</summary><p><strong>The internal resolver's IP address, because the resolver makes the outbound query on the client's behalf</strong>. The workstation asks the internal resolver, which asks the internet. A sensor outside sees only the resolver's queries, so every tunnelled name appears to come from it. Log at the resolver itself or monitor the client side to attribute queries to hosts.</p></details></section>
+<section><p><strong>Quiz:</strong> SUNBURST waited a random 1 to 3 minutes, or 30 to 120 minutes, between DNS lookups. Which detection approach suits that best?</p><ol type="A"><li>Timing regularity alone, because the waits are perfectly periodic</li><li>Blocking all DNS queries longer than 20 characters</li><li>Per-domain analysis: a rare domain receiving a unique subdomain on every query from one server, plus CNAME answers</li><li>Looking for port 53 traffic on non-standard ports</li></ol><details><summary>Answer</summary><p><strong>Per-domain analysis: a rare domain receiving a unique subdomain on every query from one server, plus CNAME answers</strong>. The mixture of random waits from minutes to hours defeats regularity scoring. The DGA, by contrast, must produce a fresh name per query under one parent domain, which per-domain counting exposes. Blocking long names would break many legitimate services, and SUNBURST used normal DNS through the normal resolver.</p></details></section>
+<p><a href="/courses/network-traffic-analysis/12">← Finding beacons with robust statistics: the RITA approach</a>  ·  <a href="/courses/network-traffic-analysis/14">Extracting files from traffic: reassembly, true types and hashes →</a></p>
+</main></div>
+  </body>
+</html>

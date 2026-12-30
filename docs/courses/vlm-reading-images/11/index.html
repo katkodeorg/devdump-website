@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Lab: an eval for your own images, pixel budgets and baselines (Vision-language models for reading images, lesson 11) | DevDump</title>
+    <meta name="description" content="Before trusting any VLM on your documents, build a small eval: gold answers, metrics that match the business cost of an error, several conditions, and controls. This lab builds four pieces: 1. Pixel budgets: compute Qwen2.5-VL's visual-token count for any image from its released config. 2. The VLM…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/vlm-reading-images/11" />
+    <meta property="og:title" content="Lab: an eval for your own images, pixel budgets and baselines (Vision-language models for reading images, lesson 11)" />
+    <meta property="og:description" content="Before trusting any VLM on your documents, build a small eval: gold answers, metrics that match the business cost of an error, several conditions, and controls. This lab builds four pieces: 1. Pixel budgets: compute Qwen2.5-VL's visual-token count for any image from its released config. 2. The VLM…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/vlm-reading-images/11" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/vlm-reading-images.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Lab: an eval for your own images, pixel budgets and baselines","url":"https://devdump.katkode.com/courses/vlm-reading-images/11","isPartOf":{"@type":"Course","name":"Vision-language models for reading images","url":"https://devdump.katkode.com/courses/vlm-reading-images"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/vlm-reading-images.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/vlm-reading-images">Vision-language models for reading images</a> · lesson 11 of 12</p><h1>Lab: an eval for your own images, pixel budgets and baselines</h1>
+<p>Before trusting any VLM on your documents, build a small eval: gold answers, metrics that match the business cost of an error, several conditions, and controls. This lab builds four pieces:</p>
+<ol><li><strong>Pixel budgets</strong>: compute Qwen2.5-VL's visual-token count for any image from its released config.</li><li><strong>The VLM call</strong>: code for running Qwen2.5-VL with a pixel budget, labelled <em>not run</em>, because no VLM was run for this course.</li><li><strong>Scoring</strong>: exact match, ANLS and relaxed accuracy, computed by hand.</li><li><strong>A baseline that did run</strong>: OCR-then-LLM, a local 8B text model (qwen3:8b through Ollama) reading OCR-style text with injected errors.</li></ol>
+<p>Qwen2.5-VL's <code>preprocessor_config.json</code> holds the budget: <code>patch_size</code> 14, <code>merge_size</code> 2, <code>min_pixels</code> 3,136 and <code>max_pixels</code> 12,845,056. Divide by 28 x 28 = 784 pixels per merged token and those are <strong>4 and 16,384 tokens</strong>, the default range the model card states. The model's <code>config.json</code> gives the vision width (1,280, so a 2 x 2 merge is 5,120 numbers) and the language model width (3,584).</p>
+<p>The processor's <code>smart_resize</code> rounds each side to the nearest multiple of 28. If the area exceeds <code>max_pixels</code> it scales both sides down by the same factor and floors to 28; if the area is below <code>min_pixels</code> it scales up and rounds up. Then tokens = (height / 28) x (width / 28).</p>
+<figure><pre><code>import math, json
+pp = json.load(open('preprocessor_config.json'))  # from the Qwen2.5-VL checkpoint
+F = pp['patch_size'] * pp['merge_size']           # 14 * 2 = 28
+
+def smart_resize(h, w, mn, mx):                   # as in transformers' Qwen2-VL processor
+    hb, wb = round(h / F) * F, round(w / F) * F
+    if hb * wb &gt; mx:
+        b = math.sqrt(h * w / mx)
+        hb, wb = max(F, math.floor(h / b / F) * F), max(F, math.floor(w / b / F) * F)
+    elif hb * wb &lt; mn:
+        b = math.sqrt(mn / (h * w))
+        hb, wb = math.ceil(h * b / F) * F, math.ceil(w * b / F) * F
+    return hb, wb
+
+def visual_tokens(w, h, mn=pp['min_pixels'], mx=pp['max_pixels']):
+    hb, wb = smart_resize(h, w, mn, mx)
+    return (wb, hb), (hb // F) * (wb // F)        # one token per 28 x 28 block
+
+print(pp['min_pixels'] // F**2, pp['max_pixels'] // F**2)
+for w, h in [(1920, 1080), (3024, 4032), (1344, 672), (40, 30)]:
+    print((w, h), visual_tokens(w, h), visual_tokens(w, h, 256 * F * F, 1280 * F * F))
+
+# 4 16384
+# (1920, 1080) ((1932, 1092), 2691) ((1316, 728), 1222)
+# (3024, 4032) ((3024, 4032), 15552) ((840, 1148), 1230)
+# (1344, 672) ((1344, 672), 1152) ((1344, 672), 1152)
+# (40, 30) ((84, 56), 6) ((532, 392), 266)</code></pre><figcaption>Visual tokens (excluding the two vision start and end markers) under the default budget and under min 256 / max 1280 tokens. Real output, using the config file from the Qwen2.5-VL-7B-Instruct checkpoint.</figcaption></figure>
+<section><p><strong>Predict:</strong> With the default config, does Qwen2.5-VL downscale a 12-megapixel 3024 x 4032 phone photo? How many visual tokens does it cost?</p><details><summary>Answer</summary><p>No. Both sides are already multiples of 28 and 3024 x 4032 = 12,192,768 pixels is under the 12,845,056 cap, so it keeps native resolution and costs 108 x 144 = <strong>15,552</strong> tokens (plus 2 markers). With <code>max_pixels</code> = 1280 x 28 x 28 it becomes 840 x 1148 and <strong>1,230</strong> tokens. Note also the tiny 40 x 30 image: the 256-token <em>minimum</em> scales it <strong>up</strong> to 532 x 392. Budgets work in both directions.</p></details></section>
+<figure><p><strong>Animation: Qwen2.5-VL visual tokens under three pixel budgets</strong></p><ol><li>Default budget (4 to 16,384 tokens): every image keeps roughly its native size, so the photo costs 15,552 tokens.</li><li>min 256, max 1280 tokens (the model card's example): large images are shrunk to about 1,230 tokens; the receipt already fits and is unchanged.</li><li>max 512 tokens: everything shrinks, including the receipt (896 x 448). Reading small print is now at risk. Measure accuracy at each budget before choosing.</li></ol></figure>
+<figure><pre><code># NOT RUN: a template, not a recorded model run.
+# Based on the Qwen2.5-VL-7B-Instruct model card (transformers + qwen-vl-utils).
+from transformers import Qwen2_5_VLForConditionalGeneration, AutoProcessor
+from qwen_vl_utils import process_vision_info
+
+mid = &quot;Qwen/Qwen2.5-VL-7B-Instruct&quot;
+model = Qwen2_5_VLForConditionalGeneration.from_pretrained(mid, torch_dtype=&quot;auto&quot;, device_map=&quot;auto&quot;)
+proc = AutoProcessor.from_pretrained(mid, min_pixels=256 * 28 * 28, max_pixels=1280 * 28 * 28)
+
+def ask(image_path, question):
+    msgs = [{&quot;role&quot;: &quot;user&quot;, &quot;content&quot;: [{&quot;type&quot;: &quot;image&quot;, &quot;image&quot;: image_path},
+                                         {&quot;type&quot;: &quot;text&quot;, &quot;text&quot;: question}]}]
+    text = proc.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True)
+    images, videos = process_vision_info(msgs)
+    inputs = proc(text=[text], images=images, videos=videos, return_tensors=&quot;pt&quot;).to(model.device)
+    n_visual = int(inputs[&quot;image_grid_thw&quot;].prod()) // 4   # patches / (2 x 2 merge)
+    out = model.generate(**inputs, max_new_tokens=128, do_sample=False)
+    answer = proc.batch_decode(out[:, inputs[&quot;input_ids&quot;].shape[1]:], skip_special_tokens=True)[0]
+    return answer, n_visual</code></pre><figcaption>How the VLM half of the eval would run. Not run here; it follows the model card. image_grid_thw holds (frames, height/14, width/14), so its product over 4 is the visual-token count to log next to every answer.</figcaption></figure>
+<p><strong>Eval design.</strong> Take 20 of your own receipts or forms and write gold values per field. Normalize before comparing: strip currency symbols and thousands separators, fix the decimal format. Then run each image under several conditions and log answer, visual tokens and latency:</p>
+<ul><li>low budget (<code>max_pixels</code> = 256 x 28 x 28),</li><li>high budget (1280 x 28 x 28 or more),</li><li>the totals block cropped at full resolution,</li><li>the <strong>image-free control</strong> from lesson 8: the same question with a blank image. Anything it gets right was answerable from priors.</li></ul>
+<p>Plot accuracy against tokens and latency per condition. That curve, not a benchmark score, chooses your budget.</p>
+<p><strong>Metrics.</strong> Field <strong>exact match</strong> after normalization is the business metric for money and IDs. <strong>ANLS</strong> (recalled from lesson 8; the OCR course defines it in full) gives partial credit to near-miss strings. ChartQA's <strong>relaxed accuracy</strong> counts a number correct when it is within 5% of the gold value, which <a href="https://arxiv.org/abs/2203.10244">its authors</a> adopted because their chart data was extracted automatically. Each metric forgives different errors, so compute all three and know which one you report.</p>
+<figure><pre><code>def lev(a, b):                         # edit distance, one row at a time
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        cur = [i]
+        for j, cb in enumerate(b, 1):
+            cur.append(min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (ca != cb)))
+        prev = cur
+    return prev[-1]
+
+def anls(pred, gold, tau=0.5):         # DocVQA style, one gold answer
+    p, g = pred.strip().lower(), gold.strip().lower()
+    nl = lev(p, g) / max(len(p), len(g))
+    return 1 - nl if nl &lt; tau else 0.0
+
+def num(s):
+    try: return float(s.replace(&quot;,&quot;, &quot;&quot;))
+    except ValueError: return None
+
+def relaxed(pred, gold, tol=0.05):     # ChartQA: numbers within 5 percent
+    p, g = num(pred), num(gold)
+    if p is None or g is None: return float(pred.strip().lower() == gold.strip().lower())
+    return float(abs(p - g) &lt;= tol * abs(g))
+
+def exact(pred, gold):                 # the business metric for money
+    p, g = num(pred), num(gold)
+    return float(p is not None and g is not None and abs(p - g) &lt; 0.005)
+
+for pred, gold in [(&quot;23.21&quot;, &quot;23.27&quot;), (&quot;24.4&quot;, &quot;23.27&quot;), (&quot;5319&quot;, &quot;53.19&quot;), (&quot;28.75&quot;, &quot;29.75&quot;)]:
+    print(pred, gold, exact(pred, gold), round(anls(pred, gold), 2), relaxed(pred, gold))
+
+# 23.21 23.27 0.0 0.8 1.0
+# 24.4 23.27 0.0 0.0 1.0
+# 5319 53.19 0.0 0.8 0.0
+# 28.75 29.75 0.0 0.8 1.0</code></pre><figcaption>The three metrics by hand. Real output: columns are exact match, ANLS, relaxed accuracy. Relaxed accuracy accepts 24.4 for 23.27 (4.9% off); ANLS gives 0.8 to a total 100 times too large.</figcaption></figure>
+<p><strong>The baseline that ran.</strong> OCR-free models (Donut, introduced in the OCR course's lesson 10, and Pix2Struct, which pretrains by parsing masked web screenshots into simplified HTML) compete with the older route: OCR the page, then let a text model read the OCR output. The OCR course's lab runs that route at scale (30 invoices, three error rates); here it is a small baseline for the VLM eval, asking what the reading model does with OCR <strong>errors</strong>.</p>
+<p>Setup: 10 fictional receipts with random items, 8% tax, and gold subtotal, tax and total. Each is rendered as OCR-style text twice: clean, and with one injected error type (2 receipts each): a confusable digit in the total, the decimal point dropped from the total, letters for digits in the subtotal (O for 0, l for 1), the total split onto a later line, and the total line missing. qwen3:8b ran with thinking off, temperature 0 and JSON output, one request at a time.</p>
+<figure><pre><code>import json, urllib.request
+
+PROMPT = '''Below is OCR text from a receipt. Extract JSON {&quot;subtotal&quot;: string or null, &quot;tax&quot;: string or null, &quot;total&quot;: string or null}.
+Rules: copy each number exactly as printed in the OCR text; do not compute or correct anything; if a field is missing or unreadable use null.
+
+OCR text:
+&quot;&quot;&quot;
+%s
+&quot;&quot;&quot;'''
+
+def extract(ocr_text):   # one request at a time to a local Ollama server
+    body = {&quot;model&quot;: &quot;qwen3:8b&quot;, &quot;stream&quot;: False, &quot;think&quot;: False, &quot;format&quot;: &quot;json&quot;,
+            &quot;options&quot;: {&quot;temperature&quot;: 0, &quot;seed&quot;: 0},
+            &quot;messages&quot;: [{&quot;role&quot;: &quot;user&quot;, &quot;content&quot;: PROMPT % ocr_text}]}
+    req = urllib.request.Request(&quot;http://localhost:11434/api/chat&quot;,
+                                 data=json.dumps(body).encode(),
+                                 headers={&quot;Content-Type&quot;: &quot;application/json&quot;})
+    reply = json.loads(urllib.request.urlopen(req).read())
+    return json.loads(reply[&quot;message&quot;][&quot;content&quot;])
+
+def consistent(d):       # subtotal + tax == total, all three parseable
+    try: s, t, T = (float(d[k]) for k in (&quot;subtotal&quot;, &quot;tax&quot;, &quot;total&quot;))
+    except (TypeError, ValueError): return False
+    return abs(s + t - T) &lt; 0.005</code></pre><figcaption>The extraction call and the arithmetic check used in the run (the receipt generator and error injection are omitted for space).</figcaption></figure>
+<figure><p><strong>Animation: OCR-then-LLM on 10 receipts: clean versus injected errors</strong></p><ol><li>One run (temperature 0) on 10 synthetic receipts. Clean OCR text: all 10 totals exact, and the subtotal + tax = total check flags nothing.</li><li>One injected error per receipt: exact match falls to 0.4, but ANLS (0.72) and relaxed accuracy (0.5) hide part of the damage. The check flags 8 of 10 receipts.</li></ol></figure>
+<p>What the model did, receipt by receipt: it <strong>copied every misread faithfully</strong>, as told (28.75 for 29.75, 17.31 for 12.31, 5319 and 3078 with the decimal lost, 5O.25 with a letter O). It joined the split total line correctly, and returned <strong>null</strong> for both missing totals.</p>
+<p>The metrics disagree. Relaxed accuracy counts 28.75 as correct for 29.75 (3.4% off). ANLS gives 0.8 to 5319, a total 100 times too large. Exact match says 4 of 10, which is the truth for a payments system. The arithmetic check flagged all 6 wrong totals, plus the 2 receipts whose subtotal held letters; the 2 unflagged noisy receipts were correct.</p>
+<p>The text model cannot recover what OCR destroyed. A VLM reading the pixels skips the OCR stage and so avoids these injected errors, but it can still misread a digit itself (lesson 7's 8 read as 3). No VLM ran here; which route errs less on your documents is what your eval should measure.</p>
+<section><p><strong>Predict:</strong> Same 10 noisy texts, but a loose prompt: &quot;What is the receipt total? Answer as JSON.&quot; with no copy-exactly or null rules. Predict what happens to the two receipts whose total line is missing, and to the dropped decimals.</p><details><summary>Answer</summary><p>In one run, the model <strong>computed</strong> the missing totals: 60.97 and 53.78, equal to subtotal + tax and to the gold values, but not printed anywhere. It repaired one dropped decimal (53.19) and left the other (3078). Exact match now looks better, yet the numbers are no longer readings, and the arithmetic check becomes circular (lesson 7's warning): a computed total always passes. Rules in the prompt change what your metrics mean.</p></details></section>
+<aside><strong>Warn:</strong> <p>Pick the metric by the cost of an error. ANLS and relaxed accuracy are fair for benchmarks whose gold answers are themselves noisy; for money, dates and IDs report exact match after normalization, plus the share of outputs your checks flag.</p></aside>
+<aside><strong>Tip:</strong> <p>Reuse the harness unchanged when you swap the extractor: OCR-then-LLM, a VLM at three budgets, a fine-tuned VLM (next lesson). Same gold file, same normalization, same metrics, plus visual tokens and latency per call.</p></aside>
+<section><p><strong>Quiz:</strong> Your VLM eval shows 0.93 ANLS on receipt totals. The finance team asks whether it is safe to auto-approve. What should you report first?</p><ol type="A"><li>The ANLS score, since 0.93 is high</li><li>Relaxed accuracy, since totals are numbers</li><li>Exact match after normalization, and how many errors the arithmetic check catches</li><li>The POPE score of the model</li></ol><details><summary>Answer</summary><p><strong>Exact match after normalization, and how many errors the arithmetic check catches</strong>. ANLS gives 0.8 credit for a dropped decimal and relaxed accuracy forgives 5%. For money only exact values count, and the check's catch rate tells you how many wrong totals would slip through.</p></details></section>
+<section><p><strong>Quiz:</strong> In the image-free control, the model answers 30% of your questions correctly with a blank image. What does that mean?</p><ol type="A"><li>The vision encoder is broken</li><li>The model is 30% accurate on images</li><li>You should lower the pixel budget</li><li>About 30% of the eval is answerable from priors or the question itself, so improvements on those items say nothing about reading</li></ol><details><summary>Answer</summary><p><strong>About 30% of the eval is answerable from priors or the question itself, so improvements on those items say nothing about reading</strong>. Questions that a blank image answers (a currency code, a common tax rate) test the language prior. Report accuracy on the items the control gets wrong, or remove the giveaways.</p></details></section>
+<p><a href="/courses/vlm-reading-images/10">← Lab: what a contrastive image encoder can and cannot tell apart</a>  ·  <a href="/courses/vlm-reading-images/12">Fine-tuning a VLM for your documents →</a></p>
+</main></div>
+  </body>
+</html>

@@ -1,0 +1,266 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Lab: build a mini ARIES and crash it everywhere (Crash recovery (ARIES), lesson 10) | DevDump</title>
+    <meta name="description" content="ARIES is the kind of algorithm you only trust after implementing it and watching a crash-anywhere test pass, then fail when you break it. This lab builds one in about 100 lines of Python (standard library only) plus a 60-line test harness. The model is deliberately small. A page is a dict of…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/aries-crash-recovery/10" />
+    <meta property="og:title" content="Lab: build a mini ARIES and crash it everywhere (Crash recovery (ARIES), lesson 10)" />
+    <meta property="og:description" content="ARIES is the kind of algorithm you only trust after implementing it and watching a crash-anywhere test pass, then fail when you break it. This lab builds one in about 100 lines of Python (standard library only) plus a 60-line test harness. The model is deliberately small. A page is a dict of…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/aries-crash-recovery/10" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/aries-crash-recovery.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Lab: build a mini ARIES and crash it everywhere","url":"https://devdump.katkode.com/courses/aries-crash-recovery/10","isPartOf":{"@type":"Course","name":"Crash recovery (ARIES)","url":"https://devdump.katkode.com/courses/aries-crash-recovery"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/aries-crash-recovery.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/aries-crash-recovery">Crash recovery (ARIES)</a> · lesson 10 of 10</p><h1>Lab: build a mini ARIES and crash it everywhere</h1>
+<p>ARIES is the kind of algorithm you only trust after implementing it and watching a crash-anywhere test pass, then fail when you break it. This lab builds one in about 100 lines of Python (standard library only) plus a 60-line test harness.</p>
+<p>The model is deliberately small. A page is a dict of integer counters plus a pageLSN. Every update is <em>add d to key k on page p</em>: physiological and, on purpose, not idempotent (lesson 3). An LSN is simply a record's position in the log. A dict stands in for the disk, the buffer pool steals a random page after 30% of updates (always obeying the WAL rule), and the log is flushed at random moments. Simplified: one thread, so the fuzzy checkpoint has nothing between BEGIN and END.</p>
+<figure><pre><code>import copy, random
+from collections import Counter
+
+class Crash(Exception): pass
+
+class Log:                       # LSN = position in the log, starting at 1
+    def __init__(s, recs=()): s.recs = list(recs); s.flushed = len(s.recs)
+    def append(s, **r):
+        r['lsn'] = len(s.recs) + 1; s.recs.append(r); return r['lsn']
+    def flush(s, upto=None): s.flushed = max(s.flushed, upto or len(s.recs))
+    def stable(s): return copy.deepcopy(s.recs[:s.flushed])
+
+class DB:
+    def __init__(s, disk, log, master=0, fuel=None, rng=None):
+        s.disk, s.log, s.master = disk, log, master
+        s.pool, s.att, s.dpt = {}, {}, {}
+        s.fuel, s.rng, s.ticks, s.steal = fuel, rng, 0, 0.3
+    def tick(s):                 # a crash can strike after any step
+        s.ticks += 1
+        if s.fuel is not None and s.ticks &gt; s.fuel:
+            c = Crash(); c.db = s; raise c
+    def page(s, p):
+        if p not in s.pool:
+            s.pool[p] = copy.deepcopy(s.disk.get(p, {'lsn': 0, 'v': {}}))
+        return s.pool[p]</code></pre><figcaption>mini_aries.py, part 1: the log and the engine state. tick() is the crash point: the harness can make any step raise Crash. page() caches a disk page in the pool.</figcaption></figure>
+<figure><pre><code>    def write(s, p):             # steal any page, but obey the WAL rule
+        s.log.flush(s.pool[p]['lsn']); s.tick()
+        s.disk[p] = copy.deepcopy(s.pool[p]); s.dpt.pop(p, None)
+    def logrec(s, t, **r):
+        e = s.att.setdefault(t, {'last': 0, 'st': 'U'})
+        lsn = s.log.append(txn=t, prev=e['last'], **r); e['last'] = lsn
+        if s.rng and s.rng.random() &lt; 0.2: s.log.flush()
+        s.tick(); return lsn
+    def apply(s, p, k, d, lsn):
+        pg = s.page(p); pg['v'][k] = pg['v'].get(k, 0) + d; pg['lsn'] = lsn
+        s.dpt.setdefault(p, lsn)
+        if s.rng and s.rng.random() &lt; s.steal: s.write(s.rng.choice(sorted(s.pool)))
+    def update(s, t, p, k, d):
+        s.apply(p, k, d, s.logrec(t, type='upd', page=p, key=k, d=d))
+    def undo_one(s, t, r):       # compensate update r with a redo-only CLR
+        c = s.logrec(t, type='clr', page=r['page'], key=r['key'], d=-r['d'],
+                     unext=r['prev'], comp=r['lsn'])
+        s.apply(r['page'], r['key'], -r['d'], c)
+    def rollback(s, t, save=0):  # save=0: total abort; else back to SaveLSN
+        if save == 0: s.logrec(t, type='abort')
+        nxt = s.att[t]['last']
+        while nxt &gt; save:
+            r = s.log.recs[nxt - 1]
+            if r['type'] == 'upd': s.undo_one(t, r); nxt = r['prev']
+            elif r['type'] == 'clr': nxt = r['unext']
+            else: nxt = r['prev']
+        if save == 0: s.end(t)</code></pre><figcaption>Part 2: stealing a page under the WAL rule, logging, updates, CLRs and rollback, total or to a SaveLSN (lesson 5).</figcaption></figure>
+<p>Rollback is lesson 4 and lesson 5 in code: follow PrevLSN, compensate each update with a CLR whose UndoNextLSN is that update's PrevLSN, and jump through CLRs. Commit forces the log before anything else. crash_state returns exactly what survives a crash: the disk pages, the flushed prefix of the log and the master record.</p>
+<figure><pre><code>    def commit(s, t):
+        s.logrec(t, type='commit'); s.log.flush(); s.tick(); s.end(t)
+    def end(s, t): s.logrec(t, type='end'); del s.att[t]
+    def checkpoint(s):           # fuzzy: copies of the tables, no page flush
+        b = s.log.append(type='begck'); s.tick()
+        s.log.append(type='endck', att=copy.deepcopy(s.att), dpt=dict(s.dpt))
+        s.log.flush(); s.tick(); s.master = b
+    def crash_state(s):          # what survives: disk pages, stable log, master
+        return copy.deepcopy(s.disk), s.log.stable(), s.master
+
+def restart(disk, stable, master, fuel=None, rng=None,
+            repeat_history=True, check_pagelsn=True, stats=None):
+    db = DB(disk, Log(stable), master, fuel, rng); recs = db.log.recs
+    st = stats if stats is not None else Counter()
+    att, dpt = {}, {}                                    # 1. analysis
+    for r in recs[max(master, 1) - 1:]:
+        ty = r['type']
+        st['analysis'] += 1
+        if ty == 'endck':
+            for t, e in r['att'].items(): att.setdefault(t, dict(e))
+            for p, l in r['dpt'].items(): dpt[p] = l
+        elif ty != 'begck':
+            e = att.setdefault(r['txn'], {'last': 0, 'st': 'U'})
+            e['last'] = r['lsn']
+            if ty == 'commit': e['st'] = 'C'
+            if ty == 'end': del att[r['txn']]
+            if ty in ('upd', 'clr'): dpt.setdefault(r['page'], r['lsn'])</code></pre><figcaption>Part 3: commit, a fuzzy checkpoint that copies the ATT and DPT but flushes no pages, what survives a crash, and the analysis pass of lesson 6. The two flags switch on the bugs used later.</figcaption></figure>
+<figure><pre><code>    db.att = att
+    redo_lsn = min(dpt.values(), default=len(recs) + 1)  # 2. redo
+    for r in recs[redo_lsn - 1:]:
+        st['scanned'] += 1
+        if r['type'] not in ('upd', 'clr'): continue
+        p = r['page']
+        if p not in dpt or r['lsn'] &lt; dpt[p]: continue
+        if not repeat_history and att.get(r['txn'], {}).get('st') == 'U':
+            continue                                     # selective redo (bug)
+        if check_pagelsn and db.page(p)['lsn'] &gt;= r['lsn']: continue
+        db.apply(p, r['key'], r['d'], r['lsn'])
+        st['redone'] += 1
+    for t in [t for t, e in att.items() if e['st'] == 'C']: db.end(t)
+    nxt = {t: e['last'] for t, e in att.items() if e['st'] == 'U'}
+    for t in [t for t, l in nxt.items() if l == 0]: db.end(t); del nxt[t]
+    while nxt:                                           # 3. undo
+        t = max(nxt, key=nxt.get); r = recs[nxt[t] - 1]
+        if r['type'] == 'upd':
+            if repeat_history or db.page(r['page'])['lsn'] &gt;= r['lsn']:  # 2nd bug
+                db.undo_one(t, r); st['clrs'] += 1
+            nxt[t] = r['prev']
+        elif r['type'] == 'clr': nxt[t] = r['unext']
+        else: nxt[t] = r['prev']
+        if nxt[t] == 0: db.end(t); del nxt[t]
+    db.log.flush(); db.checkpoint()
+    return db</code></pre><figcaption>Part 4: redo with the three skip tests, then TXN-END for winners, then one backward undo sweep across all losers, largest LSN first.</figcaption></figure>
+<p>The harness generates a random workload of 40 operations over up to 8 transactions, 3 pages and 2 keys, with updates, savepoints, rollbacks to them, commits, aborts and checkpoints. It runs the workload once to count its steps, then once more for every possible crash point: after each log append, after each commit or checkpoint flush, and just before each page write (after its log flush).</p>
+<p>Each crashed state is recovered, and recovery is itself crashed at a random step, up to twice in a row, before a final clean recovery. Two checks follow. The final contents must equal the sum of the updates of the transactions whose COMMIT reached disk, minus those rolled back to savepoints (adds commute, so order does not matter). And no update may have more than one CLR in the final log.</p>
+<figure><pre><code>import random, sys
+from collections import Counter
+from mini_aries import DB, Log, Crash, restart
+
+def workload(seed, n=40):        # random interleaving of up to 8 transactions
+    rng = random.Random(seed); ops, live, nt = [], [], 1
+    for _ in range(n):
+        x = rng.random()
+        if not live or (x &lt; 0.55 and rng.random() &lt; 0.3 and nt &lt; 9):
+            live.append(nt); nt += 1
+        t = rng.choice(live)
+        if x &lt; 0.55: ops.append(('upd', t, rng.randrange(3), rng.randrange(2), rng.randint(1, 9)))
+        elif x &lt; 0.65: ops.append(('save', t))
+        elif x &lt; 0.72: ops.append(('rollto', t))
+        elif x &lt; 0.92: ops.append(('commit' if x &lt; 0.85 else 'abort', t)); live.remove(t)
+        else: ops.append(('ckpt',))
+    return ops</code></pre><figcaption>harness.py, part 1: a random workload.</figcaption></figure>
+<figure><pre><code>def run(ops, fuel, seed):        # run until the crash; return what survives
+    db = DB({}, Log(), fuel=fuel, rng=random.Random(seed)); sp, eff = {}, {}
+    try:
+        for op, *a in ops:
+            t = a[0] if a else None
+            if op == 'upd':
+                db.update(*a); eff.setdefault(t, []).append((db.att[t]['last'], *a[1:]))
+            elif t not in db.att and op != 'ckpt': continue
+            elif op == 'save': sp[t] = db.att[t]['last']
+            elif op == 'rollto' and t in sp:
+                db.rollback(t, sp[t]); eff[t] = [e for e in eff[t] if e[0] &lt;= sp[t]]
+            elif op == 'commit': db.commit(t)
+            elif op == 'abort': db.rollback(t)
+            elif op == 'ckpt': db.checkpoint()
+    except Crash: pass
+    disk, log, master = db.crash_state(); want = Counter()
+    for t in {r['txn'] for r in log if r['type'] == 'commit'}:   # durable winners
+        for _, p, k, d in eff.get(t, []): want[(p, k)] += d
+    return (disk, log, master), +want, db.ticks</code></pre><figcaption>Part 2: run until the crash, and compute what the committed transactions should have left behind.</figcaption></figure>
+<figure><pre><code>def state(db):                   # logical contents: pool copy if cached, else disk
+    got = Counter()
+    for p in set(db.disk) | set(db.pool):
+        for k, v in db.pool.get(p, db.disk.get(p))['v'].items(): got[(p, k)] += v
+    return +got
+
+def recover(crashed, rng, depth, **kw):   # recovery may crash too, recursively
+    try: return restart(*crashed, fuel=rng.randrange(60) if depth else None, rng=rng, **kw)
+    except Crash as c: return recover(c.db.crash_state(), rng, depth - 1, **kw)
+
+def check(seed, **kw):
+    ops = workload(seed); bad = 0; steps = run(ops, None, seed)[2]
+    for fuel in range(steps + 1):          # crash after every single step
+        crashed, want, _ = run(ops, fuel, seed)
+        db = recover(crashed, random.Random(seed * 1000 + fuel), 2, **kw)
+        clrs = Counter(r['comp'] for r in db.log.recs if r['type'] == 'clr')
+        bad += state(db) != want or max(clrs.values(), default=0) &gt; 1
+    return steps + 1, bad
+
+if __name__ == '__main__':
+    mode = sys.argv[1] if len(sys.argv) &gt; 1 else 'aries'
+    kw = {'aries': {}, 'selective': {'repeat_history': False},
+          'no-pagelsn': {'check_pagelsn': False}}[mode]
+    runs, bad = map(sum, zip(*(check(s, **kw) for s in range(50))))
+    print(f'{mode}: {runs} crash-and-recover runs, {bad} wrong final states')</code></pre><figcaption>Part 3: recover (possibly crashing again), check, and repeat over 50 seeds.</figcaption></figure>
+<section><p><strong>Predict:</strong> Over 50 workloads the harness makes 2,998 crash-and-recover runs. How many end wrong with ARIES as written? With selective redo of committed work only (undo then trusts pageLSN, as in lesson 7's example)? With the pageLSN test deleted?</p><details><summary>Answer</summary><p><strong>0, 502 and 2,014</strong> (output below). ARIES survives every crash point, including 584 recoveries that were themselves interrupted. When recovery runs uninterrupted, the smallest failing logs the harness found for the two bugs are only 7 and 1 records long. (Once recovery itself is crashed, selective redo can fail on a 1-record log too.)</p></details></section>
+<figure><pre><code>$ python3 harness.py aries
+aries: 2998 crash-and-recover runs, 0 wrong final states
+$ python3 harness.py selective
+selective: 2998 crash-and-recover runs, 502 wrong final states
+$ python3 harness.py no-pagelsn
+no-pagelsn: 2998 crash-and-recover runs, 2014 wrong final states</code></pre><figcaption>Real output. Each command takes well under a second.</figcaption></figure>
+<figure><p><strong>Animation: Wrong final states out of 2,998 crash-and-recover runs</strong></p><ol><li>Repeating history plus the pageLSN test: zero wrong states. Either change breaks recovery in a sizable share of the crash points.</li></ol></figure>
+<figure><p><strong>Animation: Smallest failing log for selective redo, found by the harness</strong></p><ol><li>The crash leaves these 7 records. P1 never reached disk (value 0, pageLSN 0); only P2 did, holding loser T3's +7 at pageLSN 6. Winners T1 and T2 added 8 and 1 to P1, so the right answer for P1 is 9.</li><li>Selective redo skips loser T3's records 4 and 6 and redoes only the winners' records 1 and 5: P1 becomes 8 + 1 = 9 with pageLSN 5.</li><li>After TXN-END 8 for winner T2, undo of T3 removes its +7 from P2 (CLR 9), then reaches record 4. P1's pageLSN 5 is at least 4, so the page claims to hold that add; undo subtracts 8 (CLR 10): P1 = 1. Wrong.</li><li>ARIES redoes 1, 4 and 5 (P1 = 17), then undoes 6 and 4 (P1 = 9, pageLSN 10 from CLR 10). This is the counter example from lesson 7, rediscovered by brute force.</li></ol></figure>
+<p>The smallest failure without the pageLSN test is a single record: a loser's <em>add 8</em> that was stolen to disk. Redo applies it again (16), undo subtracts it once (8), and the page should hold nothing at all. That is lesson 3's warning about non-idempotent records, made concrete.</p>
+<p>One last experiment reproduces the tuning tradeoff from lesson 7. A longer workload of 1,500 to 2,500 operations over 8 pages crashes at a random point, with a checkpoint every K operations; the script averages restart work over 20 seeds.</p>
+<figure><pre><code>import random
+from collections import Counter
+from mini_aries import DB, Log, restart
+
+for steal in (0.3, 0.02):
+    print(f'steal={steal}  interval ckpts analysis redo_scan redone')
+    for K in (25, 50, 100, 200, 400, 0):
+        tot = Counter()
+        for seed in range(20):
+            rng = random.Random(seed); live, n = [], 1
+            db = DB({}, Log(), rng=random.Random(seed + 99)); db.steal = steal
+            for i in range(1, rng.randint(1500, 2500) + 1):   # crash point
+                if not live or rng.random() &lt; 0.05: live.append(n); n += 1
+                t = rng.choice(live)
+                if rng.random() &lt; 0.08: db.commit(t); live.remove(t)
+                else: db.update(t, rng.randrange(8), 0, 1)
+                if K and i % K == 0: db.checkpoint()
+            disk, log, master = db.crash_state()
+            restart(disk, log, master, stats=tot)
+            tot['ckpts'] += sum(r['type'] == 'begck' for r in log)
+        a = {k: v / 20 for k, v in tot.items()}
+        print(f&quot;{K or 'none':&gt;19} {a['ckpts']:6.1f} {a['analysis']:8.1f}&quot;
+              f&quot; {a['scanned']:9.1f} {a['redone']:6.1f}&quot;)</code></pre><figcaption>exp_ckpt.py: checkpoint every K operations, crash, restart with statistics. steal is the chance that an update is followed by a page write.</figcaption></figure>
+<figure><pre><code>steal=0.3  interval ckpts analysis redo_scan redone
+                 25   78.8     14.1      84.7   23.2
+                 50   39.0     31.6      99.0   23.2
+                100   19.2     61.2     130.8   23.2
+                200    9.3    119.9     206.1   23.2
+                400    4.5    195.2     276.6   23.2
+               none    0.0   2137.6    2137.4   23.2
+steal=0.02  interval ckpts analysis redo_scan redone
+                 25   78.8     13.1    1078.8  349.8
+                 50   39.0     30.6    1048.1  349.7
+                100   19.2     60.1    1067.6  349.7
+                200    9.3    118.8    1071.0  349.7
+                400    4.5    194.2    1179.8  349.7
+               none    0.0   2136.4    2136.3  349.7</code></pre><figcaption>Real output. Columns are averages over 20 seeds, in log records, for steal 0.3 (pages written often) and 0.02 (pages rarely written).</figcaption></figure>
+<figure><p><strong>Animation: Restart work against checkpoint interval (mini ARIES)</strong></p><ol><li>Checkpoints written before the crash, each a BEGCK and an ENDCK record. Frequent checkpoints cost more log at runtime.</li><li>Records scanned by analysis: about half the interval, since the crash lands at a random point after the last checkpoint. With no checkpoint at all it reads the whole log, about 2,137 records.</li><li>Records scanned by redo with frequent page writes: rare checkpoints leave an old, conservative DPT in the checkpoint, so redo starts earlier. Records actually redone stay at 23.2 throughout.</li><li>With rare page writes, redo scans about 1,050 to 1,180 records whatever the interval: the oldest dirty page, not the checkpoint, decides where redo starts. Checkpoints cannot replace background flushing.</li></ol></figure>
+<aside><strong>Key:</strong> <p>Three lines carry all the safety: redo <strong>every</strong> logged change (repeat history), redo a change <strong>only if</strong> pageLSN is older, and log each undo as a CLR whose UndoNextLSN skips what is done. Remove any one and a brute-force crash test finds a wrong answer within seconds.</p></aside>
+<section><p><strong>Quiz:</strong> You change the undo pass so that, on meeting a CLR, it continues from the CLR's PrevLSN instead of its UndoNextLSN. Which harness check fails first, and why?</p><ol type="A"><li>None: PrevLSN and UndoNextLSN always hold the same value</li><li>Analysis fails, because CLRs no longer update lastLSN</li><li>The at-most-one-CLR check: PrevLSN leads back into updates that were already compensated, so they are undone and compensated again</li><li>The redo check, because redo starts reading CLRs</li></ol><details><summary>Answer</summary><p><strong>The at-most-one-CLR check: PrevLSN leads back into updates that were already compensated, so they are undone and compensated again</strong>. A CLR's PrevLSN is just the transaction's previous record (the ABORT, the previous CLR, or the update it compensated). Following it after a crash during rollback leads back into updates that were already compensated, undoing them a second time, writing a second CLR for each and, for an add, subtracting twice. UndoNextLSN exists precisely to jump past finished work.</p></details></section>
+<p><a href="/courses/aries-crash-recovery/9">← ARIES in real engines: PostgreSQL, InnoDB and SQL Server</a>  </p>
+</main></div>
+  </body>
+</html>

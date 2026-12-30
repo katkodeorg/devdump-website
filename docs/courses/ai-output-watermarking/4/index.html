@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Build it yourself: a green-list watermark and detector in 60 lines (Watermarking AI outputs, lesson 4) | DevDump</title>
+    <meta name="description" content="The library calls in the soft watermark lesson hide a mechanism small enough to own. With GPT-2 small (124 million parameters, the model whose weights you loaded in the GPT course) you can write the whole thing, generator and detector, in about 60 lines of PyTorch, and it runs on a laptop CPU in a…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/ai-output-watermarking/4" />
+    <meta property="og:title" content="Build it yourself: a green-list watermark and detector in 60 lines (Watermarking AI outputs, lesson 4)" />
+    <meta property="og:description" content="The library calls in the soft watermark lesson hide a mechanism small enough to own. With GPT-2 small (124 million parameters, the model whose weights you loaded in the GPT course) you can write the whole thing, generator and detector, in about 60 lines of PyTorch, and it runs on a laptop CPU in a…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/ai-output-watermarking/4" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/ai-output-watermarking.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Build it yourself: a green-list watermark and detector in 60 lines","url":"https://devdump.katkode.com/courses/ai-output-watermarking/4","isPartOf":{"@type":"Course","name":"Watermarking AI outputs","url":"https://devdump.katkode.com/courses/ai-output-watermarking"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/ai-output-watermarking.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/ai-output-watermarking">Watermarking AI outputs</a> · lesson 4 of 9</p><h1>Build it yourself: a green-list watermark and detector in 60 lines</h1>
+<p>The library calls in the soft watermark lesson hide a mechanism small enough to own. With GPT-2 small (124 million parameters, the model whose weights you loaded in the GPT course) you can write the whole thing, generator and detector, in about 60 lines of PyTorch, and it runs on a laptop CPU in a few seconds. The tiny version of the idea: before each new token, take the previous token's id, say 262, multiply it by a secret key, use the product to seed a random number generator, shuffle the 50,257 token ids with it, and call the first quarter of the shuffled list green.</p>
+<figure><pre><code>import math, torch
+from scipy.stats import norm, binom
+from transformers import AutoModelForCausalLM, AutoTokenizer
+
+tok = AutoTokenizer.from_pretrained(&quot;gpt2&quot;)
+model = AutoModelForCausalLM.from_pretrained(&quot;gpt2&quot;).eval()
+V = model.config.vocab_size              # 50257
+KEY = 15485863                           # secret key (lm-watermarking's default prime)
+
+def green_list(prev_id, gamma):
+    g = torch.Generator().manual_seed(KEY * prev_id)  # seed = key x previous token id
+    return torch.randperm(V, generator=g)[: int(gamma * V)]
+
+@torch.no_grad()
+def generate(prompt, n_new, gamma=0.25, delta=2.0, watermark=True, seed=0):
+    torch.manual_seed(seed)
+    ids = tok(prompt, return_tensors=&quot;pt&quot;).input_ids
+    past, x, out = None, ids, []
+    for _ in range(n_new):
+        o = model(x, past_key_values=past, use_cache=True)
+        past, logits = o.past_key_values, o.logits[0, -1].clone()
+        if watermark:
+            prev = out[-1] if out else ids[0, -1].item()
+            logits[green_list(prev, gamma)] += delta      # the whole watermark
+        nxt = torch.multinomial(torch.softmax(logits, -1), 1).item()
+        out.append(nxt)
+        x = torch.tensor([[nxt]])
+    return ids[0].tolist(), out</code></pre><figcaption>The generator. <code>green_list</code> is the keyed shuffle; <code>generate</code> is the GPT course's sampling loop with a KV cache (<code>past_key_values</code>) plus one line that adds delta to the green logits. The key 15485863 is the default prime in the lm-watermarking repository; a real deployment keeps its key secret.</figcaption></figure>
+<p>Three details matter. The seed uses the <strong>token id</strong>, an integer the tokenizer defines, so the detector can recompute it from tokenized text alone. <code>torch.Generator</code> with <code>manual_seed</code> gives the same permutation for the same seed (on the same PyTorch build, which a provider controls on both sides), which is what makes the list reproducible; the sampling draw uses a separate global seed. And the bonus is added to the logits before the softmax, exactly the soft red list rule, so a red token with a large logit can still win.</p>
+<figure><pre><code>def detect(token_ids, gamma=0.25):
+    seen, green, T = set(), 0, 0
+    for prev, cur in zip(token_ids, token_ids[1:]):
+        if (prev, cur) in seen:          # score each (previous, token) pair once
+            continue
+        seen.add((prev, cur))
+        green += int(cur in set(green_list(prev, gamma).tolist()))
+        T += 1
+    z = (green - gamma * T) / math.sqrt(T * gamma * (1 - gamma))
+    return dict(green=green, T=T, z=round(z, 2),
+                p_normal=norm.sf(z),                     # normal approximation
+                p_exact=binom.sf(green - 1, T, gamma))   # P(Binomial(T, gamma) &gt;= green)
+
+prompt = &quot;The history of the printing press begins&quot;
+for wm in (True, False):
+    p_ids, gen = generate(prompt, 200, watermark=wm, seed=1)
+    print(detect([p_ids[-1]] + gen))      # score all 200 new tokens
+    text = tok.decode(gen)
+    print(detect(tok(text).input_ids))    # what a detector sees: re-tokenized text</code></pre><figcaption>The detector, with the two fixes from the last lesson built in: each (previous, token) pair is scored once, and the p-value is reported both from the normal approximation and from the exact binomial tail, <code>binom.sf(green - 1, T, gamma)</code>, which is the probability of at least <code>green</code> hits.</figcaption></figure>
+<figure><p><strong>Animation: The detector on the first 10 generated tokens of the real run</strong></p><ol><li>The first generated token, &quot; with&quot;, is scored against the green list seeded by the last prompt token, &quot; begins&quot;. It is red. T = 1, green = 0.</li><li>&quot; a&quot; after &quot; with&quot; and &quot; Cas&quot; after &quot; a&quot; are both green: the bonus of 2 tipped close calls toward the keyed list.</li><li>&quot; Prize&quot; after &quot; Prize&quot; is green. GPT-2 small repeated a word; the watermark does not care about fluency, only about which list each token fell in.</li><li>Two newline tokens: the pair (&quot;.&quot;, two newlines) is green, the next pair (two newlines, one newline) is red. Formatting tokens are scored like any other token.</li><li>After 10 pairs, 7 are green against 2.5 expected at gamma = 0.25: z = (7 - 2.5) / 1.37 = 3.29 already. Human text drifts around 2 or 3 green per 10.</li><li>Over all 200 tokens, 17 pairs repeat (mostly runs of blank lines) and are skipped. 112 of the 183 distinct pairs are green: z = 11.31.</li></ol></figure>
+<section><p><strong>Predict:</strong> The same prompt and sampling seed, but <code>watermark=False</code>. About how many of the roughly 190 distinct pairs should land in their green lists?</p><details><summary>Answer</summary><p>About $0.25 \times 190 \approx 47$. The run gave 44 green out of 190 distinct pairs, $z = -0.59$, p = 0.72. Unwatermarked text is a coin that lands green 1 time in 4, and its z wanders around 0 as the text grows.</p></details></section>
+<p>The full run, prompt &quot;The history of the printing press begins&quot;, 200 new tokens, $\gamma = 0.25$, $\delta = 2$, sampling seed 1:</p>
+<ul><li><strong>Watermarked:</strong> 112 green of 183 distinct pairs, $z = 11.31$. Normal p-value $5.9 \times 10^{-30}$; exact binomial $4.6 \times 10^{-25}$.</li><li><strong>Unwatermarked:</strong> 44 green of 190, $z = -0.59$, p = 0.72 (exact 0.75).</li><li>Counting repeats too would have given 124 of 200 and $z = 12.08$ for the watermarked text: the repeated blank-line pairs were mostly green, so counting them overstates the evidence.</li></ul>
+<p>The watermarked text reads like GPT-2 small always does (&quot;with a Caswell Prize Prize.&quot;); at 124 million parameters, quality is not the point here.</p>
+<figure><p><strong>Animation: z as the detector reads more of the real run</strong></p><ol><li>Points are the detector's z on the first 10, 25, 50, 100, 150 and 200 tokens of the watermarked run; it crosses 4 between 10 and 25 tokens. The curve is the square-root growth a steady 61% green rate predicts.</li><li>The points marked plain are the unwatermarked run, which stays between -0.6 and 0.7 all the way to 200 tokens. Drag f to 0.25 and the curve flattens onto them: chance level gives no growth.</li></ol></figure>
+<aside><strong>Warn:</strong> <p>The two p-values for the watermarked run differ by a factor of about 78,000 ($5.9 \times 10^{-30}$ versus $4.6 \times 10^{-25}$). Both are tiny here, but the same gap at a borderline score decides whether someone is accused. Three Bricks reports exact tests because the normal tail is too optimistic exactly where thresholds sit, deep in the tail.</p></aside>
+<p>A detector never sees token ids, only text, so it must re-tokenize. Decoding the 200 watermarked tokens and encoding the text again gives 199 tokens: the model had sampled &quot; as&quot; followed by &quot;pect&quot;, and the tokenizer's own encoding of that text is the single token &quot; aspect&quot;. That replaces three scored pairs with two, the pair (&quot; begins&quot;, &quot; with&quot;) drops out because the prompt is not in the text, and z moves from 11.31 to 11.29. Other edits measured on the same text:</p>
+<ul><li>collapsing all runs of whitespace into single spaces and trimming the ends (common when text is pasted into a form): 177 tokens, $z = 10.46$;</li><li>lowercasing everything: $z = 9.91$;</li><li>scoring with a BERT tokenizer instead of GPT-2's: $z = -0.21$, no signal at all.</li></ul>
+<p>So a detector must use the generation tokenizer and normalize text the same way at generation and detection; the reference repository offers Unicode, homoglyph and truecasing normalizers for this. On 200 tokens a little drift is harmless, but on a 30-token reply every changed pair is a real share of the evidence.</p>
+<p>What production versions add on top of these 60 lines: wider contexts and the self-hash variant from the attacks lesson, the WinMax window search, batching over many texts, and calibrated thresholds. The <a href="https://github.com/jwkirchenbauer/lm-watermarking">lm-watermarking repository</a> implements all of them, and Hugging Face's <code>WatermarkingConfig</code> and <code>WatermarkDetector</code> implement the same paper's scheme. Writing the small version first is how you learn which of those knobs change the false positive rate (the scoring rules) and which only change the strength of the signal (delta).</p>
+<section><p><strong>Quiz:</strong> A teammate rewrites only the detector to seed each green list from the previous token's text, using <code>(hash(prev_text) % 2**32) * KEY</code> with Python's built-in hash. Generation still seeds from token ids. What will the detector report on watermarked text?</p><ol type="A"><li>The same z as before, because the token text and the token id identify the same token</li><li>A higher z, because text hashes spread seeds more evenly</li><li>A z near 0: every green list now differs from the one used at generation, and Python salts string hashes per process, so the lists would not even repeat across runs</li><li>An error, because hash() cannot be multiplied by an integer</li></ol><details><summary>Answer</summary><p><strong>A z near 0: every green list now differs from the one used at generation, and Python salts string hashes per process, so the lists would not even repeat across runs</strong>. The detector must re-derive exactly the generator's lists. A different seed gives an unrelated permutation, so watermarked tokens land in the new green lists only by chance (probability gamma) and z falls to about 0. Python's hash() of a string is also randomized per interpreter process unless PYTHONHASHSEED is fixed, so even using it on both sides would not reproduce.</p></details></section>
+<section><p><strong>Quiz:</strong> A 40-token reply has 21 green tokens at gamma = 0.25 (no repeated pairs). The normal approximation gives z = 4.02 and p = 3.0e-5. Your policy is to flag only below p = 1e-4. What should the detector do?</p><ol type="A"><li>Not flag it: the exact binomial tail is 1.7e-4, about 6 times the normal value, which is above the policy threshold</li><li>Flag it: z is above 4</li><li>Flag it: 21 of 40 is more than half</li><li>Not flag it: 40 tokens can never be tested</li></ol><details><summary>Answer</summary><p><strong>Not flag it: the exact binomial tail is 1.7e-4, about 6 times the normal value, which is above the policy threshold</strong>. Short texts are where the normal tail is most optimistic. P(Binomial(40, 0.25) &gt;= 21) = 1.7e-4, so the honest p-value misses the policy line. Short texts can be tested; they just need the exact tail.</p></details></section>
+<p><a href="/courses/ai-output-watermarking/3">← Detection is a z-test on the green count</a>  ·  <a href="/courses/ai-output-watermarking/5">Distortion-free sampling: the Gumbel trick and SynthID tournaments →</a></p>
+</main></div>
+  </body>
+</html>

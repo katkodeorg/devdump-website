@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Variable-length sequences on the trainer: packing and balance (RL post-training infrastructure at scale, lesson 5) | DevDump</title>
+    <meta name="description" content="The long tail from lesson 3 lands on the trainer too. Take 8 responses arriving in this order, in tokens: A 3100, B 300, C 1500, D 4000, E 450, F 2200, G 700, H 1000, 13,250 real tokens in all. A simple trainer pads every sequence to the maximum length, 4096, and runs micro-batches of 2 (a…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/rl-infra-at-scale/5" />
+    <meta property="og:title" content="Variable-length sequences on the trainer: packing and balance (RL post-training infrastructure at scale, lesson 5)" />
+    <meta property="og:description" content="The long tail from lesson 3 lands on the trainer too. Take 8 responses arriving in this order, in tokens: A 3100, B 300, C 1500, D 4000, E 450, F 2200, G 700, H 1000, 13,250 real tokens in all. A simple trainer pads every sequence to the maximum length, 4096, and runs micro-batches of 2 (a…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/rl-infra-at-scale/5" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/rl-infra-at-scale.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Variable-length sequences on the trainer: packing and balance","url":"https://devdump.katkode.com/courses/rl-infra-at-scale/5","isPartOf":{"@type":"Course","name":"RL post-training infrastructure at scale","url":"https://devdump.katkode.com/courses/rl-infra-at-scale"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/rl-infra-at-scale.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/rl-infra-at-scale">RL post-training infrastructure at scale</a> · lesson 5 of 9</p><h1>Variable-length sequences on the trainer: packing and balance</h1>
+<p>The long tail from lesson 3 lands on the trainer too. Take 8 responses arriving in this order, in tokens: A 3100, B 300, C 1500, D 4000, E 450, F 2200, G 700, H 1000, 13,250 real tokens in all. A simple trainer pads every sequence to the maximum length, 4096, and runs <em>micro-batches</em> of 2 (a micro-batch is the slice one forward and backward pass processes; gradients accumulate across micro-batches before the optimizer step). That is 32,768 token slots, 59.6% of them padding. Padding only to the longest sequence in each micro-batch still wastes 35.7%. NeMo RL's docs put the waste for skewed RL lengths at 50 to 70% of computation.</p>
+<figure><p><strong>Animation: Padded versus packed micro-batches (cell = about 512 tokens)</strong></p><ol><li>Padded: each micro-batch holds two rows of 4096 tokens (8 cells each), one sequence per row. Red cells are padding the GPU still multiplies: 4 micro-batches for 13,250 real tokens.</li><li>Packed with first-fit decreasing into 4096-token rows: D alone, A with G, F with C and B, H with E. Two micro-batches carry every real token; the other two are never computed.</li><li>The row holding F, C and B gets cu_seqlens = [0, 2200, 3700, 4000], marking where each sequence starts, so attention and positions restart at every boundary.</li></ol></figure>
+<p><strong>Sequence packing</strong> concatenates several sequences into one row with no padding between them. Tokens must still never attend across a boundary, so the attention kernel gets <code>cu_seqlens</code>, the cumulative sequence lengths ([0, 2200, 3700, 4000] for the row holding F, C and B), and a variable-length kernel such as FlashAttention's varlen interface treats each span as its own causal sequence; position ids restart per sequence too. The result equals running each sequence alone. NeMo RL passes these as <code>cu_seqlens_q</code> and <code>cu_seqlens_kv</code> to Megatron-Core or Automodel and requires FlashAttention-2; verl's <code>use_remove_padding=True</code> does the same for FSDP. NeMo RL reports 2 to 3x speedups from packing.</p>
+<p>Choosing rows is bin packing. <strong>First-fit decreasing</strong> (FFD) sorts sequences longest first and puts each into the first row with room. Here: D 4000 opens row 1; A 3100 does not fit there and opens row 2; F 2200 opens row 3; C 1500 joins F; H 1000 opens row 4; G 700 joins A; E 450 joins H; B 300 fills row 3 to exactly 4000. NeMo RL recommends <em>modified</em> FFD (Johnson and Garey, 1985) by default: it first gives each item larger than half a row its own row, then adds medium items, then pairs of small ones, then fills greedily.</p>
+<p><strong>Dynamic batching</strong> is the fallback when a model's attention cannot pack: sort by length, then cut micro-batches by a token budget instead of a fixed count, padding only within each micro-batch. verl turns it on with <code>use_dynamic_bsz=True</code> and a budget <code>ppo_max_token_len_per_gpu</code> (its tuning guide says at least 2 x (max prompt length + max response length)); NeMo RL calls the budget <code>train_mb_tokens</code>. NeMo RL makes packing and dynamic batching mutually exclusive, notes dynamic batching cannot run with Megatron pipeline parallelism (which needs a fixed buffer shape), and finds it almost always slower than packing.</p>
+<figure><pre><code>lens = [3100, 300, 1500, 4000, 450, 2200, 700, 1000]   # arrival order
+real = sum(lens)
+
+def ffd(items, cap=4096):        # first-fit decreasing
+    rows = []
+    for x in sorted(items, reverse=True):
+        for r in rows:
+            if sum(r) + x &lt;= cap:
+                r.append(x); break
+        else:
+            rows.append([x])
+    return rows
+
+print(&quot;pad all to 4096: waste %.1f%%&quot; % (100 - 100 * real / (8 * 4096)))
+pairs = [lens[i:i + 2] for i in range(0, 8, 2)]
+slots = sum(2 * max(p) for p in pairs)
+print(&quot;pad per micro-batch of 2: waste %.1f%%&quot; % (100 - 100 * real / slots))
+print(&quot;packed rows:&quot;, ffd(lens))
+
+ranks = [[], []]                 # balance over 2 DP ranks, 4 each
+for x in sorted(lens, reverse=True):
+    min((r for r in ranks if len(r) &lt; 4), key=sum).append(x)
+print(&quot;naive tokens per rank:&quot;, sum(lens[:4]), sum(lens[4:]))
+print(&quot;balanced tokens per rank:&quot;, [sum(r) for r in ranks])</code></pre><figcaption>Runs as is. Output:
+
+pad all to 4096: waste 59.6%
+pad per micro-batch of 2: waste 35.7%
+packed rows: [[4000], [3100, 700], [2200, 1500, 300], [1000, 450]]
+naive tokens per rank: 8900 4350
+balanced tokens per rank: [6650, 6600]</figcaption></figure>
+<p>Packing within a GPU is half the job. Data-parallel ranks meet at the gradient all-reduce, so every step waits for the rank with the most work. Split the 8 sequences by arrival order, 4 per rank, and rank 0 gets 8,900 tokens while rank 1 gets 4,350 and idles about half the time. Assigning longest first to the lighter rank gives 6,650 and 6,600. verl's trainer balances by default (<code>balance_batch</code>) with the Karmarkar-Karp partitioning method, and its balancing code estimates the workload of a sequence as $24576\,s + s^2$ for length $s$, because attention cost grows with the square of length; NeMo RL's dynamic batching strides length-sorted sequences across ranks. DeepSeek-R1's trainer does all three steps: sort the global batch by length and deal it across DP ranks, Best-Fit pack within each rank, then equalize the number of packed chunks per rank.</p>
+<figure><p><strong>Animation: Tokens per data-parallel rank</strong></p><ol><li>Arrival order: rank 0 holds A, B, C, D (8,900 tokens), rank 1 holds E to H (4,350). Rank 1 finishes early and waits at the all-reduce.</li><li>Balanced: rank 0 gets D, C, G, E and rank 1 gets A, F, H, B. Each then packs its own 4 sequences into 2 rows.</li></ol></figure>
+<p>Packing has one trap. The token-mean loss is a sum over every loss token in the <strong>global</strong> batch divided by their count $N$ (per-sequence or constant normalizers are other algorithm choices, set in verl by <code>loss_agg_mode</code>; whichever you pick must be computed over the global batch). If each micro-batch instead takes its own mean and the gradients are averaged, a token's weight depends on who shares its row. Rank 0's rows above are [4000] and [1500, 700, 450] = 2650 tokens. Run each row as its own micro-batch: averaging the two micro-batch means weights each token of the second row by $1/(2 \times 2650)$ and each token of the first by $1/(2 \times 4000)$, 1.51x apart. Switching packing on reshuffles rows, so the gradient changes. The fix is to sum within each micro-batch and divide by the global token count: verl's <code>agg_loss</code> divides by the global <code>batch_num_tokens</code> (and multiplies by the DP size, because data-parallel gradient averaging divides by the number of ranks) so the loss is invariant to the parallelism. Hugging Face Transformers shipped the same bug in gradient accumulation until 2024, when Unsloth and Benjamin Marie reported it and the team <a href="https://huggingface.co/blog/gradient_accumulation">fixed it</a>.</p>
+<figure><pre><code class="language-latex">\underbrace{\frac{1}{N}\sum_{m}\sum_{t \in m} \ell_t}_{\text{correct: global token mean}} \quad\ne\quad \underbrace{\frac{1}{M}\sum_{m}\frac{1}{N_m}\sum_{t\in m}\ell_t}_{\text{mean of micro-batch means}}</code></pre><figcaption>N is the number of loss tokens in the whole batch, M the number of micro-batches and N_m the tokens in micro-batch m. The two agree only when every micro-batch holds the same number of tokens, which packing never guarantees.</figcaption></figure>
+<p>Very long responses need one more tool. <em>Context parallelism</em> (CP, megatron-core lesson 5) splits one sequence's tokens across GPUs and balances causal attention by cutting the sequence into $2 \times$ CP chunks, rank $r$ taking chunks $r$ and $2\,\text{CP} - 1 - r$. Packing breaks that recipe if the packed row is split as if it were one sequence, because the row holds several causal triangles that restart at every boundary. So NeMo RL CP-shards every sequence individually, padded to a multiple of $2 \times \text{CP} \times \text{TP}$, and then packs each rank's pieces. The logprob passes reuse all of this with their own, usually larger, token budgets (NeMo RL's <code>logprob_mb_tokens</code>, verl's <code>log_prob_max_token_len_per_gpu</code>), since a forward-only pass keeps no activations for backward.</p>
+<figure><p><strong>Animation: Packing meets CP = 2: shard each sequence, not the row</strong></p><ol><li>Sequences A (8 tokens) and B (4) packed into one row. Attention restarts at B, so B's first token attends to 1 key, not 9: the row holds two causal triangles.</li><li>Split the row as if it were one sequence (4 chunks of 3, CP0 takes chunks 0 and 3): CP0 reads 1+2+3 + 2+3+4 = 15 keys, CP1 reads 31. The balanced split assumed one triangle.</li><li>Per sequence: A in 4 chunks of 2, B in 4 chunks of 1, each rank taking chunks r and 3 - r of every sequence. CP0 reads 18 + 5 = 23 keys and CP1 23. Each rank then packs its own pieces.</li></ol></figure>
+<aside><strong>Key:</strong> <p>Variable lengths waste trainer compute three ways: padding inside a row, empty rows, and idle ranks. Pack rows (with <code>cu_seqlens</code>), balance tokens across ranks, and normalize the loss by the global token count so none of this changes the gradient.</p></aside>
+<section><p><strong>Quiz:</strong> A team turns on sequence packing. Throughput doubles, but the loss curve shifts and the reward curve no longer matches the unpacked baseline. Which bug best explains it?</p><ol type="A"><li>Packing changes the model's weights</li><li>FFD drops the longest sequences</li><li>The tokens moved to different GPUs, and floating point is not associative</li><li>The loss averages per-micro-batch means, so a token's weight depends on how many tokens share its row</li></ol><details><summary>Answer</summary><p><strong>The loss averages per-micro-batch means, so a token's weight depends on how many tokens share its row</strong>. With a mean of micro-batch means, each token is weighted by 1 over its micro-batch's token count, and packing changes those counts. Dividing the summed loss by the global token count makes the gradient independent of how sequences are packed or split across ranks. Reduction-order noise is real but far too small to shift the curves.</p></details></section>
+<section><p><strong>Quiz:</strong> Someone packs F (2200), C (1500) and B (300) into one row but runs plain causal attention over the row without <code>cu_seqlens</code>. What goes wrong?</p><ol type="A"><li>Nothing; causal masking already stops tokens from seeing other sequences</li><li>B's tokens attend to all of F and C and its positions start at 3700, so its logprobs differ from those of B alone</li><li>The row exceeds 4096 tokens</li><li>Only the last sequence's loss is computed</li></ol><details><summary>Answer</summary><p><strong>B's tokens attend to all of F and C and its positions start at 3700, so its logprobs differ from those of B alone</strong>. A causal mask only hides future tokens. Without boundaries, every token of C and B also sees the earlier sequences in the row, and their position ids continue from the previous sequence. The trainer would then compute logprobs for contexts the policy never saw.</p></details></section>
+<p><a href="/courses/rl-infra-at-scale/4">← Colocated or disaggregated: where the engines live</a>  ·  <a href="/courses/rl-infra-at-scale/6">Weight sync: resharding and moving the bytes every step →</a></p>
+</main></div>
+  </body>
+</html>

@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Log compaction and the stream-table duality (Stream processing: logs, Kafka, Flink and exactly-once, lesson 6) | DevDump</title>
+    <meta name="description" content="A topic customer-emails gets a record every time a customer changes their email: key = customer id, value = the new address. Readers want the current email of every customer. Time-based retention is wrong here: a customer who has not changed their email for 8 days would vanish from a 7-day topic,…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/stream-processing/6" />
+    <meta property="og:title" content="Log compaction and the stream-table duality (Stream processing: logs, Kafka, Flink and exactly-once, lesson 6)" />
+    <meta property="og:description" content="A topic customer-emails gets a record every time a customer changes their email: key = customer id, value = the new address. Readers want the current email of every customer. Time-based retention is wrong here: a customer who has not changed their email for 8 days would vanish from a 7-day topic,…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/stream-processing/6" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/stream-processing.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Log compaction and the stream-table duality","url":"https://devdump.katkode.com/courses/stream-processing/6","isPartOf":{"@type":"Course","name":"Stream processing: logs, Kafka, Flink and exactly-once","url":"https://devdump.katkode.com/courses/stream-processing"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/stream-processing.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/stream-processing">Stream processing: logs, Kafka, Flink and exactly-once</a> · lesson 6 of 18</p><h1>Log compaction and the stream-table duality</h1>
+<p>A topic <code>customer-emails</code> gets a record every time a customer changes their email: key = customer id, value = the new address. Readers want the <em>current</em> email of every customer. Time-based retention is wrong here: a customer who has not changed their email for 8 days would vanish from a 7-day topic, while a customer who changed it 50 times keeps 50 records nobody needs.</p>
+<p><strong>Log compaction</strong> keeps, per partition, at least the latest record for every key and removes older ones. It is turned on per topic with <code>cleanup.policy=compact</code> (or <code>compact,delete</code> for both).</p>
+<p>Kafka's design docs describe the shape of a compacted log. The <strong>head</strong>, the recently written part, looks like a normal log with every record. The <strong>tail</strong> has been cleaned: older records whose key appears again later are gone. Offsets never change: a record keeps the offset it was given, so a cleaned log simply has gaps, and reading from a removed offset starts at the next one that exists.</p>
+<p>To delete a key, write a <strong>tombstone</strong>: the key with a null value. Cleaning removes the older records for that key, and the tombstone itself is removed later, after <code>delete.retention.ms</code> (default 1 day), so readers have time to see the deletion.</p>
+<p>The <strong>log cleaner</strong> is a pool of background threads. For a partition it (1) scans the dirty part and builds an <strong>offset map</strong>, a compact hash table of key to latest offset (the docs give 24 bytes per entry), then (2) recopies the segments from the start, dropping each record whose key has a later offset in the map, and swaps in the clean segments. The active segment is never cleaned.</p>
+<p>When does it run? By default once dirty (uncleaned) records exceed half the log, <code>min.cleanable.dirty.ratio</code> = 0.5, so up to half of a compacted log can be duplicates. <code>min.compaction.lag.ms</code> keeps new records uncompacted for a while; <code>max.compaction.lag.ms</code> forces cleaning of slow topics eventually. Here is one cleaner pass on a toy partition.</p>
+<figure><pre><code># One cleaner pass over a toy compacted partition (simplified).
+# (offset, key, value); value None is a tombstone (delete marker)
+log = [(0, &quot;a&quot;, &quot;a@x&quot;), (1, &quot;b&quot;, &quot;b@x&quot;), (2, &quot;a&quot;, &quot;a2@x&quot;),
+       (3, &quot;c&quot;, &quot;c@x&quot;), (4, &quot;b&quot;, None), (5, &quot;d&quot;, &quot;d@x&quot;),
+       (6, &quot;a&quot;, &quot;a3@x&quot;), (7, &quot;c&quot;, &quot;c2@x&quot;),
+       (8, &quot;e&quot;, &quot;e@x&quot;), (9, &quot;d&quot;, &quot;d2@x&quot;)]   # 8, 9: active segment
+active_start = 8
+
+# 1. Offset map: latest offset per key, built from the cleanable part
+latest = {}
+for off, key, _ in log:
+    if off &lt; active_start:
+        latest[key] = off
+
+# 2. Recopy: keep a cleanable record only if it is the latest for its key
+cleaned = [r for r in log if r[0] &gt;= active_start or latest[r[1]] == r[0]]
+for r in cleaned:
+    print(r)
+print(&quot;removed&quot;, len(log) - len(cleaned), &quot;records; offsets never change&quot;)</code></pre><figcaption>Output:
+(4, 'b', None)
+(5, 'd', 'd@x')
+(6, 'a', 'a3@x')
+(7, 'c', 'c2@x')
+(8, 'e', 'e@x')
+(9, 'd', 'd2@x')
+removed 4 records; offsets never change</figcaption></figure>
+<figure><p><strong>Animation: One cleaner pass, then tombstone expiry</strong></p><ol><li>Ten records. Offsets 8 and 9 sit in the active segment, which is never cleaned. Customer b was deleted at offset 4 with a tombstone (null value).</li><li>The offset map from offsets 0 to 7 says: a at 6, b at 4, c at 7, d at 5. Records 0, 1, 2 and 3 are superseded by later records with the same key.</li><li>After recopying, offsets 0 to 3 are gone, the rest keep their offsets. d@x at 5 survives even though d2@x exists at 9: the active segment was not part of the map. It goes in a later pass.</li><li>Once delete.retention.ms (1 day by default) has passed, the tombstone for b is also removed. A reader that starts from offset 0 after that never learns b existed.</li></ol></figure>
+<p>Why bother? Because a compacted topic <em>is</em> a table. <strong>Kafka Streams</strong>, Kafka's Java library for stream processing, calls this in its docs the <strong>stream-table duality</strong>: a table can be turned into a stream by emitting every change (its <strong>changelog</strong>), and a stream of changes can be turned back into a table by replaying it from the beginning. Compaction keeps that replay short: its cost grows with the number of keys, not with the number of updates ever made.</p>
+<p>Kafka itself relies on this. Committed consumer offsets live in the compacted <code>__consumer_offsets</code> topic, where only the latest offset per group and partition matters. Kafka Streams backs every local state store with a compacted <strong>changelog topic</strong>; after a crash it rebuilds the store by replaying that topic, and <strong>standby replicas</strong> (<code>num.standby.replicas</code>, default 0) keep warm copies to make that faster. Change data capture (CDC) from databases produces the same shape, row changes keyed by primary key; the <em>Online data migration (dual-write and backfill)</em> course covers CDC delivery and deletes.</p>
+<figure><p><strong>Animation: A table and its changelog are two views of the same history</strong></p><ol><li>Table to stream: a table counting page views per user changes three times. Each change is emitted as a keyed record. This stream is the table's changelog.</li><li>Stream to table: replaying the changelog in order, upserting by key, rebuilds every version of the table. The final state is alice 3, bob 1.</li><li>Compaction may drop (alice, 2) because (alice, 3) supersedes it. Replay then skips table v1, but the final table is identical, which is all a restoring reader needs.</li></ol></figure>
+<section><p><strong>Predict:</strong> A new service reads a compacted topic from offset 0 to build its table, but it is slow: the full read takes 2 days. <code>delete.retention.ms</code> is 1 day. What can go wrong?</p><details><summary>Answer</summary><p>It can keep keys that were deleted. Suppose it reads customer b's old value early in its scan. While it is still reading, b is deleted with a tombstone, and a day later the cleaner removes the tombstone. When the reader reaches that part of the log, there is no tombstone left, so b stays in its table forever. The topic docs state this bound directly: <code>delete.retention.ms</code> is also the time within which a consumer starting from offset 0 must finish to get a valid snapshot.</p></details></section>
+<aside><strong>Warn:</strong> <p>Compaction is lazy and partial. It never touches the active segment, waits for the dirty ratio, and guarantees &quot;at least the last value&quot;, not &quot;only the last value&quot;. Readers must handle multiple values per key, and a deletion is not instant.</p></aside>
+<aside><strong>Key:</strong> <p>A compacted topic stores a table as its changelog: the latest value per key, plus tombstones for deletes, with offsets unchanged. Replaying it rebuilds the table, which is how Kafka stores offsets and how Kafka Streams restores state.</p></aside>
+<section><p><strong>Quiz:</strong> A compacted partition holds (0, x, 1), (1, y, 1), (2, x, 2), (3, y, null), (4, z, 1), and the active segment starts at offset 4. After one cleaner pass, which records remain?</p><ol type="A"><li>(2, x, 2), (3, y, null), (4, z, 1)</li><li>(2, x, 2), (4, z, 1)</li><li>(0, x, 1), (1, y, 1), (4, z, 1)</li><li>Only (4, z, 1)</li></ol><details><summary>Answer</summary><p><strong>(2, x, 2), (3, y, null), (4, z, 1)</strong>. For offsets 0 to 3 the latest per key is x at 2 and y at 3, so offsets 0 and 1 go. The tombstone at 3 stays until delete.retention.ms passes. Offset 4 is in the active segment and is untouched.</p></details></section>
+<section><p><strong>Quiz:</strong> Why does Kafka Streams back its state stores with compacted changelog topics rather than topics with 7-day time retention?</p><ol type="A"><li>Time retention would eventually delete the latest value of keys that have not changed recently, so restored state would be missing them</li><li>Compaction is faster to write</li><li>Compacted topics cannot be replicated</li><li>Time retention does not allow keys</li></ol><details><summary>Answer</summary><p><strong>Time retention would eventually delete the latest value of keys that have not changed recently, so restored state would be missing them</strong>. A restore must recover the current value of every key, however old its last update is. Compaction keeps at least the latest value per key indefinitely, while time retention would drop quiet keys.</p></details></section>
+<p><a href="/courses/stream-processing/5">← Consumer groups: offsets, lag and rebalancing</a>  ·  <a href="/courses/stream-processing/7">Event time, windows and the four questions of the Dataflow model →</a></p>
+</main></div>
+  </body>
+</html>

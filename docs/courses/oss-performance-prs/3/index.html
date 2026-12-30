@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Noise and bias: making before and after comparable (Performance PRs: benchmark evidence and regression checks, lesson 3) | DevDump</title>
+    <meta name="description" content="Two different things can make a benchmark lie. Noise is random variation: the same binary gives 100.2 ms, then 99.7 ms, then 101.1 ms. Repeating runs and averaging shrinks its effect. Bias is systematic: something about the setup favors one side every time. Repetition does nothing against bias.…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/oss-performance-prs/3" />
+    <meta property="og:title" content="Noise and bias: making before and after comparable (Performance PRs: benchmark evidence and regression checks, lesson 3)" />
+    <meta property="og:description" content="Two different things can make a benchmark lie. Noise is random variation: the same binary gives 100.2 ms, then 99.7 ms, then 101.1 ms. Repeating runs and averaging shrinks its effect. Bias is systematic: something about the setup favors one side every time. Repetition does nothing against bias.…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/oss-performance-prs/3" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/oss-performance-prs.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Noise and bias: making before and after comparable","url":"https://devdump.katkode.com/courses/oss-performance-prs/3","isPartOf":{"@type":"Course","name":"Performance PRs: benchmark evidence and regression checks","url":"https://devdump.katkode.com/courses/oss-performance-prs"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/oss-performance-prs.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/oss-performance-prs">Performance PRs: benchmark evidence and regression checks</a> · lesson 3 of 8</p><h1>Noise and bias: making before and after comparable</h1>
+<p>Two different things can make a benchmark lie. <strong>Noise</strong> is random variation: the same binary gives 100.2 ms, then 99.7 ms, then 101.1 ms. Repeating runs and averaging shrinks its effect. <strong>Bias</strong> is systematic: something about the setup favors one side every time. Repetition does nothing against bias. LLVM's (the compiler project behind Clang) benchmarking tips put it this way: low noise &quot;is required, but not sufficient. It does not exclude measurement bias.&quot;</p>
+<p>The prerequisite course microbenchmarking-pitfalls covered the usual noise sources (frequency scaling and boost, core migration, competing processes, SMT siblings, NUMA), the Linux commands that tame them, and why interleaved runs beat running all of A and then all of B. This lesson adds what is specific to a PR: tuning a machine with one command, choosing a run order that cancels drift exactly, and building both sides the same way.</p>
+<figure><pre><code># pyperf: tune the machine (Linux, needs root), and undo it afterwards
+python3 -m pyperf system tune
+python3 -m pyperf system reset
+
+# Whole commands: hyperfine runs warmups, then at least 10 timed runs
+# Note: it runs all of tool-old, then all of tool-new (blocked order)
+hyperfine --warmup 3 './tool-old input.txt' './tool-new input.txt'</code></pre><figcaption>Commands from the pyperf and hyperfine docs. pyperf is the Python toolkit behind Python's own benchmark suite; hyperfine is a command-line tool that times whole programs. It runs all of one command, then all of the next, so alternate the order across calls or loop over the binaries yourself.</figcaption></figure>
+<p><code>pyperf system tune</code> bundles several of these: it sets the CPU scaling governor to <code>performance</code>, raises the minimum CPU frequency to the maximum, stops the <code>irqbalance</code> service (a daemon that keeps moving hardware interrupts between CPUs) and sets interrupt affinity (which CPUs handle each interrupt), lowers the perf-event sample rate (how often the kernel's profiling events may interrupt the CPU to take a sample) to its minimum, and disables Intel Turbo Boost where it can. It also checks whether CPUs are isolated with the <code>isolcpus=</code> kernel option, which tells the scheduler to keep ordinary tasks off the listed CPUs so a benchmark pinned there runs alone. The pyperf docs report that isolating at least one core has a significant impact on stability, and LLVM's guide says that with shielded cores (moved out of the scheduler's way with cset shield), SMT siblings disabled and <code>perf stat -r 10</code> (Linux perf's counting mode, repeating the command 10 times and printing the mean and its spread), you can expect variations under 0.1%.</p>
+<section><p><strong>Predict:</strong> No code changed: A and B are the same binary, true time 100 ms. But the machine slowly heats up, so each run slot takes 0.4 ms (0.4% of the true time) longer than the previous one. You run 6 runs of A, then 6 runs of B. What does the comparison report?</p><details><summary>Answer</summary><p>B looks <strong>2.38% slower</strong> (mean 103.4 ms vs 101.0 ms), and with this little noise a test would call it significant. The drift is bias: every B run happened later than every A run. Repeating more runs in the same order makes the false result <em>more</em> confident, not less.</p></details></section>
+<figure><p><strong>Animation: Run order turns drift into a fake regression</strong></p><ol><li>Blocked order: all A runs, then all B runs. Labels are each run's time in ms under the drift model. Mean A is 101.0, mean B is 103.4: B looks 2.38% slower with no code change.</li><li>Interleaved A, B, A, B: drift now lands on both sides. Mean A 102.0, mean B 102.4. The fake gap shrinks to 0.39%, because B still always runs one slot after A.</li><li>A, B, B, A pattern: under a linear drift each pair of slots balances out exactly. Both means are 102.2 ms and the fake gap is 0.00%. Simplified: real drift is not linear, so randomizing order also helps.</li></ol></figure>
+<p>The other half of a fair comparison is the build. Both sides must come from clean checkouts built with the same compiler, flags and command; comparing a fresh optimized build of your branch with last week's debug build of main measures the build, not the patch. <code>git worktree add</code> creates a second working tree linked to the same repository, so you can keep main and your branch checked out side by side, build each from scratch and run them alternately. Record the setup the comparison tool prints, plus anything it does not (compiler version, tuning), for the PR.</p>
+<figure><pre><code># Two clean trees from one repository
+git worktree add --detach ../base main   # baseline
+git worktree add ../patch cache           # your branch (not checked out here)
+(cd ../base  &amp;&amp; go test -c -o ../old.test .)
+(cd ../patch &amp;&amp; go test -c -o ../new.test .)
+
+# Interleave: old, new, old, new ... 10 runs each
+for i in $(seq 10); do
+  ../old.test -test.run='^
+  </body>
+</html>
+ -test.bench=Encode -test.benchmem &gt;&gt; old.txt
+  ../new.test -test.run='^
+  </body>
+</html>
+ -test.bench=Encode -test.benchmem &gt;&gt; new.txt
+done
+benchstat old.txt new.txt
+
+# Setup lines benchstat printed, to paste into the PR
+goos: darwin
+goarch: arm64
+cpu: &lt;ARM processor model&gt;
+# plus: go1.24.2, GOMAXPROCS=2, shared machine, not tuned</code></pre><figcaption>The commands used for the kv example in this course (GOMAXPROCS=2, the cap on OS threads running Go code at once, was set in the environment). Building test binaries once and running them alternately keeps compilation out of the timed loop.</figcaption></figure>
+<aside><strong>Warn:</strong> <p>A small, very stable difference can still be a layout accident: your patch moved code, and alignment changed. Recall from microbenchmarking-pitfalls that link order alone moved perlbench's measured -O3 speedup between 0.92 and 1.10. If a 1 to 2% win appears in code you did not expect to matter, rebuild with a different layout or test on another machine before claiming it.</p></aside>
+<aside><strong>Key:</strong> <p>Repetition fights noise; only experimental design fights bias. Same machine, same build flags, interleaved or balanced run order, and a second setup for surprising results.</p></aside>
+<section><p><strong>Quiz:</strong> After <code>pyperf system tune</code> and CPU pinning, your runs vary by only 0.1%, and the patched build is 1.5% faster in every run. What can you still not conclude?</p><ol type="A"><li>That the result is affected by noise</li><li>That the 1.5% comes from your change rather than a layout or order effect that favors the patched build</li><li>That the benchmark ran at all</li><li>That pyperf was installed correctly</li></ol><details><summary>Answer</summary><p><strong>That the 1.5% comes from your change rather than a layout or order effect that favors the patched build</strong>. Low noise makes the gap statistically clear, but it says nothing about bias. Run order, code layout or environment size can shift one build consistently. Interleaving, rebuilding with different layouts or another machine tests for that.</p></details></section>
+<section><p><strong>Quiz:</strong> Your PR's table compares <code>main</code> built yesterday with <code>make</code> (default flags) against your branch built today with <code>make CFLAGS=-O3</code>, both run interleaved 10 times. What is wrong?</p><ol type="A"><li>The two builds differ in flags, so the measured gap mixes the effect of -O3 with the effect of the patch</li><li>Nothing: interleaving removes any difference between the builds</li><li>Ten runs are too few for a C program</li><li>Builds must be made on the same day for the timestamps to match</li></ol><details><summary>Answer</summary><p><strong>The two builds differ in flags, so the measured gap mixes the effect of -O3 with the effect of the patch</strong>. Interleaving fights drift during the session; it cannot remove a difference baked into the binaries. Build both sides from clean trees with the same command (two worktrees make this easy) so the patch is the only difference.</p></details></section>
+<p><a href="/courses/oss-performance-prs/2">← Explain the speedup: profiles, counters and end-to-end impact</a>  ·  <a href="/courses/oss-performance-prs/4">Is the difference real? t-tests, U tests and p-values →</a></p>
+</main></div>
+  </body>
+</html>

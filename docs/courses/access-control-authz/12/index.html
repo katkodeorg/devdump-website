@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Enforce authorization in one place: deny by default, policy engines (Broken access control and authorization design, lesson 12) | DevDump</title>
+    <meta name="description" content="Every bug so far was one missing check in one handler. With hundreds of handlers, &quot;remember to check&quot; will fail somewhere. The OWASP Top 10 says to implement access control mechanisms once and reuse them; the Authorization Cheat Sheet says permission checks should allow &quot;global, application-wide…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/access-control-authz/12" />
+    <meta property="og:title" content="Enforce authorization in one place: deny by default, policy engines (Broken access control and authorization design, lesson 12)" />
+    <meta property="og:description" content="Every bug so far was one missing check in one handler. With hundreds of handlers, &quot;remember to check&quot; will fail somewhere. The OWASP Top 10 says to implement access control mechanisms once and reuse them; the Authorization Cheat Sheet says permission checks should allow &quot;global, application-wide…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/access-control-authz/12" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/access-control-authz.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Enforce authorization in one place: deny by default, policy engines","url":"https://devdump.katkode.com/courses/access-control-authz/12","isPartOf":{"@type":"Course","name":"Broken access control and authorization design","url":"https://devdump.katkode.com/courses/access-control-authz"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/access-control-authz.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/access-control-authz">Broken access control and authorization design</a> · lesson 12 of 13</p><h1>Enforce authorization in one place: deny by default, policy engines</h1>
+<p>Every bug so far was one missing check in one handler. With hundreds of handlers, &quot;remember to check&quot; will fail somewhere. The OWASP Top 10 says to implement access control mechanisms once and reuse them; the Authorization Cheat Sheet says permission checks should allow &quot;global, application-wide configuration rather than needing to be applied individually to every method or class&quot;, because &quot;an attacker only needs to find one way in&quot;.</p>
+<p>NIST SP 800-162 uses the standard names for the parts:</p>
+<ul><li><strong>PEP</strong> (policy enforcement point): the code that intercepts the request and enforces the decision, such as middleware.</li><li><strong>PDP</strong> (policy decision point): the component that evaluates policy and answers allow or deny.</li><li><strong>PIP</strong> (policy information point): where attributes come from, such as the user database.</li><li><strong>PAP</strong> (policy administration point): where policies are written and managed.</li></ul>
+<figure><p><strong>Animation: Enforcement and decision, separated</strong></p><ol><li>Every request passes through one enforcement point before any handler runs. Handlers do not decide access themselves.</li><li>The PEP asks the decision point a structured question: user, action, resource. It never builds its own yes.</li><li>The PDP evaluates the policy, loading attributes it needs (roles, owners, tenant) from the information point.</li><li>Allow: the handler runs. The data layer still filters by tenant (RLS) as a second line, in case a route was wired wrong.</li><li>No matching rule, unknown action, or an error: deny. The denial is logged with user, action and object, and the handler never runs.</li></ol></figure>
+<figure><pre><code>// The only place that says yes. Unknown action or no user: deny.
+const RULES = {
+  'doc:read':  (u, d) =&gt; !!d &amp;&amp; d.tenant === u.tenant &amp;&amp;
+                         (d.ownerId === u.id || u.role === 'admin'),
+  'user:list': (u)    =&gt; u.role === 'admin',
+}
+function can(user, action, resource) {
+  const rule = RULES[action]
+  if (!user || !rule) return false
+  return rule(user, resource) === true
+}
+
+// Enforcement: every route must declare its action to be reachable.
+function authorize(action, load = () =&gt; undefined) {
+  return (req, res, next) =&gt; {
+    const resource = load(req)
+    if (can(req.user, action, resource)) return next()
+    log.warn({ event: 'authz_denied', user: req.user?.id ?? null, action, path: req.path })
+    res.sendStatus(req.user ? 404 : 401)
+  }
+}
+
+app.get('/docs/:id', authorize('doc:read', req =&gt; DOCS[req.params.id]), sendDoc)
+app.get('/admin/users', authorize('user:list'), listUsers)
+app.get('/admin/export', authorize('user:export'), exportAll)  // no rule yet: denied</code></pre><figcaption>Tested: /admin/export, whose rule nobody wrote, returns 401 or 404 for everyone including the admin. A forgotten rule fails closed. The !!d guard makes a missing document deny instead of crash. Denials answer 404, so alert on the authz_denied log event, not on 403s.</figcaption></figure>
+<p>For larger systems the decision point is often a separate <strong>policy engine</strong>, so that policy lives in one reviewed place instead of being scattered through code.</p>
+<ul><li><strong>OPA</strong> (Open Policy Agent, pronounced &quot;oh-pa&quot;) is an open source, general-purpose policy engine. Its docs say it &quot;decouples policy decision-making from policy enforcement&quot;: your service sends a JSON input and OPA evaluates it against policies written in <strong>Rego</strong> (pronounced &quot;ray-go&quot;), its declarative policy language. The same engine is used to admit workloads to Kubernetes (which runs containers across many machines), in CI/CD (continuous integration and delivery) pipelines and between microservices (small services that together form one app).</li><li><strong>Cedar</strong> is an open source policy language and evaluation engine from Amazon whose docs describe the same separation: the application asks &quot;Is this request authorized?&quot; and acts on allow or deny. Amazon Verified Permissions, an AWS managed service, uses Cedar. Cedar's rules are <strong>default deny</strong> (nothing is allowed unless a permit policy matches) and <strong>forbid overrides permit</strong>.</li></ul>
+<figure><pre><code># OPA / Rego: deny unless a rule says allow
+package app.authz
+
+default allow := false
+
+allow if {
+	input.action == &quot;doc:read&quot;
+	input.resource.tenant == input.user.tenant
+	input.resource.owner_id == input.user.id
+}
+
+allow if {
+	input.action == &quot;doc:read&quot;
+	input.user.role == &quot;admin&quot;
+	input.resource.tenant == input.user.tenant
+}</code></pre><figcaption>Written against the Rego syntax in OPA's docs (default allow := false, rules with if). Two allow rules are OR-ed; the lines inside one rule are AND-ed.</figcaption></figure>
+<figure><pre><code>// Cedar: owners may edit their photos; nobody but the owner sees Private ones
+permit (
+  principal,
+  action == Action::&quot;editPhoto&quot;,
+  resource
+)
+when { resource.owner == principal };
+
+forbid (
+  principal,
+  action == Action::&quot;viewPhoto&quot;,
+  resource
+)
+when { resource.tags.contains(&quot;Private&quot;) }
+unless { principal == resource.owner };</code></pre><figcaption>Both policies follow examples in Cedar's documentation. The forbid is a guardrail: no permit policy written later can override it.</figcaption></figure>
+<section><p><strong>Predict:</strong> A Cedar policy set has a permit saying Jane may perform any action on the photo vacation.jpg, plus the forbid above. The photo is owned by Kevin and tagged Private. Jane asks to view it. What is the decision?</p><details><summary>Answer</summary><p><strong>Deny.</strong> Cedar's documented algorithm: if any forbid policy is satisfied, the result is Deny; otherwise Allow if any permit is satisfied; otherwise Deny. The forbid matches (the photo is tagged Private and Jane is not the owner), so it overrides the permit that names Jane explicitly. This is the worked example in Cedar's authorization docs. Forbid policies act as guardrails that later permits cannot cross.</p></details></section>
+<aside><strong>Warn:</strong> <p>Central does not mean single. Next.js apps that checked access only in middleware were exposed when CVE-2025-29927 let requests skip middleware (lesson 7). Decide policy in one place, but enforce it at more than one layer: at the route, and again at the data (scoped queries, RLS).</p></aside>
+<p><strong>Defender view.</strong> <em>Prevent</em>: one decision function or engine; every route declares its action; unknown routes and actions deny; policies reviewed like code and tested (next lesson); a data-layer backstop. <em>Detect</em>: the PEP is the ideal place to log every denial in one consistent format, and to count them per user and per action. <em>Respond</em>: a policy change in one place fixes every route at once, which is the payoff for centralising.</p>
+<section><p><strong>Quiz:</strong> Why does <code>authorize('user:export')</code> deny everyone, including admins, when no <code>user:export</code> rule exists?</p><ol type="A"><li>Because admins are never allowed to export</li><li>Because Express blocks routes under /admin</li><li>Because the route has no load function</li><li>Because can() returns false when it finds no rule for the action: deny by default</li></ol><details><summary>Answer</summary><p><strong>Because can() returns false when it finds no rule for the action: deny by default</strong>. The policy has no opinion about user:export, so the safe answer is no. The team discovers the missing rule when an admin reports a 404, instead of discovering it when an attacker exports everything.</p></details></section>
+<section><p><strong>Quiz:</strong> In Cedar, a request matches one permit policy and one forbid policy. What is the decision?</p><ol type="A"><li>Allow, because permits are checked first</li><li>It depends on the order the policies were written</li><li>Deny, because forbid overrides permit</li><li>An error is returned</li></ol><details><summary>Answer</summary><p><strong>Deny, because forbid overrides permit</strong>. Cedar's documented rules: any satisfied forbid means Deny; otherwise any satisfied permit means Allow; otherwise Deny. Policy order does not matter.</p></details></section>
+<p><a href="/courses/access-control-authz/11">← Access control models: ACL, RBAC, ABAC and ReBAC (Google Zanzibar)</a>  ·  <a href="/courses/access-control-authz/13">Testing authorization with role matrices, and detecting enumeration →</a></p>
+</main></div>
+  </body>
+</html>

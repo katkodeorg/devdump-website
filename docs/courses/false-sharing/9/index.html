@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>perf c2c end to end: reading a real report and proving the fix (False sharing and cache-line padding, lesson 9) | DevDump</title>
+    <meta name="description" content="You suspect false sharing. perf c2c (cache to cache) on Linux answers three questions: which cache lines are contended, which offsets inside them are touched, and by which code on which CPUs. Its unit of evidence is the HITM, which Joe Mario's guide defines as a load that hit a modified cache line…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/false-sharing/9" />
+    <meta property="og:title" content="perf c2c end to end: reading a real report and proving the fix (False sharing and cache-line padding, lesson 9)" />
+    <meta property="og:description" content="You suspect false sharing. perf c2c (cache to cache) on Linux answers three questions: which cache lines are contended, which offsets inside them are touched, and by which code on which CPUs. Its unit of evidence is the HITM, which Joe Mario's guide defines as a load that hit a modified cache line…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/false-sharing/9" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/false-sharing.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"perf c2c end to end: reading a real report and proving the fix","url":"https://devdump.katkode.com/courses/false-sharing/9","isPartOf":{"@type":"Course","name":"False sharing and cache-line padding","url":"https://devdump.katkode.com/courses/false-sharing"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/false-sharing.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/false-sharing">False sharing and cache-line padding</a> · lesson 9 of 9</p><h1>perf c2c end to end: reading a real report and proving the fix</h1>
+<p>You suspect false sharing. <code>perf c2c</code> (cache to cache) on Linux answers three questions: which cache lines are contended, which offsets inside them are touched, and by which code on which CPUs. Its unit of evidence is the <strong>HITM</strong>, which Joe Mario's guide defines as a load that hit a modified cache line in another cache: lesson 3's step 4. Remote HITMs cross NUMA nodes (sockets with their own memory) and cost the most.</p>
+<p>How it gets the data depends on the CPU, per the perf-c2c man page. On Intel it uses load-latency sampling and precise store sampling: the default load event is <code>cpu/mem-loads,ldlat=30/P</code>, so only loads slower than 30 cycles are sampled. On AMD it uses IBS op sampling, and the man page says it is not supported on Zen 3. On Arm64 it uses SPE, where not every memory operation is sampled and the default display is <em>peer snooping</em> instead of HITM. <code>perf c2c record</code> also turns on data addresses, physical addresses and the sample CPU (<code>-W -d --phys-data --sample-cpu</code>). How these precise memory samples work underneath (PEBS, IBS, SPE, the data source field) is covered in the separate hardware-performance-counters course (not a prerequisite), in its lesson on precise memory sampling.</p>
+<aside><strong>Warn:</strong> <p>Two blind spots follow from that design. Loads faster than the ldlat threshold are never sampled, and sampling is statistical, so rare or brief contention can be missed. Mario also advises recording for only 3 to 10 seconds: longer windows mix accesses that were never concurrent.</p></aside>
+<figure><pre><code># Linux, not run here (this course was built on macOS, which has no perf)
+perf c2c record -- ./counter_bench             # sample loads and stores
+perf c2c record -F 60000 -a --all-user sleep 5  # whole system, user code, 5 s
+perf c2c report -NN -c pid,iaddr --stdio        # node info, coalesce by code address
+perf c2c report -NN -d lcl -c pid,iaddr --stdio # sort by local HITMs
+perf c2c report --stdio --double-cl             # pair adjacent lines (prefetch)
+perf c2c record --call-graph dwarf,8192 -F 60000 -a --all-user sleep 5
+perf c2c report -NN -g --call-graph -c pid,iaddr --stdio   # who called it</code></pre><figcaption>Commands from the man page and Joe Mario's guide. Mario finds the line first without call graphs, then re-records with them.</figcaption></figure>
+<p>The stdio report has four parts, per the man page: <strong>Trace Event Information</strong> (totals of every load and store sampled, by where it was served), <strong>Global Shared Cache Line Event Information</strong>, the <strong>Shared Data Cache Line Table</strong> (the most contended lines) and the <strong>Shared Cache Line Distribution Pareto</strong> (each line broken down by offset). In Mario's example run, the trace table showed 12,757 remote and 3,402 local HITMs, and 57.3% of loads that missed the local node's caches were served by a modified line in a remote cache. Mario's rule: if that remote HITM figure is not close to zero, there is likely false sharing worth fixing.</p>
+<p>A row of the Shared Data Cache Line Table, from Mario's example:</p>
+<pre><code>Index  Cacheline  records  Rmt Hitm  LLC Load Hitm      Store Reference
+                                     Total  Lcl   Rmt  Total   L1Hit   L1Miss
+0      0x602180   149904   77.09%    12103  2269  9834 109504  109036  468
+1      0x602100    12128   22.20%     3951  1119  2832      0       0    0</code></pre>
+<p>Line 0 holds 77% of all remote HITMs, so start there. Rmt and Lcl split HITMs by whether the owning cache was on another node; Store Reference counts sampled stores that hit or missed L1. Line 1 has HITMs but no sampled stores, so its writes went unsampled, a reminder that the numbers are samples.</p>
+<p>The Pareto table for line 0x602180, trimmed to the columns that decide the case (HITM and store shares are per offset within the line; cycles are averages, which perf's source computes as means):</p>
+<pre><code> Rmt    Lcl   St L1Hit Offset Code addr cycles rmt hitm cpu cnt Line
+65.51% 55.88% 75.20%   0x0    0x400b4f  27161           9       144
+ 0.41%  0.35%  0.00%   0x0    0x400b56  18088           9       145
+ 0.00%  0.00% 24.80%   0x0    0x400b61      0           9       145
+ 7.50%  9.92%  0.00%   0x20   0x400ba7   2470           2       154
+17.61% 20.89%  0.00%   0x28   0x400bc1   2294           2       158
+ 8.97% 12.96%  0.00%   0x30   0x400bdb   2325           2       162</code></pre>
+<p>Line is the source line in false_sharing_example.c. Every sampled store hit offset 0x0 (75.20% plus 24.80%); the readers at 0x20 to 0x30 stored nothing. The last column of the real report, Node{cpu list}, shows offset 0x0 touched from CPUs on all four nodes.</p>
+<figure><p><strong>Animation: Reading the Pareto table for line 0x602180</strong></p><ol><li>Each cell is one 8-byte offset in the 64-byte line. Four offsets were sampled: 0x0, 0x20, 0x28 and 0x30.</li><li>Offset 0x0: the lock word, touched from lines 144 and 145 on 9 CPUs; remote HITM loads from line 144 average 27,161 cycles. The lock threads truly share it, and padding cannot remove that part.</li><li>Offsets 0x20, 0x28, 0x30: three read-only fields, three source lines, 2 CPUs each, no sampled stores. They take HITMs only because 0x0 is written in the same line: false sharing.</li><li>The fix is layout: put the written lock word at 0x0 on its own line, as the example's NO_FALSE_SHARING build does with padding; the read-only fields can stay grouped. Then re-record.</li></ol></figure>
+<p>Options worth knowing, from the man page:</p>
+<ul><li><code>-d rmt</code>, <code>-d lcl</code> or <code>-d peer</code> picks what to sort and display by; the default is total HITMs, except peer on Arm64.</li><li><code>-c</code> chooses how offsets are coalesced: <code>tid</code>, <code>pid</code>, <code>iaddr</code> (code address), <code>dso</code>; the default in current perf is <code>iaddr</code> (older man pages say <code>pid,iaddr</code>).</li><li><code>-N</code> adds node information, <code>--show-all</code> shows lines below the default HITM-share cutoff (0.1% in current perf), and <code>--full-symbols</code> stops truncating names.</li><li><code>--double-cl</code> groups lines in pairs for CPUs whose adjacent-line prefetcher makes sharing behave as if the line were twice as long; perf's source simply doubles the line size when computing a line's address and offset.</li></ul>
+<p>Close the loop. Apply the fix (alignas, a padded wrapper, or a local accumulator), rebuild, and record again under the same load. The proof is two-sided: the line's share of HITMs in the Shared Data Cache Line Table falls or the line disappears, <em>and</em> the benchmark or service gets faster. Lines that did not change are a useful control. If the HITMs merely move to the neighbouring line, suspect adjacent-line prefetch and try <code>--double-cl</code> and 128-byte padding.</p>
+<aside><strong>Key:</strong> <p>Read the Pareto table by asking: how many offsets, how many code addresses, how many CPUs? One offset hit by many CPUs from the same code is true sharing. Several offsets from different code on different CPUs, with at least one of them written (check the Store Refs columns), is false sharing.</p></aside>
+<section><p><strong>Quiz:</strong> A queue pads head and tail to 64 bytes each, yet still scales badly on x86-64. <code>perf c2c report --double-cl</code> shows heavy HITMs on one line pair: offset 0x0 written by <code>push</code> threads and 0x40 by <code>pop</code> threads. Likely cause?</p><ol type="A"><li>True sharing on one variable</li><li>A compiler bug</li><li>False sharing caused by adjacent-line prefetching, since 0x0 and 0x40 are neighboring 64-byte lines</li><li>The two functions are on the same core</li></ol><details><summary>Answer</summary><p><strong>False sharing caused by adjacent-line prefetching, since 0x0 and 0x40 are neighboring 64-byte lines</strong>. Offsets 0x0 and 0x40 are 64 bytes apart, so with 64-byte lines they are different lines. When they still show up together, the adjacent-line (spatial) prefetcher pairing is the suspect; perf c2c's --double-cl option groups lines in pairs for exactly this. Padding to 128, as crossbeam and folly do on x86-64, is the usual fix.</p></details></section>
+<section><p><strong>Quiz:</strong> A perf c2c Pareto table shows one line with a single offset 0x18, touched from one code address in <code>stats_inc</code> on 24 CPUs, with long remote HITM cycles. What fix fits?</p><ol type="A"><li>Pad the struct so offset 0x18 is on its own line</li><li>Use --double-cl and pad to 128 bytes</li><li>Nothing: HITMs on one offset are harmless</li><li>Shard the counter per thread or per CPU and sum on read, since all CPUs write the same variable</li></ol><details><summary>Answer</summary><p><strong>Shard the counter per thread or per CPU and sum on read, since all CPUs write the same variable</strong>. One offset, one code address, many CPUs: that is true sharing of one variable. Padding cannot separate threads that write the same word. Shard it as percpu_counter or LongAdder do.</p></details></section>
+<section><p><strong>Quiz:</strong> On an Intel machine perf c2c shows no HITMs, yet the program still scales badly with threads. Which explanation is consistent with how perf c2c samples?</p><ol type="A"><li>perf c2c only works on AMD</li><li>HITMs only exist on multi-socket machines</li><li>The contention could be in stores or in loads below the 30-cycle ldlat threshold, or rare enough that sampling missed it; or the bottleneck is not coherence at all</li><li>No HITMs proves the threads share no cache lines</li></ol><details><summary>Answer</summary><p><strong>The contention could be in stores or in loads below the 30-cycle ldlat threshold, or rare enough that sampling missed it; or the bottleneck is not coherence at all</strong>. Only loads slower than ldlat are sampled, and sampling is statistical. An empty table is weak evidence. Confirm with a before-and-after benchmark, and check other bottlenecks (locks, memory bandwidth) with the tools in hardware-performance-counters.</p></details></section>
+<p><a href="/courses/false-sharing/8">← How big is a line, and how real systems pad</a>  </p>
+</main></div>
+  </body>
+</html>

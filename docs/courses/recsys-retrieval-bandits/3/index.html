@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Sampled softmax: measuring its bias and what logQ fixes (Recommender retrieval: two towers, sequences and bandits, lesson 3) | DevDump</title>
+    <meta name="description" content="The full softmax needs a sum over every item for every training example: millions of dot products per step. Sampled softmax keeps the positive and $m$ negatives drawn from a proposal distribution $q$, and corrects each sampled negative's logit for how often the sampler picks it. In Blanc and…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/recsys-retrieval-bandits/3" />
+    <meta property="og:title" content="Sampled softmax: measuring its bias and what logQ fixes (Recommender retrieval: two towers, sequences and bandits, lesson 3)" />
+    <meta property="og:description" content="The full softmax needs a sum over every item for every training example: millions of dot products per step. Sampled softmax keeps the positive and $m$ negatives drawn from a proposal distribution $q$, and corrects each sampled negative's logit for how often the sampler picks it. In Blanc and…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/recsys-retrieval-bandits/3" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/recsys-retrieval-bandits.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Sampled softmax: measuring its bias and what logQ fixes","url":"https://devdump.katkode.com/courses/recsys-retrieval-bandits/3","isPartOf":{"@type":"Course","name":"Recommender retrieval: two towers, sequences and bandits","url":"https://devdump.katkode.com/courses/recsys-retrieval-bandits"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/recsys-retrieval-bandits.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/recsys-retrieval-bandits">Recommender retrieval: two towers, sequences and bandits</a> · lesson 3 of 14</p><h1>Sampled softmax: measuring its bias and what logQ fixes</h1>
+<p>The full softmax needs a sum over every item for every training example: millions of dot products per step. <strong>Sampled softmax</strong> keeps the positive and $m$ negatives drawn from a proposal distribution $q$, and corrects each sampled negative's logit for how often the sampler picks it. In Blanc and Rendle's notation (2018) a negative drawn with probability $q_j$ gets the logit $o_j - \ln(m q_j)$; the positive keeps its logit. The correction is the logQ trick from <em>Recommender systems and cold start</em>.</p>
+<p>Is the corrected loss right? Its gradient with respect to logit $o_i$ is the probability mass the sampled softmax puts on item i, minus the label. So the test is simple: on average over samples, does the sampled loss put the same mass on each item as the full softmax does?</p>
+<figure><pre><code class="language-latex">o'_k=\begin{cases}o_{\text{pos}} &amp; k=0\\ o_{s_k}-\ln(m\,q_{s_k}) &amp; k=1..m\end{cases},\qquad \mathbb{E}\Big[\sum_k \mathbb{1}[s_k=i]\,p'_k\Big]\overset{?}{=}p_i</code></pre></figure>
+<p>Blanc and Rendle prove the answer: the sampled gradient is an unbiased estimate of the full one <strong>if and only if</strong> $q_i \propto \exp(o_i)$, that is, when the sampler is the model's own softmax. Every other sampler is biased; with the logQ correction the bias vanishes only as $m$ grows without bound.</p>
+<p>Let us measure it. Six items, logits 2.0, 1.5, 1.0, 0.5, 0.0 and -0.5 for Space2 (the positive), Space1, Heist, Docu, Rom2 and Rom1. Negatives are drawn with replacement from the five non-positive items by popularity: 0.05, 0.10, 0.15, 0.25, 0.45, so Rom1, the item this user likes least, is the most popular. Expected masses are exact sums over all samples for $m \le 4$ and averages of 200,000 samples otherwise.</p>
+<figure><p><strong>Animation: Mass each item receives: full softmax vs sampled estimates</strong></p><ol><li>The target: the full softmax over all six items. This is the push each negative should receive in expectation.</li><li>Popularity sampler, m = 4, no correction. Rom1 gets 0.094 instead of 0.034 and Space1 only 0.058: popular items are pushed down far too hard. Total error 0.561.</li><li>Same sampler with the logQ correction. Closer, but still biased at m = 4: total error 0.286.</li><li>Correction and m = 64: total error falls to 0.025, and to 0.006 at m = 256. Consistent, not unbiased.</li><li>Uniform sampler with correction, m = 4: error 0.068, better than popularity because uniform is closer to this user's softmax.</li><li>Sampler equal to the softmax over negatives, with correction: exact even at m = 1, as the theorem says.</li></ol></figure>
+<figure><pre><code>import numpy as np
+o = np.array([2.0, 1.5, 1.0, 0.5, 0.0, -0.5])  # logits, item 0 = positive
+p = np.exp(o) / np.exp(o).sum()                # full softmax
+q = np.array([.05, .10, .15, .25, .45])        # sampler over items 1..5
+rng = np.random.default_rng(0)
+
+def push(m, correct, n=200_000):
+    &quot;&quot;&quot;Average softmax mass the sampled loss puts on each item.&quot;&quot;&quot;
+    S = rng.choice(5, size=(n, m), p=q)         # m negatives per example
+    adj = o[S + 1] - (np.log(m * q[S]) if correct else 0)
+    z = np.concatenate([np.full((n, 1), o[0]), adj], 1)
+    w = np.exp(z - z.max(1, keepdims=True))
+    w /= w.sum(1, keepdims=True)
+    est = [w[:, 0].mean()]
+    est += [(w[:, 1:] * (S == c)).sum(1).mean() for c in range(5)]
+    return np.round(est, 3)
+
+print(&quot;full   &quot;, np.round(p, 3))
+print(&quot;m=4 raw&quot;, push(4, False))
+print(&quot;m=4 lnQ&quot;, push(4, True))
+print(&quot;m=64lnQ&quot;, push(64, True))</code></pre><figcaption>Output: full [0.414 0.251 0.152 0.092 0.056 0.034]; m=4 raw [0.607 0.058 0.079 0.078 0.084 0.094]; m=4 lnQ [0.513 0.124 0.136 0.106 0.073 0.047]; m=64 lnQ [0.422 0.239 0.153 0.094 0.057 0.035]. Small differences from the figure are Monte Carlo noise.</figcaption></figure>
+<section><p><strong>Predict:</strong> Without the correction, what happens as m grows from 4 to 256 with the popularity sampler?</p><details><summary>Answer</summary><p>It gets worse, not better. The positive's mass falls from 0.607 to 0.022 while Rom1's rises to 0.212 (the truth is 0.034). Without the correction, each extra draw of a popular item adds another full copy of its logit to the denominator, so the loss turns into a different objective dominated by popular negatives. More samples only help once the logits are corrected.</p></details></section>
+<p>Two practical rules follow. First, the correction must use the probability with which each column was really sampled: item frequency for in-batch negatives (Yi et al.'s streaming estimate), the mixture for mixed sources (next lesson). TensorFlow Recommenders' <a href="https://www.tensorflow.org/recommenders/api_docs/python/tfrs/tasks/Retrieval">Retrieval task</a> takes a <code>candidate_sampling_probability</code> argument for exactly this, and <a href="https://keras.io/keras_rs/api/retrieval_layers/">Keras RS</a>, its Keras 3 counterpart, has a <code>SamplingProbabilityCorrection</code> layer. Second, the closer the sampler is to the model's own softmax, the smaller the bias at a fixed m. Blanc and Rendle build samplers from kernels that approximate the softmax for this reason, and hard-negative mining is a cruder step in the same direction.</p>
+<aside><strong>Warn:</strong> <p>logQ makes sampled softmax consistent, not unbiased. At small m the gradient is still biased toward whatever the sampler over- or under-represents, so compare sampling setups at the m you will actually train with.</p></aside>
+<aside><strong>Key:</strong> <p>The sampled-softmax gradient is unbiased only when negatives are drawn from the model's own softmax. With any other sampler, subtract ln(m q) from each negative's logit: the bias then shrinks as m grows, faster the closer q is to the softmax.</p></aside>
+<section><p><strong>Quiz:</strong> Which sampling distribution makes the sampled-softmax gradient unbiased at every sample size m?</p><ol type="A"><li>Uniform over the catalog</li><li>Item popularity</li><li>Proportional to exp of the model's current logits</li><li>Any distribution, once logQ is applied</li></ol><details><summary>Answer</summary><p><strong>Proportional to exp of the model's current logits</strong>. Blanc and Rendle's theorem: unbiased if and only if q is proportional to exp(o). With that sampler, every corrected negative logit equals the same constant, and the expected mass on each item equals its full softmax probability exactly. logQ with other samplers is only consistent.</p></details></section>
+<section><p><strong>Quiz:</strong> A team removes the logQ correction from popularity-sampled negatives and raises m from 100 to 10,000, hoping to approach the full softmax. What happens?</p><ol type="A"><li>It converges to the full softmax</li><li>It moves further from it and over-penalizes popular items</li><li>Nothing changes, because m cancels</li><li>Training diverges immediately</li></ol><details><summary>Answer</summary><p><strong>It moves further from it and over-penalizes popular items</strong>. Without the correction, the denominator fills with copies of popular items in proportion to their sampling rate, not their softmax weight. Our toy shows the error growing from 0.561 at m = 4 to 0.942 at m = 256.</p></details></section>
+<p><a href="/courses/recsys-retrieval-bandits/2">← The retrieval softmax: where the gradient goes, and temperature</a>  ·  <a href="/courses/recsys-retrieval-bandits/4">Choosing negatives: batch, mixed, hard and accidental hits →</a></p>
+</main></div>
+  </body>
+</html>

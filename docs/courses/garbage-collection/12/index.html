@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Go's collector: concurrent mark-sweep, hybrid barrier and GOGC (Garbage collection: tracing, generational and concurrent collectors, lesson 12) | DevDump</title>
+    <meta name="description" content="Go's runtime opens mgc.go with a one-paragraph summary: the collector runs concurrently with mutator threads, is type accurate (precise), lets several GC threads run in parallel, and is a concurrent mark and sweep that uses a write barrier. It is non-generational and non-compacting. Its…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/garbage-collection/12" />
+    <meta property="og:title" content="Go's collector: concurrent mark-sweep, hybrid barrier and GOGC (Garbage collection: tracing, generational and concurrent collectors, lesson 12)" />
+    <meta property="og:description" content="Go's runtime opens mgc.go with a one-paragraph summary: the collector runs concurrently with mutator threads, is type accurate (precise), lets several GC threads run in parallel, and is a concurrent mark and sweep that uses a write barrier. It is non-generational and non-compacting. Its…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/garbage-collection/12" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/garbage-collection.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Go's collector: concurrent mark-sweep, hybrid barrier and GOGC","url":"https://devdump.katkode.com/courses/garbage-collection/12","isPartOf":{"@type":"Course","name":"Garbage collection: tracing, generational and concurrent collectors","url":"https://devdump.katkode.com/courses/garbage-collection"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/garbage-collection.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/garbage-collection">Garbage collection: tracing, generational and concurrent collectors</a> · lesson 12 of 15</p><h1>Go's collector: concurrent mark-sweep, hybrid barrier and GOGC</h1>
+<p>Go's runtime opens <code>mgc.go</code> with a one-paragraph summary: the collector runs concurrently with mutator threads, is type accurate (precise), lets several GC threads run in parallel, and is a concurrent mark and sweep that uses a write barrier. It is non-generational and non-compacting. Its intellectual heritage, the comment says, includes Dijkstra's on-the-fly algorithm from the last lesson.</p>
+<p>Since Go 1.26 the default implementation is the <strong>Green Tea</strong> collector (<a href="https://go.dev/doc/go1.26">release notes</a>): the same concurrent mark-sweep, but small objects are marked and scanned a whole 8 KiB page at a time for better cache locality, which the notes expect to cut GC overhead by 10 to 40 percent in GC-heavy programs. The measurements in this course used Go 1.24.</p>
+<p>Each cycle has four steps, all described in that file.</p>
+<ol><li><strong>Sweep termination</strong> (stop the world): every P, Go's per-processor scheduling context, reaches a GC safe point; any leftover sweeping is finished.</li><li><strong>Mark</strong> (concurrent): turn on the write barrier, restart the world, scan each goroutine's stack (stopping only that goroutine), shade globals, then drain grey objects. New objects are allocated black. Goroutines that allocate quickly are drafted into <strong>mark assists</strong>, doing some marking themselves.</li><li><strong>Mark termination</strong> (stop the world): confirm no grey work remains, housekeeping.</li><li><strong>Sweep</strong> (concurrent): turn off the barrier, restart the world, and sweep spans lazily on allocation and in a background goroutine.</li></ol>
+<figure><p><strong>Animation: One Go GC cycle with GOMAXPROCS = 4 (simplified)</strong></p><ol><li>Simplified, made-up timings. The heap reaches its goal and the cycle begins with a very short stop-the-world sweep termination on every P.</li><li>Concurrent mark: the GC aims to use 25 percent of CPU, here one of four Ps as a dedicated mark worker. Goroutines keep running on the others, with the write barrier on.</li><li>A goroutine on P1 allocates fast while marking is behind, so it pays with a mark assist before its allocation proceeds.</li><li>Marking is done: a short stop-the-world mark termination, then the world restarts with the barrier off and spans are swept lazily as goroutines allocate.</li></ol></figure>
+<p>Why the unusual barrier? Before Go 1.8, Go used a Dijkstra insertion barrier but no barrier on stack writes (stacks are written constantly). A goroutine stack could therefore pick up a pointer to a white object after being scanned, so every stack had to be rescanned during the final stop-the-world pause. Austin Clements and Rick Hudson's 2016 proposal reports that this rescan could take tens to hundreds of milliseconds in programs with many active goroutines.</p>
+<p>Their <strong>hybrid barrier</strong> combines both of the last lesson's barriers so stacks are scanned once and never rescanned:</p>
+<figure><pre><code>// From the Go runtime, src/runtime/mbarrier.go
+writePointer(slot, ptr):
+    shade(*slot)              // Yuasa part: the overwritten pointer
+    if current stack is grey:
+        shade(ptr)            // Dijkstra part: the new pointer
+    *slot = ptr</code></pre><figcaption>Shading the overwritten pointer stops a goroutine from hiding an object by moving its only heap pointer onto its stack; shading the new pointer, while the stack is still grey, stops it from moving a pointer from the stack into a black object.</figcaption></figure>
+<p>Once a goroutine's stack is scanned (black) it points only at shaded objects, so it cannot hide anything, and the compiler can omit barriers for writes to the current stack frame. The proposal cited preliminary experiments that cut worst-case stop-the-world time to under 50 microseconds, and the Go 1.8 release notes reported pauses usually under 100 microseconds and often as low as 10. One implementation detail differs from the pseudocode: the runtime comment explains that Go shades the new pointer unconditionally, because checking colors safely would need expensive memory fences.</p>
+<p><strong>When does a cycle start?</strong> Go's GC guide gives the target:</p>
+<figure><pre><code class="language-latex">\text{target heap} = \text{live heap} + (\text{live heap} + \text{GC roots}) \times \frac{\texttt{GOGC}}{100}</code></pre><figcaption>GC roots here means goroutine stacks and pointers in globals (counted since Go 1.18). GOGC defaults to 100; GOGC=off disables collection; with the default GOGC the heap target is never below 4 MiB.</figcaption></figure>
+<p>The guide's own example: 8 MiB live, 1 MiB of goroutine stacks and 1 MiB of pointers in globals. With <code>GOGC=100</code> the program may allocate 10 MiB of new memory before the next cycle, for an 18 MiB heap. With <code>GOGC=50</code> it is 5 MiB (13 MiB total); with <code>GOGC=200</code>, 20 MiB (28 MiB total). Each cycle's marking cost follows the live heap, so halving GOGC roughly doubles the number of cycles: lesson 7's tradeoff as a single knob.</p>
+<figure><p><strong>Animation: Go's heap target vs GOGC</strong></p><ol><li>The GC guide's example: 8 MiB live plus 2 MiB of roots. At GOGC = 100 the target is 18 MiB; at 200 it is 28 MiB.</li><li>Live heap grows to 30 MiB: the target scales with it, 62 MiB at GOGC = 100. GOGC sets the headroom as a fraction of the work the GC must do.</li></ol></figure>
+<p>Run it. The program in lesson 7's predict block keeps 64 MiB in a global slice and allocates 200,000 short-lived 4 KiB buffers. With <code>GODEBUG=gctrace=1</code> the runtime prints one line per cycle to standard error, in the format <code>gc # @#s #%: #+#+# ms clock, ...</code> documented in the <code>runtime</code> package. Four of the 17 lines, from a run with <code>GOMAXPROCS=2</code>:</p>
+<figure><pre><code>gc 1 @0.000s 44%: 4.5+0.12+0.003 ms clock, 9.0+0.11/0.10/0+0.006 ms cpu, 4-&gt;4-&gt;4 MB, 4 MB goal, 0 MB stacks, 0 MB globals, 2 P
+gc 5 @0.006s 37%: 0.006+0.22+0.003 ms clock, 0.012+0.083/0/0+0.006 ms cpu, 70-&gt;72-&gt;65 MB, 72 MB goal, 0 MB stacks, 0 MB globals, 2 P
+gc 6 @0.011s 21%: 0.012+0.16+0.013 ms clock, 0.024+0.039/0.032/0.018+0.027 ms cpu, 127-&gt;128-&gt;64 MB, 131 MB goal, 0 MB stacks, 0 MB globals, 2 P
+gc 17 @0.078s 4%: 0.010+0.32+0.028 ms clock, 0.020+0.079/0.006/0+0.057 ms cpu, 126-&gt;129-&gt;67 MB, 129 MB goal, 0 MB stacks, 0 MB globals, 2 P
+allocated MiB: 781 live MiB: 64</code></pre><figcaption>Real output (lines for cycles 2 to 4 and 7 to 16 omitted). Timings vary from run to run.</figcaption></figure>
+<p>Reading cycle 6: <code>@0.011s</code> is time since start, <code>21%</code> the share of time spent in GC since start. <code>0.012+0.16+0.013 ms clock</code> is stop-the-world sweep termination, concurrent mark, and stop-the-world mark termination: both pauses about a hundredth of a millisecond. <code>127-&gt;128-&gt;64 MB</code> is the heap at the start and end of the cycle and the live heap marked; <code>131 MB goal</code> is about twice the live heap, as <code>GOGC=100</code> predicts.</p>
+<p>Go also has a soft memory limit, <code>GOMEMLIMIT</code> (off by default). Near the limit the GC runs more often, but the guide says it caps itself at roughly 50 percent of CPU time over a window of <code>2 * GOMAXPROCS</code> CPU-seconds, so a limit set too low slows the program at most 2x instead of stalling it.</p>
+<aside><strong>Key:</strong> <p>Go runs a concurrent, non-moving mark-sweep with two very short pauses per cycle. Its hybrid write barrier avoids rescanning stacks, and GOGC sets heap headroom relative to live data plus roots, trading memory for GC CPU.</p></aside>
+<section><p><strong>Quiz:</strong> A Go service has 20 MiB of live heap and negligible stacks and globals, and runs with <code>GOGC=50</code>. About how large does the heap get before the next cycle starts?</p><ol type="A"><li>20 MiB</li><li>25 MiB</li><li>30 MiB</li><li>40 MiB</li></ol><details><summary>Answer</summary><p><strong>30 MiB</strong>. Target = live + (live + roots) x GOGC/100 = 20 + 20 x 0.5 = 30 MiB. With the default GOGC=100 it would be 40 MiB.</p></details></section>
+<section><p><strong>Quiz:</strong> What problem did Go's hybrid write barrier remove?</p><ol type="A"><li>Rescanning every goroutine stack during the final stop-the-world pause, which could take tens to hundreds of milliseconds</li><li>Heap fragmentation</li><li>The need for a mark phase</li><li>Floating garbage</li></ol><details><summary>Answer</summary><p><strong>Rescanning every goroutine stack during the final stop-the-world pause, which could take tens to hundreds of milliseconds</strong>. With only an insertion barrier and no barriers on stack writes, scanned stacks could gain pointers to white objects, so all stacks were rescanned with the world stopped. Shading the overwritten pointer (and, while a stack is grey, the new one) makes one scan per stack enough.</p></details></section>
+<p><a href="/courses/garbage-collection/11">← Marking while the program runs: the tri-color invariant</a>  ·  <a href="/courses/garbage-collection/13">Moving objects while the program runs: read and load barriers →</a></p>
+</main></div>
+  </body>
+</html>

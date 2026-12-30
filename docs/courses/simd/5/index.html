@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Masks instead of branches: compares, blends and AVX-512 (SIMD: AVX2, AVX-512, Arm Neon and SVE from the lanes up, lesson 5) | DevDump</title>
+    <meta name="description" content="Lanes cannot take different branches: one instruction runs on all of them. So how do you vectorize outi = xi 0 ? 2 xi : 0, that is, twice x where x is positive and zero elsewhere? You turn control flow into data flow. Compute both sides for every lane, compute a mask saying which lanes took which…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/simd/5" />
+    <meta property="og:title" content="Masks instead of branches: compares, blends and AVX-512 (SIMD: AVX2, AVX-512, Arm Neon and SVE from the lanes up, lesson 5)" />
+    <meta property="og:description" content="Lanes cannot take different branches: one instruction runs on all of them. So how do you vectorize outi = xi 0 ? 2 xi : 0, that is, twice x where x is positive and zero elsewhere? You turn control flow into data flow. Compute both sides for every lane, compute a mask saying which lanes took which…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/simd/5" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/simd.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Masks instead of branches: compares, blends and AVX-512","url":"https://devdump.katkode.com/courses/simd/5","isPartOf":{"@type":"Course","name":"SIMD: AVX2, AVX-512, Arm Neon and SVE from the lanes up","url":"https://devdump.katkode.com/courses/simd"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/simd.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/simd">SIMD: AVX2, AVX-512, Arm Neon and SVE from the lanes up</a> · lesson 5 of 8</p><h1>Masks instead of branches: compares, blends and AVX-512</h1>
+<p>Lanes cannot take different branches: one instruction runs on all of them. So how do you vectorize <code>out[i] = x[i] &gt; 0 ? 2 * x[i] : 0</code>, that is, twice x where x is positive and zero elsewhere? You turn control flow into data flow. Compute <strong>both</strong> sides for every lane, compute a <strong>mask</strong> saying which lanes took which side, then <strong>select</strong> per lane.</p>
+<figure><pre><code>__m256 v = _mm256_loadu_ps(x);
+__m256 m = _mm256_cmp_ps(v, _mm256_setzero_ps(), _CMP_GT_OQ);
+__m256 d = _mm256_add_ps(v, v);                  // 2 * x, every lane
+__m256 r = _mm256_blendv_ps(_mm256_setzero_ps(), d, m);
+_mm256_storeu_ps(out, r);
+int bits = _mm256_movemask_ps(m);   // one bit per lane</code></pre><figcaption>AVX2 version for 8 floats. _CMP_GT_OQ is the greater-than predicate, ordered and quiet (the O and Q): false if either input is NaN, and a quiet NaN raises no floating-point exception. blendv is the variable blend: it takes each lane's choice from the top bit of that lane in a mask vector.</figcaption></figure>
+<figure><p><strong>Animation: Branch-free select: out = x &gt; 0 ? 2x : 0</strong></p><ol><li>Load 8 floats into one register.</li><li>A vector compare writes a mask: in AVX2 each lane becomes all 1 bits (true) or all 0 bits (false). Note 0 is not &gt; 0, so lane 5 is false.</li><li>Compute the true side for every lane, even lanes that will throw it away. Doubling is cheap, so wasting half of it costs less than a branch per element.</li><li>blendv picks 2x where the mask is set and 0 elsewhere. Result {6, 0, 1, 0, 4, 0, 0, 14}, checked by constant-folding the AVX2 code with Clang.</li></ol></figure>
+<p>The mask is also data you can count. <code>_mm256_movemask_ps</code> packs the top bit of each lane into an ordinary integer, here 0b10010101 = 149 (lanes 0, 2, 4 and 7). A population count (lesson 3) of that integer says how many elements matched; its lowest set bit says where the first match is, and clearing that bit and repeating visits every match (traced below). This compare, movemask, bit-trick pattern is the core of SIMD parsers such as <strong>simdjson</strong>, which classifies 64 input bytes at a time into bitmasks of quotes, backslashes and structural characters.</p>
+<figure><p><strong>Animation: Visiting every match in the mask 149</strong></p><ol><li>popcount(149) = 4: four lanes matched, known before looking at any of them.</li><li>The lowest set bit is bit 0, so the first match is lane 0. s &amp; (s - 1) clears exactly that bit: 149 becomes 148.</li><li>Next lowest is bit 2: lane 2. Clearing it leaves 144.</li><li>Lane 4, then lane 7, and s reaches 0. Four iterations for four matches, never touching the non-matching lanes. simdjson turns its bitmasks into positions with this tzcnt and blsr loop.</li></ol></figure>
+<p><strong>AVX-512 makes masks first class.</strong> Instead of storing a mask in a vector register, compares write one bit per lane into one of eight dedicated mask registers (<code>k0</code> to <code>k7</code>; <code>k0</code> cannot serve as a write mask, because that encoding means no masking; C type <code>__mmask16</code> for 16 floats). Almost every instruction can then take a mask, in two flavors:</p>
+<ul><li><strong>merge masking</strong> (<code>_mm512_mask_add_ps(src, k, a, b)</code>): lanes with a 0 bit keep the value from <code>src</code>.</li><li><strong>zero masking</strong> (<code>_mm512_maskz_add_ps(k, a, b)</code>): lanes with a 0 bit become 0.</li></ul>
+<p>That removes the separate blend and, more importantly, solves the loop tail.</p>
+<figure><pre><code>float sum_avx512(const float *a, long n) {
+    __m512 acc = _mm512_setzero_ps();
+    for (long i = 0; i &lt; n; i += 16) {
+        long rem = n - i;
+        __mmask16 k = rem &gt;= 16 ? 0xFFFF : (__mmask16)((1u &lt;&lt; rem) - 1);
+        acc = _mm512_add_ps(acc, _mm512_maskz_loadu_ps(k, a + i));
+    }
+    return _mm512_reduce_add_ps(acc);   // horizontal sum helper
+}</code></pre><figcaption>No scalar tail: the last iteration loads only the remaining lanes and fills the rest with zeros.</figcaption></figure>
+<figure><p><strong>Animation: AVX-512 tail with a mask register, n = 19, 16 lanes</strong></p><ol><li>Iteration i = 0: 19 - 0 &gt;= 16, so k = 0xFFFF and all 16 lanes load a[0..15].</li><li>Iteration i = 16: only 3 elements remain, so k = (1 &lt;&lt; 3) - 1 = 0x0007. Lanes 0 to 2 load a[16..18]; lanes 3 to 15 are masked off: they read as 0 and are not accessed, so they cannot fault past the end.</li></ol></figure>
+<section><p><strong>Predict:</strong> A loop does <code>if (x[i] &gt; 0) out[i] = expensive(x[i]);</code> and only 1 element in 1000 is positive. Will a mask-and-blend SIMD version be faster than the scalar branch?</p><details><summary>Answer</summary><p><strong>Probably not.</strong> Masking computes <code>expensive</code> for every lane and throws most results away. When a branch is rare and well predicted, the scalar loop skips the work almost for free. Masks win when both sides are cheap or the condition is unpredictable. A common middle ground is to test the mask first (<code>if (movemask == 0) continue;</code>) so all-false vectors skip the expensive part entirely; the next lesson builds on that test.</p></details></section>
+<aside><strong>Key:</strong> <p>Lanes cannot branch, so SIMD code computes both sides, builds a per-lane mask with a compare, and selects. AVX2 keeps masks in vector registers and uses blendv and movemask; AVX-512 has mask registers k0 to k7 with merge or zero masking, which also handles loop tails.</p></aside>
+<section><p><strong>Quiz:</strong> In AVX-512, <code>r = _mm512_mask_add_ps(src, k, a, b)</code> with k = 0x0003. What are lanes 0 and 5 of r?</p><ol type="A"><li>Lane 0 = a0 + b0, lane 5 = 0</li><li>Lane 0 = src0, lane 5 = a5 + b5</li><li>Both lanes are a + b; k only affects stores</li><li>Lane 0 = a0 + b0, lane 5 = src5</li></ol><details><summary>Answer</summary><p><strong>Lane 0 = a0 + b0, lane 5 = src5</strong>. 0x0003 sets bits 0 and 1, so lanes 0 and 1 get a + b. The mask_ form is merge masking: inactive lanes copy src. The maskz_ form would have produced 0 in lane 5.</p></details></section>
+<section><p><strong>Quiz:</strong> Your AVX2 select gives out[i] = 2x for x = NaN lanes on one machine and 0 on another build. Which part of the code is the likely suspect?</p><ol type="A"><li>The blendv argument order</li><li>The compare predicate (ordered versus unordered)</li><li>movemask</li><li>loadu versus load</li></ol><details><summary>Answer</summary><p><strong>The compare predicate (ordered versus unordered)</strong>. An ordered predicate like _CMP_GT_OQ returns false when an input is NaN, so NaN lanes become 0; an unordered predicate such as _CMP_NLE_UQ (not less-or-equal) returns true for NaN. If two builds use different predicates or a compiler rewrites the comparison under -ffast-math, NaN handling changes.</p></details></section>
+<section><p><strong>Quiz:</strong> A compare over 8 lanes gives movemask 0b01001000. Which lanes matched, and which one does the tzcnt loop visit first?</p><ol type="A"><li>Lanes 1 and 4; lane 1 first</li><li>Lanes 3 and 6; lane 6 first</li><li>Lanes 3 and 6; lane 3 first</li><li>Lanes 6 and 3; both at once</li></ol><details><summary>Answer</summary><p><strong>Lanes 3 and 6; lane 3 first</strong>. Bit i of a movemask is lane i, counted from the right, so 0b01001000 has bits 3 and 6 set. tzcnt finds the lowest set bit, so the loop visits lane 3, clears that bit, then visits lane 6. Lanes 1 and 4 come from reading the bits from the left.</p></details></section>
+<p><a href="/courses/simd/4">← Why speedups fall short: latency chains and the memory wall</a>  ·  <a href="/courses/simd/6">Filtering with masks: compress, left-pack and early exit →</a></p>
+</main></div>
+  </body>
+</html>

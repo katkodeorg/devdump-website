@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Long rows and backward passes: layer norm in Triton (Triton kernels: block-level GPU programming, lesson 4) | DevDump</title>
+    <meta name="description" content="Softmax fit each row in one block and only ran forward. Layer norm needs more. It normalizes each row to mean 0 and variance 1, then multiplies by a learned weight vector w and adds a bias vector b, one value per column. Take one row x = 1, 2, ..., 10 with w = 1 and b = 0. Its mean is 5.5 and its…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/triton-kernels/4" />
+    <meta property="og:title" content="Long rows and backward passes: layer norm in Triton (Triton kernels: block-level GPU programming, lesson 4)" />
+    <meta property="og:description" content="Softmax fit each row in one block and only ran forward. Layer norm needs more. It normalizes each row to mean 0 and variance 1, then multiplies by a learned weight vector w and adds a bias vector b, one value per column. Take one row x = 1, 2, ..., 10 with w = 1 and b = 0. Its mean is 5.5 and its…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/triton-kernels/4" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/triton-kernels.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Long rows and backward passes: layer norm in Triton","url":"https://devdump.katkode.com/courses/triton-kernels/4","isPartOf":{"@type":"Course","name":"Triton kernels: block-level GPU programming","url":"https://devdump.katkode.com/courses/triton-kernels"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/triton-kernels.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/triton-kernels">Triton kernels: block-level GPU programming</a> · lesson 4 of 9</p><h1>Long rows and backward passes: layer norm in Triton</h1>
+<p>Softmax fit each row in one block and only ran forward. <strong>Layer norm</strong> needs more. It normalizes each row to mean 0 and variance 1, then multiplies by a learned weight vector w and adds a bias vector b, one value per column.</p>
+<p>Take one row x = 1, 2, ..., 10 with w = 1 and b = 0. Its mean is 5.5 and its variance (the mean squared distance from the mean) is 8.25, so x = 1 becomes (1 - 5.5) x 0.3482 = -1.5667, where 0.3482 = 1 / sqrt(8.25) is one over the standard deviation. Triton's layer-norm tutorial teaches three things this course has not: a reduction over a row that need not fit in one block, a backward pass, and many programs adding into one output.</p>
+<figure><pre><code class="language-latex">y = \frac{x - \mathrm{E}[x]}{\sqrt{\mathrm{Var}(x) + \epsilon}} \odot w + b \qquad \text{rstd} = \frac{1}{\sqrt{\mathrm{Var}(x) + \epsilon}}</code></pre><figcaption>In words: subtract the row mean, divide by the standard deviation, then scale by w and shift by b elementwise. Epsilon is a small constant (1e-5 here) that keeps the division safe; rstd is the reciprocal standard deviation the kernel saves.</figcaption></figure>
+<p>The forward kernel gives each program one row but walks it in <code>BLOCK_SIZE</code> chunks, so nothing assumes the row fits in one block. It makes three passes. Pass 1 adds every chunk into a block of per-lane running sums and folds them with <code>tl.sum</code> into the mean. Pass 2 does the same for squared deviations from that mean. Pass 3 normalizes, scales, shifts and stores. Along the way it stores the row's mean and rstd into two small arrays, because backward needs both.</p>
+<figure><pre><code>@triton.jit
+def _layer_norm_fwd_fused(X, Y, W, B, Mean, Rstd, stride, N, eps,
+                          BLOCK_SIZE: tl.constexpr):
+    row = tl.program_id(0)                 # one program per row
+    Y += row * stride
+    X += row * stride
+    _mean = tl.zeros([BLOCK_SIZE], dtype=tl.float32)
+    for off in range(0, N, BLOCK_SIZE):    # pass 1: sum, chunk by chunk
+        cols = off + tl.arange(0, BLOCK_SIZE)
+        a = tl.load(X + cols, mask=cols &lt; N, other=0.).to(tl.float32)
+        _mean += a
+    mean = tl.sum(_mean, axis=0) / N
+    _var = tl.zeros([BLOCK_SIZE], dtype=tl.float32)
+    for off in range(0, N, BLOCK_SIZE):    # pass 2: squared deviations
+        cols = off + tl.arange(0, BLOCK_SIZE)
+        x = tl.load(X + cols, mask=cols &lt; N, other=0.).to(tl.float32)
+        x = tl.where(cols &lt; N, x - mean, 0.)
+        _var += x * x
+    var = tl.sum(_var, axis=0) / N
+    rstd = 1 / tl.sqrt(var + eps)
+    tl.store(Mean + row, mean)             # saved for backward
+    tl.store(Rstd + row, rstd)
+    for off in range(0, N, BLOCK_SIZE):    # pass 3: normalize, scale, shift
+        cols = off + tl.arange(0, BLOCK_SIZE)
+        mask = cols &lt; N
+        w = tl.load(W + cols, mask=mask)
+        b = tl.load(B + cols, mask=mask)
+        x = tl.load(X + cols, mask=mask, other=0.).to(tl.float32)
+        tl.store(Y + cols, (x - mean) * rstd * w + b, mask=mask)</code></pre><figcaption>The forward kernel from Triton's layer-norm tutorial, comments added. Statistics are accumulated in fp32 even when x is fp16.</figcaption></figure>
+<figure><p><strong>Animation: Pass 1 over a row of 10 with BLOCK_SIZE = 4</strong></p><ol><li>One program owns the whole row, but only 4 lanes at a time. The accumulator _mean is a block of 4 running sums, one per lane, starting at zero.</li><li>off = 0: lanes load x[0..3] = 1, 2, 3, 4 and add them into _mean.</li><li>off = 4: lanes load 5, 6, 7, 8. Lane k now holds x[k] + x[k + 4]: 6, 8, 10, 12.</li><li>off = 8: cols 8 to 11, mask T, T, F, F. other=0 makes the two padded lanes add nothing: _mean = 15, 18, 10, 12.</li><li>tl.sum folds the lanes: 55, so mean = 5.5. Pass 2 repeats the loop on (x - 5.5) squared: 82.5 / 10 = variance 8.25, rstd = 0.3482.</li></ol></figure>
+<aside><strong>Warn:</strong> <p>In pass 2, masked lanes load 0, but 0 - mean is not neutral: here it is -5.5, which squares to 30.25. Without the <code>tl.where(cols &lt; N, x - mean, 0.)</code> the two padded lanes would add 60.5, and the variance would come out (82.5 + 60.5) / 10 = 14.3 instead of 8.25. A neutral <code>other=</code> value protects only the first operation applied to it.</p></aside>
+<section><p><strong>Predict:</strong> Pass 2 re-reads the row. Why not compute the variance in one pass, as the mean of x squared minus the squared mean?</p><details><summary>Answer</summary><p>Because in floating point that subtracts two huge, nearly equal numbers. A script with 4096 fp32 values near 10,000 with spread 1 (true variance 1.00586), accumulated in a 1024-lane block like the kernel's, got <strong>-8.0</strong> from the one-pass formula and <strong>1.00586</strong> from two passes. The mean of x squared is about 10^8, where neighboring fp32 values are 8 apart, so the answer is lost in rounding. Two passes subtract the mean first, while values are small.</p></details></section>
+<p>How big are the chunks in practice? The tutorial's wrapper sets <code>BLOCK_SIZE = min(65536 // x.element_size(), next_power_of_2(N))</code> and raises an error if N is larger, so each loop runs once for rows up to 64 KB. It also picks <code>num_warps = min(max(BLOCK_SIZE // 256, 1), 8)</code>. The loop form is what lets the same kernel run with a smaller block, at a cost: the code loads each element of x three times, once per pass. Whether the second and third loads reach HBM depends on whether the row is still in L1 or L2. Kernel-fusion's one-kernel count (read x once, write y once: 134.2 MB on its 8192 x 4096 BF16 tensor) assumes it is; a row evicted between passes pays for x up to three times.</p>
+<p><strong>Backward.</strong> Write $\hat{x}$ for the normalized row (before w and b) and $\nabla_y$ for the gradient arriving from the next layer. The tutorial gives the vector-Jacobian products (the gradients of the loss with respect to each input), with $c_1$ and $c_2$ two per-row scalars:</p>
+<figure><pre><code class="language-latex">\nabla_x = \text{rstd} \cdot \big(\nabla_y \odot w - c_1 \hat{x} - c_2\big),\quad c_1 = \tfrac{1}{N}\,\hat{x} \cdot (\nabla_y \odot w),\quad c_2 = \tfrac{1}{N}\,\nabla_y \cdot w \qquad \nabla_w = \sum_{\text{rows}} \nabla_y \odot \hat{x},\quad \nabla_b = \sum_{\text{rows}} \nabla_y</code></pre><figcaption>In words: dx for a row needs only that row (its two dot products and its saved mean and rstd). dw and db add one contribution per row, over every row of the batch.</figcaption></figure>
+<p>That last sum is the hard part. With one program per row, dx is local, but all M programs must add into the same two N-long vectors. The simplest fix, <code>tl.atomic_add</code> (an indivisible read-add-write on one address) from every program, makes every program fight over the same N addresses, and the order of the float additions changes from run to run, so the result is not bitwise reproducible (deterministic-inference explains why that matters). In a script, adding the same 8 fp32 values forward and backward gave -0.46338162 and -0.46338153.</p>
+<p>The tutorial instead spreads the rows over <code>GROUP_SIZE_M</code> partial buffers, to cut contention rather than to make the sum reproducible: row r adds into buffer r % GROUP_SIZE_M, guarded by its own lock. <code>tl.atomic_cas(Lock, 0, 1)</code> (compare-and-swap: write 1 only if the value is 0, return the old value) spins until this program owns the lock. The first writer of each buffer stores, later ones load, add and store, then <code>tl.atomic_xchg(Lock, 0)</code> releases it. A second small kernel sums the buffers per column. The tutorial notes the buffers stay in L2, and uses 64 buffers, 96 if N is at most 8192, 128 if at most 4096, 256 if at most 1024.</p>
+<figure><pre><code>row = tl.program_id(0)
+cols = tl.arange(0, BLOCK_SIZE_N)          # backward holds the whole row
+mask = cols &lt; N
+lock_id = row % GROUP_SIZE_M               # which partial buffer
+Lock += lock_id
+Count = Lock + GROUP_SIZE_M                # &quot;buffer already written&quot; flag
+DW = DW + lock_id * N + cols
+DB = DB + lock_id * N + cols
+# ... load x, dy, w, mean, rstd; compute xhat, c1, c2; store dx ...
+partial_dw = (dy * xhat).to(w.dtype)
+partial_db = (dy).to(w.dtype)
+while tl.atomic_cas(Lock, 0, 1) == 1:      # spin until we take the lock
+    pass
+count = tl.load(Count)
+if count == 0:                             # first writer: plain store
+    tl.atomic_xchg(Count, 1)
+else:                                      # later writers: add
+    partial_dw += tl.load(DW, mask=mask)
+    partial_db += tl.load(DB, mask=mask)
+tl.store(DW, partial_dw, mask=mask)
+tl.store(DB, partial_db, mask=mask)
+tl.debug_barrier()                         # all threads done storing
+tl.atomic_xchg(Lock, 0)                    # release</code></pre><figcaption>Stage 1 of the tutorial's backward (_layer_norm_bwd_dx_fused), trimmed. tl.atomic_cas and tl.atomic_xchg both default to acquire-release ordering at GPU scope, so stores made before the releasing xchg are visible to the next program whose cas takes the lock.</figcaption></figure>
+<figure><p><strong>Animation: dw for 8 rows through 2 partial buffers (N = 4)</strong></p><ol><li>Row 0 (lock_id = 0 % 2 = 0) takes lock 0, sees count 0 and stores its dy times xhat without adding. Script-computed values, rounded to 2 decimals.</li><li>Row 1 maps to buffer 1 (1 % 2) and takes lock 1, so it never waits for row 0. Buffer 1 starts with row 1's contribution.</li><li>Rows 2 and 3 arrive. Each takes its buffer's lock, loads the partial sum, adds its own row and stores it back.</li><li>Rows 4 and 5 do the same. Only programs that share a buffer ever wait for each other, so more buffers mean less waiting.</li><li>After rows 6 and 7, buffer 0 holds the sum over rows 0, 2, 4, 6 and buffer 1 over rows 1, 3, 5, 7. Simplified: on a GPU the rows take the locks in no fixed order, so dw is still not bitwise reproducible; a deterministic version gives each row its own slot and adds them in a fixed order.</li><li>Stage 2, a second kernel, sums the buffers column by column: dw = -0.46, -4.24, 1.47, 1.77, equal to the NumPy sum over all 8 rows. Column 1's shown values add to -4.25 only because each is rounded: -3.386 - 0.858 = -4.244.</li></ol></figure>
+<aside><strong>Key:</strong> <p>Reduce across programs in two stages: many lock-guarded partial buffers so programs rarely wait, then a tiny second kernel that adds the partials. Per-row work (dx) stays local and never touches a lock.</p></aside>
+<section><p><strong>Quiz:</strong> In the tutorial's backward, what is the Count array (the second half of the lock buffer) for?</p><ol type="A"><li>It counts how many rows have finished so the last program can run stage 2</li><li>It stores the number of columns each program processed</li><li>It tells tl.atomic_cas which value to compare against</li><li>It records whether a partial buffer has been written yet, so the first writer stores instead of adding to uninitialized memory</li></ol><details><summary>Answer</summary><p><strong>It records whether a partial buffer has been written yet, so the first writer stores instead of adding to uninitialized memory</strong>. The partial buffers are allocated with torch.zeros in the wrapper, but the kernel does not rely on that: the first program to take each lock sees count 0, stores its partial sums directly and sets count to 1. Every later program loads the partial sum and adds. Stage 2 is a separate kernel launch, not triggered by a counter.</p></details></section>
+<section><p><strong>Quiz:</strong> You raise GROUP_SIZE_M from 64 to 1024 for a batch of 4096 rows. What changes?</p><ol type="A"><li>Fewer rows share each lock, so less spinning, but the partial buffers take 16x more memory and stage 2 has 16x more rows to add</li><li>Nothing, because GROUP_SIZE_M only affects stage 2</li><li>dx becomes inaccurate because each program sees fewer rows</li><li>The kernel deadlocks because there are more locks than programs</li></ol><details><summary>Answer</summary><p><strong>Fewer rows share each lock, so less spinning, but the partial buffers take 16x more memory and stage 2 has 16x more rows to add</strong>. With 64 buffers, 64 rows share each lock; with 1024, only 4 do, so contention drops. The cost is GROUP_SIZE_M x N partial values for dw and as many for db, all of which stage 2 must read and sum. dx is computed per row and is unaffected.</p></details></section>
+<p><a href="/courses/triton-kernels/3">← Fused softmax: one row per program, reductions on chip</a>  ·  <a href="/courses/triton-kernels/5">Randomness in a kernel: seeded dropout with tl.rand →</a></p>
+</main></div>
+  </body>
+</html>

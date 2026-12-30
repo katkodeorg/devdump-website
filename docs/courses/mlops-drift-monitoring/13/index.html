@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Build it: a drift monitor in about 50 lines of Python (MLOps: feature stores, drift detection and model monitoring, lesson 13) | DevDump</title>
+    <meta name="description" content="Time to put the pieces together. The monitor below takes a reference sample (training data) and a current batch, and for each feature reports PSI on 10 quantile bins of the reference (lesson 6), the normed Wasserstein distance (lesson 6), and a KS p-value judged with a Bonferroni-corrected…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/mlops-drift-monitoring/13" />
+    <meta property="og:title" content="Build it: a drift monitor in about 50 lines of Python (MLOps: feature stores, drift detection and model monitoring, lesson 13)" />
+    <meta property="og:description" content="Time to put the pieces together. The monitor below takes a reference sample (training data) and a current batch, and for each feature reports PSI on 10 quantile bins of the reference (lesson 6), the normed Wasserstein distance (lesson 6), and a KS p-value judged with a Bonferroni-corrected…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/mlops-drift-monitoring/13" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/mlops-drift-monitoring.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Build it: a drift monitor in about 50 lines of Python","url":"https://devdump.katkode.com/courses/mlops-drift-monitoring/13","isPartOf":{"@type":"Course","name":"MLOps: feature stores, drift detection and model monitoring","url":"https://devdump.katkode.com/courses/mlops-drift-monitoring"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/mlops-drift-monitoring.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/mlops-drift-monitoring">MLOps: feature stores, drift detection and model monitoring</a> · lesson 13 of 13</p><h1>Build it: a drift monitor in about 50 lines of Python</h1>
+<p>Time to put the pieces together. The monitor below takes a reference sample (training data) and a current batch, and for each feature reports PSI on 10 quantile bins of the reference (lesson 6), the normed Wasserstein distance (lesson 6), and a KS p-value judged with a Bonferroni-corrected threshold (lessons 7 and 8). Then it adds a domain classifier over all features together (lesson 8).</p>
+<p>All numbers below are real output from running the code with NumPy, SciPy 1.17 and scikit-learn 1.9 on 2 threads.</p>
+<figure><pre><code>import numpy as np
+from scipy import stats
+
+def psi(ref, cur, bins=10, eps=1e-4):
+    edges = np.quantile(ref, np.linspace(0, 1, bins + 1))
+    edges[0], edges[-1] = -np.inf, np.inf          # catch values outside the reference range
+    e = np.histogram(ref, edges)[0] / len(ref)
+    a = np.histogram(cur, edges)[0] / len(cur)
+    e, a = np.clip(e, eps, None), np.clip(a, eps, None)   # empty bins would give log(0)
+    return float(np.sum((a - e) * np.log(a / e)))
+
+def drift_report(ref, cur, alpha=0.05):
+    k = len(ref)                                   # one KS test per feature
+    rows = []
+    for name in ref:
+        r, c = ref[name], cur[name]
+        rows.append((name,
+                     psi(r, c),
+                     stats.wasserstein_distance(r, c) / max(np.std(r), 1e-3),
+                     stats.ks_2samp(r, c).pvalue))
+    print(f&quot;{'feature':&lt;12}{'PSI':&gt;7}{'W/sd':&gt;7}{'KS p':&gt;10}  flag&quot;)
+    for name, p, w, pv in rows:
+        flag = &quot;DRIFT&quot; if (p &gt;= 0.1 or w &gt;= 0.2) and pv &lt; alpha / k else &quot;&quot;   # big (lesson 6) and real (lesson 7)
+        print(f&quot;{name:&lt;12}{p:7.3f}{w:7.3f}{pv:10.2g}  {flag}&quot;)</code></pre><figcaption>Part 1: the per-feature report. The outer bin edges are opened to infinity so values outside the reference range land in the end bins.</figcaption></figure>
+<p>Part 2 simulates a payments model with four features. The reference has 20,000 rows. Today's batch has 5,000 rows, and one real change: amounts are about 35 percent higher (the log-normal's location rose by 0.3, and $e^{0.3} = 1.35$).</p>
+<figure><pre><code>rng = np.random.default_rng(7)
+n = 20_000
+ref = {&quot;amount&quot;:      rng.lognormal(3.0, 1.0, n),
+       &quot;account_age&quot;: rng.exponential(400, n),
+       &quot;hour&quot;:        rng.integers(0, 24, n).astype(float),
+       &quot;items&quot;:       rng.poisson(3, n).astype(float)}
+m = 5_000                                          # today's batch
+cur = {&quot;amount&quot;:      rng.lognormal(3.3, 1.0, m),   # prices went up: real drift
+       &quot;account_age&quot;: rng.exponential(400, m),
+       &quot;hour&quot;:        rng.integers(0, 24, m).astype(float),
+       &quot;items&quot;:       rng.poisson(3, m).astype(float)}
+drift_report(ref, cur)</code></pre><figcaption>Part 2: reference and current data. Amount drifts; the other features do not.</figcaption></figure>
+<figure><pre><code>feature         PSI   W/sd      KS p  flag
+amount        0.105  0.295   2.8e-66  DRIFT
+account_age   0.001  0.019      0.87
+hour          0.002  0.016      0.72
+items         0.001  0.015         1  </code></pre><figcaption>Output of part 2.</figcaption></figure>
+<p>Read it like an on-call engineer. <code>amount</code> has PSI 0.105, just past the 0.10 rule of thumb for a moderate shift, which fits lesson 6: a 0.3 shift in log space gives about $0.3^2 = 0.09$. Its normed Wasserstein score is 0.295: on average, probability mass had to move about 0.3 reference standard deviations. The flag needs both: an effect size above the lesson 6 thresholds (PSI 0.1 or normed Wasserstein 0.2) and a Bonferroni-corrected p-value, the &quot;real and big&quot; rule from lesson 7. The other features sit at the noise floor of lesson 7: PSI near $9 \times (1/20000 + 1/5000) = 0.002$.</p>
+<p><code>items</code> and <code>hour</code> are discrete. KS assumes continuous data and becomes conservative with ties (note p = 1); for features like these, a chi-squared test on counts is the better choice.</p>
+<section><p><strong>Predict:</strong> 
+Part 3 simulates a bug: an upstream job starts sending <code>account_age</code> in months instead of days, so every value is divided by 30.4. Guess the PSI for <code>account_age</code>, and whether the domain classifier's AUC will be higher for the real drift or for the bug.
+</p><details><summary>Answer</summary><p>PSI jumps to <strong>7.36</strong>: nearly every value now lands in the lowest reference bins, and empty bins hit the 0.0001 floor (lesson 6). The domain classifier separates the buggy batch with AUC <strong>0.963</strong>, against only <strong>0.547</strong> for the real price increase.</p>
+<p>Both are real changes, but only one is gross. A domain classifier AUC near 0.55 is a modest shift; one near 0.96 means the batch is almost a different dataset, which is typical of bugs.</p></details></section>
+<figure><pre><code>from sklearn.ensemble import HistGradientBoostingClassifier
+from sklearn.model_selection import cross_val_score
+
+def domain_auc(ref, cur, size=5_000, seed=0):
+    rng = np.random.default_rng(seed)
+    r = np.column_stack([ref[k] for k in ref])[rng.choice(len(ref[&quot;amount&quot;]), size, replace=False)]
+    c = np.column_stack([cur[k] for k in cur])[:size]
+    X, d = np.vstack([r, c]), np.r_[np.zeros(len(r)), np.ones(len(c))]
+    clf = HistGradientBoostingClassifier(max_iter=100, random_state=0)
+    return cross_val_score(clf, X, d, cv=5, scoring=&quot;roc_auc&quot;).mean()
+
+bug = dict(cur, account_age=cur[&quot;account_age&quot;] / 30.4)   # a job switched days to months
+print()
+drift_report(ref, bug)
+print(f&quot;\ndomain classifier AUC, today's batch: {domain_auc(ref, cur):.3f}&quot;)
+print(f&quot;domain classifier AUC, buggy batch:  {domain_auc(ref, bug):.3f}&quot;)</code></pre><figcaption>Part 3: a unit bug and a domain classifier with 5-fold cross-validated AUC.</figcaption></figure>
+<figure><pre><code>feature         PSI   W/sd      KS p  flag
+amount        0.105  0.295   2.8e-66  DRIFT
+account_age   7.359  0.977         0  DRIFT
+hour          0.002  0.016      0.72
+items         0.001  0.015         1
+
+domain classifier AUC, today's batch: 0.547
+domain classifier AUC, buggy batch:  0.963</code></pre><figcaption>Output of part 3.</figcaption></figure>
+<figure><p><strong>Animation: PSI per feature in the two batches</strong></p><ol><li>Today's batch: only amount stands out, at 0.105. The others are at the noise floor near 0.002.</li><li>Buggy batch: account_age reads 7.36, off this chart's scale (capped at 1). A score that large is almost never the world changing; check the pipeline first.</li></ol></figure>
+<p>To make this a production monitor, add the pieces from earlier lessons:</p>
+<ol><li>Validate the batch against a schema before computing any drift (lesson 5).</li><li>Pick tests by feature type: KS or Wasserstein for continuous, chi-squared or L-infinity for categorical and discrete.</li><li>Weight or filter features by importance, and test the model's own output scores too (lesson 8).</li><li>Export each score as a gauge and alert with persistence (lesson 11).</li><li>Join outcomes when they arrive and track windowed accuracy with its interval (lesson 10).</li><li>Store the reference with the model version, so that a retrained model gets a new reference (lesson 12).</li></ol>
+<aside><strong>Tip:</strong> <p>Libraries such as Evidently, NannyML and TFDV package these checks with reports and dashboards. Writing the small version first means you know what their defaults do, and which ones to change.</p></aside>
+<aside><strong>Key:</strong> <p>A useful monitor is small: per-feature distances with sensible tests, a joint check, a schema in front and outcome tracking behind. The judgment is in thresholds, references and triage.</p></aside>
+<section><p><strong>Quiz:</strong> In the report, <code>amount</code> has PSI 0.105 but its KS p-value is 2.8e-66. A colleague says the tiny p-value proves the shift is severe. What is the best reply?</p><ol type="A"><li>Agreed: p-values measure severity</li><li>The p-value mostly reflects 20,000 and 5,000 rows; PSI 0.105 and W/sd 0.295 describe a moderate shift, so check whether the model cares</li><li>The KS test is broken</li><li>PSI must be wrong because it disagrees with KS</li></ol><details><summary>Answer</summary><p><strong>The p-value mostly reflects 20,000 and 5,000 rows; PSI 0.105 and W/sd 0.295 describe a moderate shift, so check whether the model cares</strong>. With thousands of rows, even modest shifts give astronomically small p-values (lesson 7). Severity comes from the effect size and from whether the model's outputs or accuracy react to it.</p></details></section>
+<section><p><strong>Quiz:</strong> Why does the monitor open the outer bin edges to infinity?</p><ol type="A"><li>To make PSI symmetric</li><li>So current values outside the reference range are counted in the end bins instead of being dropped</li><li>Because quantiles cannot be computed otherwise</li><li>To avoid the Bonferroni correction</li></ol><details><summary>Answer</summary><p><strong>So current values outside the reference range are counted in the end bins instead of being dropped</strong>. np.histogram ignores values outside the outermost edges. Without opening them, a batch whose values all rose above the reference maximum would show fewer counts, not a shifted distribution, and the drift could go unseen.</p></details></section>
+<p><a href="/courses/mlops-drift-monitoring/12">← Responding to drift: diagnose, retrain, validate, roll out</a>  </p>
+</main></div>
+  </body>
+</html>

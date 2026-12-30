@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Data races: pthreads in C versus Send and Sync in Rust (C and Rust: from malloc and free to ownership and unsafe, lesson 3) | DevDump</title>
+    <meta name="description" content="Lesson 1 listed data races among C's bug classes, and lesson 2 claimed safe Rust rules them out. Here is the mechanism. The tiny example: two threads each add 1 to a shared counter a million times. The answer should be 2,000,000. In C the threads come from pthreads (POSIX threads, the standard…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/c-and-rust/3" />
+    <meta property="og:title" content="Data races: pthreads in C versus Send and Sync in Rust (C and Rust: from malloc and free to ownership and unsafe, lesson 3)" />
+    <meta property="og:description" content="Lesson 1 listed data races among C's bug classes, and lesson 2 claimed safe Rust rules them out. Here is the mechanism. The tiny example: two threads each add 1 to a shared counter a million times. The answer should be 2,000,000. In C the threads come from pthreads (POSIX threads, the standard…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/c-and-rust/3" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/c-and-rust.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Data races: pthreads in C versus Send and Sync in Rust","url":"https://devdump.katkode.com/courses/c-and-rust/3","isPartOf":{"@type":"Course","name":"C and Rust: from malloc and free to ownership and unsafe","url":"https://devdump.katkode.com/courses/c-and-rust"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/c-and-rust.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/c-and-rust">C and Rust: from malloc and free to ownership and unsafe</a> · lesson 3 of 8</p><h1>Data races: pthreads in C versus Send and Sync in Rust</h1>
+<p>Lesson 1 listed data races among C's bug classes, and lesson 2 claimed safe Rust rules them out. Here is the mechanism. The tiny example: two threads each add 1 to a shared counter a million times. The answer should be 2,000,000.</p>
+<p>In C the threads come from <strong>pthreads</strong> (POSIX threads, the standard thread API on Unix-like systems): <code>pthread_create</code> starts a thread running a function and <code>pthread_join</code> waits for it to finish.</p>
+<figure><pre><code>#include &lt;pthread.h&gt;
+#include &lt;stdio.h&gt;
+
+long counter = 0;               /* shared, no lock */
+
+void *work(void *arg) {
+    (void)arg;
+    for (int i = 0; i &lt; 1000000; i++)
+        counter++;              /* load, add 1, store */
+    return NULL;
+}
+
+int main(void) {
+    pthread_t t1, t2;
+    pthread_create(&amp;t1, NULL, work, NULL);
+    pthread_create(&amp;t2, NULL, work, NULL);
+    pthread_join(t1, NULL);
+    pthread_join(t2, NULL);
+    printf(&quot;%ld\n&quot;, counter);
+    return 0;
+}</code></pre><figcaption>No warnings under clang -Wall -Wextra. Five runs of the -O0 build printed 1070465, 1013129, 997754, 1005246 and 1032789: roughly half the increments lost, a different amount each time.</figcaption></figure>
+<p>The C standard (C11 and later) defines the bug precisely. Two accesses to the same memory location <strong>conflict</strong> if at least one is a write. A program with two conflicting accesses in different threads has a <strong>data race</strong> unless both are atomic operations or one <em>happens before</em> the other (for example because a mutex unlock in one thread precedes the lock in the other). If a data race occurs, the behavior is undefined.</p>
+<figure><p><strong>Animation: counter++ from two threads: a lost update, then a lock</strong></p><ol><li><code>counter++</code> is three machine steps: load the value, add 1 in a register, store it back. Thread 1 loads 7. Simplified: one round of the loop, with an example value.</li><li>Before thread 1 stores, thread 2 loads the same 7. Nothing in the C program orders these two loads.</li><li>Thread 1 adds 1 and stores 8.</li><li>Thread 2 also computed 7 + 1 and stores 8. Two increments ran, the counter grew by one: a lost update. Repeat that across a million iterations and the total falls far short.</li><li>With a mutex around the increment, only one thread can be between lock and unlock. Thread 1 does its whole load, add, store as one unit.</li><li>Thread 2's lock call waits until thread 1 unlocks, then it sees 9 and stores 10. No update is lost, and unlock-then-lock orders the two accesses, so this is not a data race.</li></ol></figure>
+<section><p><strong>Predict:</strong> The same file built with <code>-O2</code> printed 2000000 on three runs in a row. Is the race fixed?</p><details><summary>Answer</summary><p>No. Reading the generated assembly shows why the answer looked right: the optimizer, allowed to assume no data race exists, replaced the whole loop with one load, one add of 1,000,000 and one store. The window between load and store is now a few instructions instead of a million, so the threads rarely collide, but when they do, a full million increments vanish at once.</p>
+<p>Built with ThreadSanitizer (<code>-fsanitize=thread -g -O1</code>), the program printed <code>WARNING: ThreadSanitizer: data race</code>, pointing at line 9 (<code>counter++</code>) in both threads.</p></details></section>
+<p><strong>ThreadSanitizer</strong> (TSan) is the race detector in clang and GCC: the compiler instruments every memory access and a run-time library tracks which thread touched which address, and whether locks or other synchronization ordered those accesses. Clang's docs put its typical cost at a 5x to 15x slowdown and 5x to 10x memory. Like AddressSanitizer, it only sees the interleavings that actually run. Now the same program in Rust.</p>
+<figure><pre><code>use std::thread;
+
+fn main() {
+    let mut counter: u64 = 0;
+    let t = thread::spawn(|| {
+        for _ in 0..1_000_000 { counter += 1; }
+    });
+    for _ in 0..1_000_000 { counter += 1; }
+    t.join().unwrap();
+    println!(&quot;{counter}&quot;);
+}
+// error[E0373]: closure may outlive the current function, but it
+//               borrows `counter`, which is owned by the current function
+// error[E0503]: cannot use `counter` because it was mutably borrowed
+//   (line 8: main's own loop, while the thread holds the borrow)</code></pre><figcaption>Real rustc errors, abbreviated. The spawned thread may outlive main's stack frame, and main and the thread would both hold write access to counter.</figcaption></figure>
+<p>Two separate checks fire. <code>thread::spawn</code> requires its closure to be <code>'static</code> (it may hold no borrows of local variables), because the new thread can outlive the function that started it. Even with <code>thread::scope</code>, whose threads are guaranteed to finish before the scope ends and so may borrow locals, two closures that both capture <code>&amp;mut counter</code> fail with E0499, the prerequisite's one-writer rule. A data race needs two threads that reach the same memory with at least one writing. That is aliasing plus mutation, which the borrow rules already forbid; the Rustonomicon (the official guide to writing unsafe Rust, published alongside the Rust Book) says data races are prevented mostly by ownership alone.</p>
+<section><p><strong>Predict:</strong> Add <code>move</code> to the first closure: <code>thread::spawn(move || ...)</code>. It compiles. What does it print?</p><details><summary>Answer</summary><p><strong>1000000</strong>. <code>u64</code> is <code>Copy</code>, so <code>move</code> copied the counter into the closure. The thread incremented its own private copy, which was thrown away; main's loop did the other million. rustc warned <code>unused variable: counter</code> with the hint <em>did you mean to capture by reference instead?</em>. No memory was shared, so there was no race, only a logic bug.</p></details></section>
+<p>Interior mutability (<code>Cell</code>, <code>RefCell</code>, <code>Rc</code>'s counter) allows mutation through a shared reference, so the borrow rules alone are not enough. Two <strong>marker traits</strong> (traits with no methods that only label a type) fill the gap:</p>
+<ul><li><strong>Send</strong>: a value of this type can be moved to another thread safely.</li><li><strong>Sync</strong>: the type can be shared between threads by reference; precisely, <code>T</code> is Sync if and only if <code>&amp;T</code> is Send.</li></ul>
+<p>Both are <strong>auto traits</strong>: a type made entirely of Send fields is Send automatically, and the same for Sync. The exceptions the Rustonomicon lists: raw pointers are neither, <code>Rc</code> is neither, and <code>UnsafeCell</code> (the primitive that <code>Cell</code> and <code>RefCell</code> are built on, lesson 4) is not Sync, so neither are they. <code>thread::spawn</code> demands <code>F: Send + 'static</code>, so everything the closure captures must be Send.</p>
+<figure><pre><code>use std::rc::Rc;
+use std::thread;
+
+fn main() {
+    let counter = Rc::new(0u64);
+    let c2 = Rc::clone(&amp;counter);
+    let t = thread::spawn(move || {
+        println!(&quot;{c2}&quot;);
+    });
+    t.join().unwrap();
+}
+// error[E0277]: `Rc&lt;u64&gt;` cannot be sent between threads safely
+//   = help: within `{closure}`, the trait `Send` is not implemented for `Rc&lt;u64&gt;`
+//   note: required by a bound in `spawn`:  F: Send + 'static,</code></pre><figcaption>Real rustc output, abbreviated. Two Rc clones on two threads would update one reference count without atomics; the trait bound stops it at compile time.</figcaption></figure>
+<figure><p><strong>Animation: Which shared-ownership types may cross threads</strong></p><ol><li>Single-threaded tools from the prerequisite: Rc shares ownership, RefCell checks borrows at run time. Both update a counter with ordinary, non-atomic writes.</li><li>Two threads holding clones of one Rc would both update its reference count at once: a data race. So Rc is neither Send nor Sync, and Arc, whose count uses atomic operations, takes its place.</li><li>RefCell may be moved to one thread (it is Send when T is), but a shared &amp;RefCell would let two threads bump its borrow flag at once, so it is not Sync. Mutex is Sync: each access takes a lock.</li><li>Arc only makes the ownership thread-safe, not the contents: Arc&lt;T&gt; is Send only if T is Send and Sync. Arc&lt;RefCell&lt;T&gt;&gt; is rejected; Arc&lt;Mutex&lt;T&gt;&gt; is the standard shared counter.</li></ol></figure>
+<figure><pre><code>use std::sync::{Arc, Mutex};
+use std::thread;
+
+fn main() {
+    let counter = Arc::new(Mutex::new(0u64));
+    let mut handles = Vec::new();
+    for _ in 0..2 {
+        let c = Arc::clone(&amp;counter);
+        handles.push(thread::spawn(move || {
+            for _ in 0..1_000_000 {
+                *c.lock().unwrap() += 1;   // guard unlocks at end of statement
+            }
+        }));
+    }
+    for h in handles { h.join().unwrap(); }
+    println!(&quot;{}&quot;, *counter.lock().unwrap());   // 2000000
+}</code></pre><figcaption>Prints 2000000 every run. A lighter fix for a plain counter is <code>AtomicU64::fetch_add(1, Ordering::Relaxed)</code>, one indivisible read-modify-write (Relaxed: atomic, but no ordering of other memory), which also printed 2000000.</figcaption></figure>
+<p>Swap the Mutex for a RefCell and rustc refuses: <code>RefCell&lt;u64&gt; cannot be shared between threads safely</code>, with the note <code>if you want to do aliasing and mutation between multiple threads, use std::sync::RwLock instead</code>. The <code>Arc</code> docs explain the design: Arc makes it thread-safe to have several owners of the same data, but it does not add thread safety to the data itself.</p>
+<aside><strong>Warn:</strong> <p>Implementing Send or Sync by hand is <code>unsafe impl Send for MyType {}</code>, one of the five powers in lesson 4. The compiler cannot check it, and the Rustonomicon warns that an incorrect implementation can cause undefined behavior: you are promising that every way to reach the type from two threads is synchronized.</p></aside>
+<p>What safe Rust still allows is a <strong>race condition</strong>: a result that depends on thread timing. Deadlocks (two threads each waiting for a lock the other holds) and check-then-act bugs (read a shared index, check it, read it again after another thread changed it) compile fine. The Rustonomicon calls preventing them in general impossible when you do not control the scheduler. They stay memory safe unless unsafe code trusts the stale check, for example by skipping a bounds check with <code>get_unchecked</code>.</p>
+<aside><strong>Key:</strong> <p>Data race: unsynchronized conflicting accesses, undefined behavior, ruled out at compile time by the borrow rules plus Send and Sync. Race condition: a timing-dependent logic bug, still possible, still memory safe.</p></aside>
+<section><p><strong>Quiz:</strong> Which of these compiles and shares one counter between two spawned threads?</p><ol type="A"><li>Clones of an <code>Arc&lt;RefCell&lt;u64&gt;&gt;</code> moved into each thread</li><li>Clones of an <code>Rc&lt;Mutex&lt;u64&gt;&gt;</code> moved into each thread</li><li>Two <code>thread::scope</code> threads that each capture <code>&amp;mut counter</code></li><li>Clones of an <code>Arc&lt;Mutex&lt;u64&gt;&gt;</code> moved into each thread</li></ol><details><summary>Answer</summary><p><strong>Clones of an <code>Arc&lt;Mutex&lt;u64&gt;&gt;</code> moved into each thread</strong>. Arc&lt;RefCell&gt; fails because RefCell is not Sync, so Arc of it is not Send. Rc&lt;Mutex&gt; fails because Rc is not Send. Two scoped closures that both mutably borrow the counter fail with E0499. Arc gives thread-safe shared ownership and Mutex serializes each access.</p></details></section>
+<section><p><strong>Quiz:</strong> Why is <code>RefCell&lt;T&gt;</code> Send (when T is Send) but not Sync?</p><ol type="A"><li>RefCell allocates on the heap, which threads cannot share</li><li>Its borrow flag is updated without atomics: moving it leaves one thread in charge, but sharing <code>&amp;RefCell</code> lets two threads update the flag at once</li><li>Sync requires a type to have no methods that take <code>&amp;mut self</code></li><li>RefCell panics on conflicting borrows, and panics cannot cross threads</li></ol><details><summary>Answer</summary><p><strong>Its borrow flag is updated without atomics: moving it leaves one thread in charge, but sharing <code>&amp;RefCell</code> lets two threads update the flag at once</strong>. Moving a RefCell to another thread leaves exactly one thread able to touch it, so Send is fine. Sync means <code>&amp;RefCell&lt;T&gt;</code> could be used from two threads at once, and its run-time borrow bookkeeping is ordinary non-atomic memory: that would be a data race.</p></details></section>
+<p><a href="/courses/c-and-rust/2">← The same bugs in Rust: compile errors, panics, and what slips through</a>  ·  <a href="/courses/c-and-rust/4">unsafe: five extra powers, same borrow checker →</a></p>
+</main></div>
+  </body>
+</html>

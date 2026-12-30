@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Build it: an edge-triggered echo server with buffers and backpressure (epoll and event loops: serving many sockets from one thread, lesson 5) | DevDump</title>
+    <meta name="description" content="Each mechanism so far was shown alone. A real server needs them together, and most epoll bugs live in the seams: messages split across reads, replies that do not fit, clients that send but never read, and connections closed in the middle of a batch. The goal is a line echo server: every line a…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/epoll-event-loops/5" />
+    <meta property="og:title" content="Build it: an edge-triggered echo server with buffers and backpressure (epoll and event loops: serving many sockets from one thread, lesson 5)" />
+    <meta property="og:description" content="Each mechanism so far was shown alone. A real server needs them together, and most epoll bugs live in the seams: messages split across reads, replies that do not fit, clients that send but never read, and connections closed in the middle of a batch. The goal is a line echo server: every line a…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/epoll-event-loops/5" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/epoll-event-loops.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Build it: an edge-triggered echo server with buffers and backpressure","url":"https://devdump.katkode.com/courses/epoll-event-loops/5","isPartOf":{"@type":"Course","name":"epoll and event loops: serving many sockets from one thread","url":"https://devdump.katkode.com/courses/epoll-event-loops"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/epoll-event-loops.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/epoll-event-loops">epoll and event loops: serving many sockets from one thread</a> · lesson 5 of 9</p><h1>Build it: an edge-triggered echo server with buffers and backpressure</h1>
+<p>Each mechanism so far was shown alone. A real server needs them together, and most epoll bugs live in the seams: messages split across reads, replies that do not fit, clients that send but never read, and connections closed in the middle of a batch.</p>
+<p>The goal is a <strong>line echo server</strong>: every line a client sends (bytes up to a newline) comes back unchanged. A tiny example shows the first problem. A client sends <code>hel</code>, then <code>lo\nwor</code>, then <code>ld\n</code>. TCP is a byte stream, so reads return whatever has arrived, not whole messages, and the server must stitch <code>hello</code> and <code>world</code> together itself.</p>
+<p>Each connection gets a small struct, pointed to by <code>data.ptr</code>: an <strong>input buffer</strong> holding a partial line, an <strong>output buffer</strong> holding bytes the kernel has not yet accepted, and two flags. The full program is about 130 lines of C for Linux; it was syntax-checked against the man-page declarations but <strong>not run</strong>, because the runs for this course were on macOS, which has no epoll. A kqueue twin (lesson 9) with the same buffers, framing and water marks was run on macOS against local test clients, and the outputs below come from it. It differs in details: it pauses by disabling its read filter, and it skips later events for a closed connection instead of keeping a dead list.</p>
+<figure><pre><code>struct conn {
+    int fd, closed, paused;          /* paused: stopped reading */
+    char in[16384]; size_t inlen;    /* partial line kept between reads */
+    char *out; size_t outlen, outcap;
+    struct conn *next_dead;          /* freed after the batch */
+};
+
+static int spare_fd = -1;  /* startup: spare_fd = open(&quot;/dev/null&quot;, O_RDONLY) */
+
+static void accept_all(int lfd) {    /* lfd is registered EPOLLIN | EPOLLET */
+    for (;;) {
+        int fd = accept4(lfd, NULL, NULL, SOCK_NONBLOCK | SOCK_CLOEXEC);
+        if (fd &lt; 0) {
+            if (errno == EAGAIN || errno == EWOULDBLOCK) return; /* drained */
+            if (errno == EINTR || errno == ECONNABORTED || errno == EPROTO ||
+                errno == ENETDOWN || errno == ENETUNREACH ||
+                errno == EHOSTUNREACH) continue;   /* take the next one */
+            if ((errno == EMFILE || errno == ENFILE) &amp;&amp; spare_fd &gt;= 0) {
+                close(spare_fd);                 /* out of descriptors: */
+                int s = accept(lfd, NULL, NULL); /* free the spare, take one */
+                if (s &gt;= 0) close(s);            /* connection and drop it */
+                spare_fd = open(&quot;/dev/null&quot;, O_RDONLY | O_CLOEXEC);
+                continue;
+            }
+            return;                  /* other errors: log and stop */
+        }
+        struct conn *c = calloc(1, sizeof *c);
+        c-&gt;fd = fd;
+        struct epoll_event ev = {
+            .events = EPOLLIN | EPOLLOUT | EPOLLRDHUP | EPOLLET,
+            .data.ptr = c };
+        epoll_ctl(ep, EPOLL_CTL_ADD, fd, &amp;ev);   /* registered once */
+    }
+}</code></pre><figcaption>Stage 1, accepting. The listener must be nonblocking too, or the final accept4, the one that should return EAGAIN, blocks the whole loop. accept4 makes each new socket nonblocking in the same call; on Linux it does not inherit O_NONBLOCK from the listener (accept(2)). IN and OUT are registered once. When the process runs out of descriptors (EMFILE), the waiting connection produces no new edge and the listener would stall, so the spare descriptor is given up to accept that connection and close it at once. Also raise the open-file limit, whose usual default of 1,024 is far below 10,000 connections.</figcaption></figure>
+<section><p><strong>Predict:</strong> The listener is edge-triggered and the handler calls accept4 once per event. Three clients finish their handshakes in the same instant, then nobody connects for a minute. How many get served during that minute?</p><details><summary>Answer</summary><p>Only <strong>one</strong>. The three connections sit in one accept queue and produce one edge. One <code>accept4</code> takes the first; the other two wait in the queue, and with ET no new event arrives until a fourth client connects. That is why <code>accept_all</code> loops until <code>EAGAIN</code>.</p>
+<p>accept(2) adds two more cases: <code>ECONNABORTED</code> means one queued connection died before you took it, so try the next; and on Linux, network errors already pending on the new socket (such as <code>EPROTO</code> or <code>ENETUNREACH</code>) come back from <code>accept</code> itself, and the man page says to retry, so call <code>accept4</code> again instead of stopping.</p></details></section>
+<p>Stage 2 is <strong>framing</strong>: turning a byte stream into lines. The read handler reads into the space left in <code>in</code>, cuts off every complete line into the output buffer, and slides the leftover partial line to the front for next time. With ET it keeps reading until <code>EAGAIN</code>, as lesson 4 required.</p>
+<figure><p><strong>Animation: Framing three reads into two lines</strong></p><ol><li>First event: read returns the 3 bytes hel. No newline yet, so nothing is queued and all 3 bytes stay in the input buffer.</li><li>The next read fails with EAGAIN: drained. The handler returns with a partial line kept in the struct, not lost.</li><li>Second event: lo, newline, wor arrives (6 bytes). The buffer now holds hello, newline, wor: 9 bytes.</li><li>memchr finds the newline at offset 5, so the 6-byte line hello plus newline goes to the output buffer. The search continues after it and finds no more newlines.</li><li>The 3-byte tail wor slides to the front, and flush_out sends the queued line.</li><li>Third event: ld plus newline completes world. The kqueue twin sent back exactly hello and world, one per line.</li></ol></figure>
+<p>Stage 3 is the <strong>write path</strong>. <code>send</code> on a nonblocking socket takes only what fits in the socket's send buffer and returns that count; when nothing fits it fails with <code>EAGAIN</code> (<a href="https://man7.org/linux/man-pages/man2/send.2.html">send(2)</a>). So <code>flush_out</code> keeps the unsent remainder in <code>out</code> and returns, and the next <code>EPOLLOUT</code> edge, which fires when buffer space frees up, calls it again.</p>
+<p>This is where ET pays off: <code>EPOLLOUT</code> was registered once and needs no changes. With LT you must add <code>EPOLLOUT</code> with <code>EPOLL_CTL_MOD</code> only while <code>out</code> is non-empty and remove it when it drains, or the loop spins (lesson 4).</p>
+<figure><p><strong>Animation: A 10,000-byte reply into a 4,096-byte send buffer</strong></p><ol><li>The echo of one 10,000-byte line is queued. The first send takes 4,096 bytes and returns that short count; 5,904 stay in the output buffer.</li><li>The loop tries again at once and gets EAGAIN: the send buffer is full because the client has not read yet. Return to epoll_wait with 5,904 bytes pending.</li><li>The client reads, buffer space frees up, and an EPOLLOUT edge arrives. on_writable flushes: send takes 4,096 more, then hits EAGAIN with 1,808 left.</li><li>A second writable edge sends the last 1,808 bytes and the buffer is empty. Total: 3 successful sends, 2 EAGAINs, 2 writable wakeups after the first try.</li></ol></figure>
+<aside><strong>Tip:</strong> <p>The trace above is the real log of the kqueue twin, with <code>SO_SNDBUF</code> set to 4,096 and a client that waited 0.5 s before reading. Two of three runs matched exactly; one had an extra <code>EAGAIN</code> wakeup (6 calls). On Linux the same setting gives other counts, because the kernel doubles the <code>SO_SNDBUF</code> value you set (<a href="https://man7.org/linux/man-pages/man7/socket.7.html">socket(7)</a>). The shape, not the numbers, is the lesson.</p></aside>
+<p>Stage 4 is <strong>backpressure</strong>. A client can send requests quickly and never read the replies. The server's <code>out</code> buffer then grows with every line, and nothing in the kernel stops it, because the server, not the kernel, owns that memory.</p>
+<p>The fix is two thresholds. Above the <strong>high-water mark</strong> (64 KiB here) the server stops reading that client; below the <strong>low-water mark</strong> (16 KiB) it resumes. Stopping reads makes the client's bytes pile up in kernel socket buffers, which are bounded, so TCP flow control eventually blocks the client's sends. Under ET, &quot;stop&quot; just means do not call <code>read</code>. On resume, <code>on_writable</code> calls <code>on_readable</code> directly, because bytes already queued will not produce a new edge.</p>
+<figure><p><strong>Animation: A client that sends for 3 s and never reads (measured)</strong></p><ol><li>Peak bytes in the server's output buffer, measured on the kqueue twin. Without a limit the server buffered 1,310,990,539 bytes (1,250.3 MiB) in 3 s. With the mark the peak was 76,643 bytes, less than one 16 KiB read past 64 KiB.</li><li>Server resident memory (ps) after the run: 1,253.4 MiB versus 1.6 MiB. With backpressure the client managed to send only 1.6 to 2.8 MB in 3 s (two runs): its own sends hit EAGAIN once kernel buffers filled.</li></ol></figure>
+<p>Stage 5 is <strong>teardown</strong>. A connection ends in several ways, and each needs the same cleanup:</p>
+<ul><li><code>read</code> returns 0: the peer closed its writing side. It may still be reading, so a server that must deliver every reply stops reading and closes only after <code>out</code> drains; this echo server simply drops unsent output.</li><li><code>EPOLLRDHUP</code> arrives with <code>EPOLLIN</code>: the same news, without one more <code>read</code>.</li><li><code>EPOLLHUP</code> or <code>EPOLLERR</code>: reported even if you did not ask for them.</li><li><code>send</code> fails with <code>EPIPE</code> (the local end was shut down) or <code>ECONNRESET</code> (the peer reset the connection).</li></ul>
+<p>Sending with <code>MSG_NOSIGNAL</code> (or ignoring <code>SIGPIPE</code>) matters here: otherwise a send to a closed peer raises <code>SIGPIPE</code>, whose default action kills the whole server. <code>kill_conn</code> removes the descriptor from the interest list, closes it and puts the struct on a <strong>dead list</strong>, but does not free it yet.</p>
+<figure><pre><code>for (;;) {
+    int n = epoll_wait(ep, evs, 64, -1);
+    for (int i = 0; i &lt; n; i++) {
+        struct conn *c = evs[i].data.ptr;
+        if (c == NULL) { accept_all(lfd); continue; }  /* listener */
+        if (c-&gt;closed) continue;        /* killed earlier in this batch */
+        uint32_t e = evs[i].events;
+        if (e &amp; (EPOLLERR | EPOLLHUP)) { kill_conn(c); continue; }
+        if (e &amp; EPOLLOUT) on_writable(c);
+        if ((e &amp; (EPOLLIN | EPOLLRDHUP)) &amp;&amp; !c-&gt;paused) on_readable(c);
+    }
+    while (dead) {                      /* batch finished: now free */
+        struct conn *d = dead; dead = d-&gt;next_dead;
+        free(d-&gt;out); free(d);
+    }
+}
+/* kill_conn(c): c-&gt;closed = 1; EPOLL_CTL_DEL; close(c-&gt;fd); push c on dead */</code></pre><figcaption>Stage 6, the loop. The listener was registered with data.ptr = NULL. Structs die only after the whole batch, so a later event that names one finds closed set instead of freed memory.</figcaption></figure>
+<aside><strong>Warn:</strong> <p>Why the dead list: one <code>epoll_wait</code> batch can hold events for several connections, and handling one may close another (a chat server's broadcast hits <code>EPIPE</code> on a peer, a proxy closes both halves). epoll(7) gives the example: in a batch of 100 events, event 47 closes the descriptor of event 13. If you <code>free</code> the struct at once, any later event in the batch that names it points at freed memory.</p></aside>
+<p>Stage 7 is <strong>testing</strong>. <code>nc 127.0.0.1 PORT</code> gives an interactive client: type lines and watch them come back. The two harder cases need a script: send a line in pieces with pauses between them (framing), and open a socket with a small receive buffer that sends for seconds without reading (backpressure). That is how the numbers above were produced, against 127.0.0.1 only.</p>
+<aside><strong>Key:</strong> <p>An epoll server is a set of small state machines: per connection, a partial input line, pending output and a paused flag. Read and write until <code>EAGAIN</code>, keep what did not fit, bound what you buffer with high and low water marks, and free connection state only after the batch that might still name it.</p></aside>
+<section><p><strong>Quiz:</strong> A chat server handles a message from client A by writing it to every other client. The write to client B fails with EPIPE, so the handler calls <code>close(B-&gt;fd); free(B);</code> and the batch loop continues. B also has an EPOLLIN event later in the same batch. What happens?</p><ol type="A"><li>Nothing: closing B's descriptor removed its pending event from the batch</li><li>epoll_wait returns EBADF on the next call</li><li>The kernel delays the event to the next batch</li><li>The loop reads evs[j].data.ptr, which still points at B's freed struct: a use-after-free</li></ol><details><summary>Answer</summary><p><strong>The loop reads evs[j].data.ptr, which still points at B's freed struct: a use-after-free</strong>. The events were already copied into your array before the handler ran; closing the descriptor cannot reach into that array. The later entry still holds B's old pointer. Mark B closed, skip events for closed connections, and free dead structs only after the batch, as the loop above does.</p></details></section>
+<section><p><strong>Quiz:</strong> A level-triggered server implements backpressure by simply not calling read once a client's output buffer passes 64 KiB, but leaves EPOLLIN registered. The client keeps sending. What happens?</p><ol type="A"><li>epoll_wait reports the socket readable on every call, so the loop spins at full CPU without reading</li><li>It works the same as under ET</li><li>The kernel drops the client's extra bytes</li><li>epoll_wait blocks until the client stops sending</li></ol><details><summary>Answer</summary><p><strong>epoll_wait reports the socket readable on every call, so the loop spins at full CPU without reading</strong>. LT reports a descriptor while unread bytes remain, and the server is deliberately leaving them unread. Every epoll_wait returns at once with the same event. Under LT, pausing means removing EPOLLIN with EPOLL_CTL_MOD and adding it back below the low-water mark; under ET, not reading is enough.</p></details></section>
+<p><a href="/courses/epoll-event-loops/4">← Level-triggered versus edge-triggered, and reading until EAGAIN</a>  ·  <a href="/courses/epoll-event-loops/6">Event loops in practice: libuv, timers, thread pools →</a></p>
+</main></div>
+  </body>
+</html>

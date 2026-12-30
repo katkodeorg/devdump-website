@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Measure it: latency, misses in flight and bandwidth on your machine (Prefetching, memory bandwidth versus latency, lesson 5) | DevDump</title>
+    <meta name="description" content="Little's law needs three numbers: latency $L$, lines in flight $C$, bandwidth $B$. This lab measures all three on one machine, an ARM processor with 128-byte cache lines that other jobs were sharing, so every timing here is a median of 3 runs and comparisons are made as ratios. Latency you already…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/prefetching-bandwidth-latency/5" />
+    <meta property="og:title" content="Measure it: latency, misses in flight and bandwidth on your machine (Prefetching, memory bandwidth versus latency, lesson 5)" />
+    <meta property="og:description" content="Little's law needs three numbers: latency $L$, lines in flight $C$, bandwidth $B$. This lab measures all three on one machine, an ARM processor with 128-byte cache lines that other jobs were sharing, so every timing here is a median of 3 runs and comparisons are made as ratios. Latency you already…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/prefetching-bandwidth-latency/5" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/prefetching-bandwidth-latency.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Measure it: latency, misses in flight and bandwidth on your machine","url":"https://devdump.katkode.com/courses/prefetching-bandwidth-latency/5","isPartOf":{"@type":"Course","name":"Prefetching, memory bandwidth versus latency","url":"https://devdump.katkode.com/courses/prefetching-bandwidth-latency"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/prefetching-bandwidth-latency.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/prefetching-bandwidth-latency">Prefetching, memory bandwidth versus latency</a> · lesson 5 of 8</p><h1>Measure it: latency, misses in flight and bandwidth on your machine</h1>
+<p>Little's law needs three numbers: latency $L$, lines in flight $C$, bandwidth $B$. This lab measures all three on one machine, an ARM processor with 128-byte cache lines that other jobs were sharing, so every timing here is a median of 3 runs and comparisons are made as ratios.</p>
+<p>Latency you already have: the <em>Cache hierarchy</em> course's pointer-chase lab, one random cycle with one node per line, measured about 113 ns per hop at 256 MB. Now a tiny twist. Walk two separate random cycles in the same loop: one hop on chain A, one hop on chain B. Neither load depends on the other, so the two misses overlap and the loop should do 2 hops per 113 ns. With $k$ chains, ns per hop should fall like $L / k$ until the core runs out of miss slots. Where it stops falling tells you $C$.</p>
+<figure><pre><code>// mlp.c: k random chains walked together, 256 MB in total
+// cc -O2 mlp.c -o mlp &amp;&amp; ./mlp 128    (argument: cache line size)
+#include &lt;stdio.h&gt;
+#include &lt;stdlib.h&gt;
+#include &lt;time.h&gt;
+static double ns(void) { struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &amp;t); return t.tv_sec * 1e9 + t.tv_nsec; }
+int main(int argc, char **argv) {
+  size_t line = atoi(argv[1]), n = (256u &lt;&lt; 20) / line;
+  char *mem = aligned_alloc(4096, n * line);
+  size_t *q = malloc(n * sizeof *q), ks[] = {1,2,4,8,12,16,24,32,48,64};
+  for (int t = 0; t &lt; 10; t++) {
+    size_t k = ks[t], m = n / k; void *p[64];
+    for (size_t c = 0; c &lt; k; c++) {      // chain c: Sattolo cycle on its slice
+      size_t *s = q + c * m;
+      for (size_t i = 0; i &lt; m; i++) s[i] = c * m + i;
+      for (size_t i = m - 1; i &gt; 0; i--) {
+        size_t j = rand() % i, x = s[i]; s[i] = s[j]; s[j] = x; }
+      for (size_t i = 0; i &lt; m; i++)
+        *(void **)(mem + (c * m + i) * line) = mem + s[i] * line;
+      p[c] = mem + c * m * line;
+    }
+    size_t rounds = (1u &lt;&lt; 23) / k;       // same total hops for every k
+    for (size_t r = 0; r &lt; rounds; r++)   // warm-up
+      for (size_t c = 0; c &lt; k; c++) p[c] = *(void **)p[c];
+    double t0 = ns();
+    for (size_t r = 0; r &lt; rounds; r++)   // k independent loads per round
+      for (size_t c = 0; c &lt; k; c++) p[c] = *(void **)p[c];
+    double el = ns() - t0; size_t x = 0;
+    for (size_t c = 0; c &lt; k; c++) x ^= (size_t)p[c];
+    printf(&quot;k=%2zu %6.2f ns/hop %6.1f ns/round (%zx)\n&quot;,
+           k, el / (rounds * k), el / rounds, x &amp; 0xf);
+  }
+}</code></pre><figcaption>The k-chain lab, extending the Cache hierarchy course's harness. Each chain is its own Sattolo cycle inside its own slice, so the total working set stays 256 MB for every k.</figcaption></figure>
+<p>Design notes. All chains together always cover the same 256 MB, so only the overlap changes with $k$, not the cache behavior. Every $k$ runs the same total number of hops. The <code>p[c]</code> array lives in registers or the stack, which hits L1, so its cost is small next to a memory miss. Warm-up, repetition and when a difference is real are the <em>Microbenchmarking pitfalls</em> course's job; this harness is deliberately minimal. Algorithmica's memory-level parallelism chapter runs the same experiment.</p>
+<figure><pre><code>$ cc -O2 mlp.c -o mlp &amp;&amp; ./mlp 128
+k= 1 112.88 ns/hop  112.9 ns/round (0)
+k= 2  57.30 ns/hop  114.6 ns/round (0)
+k= 4  29.62 ns/hop  118.5 ns/round (0)
+k= 8  15.09 ns/hop  120.7 ns/round (0)
+k=12  10.31 ns/hop  123.7 ns/round (0)
+k=16   7.87 ns/hop  125.9 ns/round (0)
+k=24   6.11 ns/hop  146.7 ns/round (0)
+k=32   5.84 ns/hop  186.8 ns/round (0)
+k=48   6.07 ns/hop  291.4 ns/round (0)
+k=64   6.06 ns/hop  387.9 ns/round (0)</code></pre><figcaption>One real run (run 2 of 3), measured on a shared machine. ns/round is the time for one hop on every chain.</figcaption></figure>
+<figure><p><strong>Animation: ns per hop versus independent chains (ARM processor, median of 3)</strong></p><ol><li>One chain: 113 ns per hop, the latency from the Cache hierarchy lab. Without overlap every chain would stay on the flat grey line.</li><li>Up to 16 chains each doubling halves the cost: 57, 29.6, 15.1, 7.9 ns. The misses really overlap, exactly as Little's law says.</li><li>From 24 chains on the curve is flat at about 5.9 ns. 113 / 5.84 is about 19: this loop keeps roughly 19 demand misses in flight, and more chains only wait for a slot.</li><li>Move C to 12 to see a core with fewer miss slots: the knee moves left and the floor rises to 9.4 ns. Algorithmica's x86 machine flattened between 13 and 17.</li></ol></figure>
+<p>Reading the plateau: about 19 lines in flight and $128 / 5.84 \approx 21.9$ GB/s from one core's demand misses. Two cautions. Apple does not publish this core's miss-buffer count, so 19 is an effective number inferred from timing, not a hardware spec. And ns per round grows from 113 at $k = 1$ to 126 at $k = 16$ and 187 at $k = 32$: past the limit, extra chains just queue, the loaded latency of the DRAM lesson in miniature. Algorithmica adds a software limit: past about 15 chains its x86 code ran out of registers and spilled chain pointers to memory.</p>
+<p>Now bandwidth. STREAM, John McCalpin's benchmark, measures sustainable memory bandwidth with four simple kernels; the <strong>triad</strong> is <code>a[i] = b[i] + s * c[i]</code>.</p>
+<section><p><strong>Predict:</strong> From the k-chain lab, Little's law predicts one core can pull about 21.9 GB/s from memory using demand misses. A single-threaded triad over three 256 MB arrays: will it measure about 22 GB/s, much less, or much more?</p><details><summary>Answer</summary><p><strong>Much more: about 121 GB/s, 5.5 times the prediction.</strong> At 113 ns that needs more than 100 lines in flight, far beyond the 19 the chains found.</p>
+<p>The extra concurrency comes from the hardware prefetchers, which run ahead of a sequential stream and issue requests from the cache's own deeper queues, the point of the Little's law lesson's 40 GB/s question. A pointer chase gets none of that help, so it sees only the core's demand slots.</p></details></section>
+<figure><pre><code>// triad.c: cc -O3 triad.c -o triad &amp;&amp; ./triad
+#include &lt;pthread.h&gt;
+#include &lt;stdio.h&gt;
+#include &lt;stdlib.h&gt;
+#include &lt;time.h&gt;
+#define N (1u &lt;&lt; 25)  // 256 MB per array
+static double *a, *b, *c, out[18]; static int T, sum;
+static double ns(void) { struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &amp;t); return t.tv_sec * 1e9 + t.tv_nsec; }
+static void *run(void *v) {  // thread v: one chunk
+  size_t id = (size_t)v, lo = N / T * id, hi = N / T * (id + 1);
+  if (!sum) for (size_t i = lo; i &lt; hi; i++) a[i] = b[i] + 3.0 * c[i];
+  else { double x[8] = {0};  // 8 sums: no add chain
+    for (size_t i = lo; i + 8 &lt;= hi; i += 8)
+      for (int j = 0; j &lt; 8; j++) x[j] += b[i + j];
+    for (int j = 0; j &lt; 8; j++) out[id] += x[j]; }
+  return 0;
+}
+static int up(const void *x, const void *y) {
+  return *(double *)x &gt; *(double *)y ? 1 : -1; }
+int main(void) {
+  a = malloc(N * 8); b = malloc(N * 8); c = malloc(N * 8);
+  for (size_t i = 0; i &lt; N; i++) { a[i] = 0; b[i] = 1; c[i] = 2; }
+  int ts[] = {1, 2, 4, 6, 8, 12, 18};
+  for (sum = 0; sum &lt; 2; sum++) for (int k = 0; k &lt; 7; k++) {
+    T = ts[k]; double t[11]; pthread_t th[18];
+    for (int r = 0; r &lt; 11; r++) {
+      double t0 = ns();
+      for (size_t i = 0; i &lt; T; i++) pthread_create(&amp;th[i], 0, run, (void *)i);
+      for (int i = 0; i &lt; T; i++) pthread_join(th[i], 0);
+      t[r] = ns() - t0;
+    }
+    qsort(t, 11, sizeof *t, up);  // STREAM bytes: triad 24, sum 8
+    printf(&quot;%s T=%2d %6.1f GB/s\n&quot;, sum ? &quot;sum  &quot; : &quot;triad&quot;, T,
+           (sum ? 8.0 : 24.0) * N / t[5]);  // median of 11
+  }
+  printf(&quot;check %.0f %.0f\n&quot;, a[N / 2], out[0]);
+}</code></pre><figcaption>The bandwidth lab: triad and a read-only sum on 1 to 18 threads, each array 256 MB. Threads are not pinned (macOS does not offer it), so where they run is up to the scheduler.</figcaption></figure>
+<p>Counting bytes correctly matters as much as timing. STREAM counts only what the program asks for: the triad reads <code>b</code> and <code>c</code> and writes <code>a</code>, 24 bytes per element. The STREAM site warns that hardware may move more: most caches <strong>write-allocate</strong>, reading a line before a store overwrites it (a read for ownership, covered in the last lesson), which would make the hardware traffic 32 bytes per element. Streaming stores, which write whole lines without reading them first (also the last lesson), remove it. STREAM's rule is that each array must be at least 4 times all last-level caches combined; 256 MB is far beyond this chip's caches.</p>
+<p>A first version of the sum kernel added into one variable and measured only 16 GB/s: every add waited for the one before, so the loop was bound by add latency, not memory. Eight accumulators fixed it. Spotting that kind of trap is the <em>Microbenchmarking pitfalls</em> course's subject.</p>
+<figure><p><strong>Animation: Measured bandwidth by thread count (median of 3 runs)</strong></p><ol><li>Triad, STREAM byte count. One thread reaches 121 GB/s, 40% of the published 307 GB/s. Adding threads helps, unevenly (likely where the scheduler put them), up to 238 GB/s with all 18 cores.</li><li>Read-only sum: 82 GB/s on one thread, 225 GB/s on 18. Neither kernel reaches the peak, which is shared with the GPU and, as the DRAM lesson showed, never fully reachable.</li><li>If every triad store also read its line, the 18-thread run would really have moved 238 x 4/3 = 317 GB/s, more than the published peak. That suggests this core skips the read for whole-line overwrites. No counters were read here, so treat it as an inference.</li></ol></figure>
+<p>Spread across runs was small for the triad: 120 to 128 GB/s on one thread and 237 to 240 GB/s on 18. Middle thread counts are less stable: rerunning 4 threads gave anywhere from about 150 to 230 GB/s, and the DRAM lesson's four loaders moved about 250, so read those bars as one sample of a placement-dependent number. The shape matches the prediction of the Little's law lesson: one thread gets a large share but not all of the memory system, and more cores add miss slots until the memory system itself saturates.</p>
+<p>On a Linux x86 server, Intel MLC does this whole lesson in one tool: <code>--idle_latency</code>, <code>--loaded_latency</code> and <code>--max_bandwidth</code>. Its documentation notes it disables the hardware prefetchers while measuring latency, or falls back to random access when it cannot. To see <em>why</em> a loop is slow (misses per instruction, fill-buffer occupancy, prefetch accuracy) read hardware counters: the <em>Hardware performance counters</em> course covers which events and how.</p>
+<aside><strong>Key:</strong> <p><strong>Measure all three numbers before reasoning about memory:</strong> latency with one random chain, concurrency with k interleaved chains, bandwidth with a STREAM-style kernel on 1 and all threads. Count the bytes the way STREAM does, and remember the hardware may move more.</p></aside>
+<section><p><strong>Quiz:</strong> On another machine the k-chain curve starts at 80 ns per hop and flattens at 12 chains (64-byte lines). Using Little's law, what is the core's effective concurrency and its bandwidth bound for demand misses?</p><ol type="A"><li>80 lines and 64 GB/s</li><li>12 lines and 9.6 GB/s</li><li>12 lines and 0.8 GB/s</li><li>6.7 lines and 5.3 GB/s</li></ol><details><summary>Answer</summary><p><strong>12 lines and 9.6 GB/s</strong>. The curve flattens where adding chains no longer adds overlap, so $C \approx 12$. Then $B = 12 \times 64 / 80 = 9.6$ GB/s. A sequential stream can still beat this with prefetcher help, as the triad did here.</p></details></section>
+<section><p><strong>Quiz:</strong> A triad over arrays of $2^{27}$ doubles takes 0.1 s. What bandwidth does STREAM report, and what would the hardware traffic be if every store write-allocated?</p><ol type="A"><li>10.7 GB/s and 10.7 GB/s</li><li>32.2 GB/s and 24.2 GB/s</li><li>1.3 GB/s and 1.7 GB/s</li><li>32.2 GB/s and 42.9 GB/s</li></ol><details><summary>Answer</summary><p><strong>32.2 GB/s and 42.9 GB/s</strong>. STREAM counts 24 bytes per element: $24 \times 2^{27} / 0.1 \approx 32.2$ GB/s. A write-allocate adds a 64-bit read of <code>a</code> per element, 32 bytes: 42.9 GB/s. Comparing either number with peak needs to say which count it is.</p></details></section>
+<p><a href="/courses/prefetching-bandwidth-latency/4">← Hardware prefetchers: patterns, training and the page wall</a>  ·  <a href="/courses/prefetching-bandwidth-latency/6">Software prefetch: distance, hints and the kernel's lesson →</a></p>
+</main></div>
+  </body>
+</html>

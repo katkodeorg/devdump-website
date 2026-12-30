@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Kernel TLS: keeping sendfile when traffic is encrypted (Zero-copy I/O: sendfile, splice and MSG_ZEROCOPY, lesson 7) | DevDump</title>
+    <meta name="description" content="Lesson 2 ended with a problem: TLS runs in a user-space library, so the bytes must come up into the process to be encrypted, and sendfile cannot be used. Kafka's design doc says exactly that about SSL. Netflix met it serving video: in their 2015 paper, Randall Stewart, John-Mark Gurney and Scott…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/zero-copy-io/7" />
+    <meta property="og:title" content="Kernel TLS: keeping sendfile when traffic is encrypted (Zero-copy I/O: sendfile, splice and MSG_ZEROCOPY, lesson 7)" />
+    <meta property="og:description" content="Lesson 2 ended with a problem: TLS runs in a user-space library, so the bytes must come up into the process to be encrypted, and sendfile cannot be used. Kafka's design doc says exactly that about SSL. Netflix met it serving video: in their 2015 paper, Randall Stewart, John-Mark Gurney and Scott…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/zero-copy-io/7" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/zero-copy-io.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Kernel TLS: keeping sendfile when traffic is encrypted","url":"https://devdump.katkode.com/courses/zero-copy-io/7","isPartOf":{"@type":"Course","name":"Zero-copy I/O: sendfile, splice and MSG_ZEROCOPY","url":"https://devdump.katkode.com/courses/zero-copy-io"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/zero-copy-io.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/zero-copy-io">Zero-copy I/O: sendfile, splice and MSG_ZEROCOPY</a> · lesson 7 of 9</p><h1>Kernel TLS: keeping sendfile when traffic is encrypted</h1>
+<p>Lesson 2 ended with a problem: TLS runs in a user-space library, so the bytes must come up into the process to be encrypted, and sendfile cannot be used. Kafka's design doc says exactly that about SSL. Netflix met it serving video: in their <a href="https://people.freebsd.org/~rrs/asiabsd_2015_tls.pdf">2015 paper</a>, Randall Stewart, John-Mark Gurney and Scott Long report that losing sendfile on top of TLS's processing cost cut serving capacity by 2.5x to 3x in their first tests.</p>
+<p>The fix splits TLS in two. The <strong>handshake</strong> (certificates, key exchange, see the TLS and PKI course) is complex and rare, so it stays in the library. The <strong>record layer</strong>, which frames application data into records and encrypts each one with the agreed keys, is simple and runs on every byte, so it moves into the kernel. The <a href="https://docs.kernel.org/networking/tls.html">kernel TLS docs</a> call kTLS a replacement for the record layer of a user-space TLS library. After the handshake you set the TLS upper layer protocol on the TCP socket, then hand over the keys, separately for each direction.</p>
+<figure><pre><code>/* After the handshake, the TLS library hands over the write-direction secrets. */
+int ktls_sendfile(int sock, int file, const unsigned char *iv, const unsigned char *key,
+                  const unsigned char *salt, const unsigned char *seq) {
+    struct tls12_crypto_info_aes_gcm_128 ci = {0};
+    ci.info.version = TLS_1_2_VERSION;
+    ci.info.cipher_type = TLS_CIPHER_AES_GCM_128;
+    memcpy(ci.iv, iv, TLS_CIPHER_AES_GCM_128_IV_SIZE);
+    memcpy(ci.key, key, TLS_CIPHER_AES_GCM_128_KEY_SIZE);
+    memcpy(ci.salt, salt, TLS_CIPHER_AES_GCM_128_SALT_SIZE);
+    memcpy(ci.rec_seq, seq, TLS_CIPHER_AES_GCM_128_REC_SEQ_SIZE);
+    if (setsockopt(sock, SOL_TCP, TCP_ULP, &quot;tls&quot;, sizeof(&quot;tls&quot;)))
+        return -1;                       /* no tls module: stay in user space */
+    if (setsockopt(sock, SOL_TLS, TLS_TX, &amp;ci, sizeof ci))
+        return -1;                       /* cipher or version not supported */
+    struct stat st; fstat(file, &amp;st);
+    off_t off = 0;                       /* kernel now frames and encrypts */
+    while (off &lt; st.st_size)
+        if (sendfile(sock, file, &amp;off, st.st_size - off) &lt; 0) return -1;
+    return 0;
+}
+</code></pre><figcaption>Linux only. The setsockopt calls and crypto_info fields follow the kernel's tls.rst documentation.</figcaption></figure>
+<figure><p><strong>Animation: From user-space handshake to kernel records</strong></p><ol><li>The handshake runs in the library over an ordinary TCP socket. When it ends, the library knows each direction's key, IV, salt and record sequence number.</li><li>Install the TLS upper layer protocol, then the transmit keys. From now on the kernel owns the record layer for sending.</li><li>sendfile now works: the kernel cuts file data into records of at most 2^14 bytes, encrypts them and hands them to TCP.</li><li>Non-data records (alerts are type 21, handshake messages type 22) go through sendmsg with a TLS_SET_RECORD_TYPE control message. The kernel encrypts them too.</li><li>TLS 1.3 key update: the library passes the new transmit key with TLS_TX again. On receive, the kernel pauses decryption after a KeyUpdate until the new TLS_RX key arrives; reads fail with EKEYEXPIRED meanwhile.</li></ol></figure>
+<p>A few rules from the docs. A record is created after each <code>send</code> unless MSG_MORE is passed, which delays the record until it fills or a send without the flag arrives; sendfile produces records of the maximum length, 2^14 bytes. On receive, a full record must arrive before it can be decrypted, and data is decrypted straight into your buffer when it is large enough. The kernel does not check for key or nonce reuse, so the library must supply correct crypto_info.</p>
+<p>kTLS runs in two modes, chosen automatically from the device (<a href="https://docs.kernel.org/networking/tls-offload.html">TLS offload docs</a>):</p>
+<ul><li><strong>Software (TLS_SW)</strong>: the CPU encrypts. The two user/kernel copies disappear, but encryption still reads every byte and writes the ciphertext into a kernel buffer, so one pass over the data remains.</li><li><strong>NIC offload (TLS_HW)</strong>: the TLS layer frames records and the NIC encrypts packet by packet (ethtool features tls-hw-tx-offload and tls-hw-rx-offload). If offload setup fails, that direction falls back to software as if offload had never been tried.</li></ul>
+<p>Even with offload, sendfile data gets an in-kernel copy unless you opt into <code>TLS_TX_ZEROCOPY_RO</code>, which lets it go to the NIC directly and promises the file will not change.</p>
+<figure><p><strong>Animation: CPU passes over each payload byte when serving a file</strong></p><ol><li>All CPU passes (a copy or an encryption, each reading every byte). User-space TLS: copy to user, encrypt, copy to kernel. Simplified model; AES-GCM encrypts and authenticates in one pass.</li><li>Of those, plain copies. kTLS send encrypts from your buffer straight into kernel memory, which OpenSSL's docs give as the reason kTLS improves throughput. Offload without the RO option still makes one in-kernel copy.</li></ol></figure>
+<p>How much does it buy? Netflix's FreeBSD design kept OpenSSL for the handshake and rekeying and did bulk encryption inside the sendfile pipeline. On one of their servers serving real traffic, they report about 19 to 20 Gbps at peak without TLS, about 8.5 Gbps with OpenSSL TLS, and about 9 Gbps with in-kernel TLS sendfile. The authors give several reasons: encryption dominates the TLS workload, so saving copies matters less; their crypto framework encrypted in place, forcing an extra copy of the read-only sendfile pages; and the in-kernel AES-NI code had to save and restore floating point state on every request.</p>
+<figure><p><strong>Animation: Netflix 2015: one server, real traffic (reported)</strong></p><ol><li>Throughput as reported in the paper (no TLS is given as 19 to 20 Gbps, plotted at 19.5). In-kernel TLS gained about 6% over OpenSSL, far from closing the gap to unencrypted serving. Netflix went on to build its production HTTPS serving on in-kernel TLS, and then moved the encryption itself onto the NIC.</li></ol></figure>
+<p>On Linux today the pieces are in common libraries. OpenSSL 3.0 added <code>SSL_sendfile</code>, which is available only when kernel TLS is in use for sending (check with <code>BIO_get_ktls_send</code>). You enable kTLS with the <code>SSL_OP_ENABLE_KTLS</code> option or the <code>KTLS</code> configuration option; per the <a href="https://docs.openssl.org/3.0/man3/SSL_CTX_set_options/">OpenSSL docs</a>, OpenSSL must be compiled with support and the negotiated cipher suite must be supported by the kernel. nginx 1.21.4 added SSL_sendfile support with OpenSSL 3.0, and nginx's <code>ssl_conf_command</code> directive passes such options through. What to check: the kernel tls module is available (TCP_ULP fails otherwise), the cipher suite, and that some crypto now bypasses OpenSSL's providers, which matters if you require a FIPS provider.</p>
+<aside><strong>Warn:</strong> <p>With TLS_TX_ZEROCOPY_RO, modifying the file during a send is worse than with plain sendfile: a retransmission can carry different bytes than the original, and the receiver sees TLS records that fail authentication. Use it only for data that is truly read-only while being sent.</p></aside>
+<section><p><strong>Quiz:</strong> A broker serves log segments with sendfile on a socket using software kTLS. How many CPU passes over each payload byte remain?</p><ol type="A"><li>Zero: sendfile is zero-copy, so the bytes are never touched</li><li>One: the kernel's encryption reads each byte from the page cache and writes ciphertext into kernel memory</li><li>Two: one copy into user space for encryption and one back</li><li>Three, as with read and SSL_write</li></ol><details><summary>Answer</summary><p><strong>One: the kernel's encryption reads each byte from the page cache and writes ciphertext into kernel memory</strong>. Software kTLS removes both user/kernel copies but not the cipher, which must read every byte. Only NIC offload with TLS_TX_ZEROCOPY_RO gets to zero CPU passes. Going through user space is what kTLS avoids.</p></details></section>
+<section><p><strong>Quiz:</strong> Netflix's in-kernel TLS sendfile served about 9 Gbps versus 8.5 Gbps with OpenSSL, while the same server model did 19 to 20 Gbps without TLS. What does that teach?</p><ol type="A"><li>sendfile has no benefit on FreeBSD</li><li>The kernel's TLS code was slower than OpenSSL's</li><li>TLS records are too small for sendfile to help</li><li>Once encryption must read every byte, removing copies saves a small share of the work; the cipher itself is the bottleneck</li></ol><details><summary>Answer</summary><p><strong>Once encryption must read every byte, removing copies saves a small share of the work; the cipher itself is the bottleneck</strong>. The authors note that encryption is a large part of the TLS workload, so the copies that sendfile saves are a smaller share than without TLS, and their crypto framework still forced one copy. Closing more of the gap takes cipher offload to the NIC.</p></details></section>
+<p><a href="/courses/zero-copy-io/6">← Zero copy on receive: why it is harder, and how TCP does it</a>  ·  <a href="/courses/zero-copy-io/8">When zero-copy pays: measurements, limits and choices →</a></p>
+</main></div>
+  </body>
+</html>

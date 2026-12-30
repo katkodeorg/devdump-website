@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Lab: measuring local and remote latency and bandwidth (NUMA: placing memory and threads on multi-socket machines, lesson 6) | DevDump</title>
+    <meta name="description" content="Lesson 5 priced placements with assumed numbers. This lab shows how to measure them. The tiny version: run the same pointer chase twice on the same core, once with its memory on node 0 and once on node 1. Nothing else changes, so the difference in nanoseconds per load is the remote penalty.…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/numa/6" />
+    <meta property="og:title" content="Lab: measuring local and remote latency and bandwidth (NUMA: placing memory and threads on multi-socket machines, lesson 6)" />
+    <meta property="og:description" content="Lesson 5 priced placements with assumed numbers. This lab shows how to measure them. The tiny version: run the same pointer chase twice on the same core, once with its memory on node 0 and once on node 1. Nothing else changes, so the difference in nanoseconds per load is the remote penalty.…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/numa/6" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/numa.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Lab: measuring local and remote latency and bandwidth","url":"https://devdump.katkode.com/courses/numa/6","isPartOf":{"@type":"Course","name":"NUMA: placing memory and threads on multi-socket machines","url":"https://devdump.katkode.com/courses/numa"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/numa.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/numa">NUMA: placing memory and threads on multi-socket machines</a> · lesson 6 of 8</p><h1>Lab: measuring local and remote latency and bandwidth</h1>
+<p>Lesson 5 priced placements with assumed numbers. This lab shows how to measure them. The tiny version: run the same pointer chase twice on the same core, once with its memory on node 0 and once on node 1. Nothing else changes, so the difference in nanoseconds per load is the remote penalty.</p>
+<p>Running this lab needs a Linux server with several NUMA nodes, numactl, libnuma and Linux perf. Every command here is what you would run on such a server, and the results are published measurements from named machines.</p>
+<p><strong>Latency.</strong> Reuse the pointer-chase harness from the <em>Cache hierarchy</em> course's lab: one random cycle with one list element per cache line, so each load depends on the last and prefetchers have no pattern. Run it under <code>numactl</code>: <code>--cpunodebind=0</code> keeps the thread on node 0's CPUs and <code>--membind=0</code> or <code>--membind=1</code> sets the task policy before the program allocates, so its pages fault in on the chosen node. Read the largest working set, far beyond the L3.</p>
+<p><strong>Bandwidth.</strong> A small libnuma program pins N threads to one node, gives each its own 1 GiB buffer on the chosen node (<code>numa_alloc_onnode</code>) or interleaved (<code>numa_alloc_interleaved</code>), writes it once so the pages are placed, waits until every thread is ready and then streams it. Sweep N: GB/s grows with threads until the controller or the link saturates.</p>
+<figure><pre><code># latency: the Cache hierarchy course's chase.c, placed by numactl
+cc -O2 chase.c -o chase
+numactl --cpunodebind=0 --membind=0 ./chase 64    # local
+numactl --cpunodebind=0 --membind=1 ./chase 64    # remote
+
+# bandwidth: sweep threads, memory local, remote, interleaved
+cc -O2 numabw.c -o numabw -lnuma -lpthread
+for t in 1 2 4 8 16 32; do
+  ./numabw 0 0 $t; ./numabw 0 1 $t; ./numabw 0 -1 $t
+done
+
+# remote share from generic counters, if this CPU maps them
+perf stat -e node-loads,node-load-misses ./numabw 0 1 16
+
+# Intel's tool measures all of this; as root it turns prefetchers off
+mlc --latency_matrix
+mlc --bandwidth_matrix</code></pre><figcaption>Shown as you would run it on a two-node Linux server with numactl installed. Read chase's last row (262144 KB, that is 256 MiB): far past any L3.</figcaption></figure>
+<figure><pre><code>// numabw.c: read bandwidth, threads on CPU_NODE, data on MEM_NODE
+// ./numabw CPU_NODE MEM_NODE THREADS   (MEM_NODE -1: interleave all)
+#include &lt;numa.h&gt;
+#include &lt;pthread.h&gt;
+#include &lt;stdatomic.h&gt;
+#include &lt;stdio.h&gt;
+#include &lt;stdlib.h&gt;
+#include &lt;time.h&gt;
+#define BYTES (1UL &lt;&lt; 30)            /* 1 GiB per thread, far past L3 */
+static int cpu_node, mem_node, nt;
+static atomic_int ready;
+static double ns(void) { struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &amp;t); return t.tv_sec * 1e9 + t.tv_nsec; }
+static void *reader(void *out) {
+  numa_run_on_node(cpu_node);        /* pin before touching memory */
+  long *a = mem_node &lt; 0 ? numa_alloc_interleaved(BYTES)
+                         : numa_alloc_onnode(BYTES, mem_node);
+  for (size_t i = 0; i &lt; BYTES / 8; i++) a[i] = i;  /* place pages */
+  atomic_fetch_add(&amp;ready, 1);
+  while (atomic_load(&amp;ready) &lt; nt) ; /* stream together */
+  long s = 0; double t0 = ns();
+  for (int r = 0; r &lt; 4; r++)
+    for (size_t i = 0; i &lt; BYTES / 8; i++) s += a[i];
+  *(double *)out = 4.0 * BYTES / (ns() - t0);     /* GB/s */
+  numa_free(a, BYTES); return (void *)s;
+}
+int main(int argc, char **argv) {
+  if (argc &lt; 4 || numa_available() &lt; 0) return 1;
+  cpu_node = atoi(argv[1]); mem_node = atoi(argv[2]); nt = atoi(argv[3]);
+  pthread_t th[256]; double gbs[256], sum = 0;
+  for (int i = 0; i &lt; nt; i++) pthread_create(&amp;th[i], 0, reader, &amp;gbs[i]);
+  for (int i = 0; i &lt; nt; i++) { pthread_join(th[i], 0); sum += gbs[i]; }
+  printf(&quot;%d threads, cpu node %d, mem %d: %.1f GB/s\n&quot;,
+         nt, cpu_node, mem_node, sum);
+}</code></pre><figcaption>Build with cc -O2 numabw.c -o numabw -lnuma -lpthread. It needs libnuma and at least two nodes; the code is syntax-checked against the numa(3) declarations.</figcaption></figure>
+<p>Published runs exist for exactly this. KU Leuven's VSC documents Intel's Memory Latency Checker (MLC) v3.10 on its clusters. On <a href="https://docs.vscentrum.be/leuven/tier2_hardware/memory_bandwidth_and_latency_wice.html">wICE</a> the servers have two Xeon Platinum 8360Y (Ice Lake) chips with 36 cores and one NUMA node each; on <a href="https://docs.vscentrum.be/leuven/old_hardware/genius/memory_bandwidth_and_latency_genius.html">Genius</a>, two Xeon Gold 6240 (Cascade Lake) with 18 cores each. MLC could not switch off the hardware prefetchers (that needs root and the msr driver), so it measured latency with random access, the same defence the pointer chase uses.</p>
+<figure><p><strong>Animation: Measured idle latency, local vs remote (Intel MLC)</strong></p><ol><li>wICE, two Xeon Platinum 8360Y (Ice Lake): node 0 reading its own memory takes 89.2 ns, node 1's memory 142.7 ns. Remote is 1.60 times local.</li><li>Genius, two Xeon Gold 6240 (Cascade Lake): 80.8 ns local, 140.4 ns remote, a ratio of 1.74. Both are random-access idle latencies from MLC v3.10.</li><li>Compare lesson 1's 2007 Opteron: one hop cost 9 percent more (AMD's figure) to 20 percent (Drepper's streaming test). A cross-socket miss on these machines costs 60 to 74 percent more.</li></ol></figure>
+<section><p><strong>Predict:</strong> On wICE, remote latency is 1.60 times local. All threads of node 0 now stream from node 1's memory instead of their own. Predict the bandwidth ratio.</p><details><summary>Answer</summary><p>About 3.2 times less: 55.7 GB/s remote against 175.7 GB/s local. Bandwidth from another socket is capped by the socket link, which carries far less than one node's memory controllers deliver, so the latency ratio says nothing about it. Cascade Lake shows the same: 1.74x latency, 3.3x bandwidth.</p></details></section>
+<figure><p><strong>Animation: Measured read bandwidth from one node's threads (Intel MLC)</strong></p><ol><li>wICE, all threads on node 0 reading: 175.7 GB/s from node 0's memory, 55.7 GB/s from node 1's. Remote gets 32 percent of local.</li><li>Genius: 113.1 GB/s local, 34.3 GB/s remote, 30 percent. MLC counts 1 MB/s as 10^6 bytes per second; the figures are its read-only bandwidth matrix.</li><li>Lesson 5's model assumed a link at 40 percent of a controller (40 vs 100 GiB/s). These machines measure 30 to 32 percent: the model's ordering holds, and its link was optimistic.</li></ol></figure>
+<p>How does this compare with the firmware's estimate? The VSC pages do not publish their SLIT tables, but the two-socket machines elsewhere in this course report 21 for the other socket (the Beowulf box in lesson 2, and Jeremy Cole's 2010 server from lesson 8, whose post prints distances 10 and 21). Read literally, 21 promises 2.1 times the local cost. The measured idle-latency ratios are 1.60 and 1.74, and the bandwidth ratios above 3: one number cannot describe both, which is why lesson 1 called the table a hint.</p>
+<figure><p><strong>Animation: Loaded latency on wICE: the controller saturating</strong></p><ol><li>MLC's loaded-latency test on wICE: background threads generate read traffic while one thread measures latency. At light load, latency sits near the 89 ns idle value.</li><li>Up to about 170 GB/s latency rises only to 110 ns. Past 300 GB/s it climbs steeply, reaching 264 ns at 352 GB/s, the system's peak: requests now queue at the memory controllers.</li><li>This is why lesson 5's bandwidth model matters: a saturated controller raises every miss's latency far more than the remote penalty does. Loaded latency is covered in depth by the Prefetching course.</li></ol></figure>
+<figure><p><strong>Animation: Lesson 5's four placements with wICE's measured capacities</strong></p><ol><li>Same 64 GB job as lesson 5, now with each controller at 175.7 GB/s and the link at 55.7 GB/s per direction. Serial init: the link carries node 1's 32 GB in 0.575 s.</li><li>Parallel first touch: 32 GB per controller, 0.182 s, an effective 351 GB/s. Interleave: 16 GB per link direction, 0.287 s. Node 0 only: 64 GB on one controller, 0.364 s.</li><li>Simplified: the link figure was measured with one direction busy and controllers also serve remote readers. The fix is worth 3.2x here, against 2.5x in the round-number model.</li></ol></figure>
+<p><strong>Counters.</strong> <code>perf_event_open(2)</code> defines a generic <em>node</em> cache &quot;for measuring local memory accesses&quot;, which <code>perf</code> names <code>node-loads</code> and <code>node-load-misses</code>. Each CPU model maps them in the kernel's <a href="https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/arch/x86/events/intel/core.c">Intel event tables</a>: for Golden Cove cores, <code>node-loads</code> is OCR.DEMAND_DATA_RD.LOCAL_DRAM and <code>node-load-misses</code> is OCR.DEMAND_DATA_RD.REMOTE_DRAM, demand data reads served by local and by remote DRAM. The mapping differs by model: on Nehalem and Sandy Bridge <code>node-loads</code> counts all DRAM reads (then $f$ = misses / loads), and some tables list the pair as unsupported; then use the vendor's remote-DRAM event from <code>perf list</code>. The remote fraction is $f = \text{misses} / (\text{loads} + \text{misses})$, and lesson 5's formula turns it into an average: with wICE's $L = 89.2$ ns and remote 142.7 ns, $f = 0.5$ gives the midpoint, about 116 ns. Sampling individual loads with their data source (<code>perf mem</code>) belongs to the <em>Hardware performance counters</em> course.</p>
+<aside><strong>Warn:</strong> <p>Pitfalls. Automatic NUMA balancing can migrate a remote buffer placed by first touch to the local node mid-run (MLC disables balancing to measure remote latency); a bind policy such as --membind keeps it in place. Prefetchers hide latency unless disabled or defeated. Frequency changes and THP, which alters TLB costs (<em>Huge pages</em> course), shift results between runs. Repetitions and noise: the <em>Microbenchmarking pitfalls</em> course.</p></aside>
+<aside><strong>Key:</strong> <p>Measure both numbers: dependent-load latency with a pointer chase, and streaming bandwidth with many threads, each with memory local, remote and interleaved. On these two Intel two-socket servers remote latency is about 1.6 to 1.7x local while remote bandwidth is about a third.</p></aside>
+<section><p><strong>Quiz:</strong> On wICE, remote latency is 1.6 times local but node 0's threads get only 55.7 GB/s from node 1's memory against 175.7 GB/s locally. Why is the bandwidth penalty so much larger?</p><ol type="A"><li>The DRAM on node 1 is a slower memory type</li><li>The socket link carries less than one node's controllers deliver, so it caps cross-socket bandwidth whatever the latency</li><li>MLC measured the remote case with prefetchers disabled</li><li>Remote reads must be written back to node 0 first</li></ol><details><summary>Answer</summary><p><strong>The socket link carries less than one node's controllers deliver, so it caps cross-socket bandwidth whatever the latency</strong>. Both nodes use the same DRAM. With many threads streaming, throughput is limited by the narrowest resource on the path, and for remote reads that is the inter-socket link. Latency and bandwidth are separate limits, as the worked example's model said.</p></details></section>
+<section><p><strong>Quiz:</strong> One thread streams an array with a fixed number of cache misses in flight. By Little's law (the <em>Prefetching</em> course), bandwidth = lines in flight x line size / latency. Moved from local to remote memory on wICE, about what fraction of its bandwidth does it keep?</p><ol type="A"><li>All of it: one thread cannot saturate the link</li><li>About a third, the same as the all-threads ratio</li><li>About 62 percent, since 89.2 / 142.7 = 0.625</li><li>About 16 percent, the latency ratio squared</li></ol><details><summary>Answer</summary><p><strong>About 62 percent, since 89.2 / 142.7 = 0.625</strong>. With the same lines in flight, bandwidth scales with 1 / latency: 89.2 / 142.7 = 0.625. One thread is limited by its own misses in flight, not by the link; the one-third ratio appears only when enough threads saturate the link. Prefetchers that put more lines in flight would raise both cases.</p></details></section>
+<section><p><strong>Quiz:</strong> A thread on node 1 first-touches a buffer, then a thread pinned to node 0 chases through it. The time per load starts at 140 ns and drifts down to about 90 ns over a minute, with nothing else changed. What is the most likely cause?</p><ol type="A"><li>Automatic NUMA balancing migrated the buffer's pages to the local node</li><li>The pointer chase's cycle got shorter</li><li>The CPU warmed up and its clock rose by 50 percent</li><li>The SLIT table was updated at run time</li></ol><details><summary>Answer</summary><p><strong>Automatic NUMA balancing migrated the buffer's pages to the local node</strong>. Balancing samples accesses with hinting faults and moves pages toward the CPU that uses them, so a deliberately remote buffer becomes local. MLC disables balancing for remote measurements for this reason; do the same (kernel.numa_balancing=0) while measuring, or place the buffer with a bind policy, which balancing does not override.</p></details></section>
+<p><a href="/courses/numa/5">← Worked example: what placement costs in latency and bandwidth</a>  ·  <a href="/courses/numa/7">Keeping threads near their data: pinning, balancing and diagnosis →</a></p>
+</main></div>
+  </body>
+</html>

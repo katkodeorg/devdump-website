@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>In an inference server: double buffering and reading the gaps (CPU and GPU co-scheduling: streams, pinned memory and overlap, lesson 7) | DevDump</title>
+    <meta name="description" content="Everything so far applies directly to serving. The host work in an inference server is real and often large: - Text: tokenization, template rendering, building the batch's position and attention metadata. - Vision: JPEG or video decode, resize, normalize, letterboxing (scaling the image to fit the…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/cpu-gpu-coscheduling/7" />
+    <meta property="og:title" content="In an inference server: double buffering and reading the gaps (CPU and GPU co-scheduling: streams, pinned memory and overlap, lesson 7)" />
+    <meta property="og:description" content="Everything so far applies directly to serving. The host work in an inference server is real and often large: - Text: tokenization, template rendering, building the batch's position and attention metadata. - Vision: JPEG or video decode, resize, normalize, letterboxing (scaling the image to fit the…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/cpu-gpu-coscheduling/7" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/cpu-gpu-coscheduling.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"In an inference server: double buffering and reading the gaps","url":"https://devdump.katkode.com/courses/cpu-gpu-coscheduling/7","isPartOf":{"@type":"Course","name":"CPU and GPU co-scheduling: streams, pinned memory and overlap","url":"https://devdump.katkode.com/courses/cpu-gpu-coscheduling"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/cpu-gpu-coscheduling.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/cpu-gpu-coscheduling">CPU and GPU co-scheduling: streams, pinned memory and overlap</a> · lesson 7 of 9</p><h1>In an inference server: double buffering and reading the gaps</h1>
+<p>Everything so far applies directly to serving. The host work in an inference server is real and often large:</p>
+<ul><li><strong>Text:</strong> tokenization, template rendering, building the batch's position and attention metadata.</li><li><strong>Vision:</strong> JPEG or video decode, resize, normalize, letterboxing (scaling the image to fit the model's input size and padding the leftover border).</li><li><strong>Audio:</strong> resampling and feature extraction.</li><li><strong>Always:</strong> copying the request's tensors into the pinned staging buffer, and detokenizing or post-processing the response.</li></ul>
+<p>In a naive server all of that sits between GPU steps, exactly like lesson 1. The fix is the same pipeline, now with the host as stage one. Split the requests into <strong>micro-batches</strong>, small groups the GPU runs as one step: while the GPU runs micro-batch $i$, the host prepares micro-batch $i+1$.</p>
+<p>Take tokenize 5.00 ms and a GPU step 6.00 ms, four micro-batches. Serial: 4 x 11.00 = <strong>44.00 ms</strong>. Overlapped: 11.00 + 3 x 6.00 = <strong>29.00 ms</strong>, a <strong>1.5172x</strong> speedup. In the steady state the period drops from 11.00 ms to 6.00 ms, so sustained throughput goes from 90.91 to 166.67 micro-batches per second, <strong>1.8333x</strong>.</p>
+<p>Making that work needs <strong>double buffering</strong>. The host cannot write into the same pinned staging buffer that a copy engine is currently reading, so you keep two (or a small ring) and alternate. The copy engine moves buffer A to the device while the host fills buffer B.</p>
+<p>This is also where events earn their place. The host needs to know that buffer A is free again, which means the work that read it has finished. Record an event after that work and have the host wait on <em>that event</em>, not on the whole stream, and not with <code>cudaDeviceSynchronize</code>, which &quot;waits until all preceding commands in all streams of all host threads have completed&quot;.</p>
+<figure><p><strong>Animation: Double buffering: who owns which pinned buffer</strong></p><ol><li>Time slot 0. The host tokenizes micro-batch 0 into pinned buffer A. The GPU has nothing yet, so this slot is unavoidable pipeline fill.</li><li>Slot 1. Buffer A is handed to the copy engine and its kernel, and in the same slot the host fills buffer B. Two different buffers, so no one waits.</li><li>Slot 2. The GPU moves to B. A is released by an event, so the host may reuse it for micro-batch 2. Ownership alternates and neither side ever stalls.</li><li>Slot 3. Steady state. Read down any column: the host and the GPU are always on different letters. That invariant is what two buffers buy you.</li><li>Slot 4 drains the pipe: the host is done and the GPU consumes the last buffer. With one buffer instead of two, every column would have had to be blank on one row, which is the serial schedule.</li></ol></figure>
+<figure><pre><code>// Two pinned staging buffers, one compute stream, one copy stream.
+for (int i = 0; i &lt; nChunks; ++i) {
+    int b = i &amp; 1;
+
+    // chunk i-2 was the last user of buffer b; wait only for that event
+    if (i &gt;= 2) cudaEventSynchronize(done[b]);
+
+    tokenize(h_stage[b], i);                 // host work, overlaps the GPU
+
+    cudaMemcpyAsync(d_in[b], h_stage[b], bytes,
+                    cudaMemcpyHostToDevice, copy);
+    cudaEventRecord(ready[b], copy);
+
+    cudaStreamWaitEvent(compute, ready[b], 0);
+    step&lt;&lt;&lt;grid, block, 0, compute&gt;&gt;&gt;(d_in[b], d_out[b]);
+    cudaEventRecord(done[b], compute);       // buffer b free after this
+}
+cudaStreamSynchronize(compute);</code></pre><figcaption>h_stage[0] and h_stage[1] come from cudaMallocHost. The only host wait is cudaEventSynchronize on the event that releases the buffer being reused.</figcaption></figure>
+<figure><p><strong>Animation: Host tokenization overlapped with GPU steps</strong></p><ol><li>Serial: tokenize 5 ms, step 6 ms, repeat. Four micro-batches take 44.00 ms and the GPU is idle 20 of them.</li><li>Double buffered: the host runs 0 to 20 ms without pause, the GPU from 5 to 29 ms without a gap. 29.00 ms, a 1.5172x speedup; the steady-state period is 6.00 ms instead of 11.00 ms.</li><li>Bigger images push host work to 9 ms, above the 6 ms step. Overlap still helps (42.00 ms against 60.00 ms) but the GPU now shows a 3 ms gap every period, 33.3 percent idle, and more streams cannot close it.</li><li>The fix for a host-bound pipeline is host parallelism: two decode workers halve the host stage to an effective 4.5 ms, back under 6 ms. The GPU runs gap-free from 9 to 33 ms and the period is 6 ms again.</li></ol></figure>
+<p><strong>Reading the profile.</strong> Capture a timeline with Nsight Systems, NVIDIA's profiler that draws CPU threads, CUDA calls, copies and kernels on one time axis, or the PyTorch profiler with CUDA activities. Then look at the gaps in the kernel row. Each gap has a signature:</p>
+<ul><li><strong>Gap matches a busy CPU span, repeating every step.</strong> Host-bound: your tokenizer or decoder is the slowest stage. Add workers or loader processes, or move the work onto the device.</li><li><strong>Gap matches a memcpy row that never overlaps anything.</strong> Either the buffer is pageable, so the copy reverted to synchronous, or everything is in one stream.</li><li><strong>Gap right after each launch, with the CPU blocked in a CUDA call.</strong> A synchronize inside the step: a <code>cudaMemcpy</code>, a <code>.item()</code>, a <code>.cpu()</code>, a print, an assertion, or a stray default-stream operation acting as a barrier.</li><li><strong>Kernel row dense with tiny kernels and the CPU pegged issuing them.</strong> Launch-bound: the CUDA Graphs case from the last lesson.</li><li><strong>Gap at the start of every step only.</strong> Pipeline fill. Expected, and it shrinks relative to the step as you add chunks.</li></ul>
+<p>Time GPU work with CUDA events rather than host clocks. PyTorch's CUDA notes are blunt about why: &quot;A consequence of the asynchronous computation is that time measurements without synchronizations are not accurate&quot;, and you should &quot;either call <code>torch.cuda.synchronize()</code> before measuring&quot; or use <code>torch.cuda.Event</code>. A host stopwatch around an asynchronous launch measures how long the issue took, which is usually a few microseconds and tells you nothing.</p>
+<p>Gaps are much easier to attribute when the timeline also says what your code was doing. <strong>NVTX</strong>, the NVIDIA Tools Extension, is a small annotation API: you mark ranges such as &quot;preprocess&quot; or &quot;forward&quot; in your own code. Its documentation says that by default NVTX calls do nothing; when the program runs under a tool such as Nsight Systems, the calls are redirected to the tool, which draws each range on the thread's timeline. In C++ use <code>nvtx3::scoped_range</code>, which pushes a range and pops it when the scope ends; in PyTorch, <code>torch.cuda.nvtx.range</code> is the same thing as a context manager.</p>
+<p>Without a GPU you can still label phases with <code>torch.profiler.record_function</code> and read them in the PyTorch profiler, which records CPU activity and, on a GPU, CUDA activity too. The <em>GPU profiling</em> course (not a prerequisite) covers the full Nsight workflow, from the timeline down to per-kernel counters.</p>
+<figure><pre><code>// C++: one NVTX range per phase (header-only NVTX v3)
+#include &lt;nvtx3/nvtx3.hpp&gt;
+void serve_step(int i) {
+    { nvtx3::scoped_range r{&quot;preprocess&quot;}; tokenize(h_stage[i &amp; 1], i); }
+    { nvtx3::scoped_range r{&quot;launch&quot;};     enqueue_copy_and_step(i); }
+}
+
+# Python: the same ranges from PyTorch
+with torch.cuda.nvtx.range(&quot;preprocess&quot;):
+    batch = tokenize(requests)
+with torch.cuda.nvtx.range(&quot;forward&quot;):
+    logits = model(batch.to(&quot;cuda&quot;, non_blocking=True))
+
+# Needs an NVIDIA GPU: record CUDA, NVTX and OS runtime calls
+nsys profile --trace=cuda,nvtx,osrt -o step python serve.py</code></pre><figcaption>Three snippets in three languages: C++, Python and a shell command. Each NVTX range appears as a labeled bar on its CPU thread in Nsight Systems, above the CUDA API calls made inside it.</figcaption></figure>
+<figure><pre><code># Label the phases of a step and let the profiler time them (CPU only here).
+import time, torch
+from torch.profiler import profile, record_function, ProfilerActivity
+torch.set_num_threads(2)
+w = torch.randn(1024, 1024); x0 = torch.randn(256, 1024)
+
+def step(i):
+    with record_function(&quot;tokenize&quot;):
+        time.sleep(0.003)                 # stand-in for host preprocessing
+    with record_function(&quot;forward&quot;):
+        x = x0
+        for _ in range(4):
+            x = torch.relu(x @ w)
+    with record_function(&quot;detokenize&quot;):
+        time.sleep(0.001)
+    return x
+
+for i in range(3): step(i)                # warm up outside the trace
+with profile(activities=[ProfilerActivity.CPU]) as prof:   # add CUDA on a GPU
+    for i in range(10): step(i)
+print(prof.key_averages().table(sort_by=&quot;cpu_time_total&quot;, row_limit=6))
+# prof.export_chrome_trace(&quot;step.json&quot;)   # open in Perfetto to see the timeline</code></pre><figcaption>Runs on CPU in a few seconds. On a GPU machine, add ProfilerActivity.CUDA and the same labels appear above the kernels they launched.</figcaption></figure>
+<p>Real output (PyTorch 2.15, two CPU threads), trimmed to four columns and the four rows discussed:</p>
+<pre><code>Name          Self CPU %   CPU total   CPU time avg   # of Calls
+tokenize        59.65%     43.297ms       4.330ms          10
+detokenize      20.98%     15.229ms       1.523ms          10
+forward          0.33%     14.057ms       1.406ms          10
+aten::mm        17.65%     12.817ms     320.416us          40</code></pre>
+<p>Read it the way you would read a GPU gap. The labeled host phases, tokenize and detokenize, take 80.6 percent of the step, and the model only 19.4 percent: a host-bound loop. Also note that a requested 3 ms sleep averaged 4.33 ms. Host timings are noisy, which is one more reason to time device work with events.</p>
+<figure><p><strong>Animation: An annotated trace with three gaps (synthetic)</strong></p><ol><li>Synthetic trace of one 28 ms step, drawn the way Nsight Systems shows it. The GPU computes for only 10 ms, 35.7 percent of the step. Three gaps, three different causes.</li><li>Gap 1, 0 to 6 ms (and again 23 to 28): the GPU is idle while the CPU is inside the preprocess range doing real work. Host-bound. Fix: overlap preprocessing with the previous step, or add workers.</li><li>Gap 2, 6 to 10 ms: the copy overlaps nothing, and the CPU stays inside cudaMemcpyAsync for the whole 4 ms. An async call that blocks for the full copy means a pageable buffer (lesson 2). Fix: pinned staging buffers.</li><li>Gap 3, 15 to 18 ms: an .item() made the CPU wait until the queue drained, so nothing was queued behind the first kernels. The GPU idles while the CPU launches the rest. Fix: keep the value on the GPU or read it after the step.</li><li>After the three fixes, in steady state: the next step's 6 ms preprocess and this step's 5 ms detokenize share the CPU, the pinned copy hides under the kernels, and no sync breaks the queue. The period falls to 11 ms, still set by the host.</li></ol></figure>
+<aside><strong>Key:</strong> <p>The course so far as a checklist. Find the slowest stage (host, H2D, SM, D2H): that is your ceiling. Page-lock the host buffers once and reuse them, so copies are genuinely asynchronous. Give independent work separate streams and keep the legacy default stream out of the pipeline. Express cross-stream order with events, not device-wide synchronization. Double buffer so host and engines never contend. Then, if still launch-bound on many small kernels, capture a graph.</p></aside>
+<section><p><strong>Quiz:</strong> A profile shows the GPU idle for 3 ms before every step, with the CPU busy in the image decoder during exactly those 3 ms, and copies already overlapping fine. What helps?</p><ol type="A"><li>Pin the host buffers; the copies must still be reverting to synchronous</li><li>Capture a CUDA graph to cut launch overhead</li><li>Add decode workers or move the decode onto the GPU, since the host is now the slowest stage</li><li>Add more CUDA streams so more copies can be in flight</li></ol><details><summary>Answer</summary><p><strong>Add decode workers or move the decode onto the GPU, since the host is now the slowest stage</strong>. The gap lines up with CPU work and the copies are already overlapping, so the pipeline is host-bound and its period is set by the host stage. More streams, graphs and pinning all act on stages that are not the bottleneck. Halving the host stage with a second worker restored a gap-free GPU in the timeline above.</p></details></section>
+<section><p><strong>Quiz:</strong> Why does double buffering need two pinned buffers rather than one, if the copy is asynchronous anyway?</p><ol type="A"><li>Because the host would otherwise overwrite bytes the copy engine is still reading, so it must wait for the copy to finish before preparing the next chunk</li><li>A single pinned buffer cannot be larger than one page-locked allocation</li><li>Because each CUDA stream requires its own pinned allocation</li><li>Because cudaMemcpyAsync needs a separate destination buffer per call</li></ol><details><summary>Answer</summary><p><strong>Because the host would otherwise overwrite bytes the copy engine is still reading, so it must wait for the copy to finish before preparing the next chunk</strong>. Asynchrony means the host returns early, not that the buffer is free. With one buffer the host must wait until the engine has finished reading it, which rebuilds the serial schedule. A second buffer lets the host fill B while the engine drains A; an event records when A is released.</p></details></section>
+<section><p><strong>Quiz:</strong> You add <code>print(logits.argmax().item())</code> inside the step loop of an otherwise well overlapped pipeline. What does the profile look like?</p><ol type="A"><li>Unchanged; printing is host-only work and overlaps with the GPU</li><li>Slightly slower, by the cost of one small device to host copy per step</li><li>The CPU blocks every step waiting for the GPU, the pipeline drains, and per-step gaps appear; it would also make the region uncapturable as a graph</li><li>The kernels get slower because the host competes for PCIe bandwidth</li></ol><details><summary>Answer</summary><p><strong>The CPU blocks every step waiting for the GPU, the pipeline drains, and per-step gaps appear; it would also make the region uncapturable as a graph</strong>. <code>.item()</code> synchronizes the CPU with the GPU, so the host stops issuing ahead and the pipeline empties every step. PyTorch's notes list CPU-GPU synchronizing ops such as <code>.item()</code> as prohibited during graph capture for the same reason. This is the classic accidental barrier, alongside a stray default-stream copy.</p></details></section>
+<section><p><strong>Quiz:</strong> In Nsight Systems, the CPU thread sits inside cudaMemcpyAsync for the full 4 ms that the H2D row shows a copy, and the kernel row is empty during those 4 ms. What does this signature point to?</p><ol type="A"><li>Launch overhead: too many small kernels</li><li>A CUDA graph that was invalidated during capture</li><li>Two streams competing for one copy engine</li><li>A pageable host buffer: the copy fell back to synchronous behavior, so the CPU could not move on</li></ol><details><summary>Answer</summary><p><strong>A pageable host buffer: the copy fell back to synchronous behavior, so the CPU could not move on</strong>. A truly asynchronous copy returns at once, and the CPU thread moves on while the copy engine works. Blocking for the whole transfer is the pageable fallback from lesson 2. Launch-bound traces show many tiny kernels with the CPU busy issuing them, and a contended copy engine still leaves the CPU free.</p></details></section>
+<p><a href="/courses/cpu-gpu-coscheduling/6">← CUDA Graphs: paying the launch cost once</a>  ·  <a href="/courses/cpu-gpu-coscheduling/8">Host memory as a tier: unified memory, zero-copy and offloading →</a></p>
+</main></div>
+  </body>
+</html>

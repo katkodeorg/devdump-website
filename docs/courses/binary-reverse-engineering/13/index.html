@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Firmware images: layout, signatures and entropy (Binary reverse engineering: ARM64, compiled languages and firmware, lesson 13) | DevDump</title>
+    <meta name="description" content="Firmware is the software built into a device: a router's operating system, a camera's web server, a controller's logic. Vendors ship it as one image, a single file that is written to the device's flash memory. Unlike an ELF file, an image usually has no table of contents a generic tool…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/binary-reverse-engineering/13" />
+    <meta property="og:title" content="Firmware images: layout, signatures and entropy (Binary reverse engineering: ARM64, compiled languages and firmware, lesson 13)" />
+    <meta property="og:description" content="Firmware is the software built into a device: a router's operating system, a camera's web server, a controller's logic. Vendors ship it as one image, a single file that is written to the device's flash memory. Unlike an ELF file, an image usually has no table of contents a generic tool…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/binary-reverse-engineering/13" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/binary-reverse-engineering.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Firmware images: layout, signatures and entropy","url":"https://devdump.katkode.com/courses/binary-reverse-engineering/13","isPartOf":{"@type":"Course","name":"Binary reverse engineering: ARM64, compiled languages and firmware","url":"https://devdump.katkode.com/courses/binary-reverse-engineering"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/binary-reverse-engineering.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/binary-reverse-engineering">Binary reverse engineering: ARM64, compiled languages and firmware</a> · lesson 13 of 16</p><h1>Firmware images: layout, signatures and entropy</h1>
+<p><strong>Firmware</strong> is the software built into a device: a router's operating system, a camera's web server, a controller's logic. Vendors ship it as one <strong>image</strong>, a single file that is written to the device's flash memory. Unlike an ELF file, an image usually has no table of contents a generic tool understands. It is several things glued together at fixed offsets: a bootloader, a compressed kernel, a compressed root filesystem, and areas for configuration.</p>
+<p>Tiny example: our toy image <code>toyfw.bin</code> is 262144 bytes (256 KiB). We built it ourselves from our own files, so we know the answer; this lesson shows how to find it without knowing. A scan for known magic numbers finds three things at offsets 0x1000, 0x1040 and 0x20000.</p>
+<aside><strong>Warn:</strong> <p>Everything here uses an image we built from our own code. Real vendor firmware is often covered by licence terms, and some contains other parties' secrets; analyse only devices and images you own or are authorised to test, and never download firmware to attack devices you do not control.</p></aside>
+<p>What typically sits inside an embedded Linux image:</p>
+<ul><li>A <strong>bootloader</strong>, often <strong>U-Boot</strong> (officially &quot;Das U-Boot&quot;, an open-source bootloader for many CPUs), which initialises the hardware and loads the kernel.</li><li>A <strong>kernel</strong>, usually compressed. U-Boot's legacy format wraps it in a 64-byte <strong>uImage header</strong>, defined in U-Boot's <a href="https://github.com/u-boot/u-boot/blob/master/include/image.h">image.h</a>: magic 0x27051956, a CRC (cyclic redundancy check, an error-detecting checksum) of the header, a timestamp, the data size, load and entry addresses, a CRC of the data, then one byte each for OS, CPU architecture, image type and compression, and a 32-byte name. All fields are big-endian. The newer <strong>FIT</strong> (Flat Image Tree) format packs kernel, device tree and ramdisk in one structured file.</li></ul>
+<ul><li>A <strong>root filesystem</strong>, commonly <strong>SquashFS</strong>, which the <a href="https://docs.kernel.org/filesystems/squashfs.html">kernel documentation</a> describes as a compressed read-only filesystem (zlib, LZ4, LZO, XZ or Zstandard). Its superblock begins with <code>hsqs</code>: the kernel's <a href="https://github.com/torvalds/linux/blob/master/include/uapi/linux/magic.h">SQUASHFS_MAGIC</a> 0x73717368 stored little-endian.</li><li>Configuration and calibration areas, sometimes encrypted.</li></ul>
+<figure><pre><code># scan.py: a tiny signature-and-entropy scanner (the idea behind binwalk)
+import math, struct, sys, zlib
+from collections import Counter
+
+MAGICS = {
+    b&quot;\x27\x05\x19\x56&quot;: &quot;U-Boot legacy uImage header&quot;,
+    b&quot;\x1f\x8b\x08&quot;: &quot;gzip stream&quot;,
+    b&quot;070701&quot;: &quot;cpio archive (newc)&quot;,
+    b&quot;\x7fELF&quot;: &quot;ELF executable&quot;,
+    b&quot;hsqs&quot;: &quot;SquashFS (little-endian)&quot;,
+    b&quot;\xfd7zXZ\x00&quot;: &quot;xz stream&quot;,
+}
+
+def entropy(block):
+    n = len(block)
+    return sum(c / n * math.log2(n / c) for c in Counter(block).values())
+
+data = open(sys.argv[1], &quot;rb&quot;).read()
+for magic, what in MAGICS.items():
+    at = data.find(magic)
+    while at != -1:
+        line = f&quot;0x{at:06X}  {what}&quot;
+        if magic == b&quot;\x27\x05\x19\x56&quot;:
+            size, load = struct.unpack(&quot;&gt;II&quot;, data[at + 12:at + 20])
+            dcrc, os_, arch, typ, comp = struct.unpack(&quot;&gt;I4B&quot;, data[at + 24:at + 32])
+            name = data[at + 32:at + 64].rstrip(b&quot;\0&quot;).decode()
+            ok = zlib.crc32(data[at + 64:at + 64 + size]) == dcrc
+            line += f&quot;: name={name!r} size={size} load=0x{load:X} arch={arch} comp={comp} data_crc_ok={ok}&quot;
+        print(line)
+        at = data.find(magic, at + 1)
+print(&quot;entropy per 16 KiB block (bits per byte):&quot;)
+print(&quot; &quot;.join(f&quot;{entropy(data[i:i + 0x4000]):.1f}&quot; for i in range(0, len(data), 0x4000)))</code></pre><figcaption>The entropy function is the same Shannon formula as in the malware course's packing lesson.</figcaption></figure>
+<figure><pre><code>$ python3 scan.py toyfw.bin
+0x001000  U-Boot legacy uImage header: name='toy-kernel' size=46063 load=0x80008000 arch=2 comp=1 data_crc_ok=True
+0x001040  gzip stream
+0x020000  gzip stream
+entropy per 16 KiB block (bits per byte):
+6.8 8.0 8.0 0.9 0.0 0.0 0.0 0.0 1.2 0.0 0.0 0.0 0.0 0.0 0.0 2.8</code></pre><figcaption>arch=2 is IH_ARCH_ARM and comp=1 is IH_COMP_GZIP in U-Boot's enums. The gzip stream at 0x1040 starts right after the 64-byte header.</figcaption></figure>
+<figure><p><strong>Animation: The toy image as an entropy map, one cell per 16 KiB</strong></p><ol><li>Each cell is one 16 KiB block. Near 8 means compressed or encrypted; near 0 means padding (here 0xFF bytes).</li><li>Blocks 0 to 2: the bootloader bytes, then the uImage header at 0x1000 and its gzip-compressed kernel (46063 bytes), entropy 8.0. Its data CRC checks out.</li><li>Block 8 (0x20000): a small gzip stream. Only 1580 bytes, so the block's entropy (1.2) is dominated by padding. Small high-entropy regions hide in averages.</li><li>The last block (2.8) hides 4 KiB with no signature at all. Measured alone it scores 7.95: compressed or encrypted data in an unknown format. In real images this is often an encrypted config.</li></ol></figure>
+<p><strong>Carving and extraction.</strong> Once you know an offset and a format, you <strong>carve</strong>: cut the bytes from that offset and hand them to the right decoder. Decompressing the gzip stream at 0x20000 gives a <strong>cpio</strong> archive in the &quot;newc&quot; format, the same archive format the Linux kernel uses for its initial RAM filesystem (initramfs), as the <a href="https://docs.kernel.org/driver-api/early-userspace/buffer-format.html">kernel docs</a> describe: each file is a 110-byte ASCII header starting <code>070701</code>, the name, then the data, padded to 4 bytes.</p>
+<figure><pre><code>$ python3 extract.py toyfw.bin 0x20000
+gzip at 0x20000: 1580 bytes in, 5968 bytes out
+  0o644      30  etc/passwd
+  0o755      28  etc/init.d/rcS
+  0o644      33  etc/version
+  0o755    5244  usr/sbin/httpd
+$ file rootfs/usr/sbin/httpd
+rootfs/usr/sbin/httpd: ELF 32-bit LSB executable, ARM, EABI5 version 1 (SYSV), dynamically linked, interpreter /lib/ld-musl-armhf.so.1, stripped</code></pre><figcaption>extract.py (about 25 lines) uses zlib to inflate the stream and walks the cpio headers. The ELF signature inside was invisible to the first scan because it was compressed.</figcaption></figure>
+<p>That last point is why real tools work recursively. <a href="https://github.com/ReFirmLabs/binwalk">binwalk</a>, the best-known firmware tool (version 3 is a rewrite in Rust), identifies and optionally extracts files embedded in other files, and plots entropy to spot unknown compression or encryption. Its <code>-M</code> (&quot;matryoshka&quot;) option, as its <a href="https://github.com/ReFirmLabs/binwalk/blob/master/src/cliparser.rs">source</a> puts it, will &quot;recursively scan extracted files&quot;: decompress, scan again, repeat. Our 32-line scanner is the same idea without the large signature library.</p>
+<p><strong>Case: the Juniper ScreenOS firmware (2015).</strong> When Juniper announced &quot;unauthorized code&quot; in its ScreenOS firewall software in December 2015, HD Moore, then a researcher at the security company Rapid7, described the unpacking in a blog post (not linked here: it prints the working backdoor password; <a href="https://www.kb.cert.org/vuls/id/640184">CERT/CC's note VU#640184</a> summarises the flaw): the firmware ZIP held a single binary made of a decompression stub followed by a gzip-compressed kernel. The x86 images came apart easily with binwalk; the XScale (big-endian ARM) images needed more work, then loaded into IDA Pro at address 0x80000 from file offset 0x20. ScreenOS is a single monolithic kernel, not Linux or BSD, so the &quot;filesystem&quot; was one large binary to reverse. Lesson 15 continues the story.</p>
+<aside><strong>Key:</strong> <p>Firmware analysis starts with layout, not code: find the magic numbers, check the headers' sizes and CRCs, map the entropy, carve each region, and repeat on what comes out. Only then pick the CPU and load address for the disassembler.</p></aside>
+<section><p><strong>Quiz:</strong> An entropy map shows a 64 KiB region at 7.99 with no known magic number at its start. What is the best interpretation?</p><ol type="A"><li>It is padding</li><li>Compressed or encrypted data in a format the scanner does not know; look for a header just before it and for the code that reads it</li><li>Uncompressed ARM code</li><li>An ELF file</li></ol><details><summary>Answer</summary><p><strong>Compressed or encrypted data in a format the scanner does not know; look for a header just before it and for the code that reads it</strong>. Near-8 entropy means the bytes look random: compressed or encrypted. Without a known signature, look nearby for a header, and in the bootloader or kernel for the routine that unpacks or decrypts it.</p></details></section>
+<section><p><strong>Quiz:</strong> Our scan found no ELF signature in the image, yet the extracted filesystem contained an ARM ELF binary. Why?</p><ol type="A"><li>The ELF magic is different on ARM</li><li>The scanner only reads the first 16 KiB</li><li>The filesystem was gzip-compressed, so the ELF bytes only existed after decompression</li><li>ELF files have no magic number</li></ol><details><summary>Answer</summary><p><strong>The filesystem was gzip-compressed, so the ELF bytes only existed after decompression</strong>. Signatures are only visible in uncompressed data. That is why extraction tools work recursively: decompress, then scan again.</p></details></section>
+<section><p><strong>Predict:</strong> The uImage header says size=46063 and the data CRC matches. What does a matching CRC tell you, and what does it not tell you?</p><details><summary>Answer</summary><p>It tells you the kernel bytes are intact and that you found the right start and length. It does not tell you they are authentic: a CRC is not a signature, and anyone who modifies the kernel can recompute it. U-Boot's documentation makes the same point about FIT hashes: they protect against corruption, not substitution. Authenticity needs a digital signature checked by the bootloader (lesson 14).</p></details></section>
+<p><a href="/courses/binary-reverse-engineering/12">← Automating Ghidra: headless analysis and scripts</a>  ·  <a href="/courses/binary-reverse-engineering/14">Inside extracted firmware: boot chain, filesystem and findings →</a></p>
+</main></div>
+  </body>
+</html>

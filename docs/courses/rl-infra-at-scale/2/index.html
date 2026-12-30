@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>The controller layer: one driver, SPMD workers and Ray placement (RL post-training infrastructure at scale, lesson 2) | DevDump</title>
+    <meta name="description" content="Picture lesson 1's GRPO loop on 16 GPUs. Something must decide that generation runs now, on which GPUs, and that the logprob pass starts when generation ends. There are two ways to write that something. A single controller is one central process that runs the algorithm and tells every worker what…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/rl-infra-at-scale/2" />
+    <meta property="og:title" content="The controller layer: one driver, SPMD workers and Ray placement (RL post-training infrastructure at scale, lesson 2)" />
+    <meta property="og:description" content="Picture lesson 1's GRPO loop on 16 GPUs. Something must decide that generation runs now, on which GPUs, and that the logprob pass starts when generation ends. There are two ways to write that something. A single controller is one central process that runs the algorithm and tells every worker what…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/rl-infra-at-scale/2" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/rl-infra-at-scale.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"The controller layer: one driver, SPMD workers and Ray placement","url":"https://devdump.katkode.com/courses/rl-infra-at-scale/2","isPartOf":{"@type":"Course","name":"RL post-training infrastructure at scale","url":"https://devdump.katkode.com/courses/rl-infra-at-scale"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/rl-infra-at-scale.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/rl-infra-at-scale">RL post-training infrastructure at scale</a> · lesson 2 of 9</p><h1>The controller layer: one driver, SPMD workers and Ray placement</h1>
+<p>Picture lesson 1's GRPO loop on 16 GPUs. Something must decide that generation runs now, on which GPUs, and that the logprob pass starts when generation ends. There are two ways to write that something. A <strong>single controller</strong> is one central process that runs the algorithm and tells every worker what to do. A <strong>multi-controller</strong> program gives every GPU process its own copy of the control logic: the <em>SPMD</em> style (single program, multiple data), in which all processes run the same program on their own slice of the data and coordinate only through collectives such as all-reduce. Megatron-Core and <code>torchrun</code> jobs are SPMD.</p>
+<p>HybridFlow, the paper behind verl, weighs the two. A single controller has a global view, so placement and execution order are easy to change, but it would drown in dispatch overhead if it sent every GPU operator to every worker. Multi-controller has almost no dispatch overhead, which is why training and serving engines use it, but an RLHF loop written that way mixes computation, collectives and point-to-point sends between models inside every worker's program. HybridFlow's observation: the RL dataflow has only a few nodes (generate, score, logprobs, train), so a single controller issuing <em>one call per node per step</em> costs nothing next to the work, while each model runs SPMD inside. That hybrid is what verl and NeMo RL build.</p>
+<figure><p><strong>Animation: One controller, three worker groups, two GPU pools</strong></p><ol><li>The algorithm lives in one process: the loop, the advantage math and the order of calls. It owns no GPU itself.</li><li>Each model is a worker group: one process per GPU, all running the same program (SPMD). The controller sends one call per group; the processes inside talk to each other over NCCL.</li><li>Worker groups sit on pools of reserved GPUs. Actor, rollout and reference share pool A and take turns (colocated, lesson 4); the reward model has pool B and can score responses as pool A finishes them.</li><li>Data does not have to pass through the controller: responses can move from pool A's processes to the reward workers directly while the controller holds only references.</li></ol></figure>
+<p>Ray supplies the processes. A Ray <strong>actor</strong> is a class instance running in its own worker process; the Ray docs call it &quot;essentially a stateful worker&quot;, so a model loaded in <code>__init__</code> stays on its GPU between calls. Calling <code>actor.method.remote(args)</code> returns at once with an <code>ObjectRef</code>, a future naming a result that will appear in Ray's object store (one per node). <code>ray.get(ref)</code> blocks and fetches the value. When a ref is passed as a top-level argument to another call, Ray fetches the data for the process that runs it, not for the caller.</p>
+<p>A <strong>placement group</strong> reserves GPUs before any actor starts. It is a list of <em>bundles</em>, each a set of resources such as {&quot;GPU&quot;: 1, &quot;CPU&quot;: 1} that must fit on one node, and Ray reserves all bundles atomically or none (gang scheduling), so a job never starts with half its workers. A strategy places the bundles: <code>STRICT_PACK</code> (all on one node or fail), <code>PACK</code> (one node if possible), <code>STRICT_SPREAD</code> (one node each or fail) and <code>SPREAD</code> (best effort). A tensor-parallel group belongs in one NVLink node, hence <code>STRICT_PACK</code>. NeMo RL wraps placement groups as a <code>RayVirtualCluster</code>; verl calls the reserved set a resource pool. Ray warns that bundle order need not match physical GPU order.</p>
+<figure><pre><code>import ray
+from ray.util.placement_group import placement_group
+from ray.util.scheduling_strategies import PlacementGroupSchedulingStrategy as PG
+
+ray.init(num_cpus=4, include_dashboard=False, log_to_driver=False)
+pg = placement_group([{&quot;CPU&quot;: 1}] * 4, strategy=&quot;STRICT_PACK&quot;)
+ray.get(pg.ready())        # all 4 bundles reserved together, or none
+
+@ray.remote(num_cpus=1)
+class Worker:              # one process; keeps state between calls
+    def __init__(self, rank):
+        self.rank = rank
+    def generate(self, prompts):
+        return [f&quot;{p}:ans{self.rank}&quot; for p in prompts]
+    def score(self, responses):
+        return [f&quot;scored by {self.rank}: {r}&quot; for r in responses]
+
+group = [Worker.options(scheduling_strategy=PG(
+            placement_group=pg, placement_group_bundle_index=i)).remote(i)
+         for i in range(4)]
+
+prompts = [f&quot;q{i}&quot; for i in range(8)]
+shards = [prompts[2 * i: 2 * i + 2] for i in range(4)]       # dispatch
+refs = [w.generate.remote(s) for w, s in zip(group, shards)]  # returns at once
+print(type(refs[0]).__name__)
+# pass futures straight on: worker 3 scores worker 0's output, etc.
+scored = [w.score.remote(r) for w, r in zip(group[::-1], refs)]
+print(ray.get(refs))       # collect
+print(ray.get(scored)[0])</code></pre><figcaption>Runs on a laptop CPU with Ray installed: four 1-CPU bundles stand in for four GPUs. Real worker groups add NCCL setup, ranks and environment variables.</figcaption></figure>
+<section><p><strong>Predict:</strong> The script prints three lines: the type of <code>refs[0]</code>, the gathered responses, and the first result of <code>scored</code>. What is <code>refs[0]</code>, and which worker scores q0's answer?</p><details><summary>Answer</summary><p>Real output:</p>
+<pre><code>ObjectRef
+[['q0:ans0', 'q1:ans0'], ['q2:ans1', 'q3:ans1'], ['q4:ans2', 'q5:ans2'], ['q6:ans3', 'q7:ans3']]
+['scored by 3: q0:ans0', 'scored by 3: q1:ans0']</code></pre>
+<p><code>generate.remote</code> returned a future immediately, so all four workers ran in parallel. Worker 3 scored worker 0's answers because <code>group[::-1]</code> paired them, and the answers reached it from the object store as an argument: the driver called <code>ray.get</code> on them only for printing. This is the dispatch, execute, collect pattern every RL framework wraps.</p></details></section>
+<p>A worked placement. Sixteen GPUs on two nodes of 8. Actor training, rollout and reference share pool A, 12 GPUs: all 8 of node 1 and 4 of node 2. The reward model gets pool B, the other 4 GPUs of node 2. Each pool is one <code>STRICT_PACK</code> placement group per node with 1-GPU bundles, and a role-to-pool map tells the controller where to create each worker group:</p>
+<figure><pre><code>pools = {                     # GPUs per node, one placement group per entry
+    &quot;pool_a&quot;: [8, 4],          # node 1: 8 GPUs, node 2: 4 GPUs
+    &quot;pool_b&quot;: [4],             # node 2: the other 4 GPUs
+}
+roles = {
+    &quot;actor&quot;: &quot;pool_a&quot;, &quot;rollout&quot;: &quot;pool_a&quot;, &quot;reference&quot;: &quot;pool_a&quot;,
+    &quot;reward_model&quot;: &quot;pool_b&quot;,
+}
+# worker group per role: len(pool) processes, one per bundle;
+# roles that share a pool are colocated and run in turn</code></pre><figcaption>A sketch, not any framework's exact API. The verl and nemo-rl courses show their real configuration and worker-group classes.</figcaption></figure>
+<figure><p><strong>Animation: One GRPO step from the controller's point of view</strong></p><ol><li>Dispatch: the controller splits the prompts by data-parallel rank and makes one call to the rollout group. It gets back futures at once.</li><li>The responses go to the reward group, as references the reward workers resolve (HybridFlow's design) or as data the controller forwards (common in practice).</li><li>Old-policy and reference logprobs are batch forward passes on pool A, after the rollout engine has released its memory.</li><li>Advantages are a few arithmetic operations per response, done by the controller (or a worker). Then one call runs the whole SPMD update; only metrics come back.</li><li>Weight sync: the controller only triggers it. The bytes go from actor processes to rollout processes over CUDA IPC or NCCL (lesson 6).</li></ol></figure>
+<p>Where does the batch travel? Weights never pass through the controller, but in many implementations the batch does: verl's classic trainer and NeMo RL both route data through the single controller or through channels it sets up. That is modest per step. 512 responses of 8192 tokens are 4.19 million tokens; at 28 bytes per token (an int64 token id plus float32 rollout, old and reference logprobs, advantage and loss mask) that is 117 MB, serialized by one Python process. It grows with batch, length and images, and the controller becomes a bottleneck. verl's <a href="https://github.com/verl-project/verl/blob/main/docs/data/transfer_queue.md">TransferQueue</a> moves samples into distributed storage units and leaves the controller only metadata; its docs report one adopter cutting the master node's data-plane peak memory by 91% on 32 nodes.</p>
+<aside><strong>Key:</strong> <p>Single controller describes who decides, not where the bytes go. One process holds the algorithm and makes one call per worker group; each group runs SPMD on GPUs reserved by placement groups; bulk data moves worker to worker as object references, NCCL or a data plane.</p></aside>
+<section><p><strong>Quiz:</strong> A colleague objects to a single-controller RL design: &quot;every tensor will funnel through one Python process&quot;. What is the best answer?</p><ol type="A"><li>They are right, which is why large systems use multi-controller RL loops</li><li>Tensors are small in RL, so it does not matter</li><li>Ray copies every tensor to the driver, but compresses it first</li><li>The controller passes references and makes one call per worker group; weights move over NCCL or IPC and batches can move worker to worker or through a data plane such as TransferQueue</li></ol><details><summary>Answer</summary><p><strong>The controller passes references and makes one call per worker group; weights move over NCCL or IPC and batches can move worker to worker or through a data plane such as TransferQueue</strong>. HybridFlow keeps control centralized but lets each GPU fetch only its slice of another model's output, so the transfer happens between workers. Weights never go through the driver. Batch data sometimes does in practice, which is why newer designs add a data plane, but it is a design choice, not a property of single control.</p></details></section>
+<section><p><strong>Quiz:</strong> A rollout engine uses tensor parallelism 8 and must sit on one 8-GPU NVLink node. Which placement-group strategy matches that requirement?</p><ol type="A"><li>STRICT_PACK with eight 1-GPU bundles</li><li>SPREAD with eight 1-GPU bundles</li><li>PACK, because it always succeeds on one node</li><li>STRICT_SPREAD, so each GPU gets its own node</li></ol><details><summary>Answer</summary><p><strong>STRICT_PACK with eight 1-GPU bundles</strong>. STRICT_PACK places all bundles on a single node or fails to create the group. PACK is only best effort and may spill bundles to another node, which would put tensor-parallel all-reduces on the slower network. SPREAD and STRICT_SPREAD do the opposite of what is needed.</p></details></section>
+<p><a href="/courses/rl-infra-at-scale/1">← One RL step is five workloads on two kinds of engine</a>  ·  <a href="/courses/rl-infra-at-scale/3">The long tail: why one response can idle a whole cluster →</a></p>
+</main></div>
+  </body>
+</html>

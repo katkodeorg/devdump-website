@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Snapshots: how each transaction picks its version (MVCC and transaction isolation levels, lesson 2) | DevDump</title>
+    <meta name="description" content="Every tuple carries xmin and xmax. To decide which versions to show, a transaction needs to know which other transactions count as already happened from its point of view. That knowledge is a snapshot. Transaction IDs (XIDs) come from one global 32-bit counter. PostgreSQL assigns one lazily, when…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/mvcc-isolation-levels/2" />
+    <meta property="og:title" content="Snapshots: how each transaction picks its version (MVCC and transaction isolation levels, lesson 2)" />
+    <meta property="og:description" content="Every tuple carries xmin and xmax. To decide which versions to show, a transaction needs to know which other transactions count as already happened from its point of view. That knowledge is a snapshot. Transaction IDs (XIDs) come from one global 32-bit counter. PostgreSQL assigns one lazily, when…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/mvcc-isolation-levels/2" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/mvcc-isolation-levels.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Snapshots: how each transaction picks its version","url":"https://devdump.katkode.com/courses/mvcc-isolation-levels/2","isPartOf":{"@type":"Course","name":"MVCC and transaction isolation levels","url":"https://devdump.katkode.com/courses/mvcc-isolation-levels"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/mvcc-isolation-levels.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/mvcc-isolation-levels">MVCC and transaction isolation levels</a> · lesson 2 of 10</p><h1>Snapshots: how each transaction picks its version</h1>
+<p>Every tuple carries <code>xmin</code> and <code>xmax</code>. To decide which versions to show, a transaction needs to know which other transactions count as <em>already happened</em> from its point of view. That knowledge is a <strong>snapshot</strong>.</p>
+<p>Transaction IDs (<strong>XIDs</strong>) come from one global 32-bit counter. PostgreSQL assigns one lazily, when a transaction first writes, so a read-only transaction may never get one. Commit or abort status for each XID is recorded in the <code>pg_xact</code> directory.</p>
+<p>A PostgreSQL snapshot has three parts, printed as <code>xmin:xmax:xip_list</code>:</p>
+<ul><li><code>xmin</code>: the lowest XID still running. Every XID below it has finished (committed or aborted).</li><li><code>xmax</code>: one past the highest finished XID. Every XID at or above it had not finished, so it is invisible.</li><li><code>xip_list</code>: the XIDs between the two that were still in progress.</li></ul>
+<p>Careful: these snapshot fields reuse the names of the tuple header fields but mean something else. A tuple's <code>xmin</code> is the one transaction that inserted it; a snapshot's <code>xmin</code> and <code>xmax</code> are the bounds of a range of XIDs. The docs' example <code>10:20:10,14,15</code> means xmin 10, xmax 20, with 10, 14 and 15 in progress.</p>
+<p>The rule then has two halves. A tuple is visible when its <strong>inserter</strong> counts as committed for this snapshot, and its <strong>deleter</strong> does not. An XID counts as committed for the snapshot when it is below <code>xmax</code>, not in <code>xip_list</code>, and <code>pg_xact</code> says it committed. A transaction also sees its own inserts and not its own deletes.</p>
+<figure><pre><code>def finished_and_committed(xid, snap):
+    if xid &gt;= snap.xmax:        # not finished at snapshot
+        return False
+    if xid in snap.xip:         # still running at snapshot time
+        return False
+    return status[xid] == &quot;committed&quot;  # done: committed or aborted
+
+def visible(t, snap, me):
+    if t.xmin == me:            # my own insert
+        created = True
+    else:
+        created = finished_and_committed(t.xmin, snap)
+    if not created:
+        return False
+    if t.xmax == 0:             # never deleted
+        return True
+    if t.xmax == me:            # I deleted it myself
+        return False
+    return not finished_and_committed(t.xmax, snap)</code></pre><figcaption>Simplified from HeapTupleSatisfiesMVCC in PostgreSQL's heapam_visibility.c. The real code also handles subtransactions, command IDs within a transaction, frozen tuples (lesson 8) and hint bits: flags cached in the tuple header once a commit or abort is known, saving pg_xact lookups.</figcaption></figure>
+<p>Now a worked example. Our snapshot is <code>100:104:100,102</code>. Status in <code>pg_xact</code>: 99 and 101 committed, 103 aborted, 100 and 102 still running at snapshot time, and 104 committed later, after the snapshot was taken. We are a read-only query with no XID of our own. Below are 8 tuples; work out which ones we see.</p>
+<figure><p><strong>Animation: Snapshot 100:104:100,102 judging 8 tuples</strong></p><ol><li>Eight tuples. Inserters 99 and 101 are below xmax, not in the in-progress list, and committed. 102 is in the list, 103 aborted, 104 is at or above xmax.</li><li>v1 and v3: committed inserter, never deleted, so visible. v2: inserted by 99 but deleted by 101, which committed before our snapshot, so hidden.</li><li>v4: the deleter 102 was still running when we took the snapshot, so its delete does not count for us. We still see v4, even if 102 has committed since.</li><li>v5 (inserter 102 in progress), v6 (inserter 103 aborted) and v7 (inserter 104 at or above xmax) all fail the inserter test: hidden.</li><li>v8: inserted by committed 101; its deleter 103 aborted, so the delete never happened. Visible. Final answer: v1, v3, v4 and v8.</li></ol></figure>
+<figure><p><strong>Animation: Tracing visible() for v4 and v8</strong></p><ol><li>v4 has xmin 99, xmax 102. We have no XID, so me is None and the first branch is skipped.</li><li>99 is below xmax 104 and not in xip, and pg_xact says committed. The tuple was created as far as we are concerned.</li><li>The tuple has a deleter, 102. Since 102 is in xip, finished_and_committed returns False, so the delete is invisible and visible() returns True.</li><li>v8 has xmin 101, xmax 103. 101 passes. 103 is below 104 and not in xip, but its status is aborted, so the delete does not count.</li></ol></figure>
+<section><p><strong>Predict:</strong> A second query takes its snapshot after 102 commits, while 104 has still not committed and nothing else has changed. Which of v4 and v5 does it see?</p><details><summary>Answer</summary><p>It sees <strong>v5 but not v4</strong>. The new snapshot is <code>100:104:100</code> (only 100 is still running). Now 102 counts as committed: v5's inserter is visible, and v4's deleter is visible, so v4 disappears. Nothing on the page changed; only the snapshot did. This is exactly the lever that isolation levels pull in the next lesson.</p></details></section>
+<aside><strong>Key:</strong> <p>Visibility is decided at read time by comparing tuple stamps against the reader's snapshot. Changing <em>when</em> the snapshot is taken changes what a transaction sees, without touching the data.</p></aside>
+<aside><strong>Tip:</strong> <p>You can watch this live: <code>SELECT xmin, xmax, * FROM accounts;</code> shows the system columns, and <code>SELECT pg_current_snapshot();</code> prints your snapshot in the <code>xmin:xmax:xip_list</code> form.</p></aside>
+<section><p><strong>Quiz:</strong> Snapshot is 200:210:203,207. A tuple has xmin 205 (committed) and xmax 207 (committed after the snapshot was taken). Is it visible?</p><ol type="A"><li>No, because 207 committed</li><li>No, because 205 is above the snapshot xmin</li><li>Yes, because 207 was in progress at snapshot time so its delete is not seen</li><li>Yes, but only if the reader is 207 itself</li></ol><details><summary>Answer</summary><p><strong>Yes, because 207 was in progress at snapshot time so its delete is not seen</strong>. 205 is below xmax 210, not in xip and committed, so the insert counts. 207 is in xip, so its delete is invisible to this snapshot regardless of what happened later. Being above snapshot xmin (200) does not matter; only xmax and xip decide.</p></details></section>
+<section><p><strong>Quiz:</strong> Why does a tuple with xmin 104 count as invisible for snapshot 100:104:100,102 even though 104 has since committed?</p><ol type="A"><li>Because 104 is greater than or equal to the snapshot xmax, so it had not finished when the snapshot was taken</li><li>Because 104 is not in pg_xact yet</li><li>Because aborted and committed are treated the same</li><li>Because the reader has no XID</li></ol><details><summary>Answer</summary><p><strong>Because 104 is greater than or equal to the snapshot xmax, so it had not finished when the snapshot was taken</strong>. Snapshot xmax is one past the highest finished XID. Anything at or above it was still running or not yet started when the snapshot was taken, so its work is invisible for the life of that snapshot.</p></details></section>
+<p><a href="/courses/mvcc-isolation-levels/1">← Why a database keeps old copies of rows</a>  ·  <a href="/courses/mvcc-isolation-levels/3">Read Committed vs Repeatable Read: when the snapshot is taken →</a></p>
+</main></div>
+  </body>
+</html>

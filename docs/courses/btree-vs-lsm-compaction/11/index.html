@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Lab: build a toy LSM and measure its amplification (B-trees vs LSM-trees and compaction, lesson 11) | DevDump</title>
+    <meta name="description" content="Time to test the models against bytes you count yourself. The lab is a toy LSM in about 150 lines of standard-library Python: - a dict memtable of 2,000 entries, sorted on flush; - SST files written as sorted text lines, with a sparse index (one entry per 16 lines) and a 10-bits-per-key Bloom…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/btree-vs-lsm-compaction/11" />
+    <meta property="og:title" content="Lab: build a toy LSM and measure its amplification (B-trees vs LSM-trees and compaction, lesson 11)" />
+    <meta property="og:description" content="Time to test the models against bytes you count yourself. The lab is a toy LSM in about 150 lines of standard-library Python: - a dict memtable of 2,000 entries, sorted on flush; - SST files written as sorted text lines, with a sparse index (one entry per 16 lines) and a 10-bits-per-key Bloom…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/btree-vs-lsm-compaction/11" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/btree-vs-lsm-compaction.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Lab: build a toy LSM and measure its amplification","url":"https://devdump.katkode.com/courses/btree-vs-lsm-compaction/11","isPartOf":{"@type":"Course","name":"B-trees vs LSM-trees and compaction","url":"https://devdump.katkode.com/courses/btree-vs-lsm-compaction"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/btree-vs-lsm-compaction.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/btree-vs-lsm-compaction">B-trees vs LSM-trees and compaction</a> · lesson 11 of 11</p><h1>Lab: build a toy LSM and measure its amplification</h1>
+<p>Time to test the models against bytes you count yourself. The lab is a toy LSM in about 150 lines of standard-library Python:</p>
+<ul><li>a dict memtable of 2,000 entries, sorted on flush;</li><li>SST files written as sorted text lines, with a sparse index (one entry per 16 lines) and a 10-bits-per-key Bloom filter;</li><li>a k-way merge built on <code>heapq.merge</code> that keeps the newest version of each key and drops tombstones only when nothing older can lie below;</li><li>two policies with $T = 4$, leveled and tiered.</li></ul>
+<p>Write amplification is measured as bytes of SST files actually written to disk divided by user bytes (key, value and two separator bytes per put). There is no WAL, so the WAL's extra 1 is left out.</p>
+<p>Leveled: L0 compacts into L1 when it holds 4 files; L1's target is one L0 trigger's worth (4 memtables, as the RocksDB tuning guide recommends), and each deeper level's target is 4x larger. An over-target level merges one randomly picked file with the overlapping files of the next level. Tiered: when a level holds 4 runs, all 4 merge into one run of the next level, the classic tiering of the Monkey and Dostoevsky papers rather than RocksDB's universal rules.</p>
+<p>Workload: 100,000 puts of random 16-character hex keys with 100-byte values, then 5,000 Gets for missing keys and 5,000 for present ones. A second run loads 400,000 keys.</p>
+<figure><pre><code>def merge(runs, bottom):            # newest version wins
+    heap = []
+    for r in runs:
+        files = r if isinstance(r, list) else [r]
+        newest = max(s.id for s in files)  # higher id = newer
+        it = (kv for s in files for kv in s.items())
+        heap.append(((k, -newest, v) for k, v in it))
+    last = None
+    for k, _, v in heapq.merge(*heap):
+        if k == last: continue          # older version: shadowed
+        last = k
+        if v == TOMB and bottom: continue   # nothing older below
+        yield k, v
+
+def compact(self):                  # leveled, T = 4
+    if len(self.levels[0]) &gt;= T:    # L0 trigger: T files
+        self.merge_into(1, self.levels[0]); self.levels[0] = []
+    for lvl in range(1, len(self.levels) - 1):
+        target = T * MEM * T ** (lvl - 1)   # L1 = one L0 trigger
+        while sum(s.n for s in self.levels[lvl]) &gt; target:
+            pick = self.levels[lvl].pop(random.randrange(len(self.levels[lvl])))
+            self.merge_into(lvl + 1, [pick])
+
+def merge_into(self, lvl, inputs):  # inputs plus overlapping files below
+    lo, hi = min(s.lo for s in inputs), max(s.hi for s in inputs)
+    over = [s for s in self.levels[lvl] if s.hi &gt;= lo and s.lo &lt;= hi]
+    keep = [s for s in self.levels[lvl] if s not in over]
+    new = self.write_files(merge(inputs + over, lvl &gt;= self.deepest()))
+    for s in inputs + over: s.drop()
+    self.levels[lvl] = sorted(keep + new, key=lambda s: s.lo)</code></pre><figcaption>Excerpt of lsm_lab.py, lightly condensed: the merge, the leveled trigger loop and the per-file compaction. The SST class, Bloom filter, tiered policy and Get are in the full script.</figcaption></figure>
+<section><p><strong>Predict:</strong> Before the results: with T = 4 and 100,000 keys (50 memtable flushes), the model from lesson 8 gives a leveled bound of 1 + 2 + 4 + 4 = 11 and a tiered cost of about 3. Will the measured leveled figure be near 11, well below it, or above it?</p><details><summary>Answer</summary><p><strong>Well below.</strong> The run measured <strong>6.34x</strong> for leveled (74.8 MB written for 11.8 MB of user data) and <strong>2.92x</strong> for tiered (34.5 MB). The bound charges every level a full T, but a randomly picked file overlaps fewer than T files below on average, and the last level held 28 files against a target of 64. RocksDB's wiki calls 10 per level a worst case, and Mark Callaghan reports about 7 in practice at a ratio of 10.</p></details></section>
+<figure><p><strong>Animation: Toy LSM: measured write amplification vs the model</strong></p><ol><li>100,000 keys (11.8 MB of user data): leveled wrote 6.34x against a bound of 11 for its three levels below L0; tiered wrote 2.92x, about one write per level crossed. Real output from one run.</li><li>400,000 keys (47.2 MB): one more level each. Leveled rose to 10.30x (bound 15), tiered to 3.92x (model 4). Tiered grew by about one rewrite, leveled by about four.</li></ol></figure>
+<figure><p><strong>Animation: Toy LSM: files read per Get (100,000 keys)</strong></p><ol><li>Missing keys: without filters, 3.76 file reads (L0's 2 files plus one candidate per level, fewer when a file's key range rules the key out) for leveled, 5.00 for tiered's 5 runs. Filters cut both to about 0.03.</li><li>Present keys: without filters a Get reads every newer candidate file before the hit (3.50 and 3.90); with filters it reads about 1.02, the hit plus an occasional false positive.</li></ol></figure>
+<figure><pre><code>$ python3 lsm_lab.py
+leveled bloom=False user=11.8 MB written=74.8 MB WA=6.34 shape=[2, 4, 16, 28] reads/miss=3.762 reads/hit=3.504
+leveled bloom=True  user=11.8 MB written=74.8 MB WA=6.34 shape=[2, 4, 16, 28] reads/miss=0.029 reads/hit=1.020
+tiered  bloom=False user=11.8 MB written=34.5 MB WA=2.92 shape=[2, 3] reads/miss=4.997 reads/hit=3.899
+tiered  bloom=True  user=11.8 MB written=34.5 MB WA=2.92 shape=[2, 3] reads/miss=0.037 reads/hit=1.021
+# n=400,000
+leveled bloom=True  user=47.2 MB written=486.2 MB WA=10.30 shape=[4, 16, 64, 116] reads/miss=0.025 reads/hit=1.014
+tiered  bloom=True  user=47.2 MB written=185.0 MB WA=3.92 shape=[2, 3] reads/miss=0.043 reads/hit=1.025</code></pre><figcaption>Real output (file counts trimmed from each line). shape lists files per non-empty level for leveled, runs per non-empty level for tiered. Each run wrote under 0.5 GB and its files were deleted afterwards.</figcaption></figure>
+<p>With a real engine the same experiment is a pair of <code>db_bench</code> runs, RocksDB's benchmark tool. The flags below are defined in its <code>db_bench_tool.cc</code> (<code>--compaction_style=1</code> selects universal, the value of <code>kCompactionStyleUniversal</code>). They were <strong>not run</strong> for this course: no RocksDB build was available, so no numbers are shown for them.</p>
+<figure><pre><code># Example commands. Flags from tools/db_bench_tool.cc; see the Benchmarking tools wiki.
+./db_bench --benchmarks=&quot;fillrandom,stats&quot; --num=10000000 \
+  --key_size=16 --value_size=100 --bloom_bits=10 --statistics
+./db_bench --benchmarks=&quot;readrandom,stats&quot; --use_existing_db --num=10000000 \
+  --key_size=16 --bloom_bits=10
+
+# The same load with universal (tiered) compaction:
+./db_bench --benchmarks=&quot;fillrandom,stats&quot; --num=10000000 \
+  --key_size=16 --value_size=100 --bloom_bits=10 --statistics \
+  --compaction_style=1
+./db_bench --benchmarks=&quot;readrandom,stats&quot; --use_existing_db --num=10000000 \
+  --key_size=16 --bloom_bits=10 --compaction_style=1</code></pre></figure>
+<p>The <code>stats</code> step prints the compaction stats that RocksDB also writes to its LOG every <code>stats_dump_period_sec</code> (600 s by default), described on the <a href="https://github.com/facebook/rocksdb/wiki/Compaction-Stats-and-DB-Status">compaction stats wiki</a>. Per level it reports Read(GB) with its parts Rn(GB) and Rnp1(GB) (bytes read from levels N and N+1), Write(GB), Wnew(GB), Moved(GB) (files moved down without rewriting) and <strong>W-Amp</strong>, defined as bytes written to level N+1 divided by bytes read from level N. The DB Stats section that follows reports user ingest, the denominator for the whole engine's write amplification, and stall time.</p>
+<aside><strong>Warn:</strong> <p>Toy caveats: text files instead of blocks, no compression, no WAL, random file picking instead of RocksDB's priorities, and classic tiering instead of universal compaction's rules. The trends carry over (leveled pays more writes, and both need filters for point reads); the exact factors do not.</p></aside>
+<aside><strong>Key:</strong> <p>Counting bytes beats trusting a formula. Amplification depends on how full the last level is, how files overlap and how keys are distributed, so measure with your own data shape, and read W-Amp per level to see where the writes go.</p></aside>
+<section><p><strong>Quiz:</strong> In the lab, leveled write amplification at 100,000 keys was 6.34 while the model's bound was 11. Which explanation fits?</p><ol type="A"><li>Python buffered some writes, so they were never counted</li><li>Bloom filters reduce the bytes compaction writes</li><li>Tombstones were dropped before the bottom level</li><li>The bound charges every level a full T, but a picked file overlaps fewer than T files below on average and the last level was far from full</li></ol><details><summary>Answer</summary><p><strong>The bound charges every level a full T, but a picked file overlaps fewer than T files below on average and the last level was far from full</strong>. The workload has no deletes, and filters only affect reads. Bytes were measured from file sizes on disk. The T x L bound assumes worst-case overlap at every level and a full last level; here the last level held 28 of a possible 64 files.</p></details></section>
+<p><a href="/courses/btree-vs-lsm-compaction/10">← Choosing an engine: tradeoffs, write stalls and failure modes</a>  </p>
+</main></div>
+  </body>
+</html>

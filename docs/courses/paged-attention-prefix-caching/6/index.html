@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Prefill on top of a cached prefix, and sharing the compute too (PagedAttention and prefix caching, lesson 6) | DevDump</title>
+    <meta name="description" content="Lesson 5 found the cached blocks; this lesson is what the engine does next. Tiny example: a second request has a 7-token prompt whose first 4 tokens hit the cache. Only tokens 4, 5 and 6 go through the model. In every layer their queries must attend to the 4 cached keys and values, read through…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/paged-attention-prefix-caching/6" />
+    <meta property="og:title" content="Prefill on top of a cached prefix, and sharing the compute too (PagedAttention and prefix caching, lesson 6)" />
+    <meta property="og:description" content="Lesson 5 found the cached blocks; this lesson is what the engine does next. Tiny example: a second request has a 7-token prompt whose first 4 tokens hit the cache. Only tokens 4, 5 and 6 go through the model. In every layer their queries must attend to the 4 cached keys and values, read through…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/paged-attention-prefix-caching/6" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/paged-attention-prefix-caching.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Prefill on top of a cached prefix, and sharing the compute too","url":"https://devdump.katkode.com/courses/paged-attention-prefix-caching/6","isPartOf":{"@type":"Course","name":"PagedAttention and prefix caching","url":"https://devdump.katkode.com/courses/paged-attention-prefix-caching"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/paged-attention-prefix-caching.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/paged-attention-prefix-caching">PagedAttention and prefix caching</a> · lesson 6 of 8</p><h1>Prefill on top of a cached prefix, and sharing the compute too</h1>
+<p>Lesson 5 found the cached blocks; this lesson is what the engine does next. Tiny example: a second request has a 7-token prompt whose first 4 tokens hit the cache. Only tokens 4, 5 and 6 go through the model. In every layer their queries must attend to the 4 cached keys and values, read through the block table, plus their own keys and values, which are written into new blocks in the same forward pass.</p>
+<figure><p><strong>Animation: Which keys each query may attend to (1 = allowed)</strong></p><ol><li>Full prefill of a 7-token prompt: query i attends to keys 0 to i, the causal triangle.</li><li>A second request shares tokens 0 to 3 with a cached one. Their rows disappear: no queries, keys or values are computed for them, the cached KV is used instead.</li><li>The rectangular part: every new query (positions 4 to 6) reads all 4 cached keys.</li><li>The triangular part: new tokens attend causally among themselves. The kernel sees a 3 x 7 problem whose causal mask is shifted right by 4.</li></ol></figure>
+<p>One more detail makes the result exact: positions. Many current models, Llama among them, use <strong>RoPE</strong> (rotary position embedding), which rotates pairs of numbers in each query and key by an angle proportional to the token's position, so that a query-key score depends on how far apart the two tokens are. Cached keys were rotated at positions 0 to 3 when they were first computed. The new tokens must be rotated at positions 4 to 6, not restarted at 0, or every distance to a cached key is wrong. The script checks both.</p>
+<figure><pre><code>import numpy as np
+rng = np.random.default_rng(0)
+T, P, D = 7, 4, 8                  # 7 prompt tokens, 4 cached, head dim 8
+x = rng.standard_normal((T, D))    # stand-in hidden states
+Wq, Wk, Wv = (rng.standard_normal((D, D)) for _ in range(3))
+
+def rope(v, pos):                  # rotate dim pairs by pos * freq
+    h = D // 2
+    f = pos[:, None] * 10000.0 ** (-np.arange(h) / h)
+    c, s = np.cos(f), np.sin(f)
+    return np.hstack([v[:, :h] * c - v[:, h:] * s, v[:, :h] * s + v[:, h:] * c])
+
+def attend(q, k, v, mask):
+    s = np.where(mask, q @ k.T / np.sqrt(D), -np.inf)
+    w = np.exp(s - s.max(1, keepdims=True))
+    return (w / w.sum(1, keepdims=True)) @ v
+
+pos = np.arange(T)
+full = attend(rope(x @ Wq, pos), rope(x @ Wk, pos), x @ Wv,
+              np.tril(np.ones((T, T), bool)))
+
+# second request: tokens 0..3 hit the cache, tokens 4..6 are computed
+kc, vc = rope(x[:P] @ Wk, pos[:P]), x[:P] @ Wv     # cached earlier
+new = np.arange(P, T)
+mask = pos[None, :] &lt;= new[:, None]                # 3 x 7
+print(mask.astype(int))
+k = np.vstack([kc, rope(x[P:] @ Wk, new)])
+v = np.vstack([vc, x[P:] @ Wv])
+out = attend(rope(x[P:] @ Wq, new), k, v, mask)
+print(&quot;max diff vs full prefill:&quot;, np.abs(out - full[P:]).max())
+
+# bug: new tokens get positions 0, 1, 2 instead of 4, 5, 6
+kb = np.vstack([kc, rope(x[P:] @ Wk, new - P)])
+bad = attend(rope(x[P:] @ Wq, new - P), kb, v, mask)
+print(&quot;positions restarted at 0:&quot;, np.abs(bad - full[P:]).max().round(3))</code></pre><figcaption>One attention head with random weights. The test is that prefill on top of the cache reproduces a full prefill, not what the layer computes. Runs with Python 3 and NumPy.</figcaption></figure>
+<figure><pre><code>[[1 1 1 1 1 0 0]
+ [1 1 1 1 1 1 0]
+ [1 1 1 1 1 1 1]]
+max diff vs full prefill: 0.0
+positions restarted at 0: 3.404</code></pre><figcaption>Output of a real run. With positions 4 to 6 the outputs match a full prefill exactly; restarting positions at 0 changes them by up to 3.4.</figcaption></figure>
+<p>This is the same code path as <strong>chunked prefill</strong>, where a long prompt is computed a chunk per step to share steps with decoding: the second chunk attends to the first chunk's KV exactly as a prefix hit does, it just computed that KV itself one step earlier. vLLM's scheduler makes this explicit. A comment in its source says there is no prefill or decode phase: each request has a count of computed tokens, a prefix hit simply starts that count above zero, and each step schedules tokens to close the gap, which covers chunked prefill, prefix caching and speculative decoding alike.</p>
+<p>Two rules decide where a hit ends in vLLM. Hits are whole blocks, so a hit is rounded down to a block boundary and the tokens after it are recomputed even if they were cached. And the last prompt token is always recomputed, because its forward pass yields the logits for the first output token; the hit is capped at the prompt length minus 1 before rounding. A comment in the KV-cache manager notes that this can recompute a whole block rather than one token.</p>
+<section><p><strong>Predict:</strong> Block size 16. A 32-token prompt is sent twice; the first request's 2 blocks are both cached when the second arrives. How many prompt tokens does the second request compute? And for a 33-token prompt sent twice?</p><details><summary>Answer</summary><p><strong>16 and 1.</strong> For 32 tokens the hit is capped at 31, then rounded down to a block boundary: 16 tokens hit, so the whole second block (16 tokens) is recomputed just to get the last token's logits.</p>
+<p>For 33 tokens the cap is 32, which is a block boundary, so 32 tokens hit and only token 32 is computed. One extra token cut the recomputed prompt tokens from 16 to 1.</p></details></section>
+<p><strong>Sharing memory is not sharing reads.</strong> Take 32 requests decoding at once over the same 4,000-token prompt, for example parallel samples or many users of one long document. Paged blocks store the prefix once. But each decode step runs attention for 32 queries, and a standard decode kernel handles each request separately: it loads the request's KV, shared blocks included, and does a matrix-vector product with its one query. So the shared prefix is read from GPU memory 32 times per step, per layer.</p>
+<p><strong>Cascade inference</strong> (FlashInfer) and <strong>Hydragen</strong> split attention in two: all 32 queries attend to the shared prefix together, as one matrix-matrix product that loads each prefix tile once, and each query attends to its own suffix separately. The two partial results are merged with the same max-and-sum rescale as lesson 3's partitions (vLLM itself added cascade attention in 2025 and removed it in October 2026).</p>
+<figure><p><strong>Animation: 32 requests sharing a 4,000-token prefix (Llama 3 8B, BF16)</strong></p><ol><li>KV stored, at 128 KiB per token and 200 private tokens per request: 32 x 4,200 tokens = 16.4 GiB with private copies, 10,400 tokens = 1.27 GiB once the prefix blocks are shared.</li><li>KV read per decode step: with plain paged attention each of the 32 queries still loads the whole prefix, 16.4 GiB per step, same as private copies. Cascade reads the prefix once: 1.27 GiB, 12.9x less.</li></ol></figure>
+<p>Published measurements (not run here): the FlashInfer blog reports up to 31x faster shared-prefix batch decoding than vLLM's PagedAttention kernel on an H100, and Hydragen reports up to 32x higher end-to-end throughput for CodeLlama-13b, with throughput falling under 15% as the shared prefix grows from 1K to 16K tokens while baselines lose over 90%. Gains need long prefixes and big batches; the FlashInfer course covers the kernels, the merge operator and when cascading does not pay (lesson &quot;Attention states, cascade attention and composable formats&quot;).</p>
+<aside><strong>Warn:</strong> <p>A common misconception: &quot;the prefix is shared, so it is cheap to decode against&quot;. Block sharing saves storage (room for a bigger batch) and prefill compute. Decode traffic only drops when the kernel batches the queries that read the shared blocks, as cascade attention does.</p></aside>
+<aside><strong>Key:</strong> <p>A prefix hit turns prefill into a smaller prefill with an offset: new queries see a rectangle of cached keys plus a causal triangle, at positions that continue from the cache. Hits end on block boundaries and never include the last prompt token.</p></aside>
+<section><p><strong>Quiz:</strong> 32 requests share a 4,000-token prompt through shared paged blocks, stored once. During decoding, why does attention still move about 32 prefixes' worth of KV per step?</p><ol type="A"><li>Copy-on-write duplicates the prefix at the first decode step</li><li>The block table has to be copied once per request</li><li>Each request's query runs its own matrix-vector product, which loads the shared blocks itself; sharing removed duplicate storage, not duplicate reads</li><li>Prefix caching is switched off during decoding</li></ol><details><summary>Answer</summary><p><strong>Each request's query runs its own matrix-vector product, which loads the shared blocks itself; sharing removed duplicate storage, not duplicate reads</strong>. Copy-on-write only copies a shared block that someone writes into, and prefix blocks are full and never written. The shared blocks stay single copies, but a per-request decode kernel reads them once per request. Cascade inference or Hydragen batch the 32 queries against the prefix so it is read once.</p></details></section>
+<section><p><strong>Quiz:</strong> An engine computes 3 new tokens on top of a 4-token cached prefix but gives them RoPE positions 0, 1 and 2. What happens?</p><ol type="A"><li>Nothing: positions only matter for the cached tokens</li><li>Outputs differ from a full prefill, because the new tokens are rotated as if they started the sequence, so their distances to the cached keys are wrong</li><li>The engine detects it and recomputes the prefix</li><li>Only the first new token is affected</li></ol><details><summary>Answer</summary><p><strong>Outputs differ from a full prefill, because the new tokens are rotated as if they started the sequence, so their distances to the cached keys are wrong</strong>. RoPE makes a score depend on the distance between query and key positions. The cached keys sit at positions 0 to 3; new tokens at 0 to 2 would look 4 positions closer than they are, so every score changes (the script's 3.4 difference). Nothing crashes, which is what makes the bug dangerous.</p></details></section>
+<p><a href="/courses/paged-attention-prefix-caching/5">← Automatic prefix caching in vLLM: hashing full blocks</a>  ·  <a href="/courses/paged-attention-prefix-caching/7">RadixAttention, cache-aware scheduling, and when caching pays →</a></p>
+</main></div>
+  </body>
+</html>

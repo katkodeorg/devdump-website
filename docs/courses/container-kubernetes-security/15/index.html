@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Runtime detection with Falco and the Kubernetes audit log (Container and Kubernetes security, lesson 15) | DevDump</title>
+    <meta name="description" content="Prevention fails eventually: a new runtime bug, a misconfigured namespace, a stolen token. Detection is how you find out in minutes instead of when the cloud bill arrives. In a cluster you need two views, because they see different things: - The Kubernetes audit log (lesson 7) sees every request…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/container-kubernetes-security/15" />
+    <meta property="og:title" content="Runtime detection with Falco and the Kubernetes audit log (Container and Kubernetes security, lesson 15)" />
+    <meta property="og:description" content="Prevention fails eventually: a new runtime bug, a misconfigured namespace, a stolen token. Detection is how you find out in minutes instead of when the cloud bill arrives. In a cluster you need two views, because they see different things: - The Kubernetes audit log (lesson 7) sees every request…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/container-kubernetes-security/15" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/container-kubernetes-security.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Runtime detection with Falco and the Kubernetes audit log","url":"https://devdump.katkode.com/courses/container-kubernetes-security/15","isPartOf":{"@type":"Course","name":"Container and Kubernetes security","url":"https://devdump.katkode.com/courses/container-kubernetes-security"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/container-kubernetes-security.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/container-kubernetes-security">Container and Kubernetes security</a> · lesson 15 of 16</p><h1>Runtime detection with Falco and the Kubernetes audit log</h1>
+<p>Prevention fails eventually: a new runtime bug, a misconfigured namespace, a stolen token. <strong>Detection</strong> is how you find out in minutes instead of when the cloud bill arrives. In a cluster you need two views, because they see different things:</p>
+<ul><li>The <strong>Kubernetes audit log</strong> (lesson 7) sees every request to the API server: who created a pod, who read Secrets, who added a ClusterRoleBinding, who ran <code>kubectl exec</code>.</li><li><strong>Runtime detection</strong> on each node sees what processes actually do: a shell spawned in a container, a file written to a sensitive path, an outbound connection to a mining pool. It sees activity that never touches the API server.</li></ul>
+<p><strong>Falco</strong> is the common open source runtime detector. Its <a href="https://falco.org/docs/">docs</a> describe it as &quot;a cloud native security tool that provides runtime security across hosts, containers, Kubernetes, and cloud environments&quot;, originally created by Sysdig, a container security company, and now a graduated CNCF (Cloud Native Computing Foundation) project. It parses system calls from the kernel as they happen, adds container and Kubernetes context (image, pod, namespace), and evaluates them against <strong>rules</strong>.</p>
+<p>A rule is a YAML object with at least <code>rule</code>, <code>desc</code>, <code>condition</code>, <code>output</code> and <code>priority</code>. The condition is a Boolean expression over event fields; the output is a message with <code>%field</code> placeholders. Falco's priority guidance: writing state is ERROR, unauthorized reads are WARNING, unexpected behaviour such as a shell in a container is NOTICE.</p>
+<figure><pre><code># From the Falco docs: alert on each shell started in a container
+- rule: shell_in_container
+  desc: notice shell activity within a container
+  condition: &gt;
+    (evt.type in (execve, execveat)) and
+    container.id != host and
+    (proc.name = bash or
+     proc.name = ksh)
+  output: &gt;
+    shell in a container |
+    user=%user.name container_id=%container.id container_name=%container.name
+    shell=%proc.name parent=%proc.pname cmdline=%proc.cmdline
+  priority: WARNING
+
+# A custom rule for the Hildegard hiding trick (lesson 13)
+- rule: Write to ld.so.preload in container
+  desc: A container process opened /etc/ld.so.preload for writing, a library injection technique used to hide processes
+  condition: &gt;
+    evt.type in (open, openat, openat2) and evt.is_open_write = true and
+    container.id != host and fd.name = /etc/ld.so.preload
+  output: &gt;
+    ld.so.preload written in container |
+    user=%user.name image=%container.image.repository ns=%k8s.ns.name
+    pod=%k8s.pod.name cmdline=%proc.cmdline
+  priority: ERROR</code></pre><figcaption>The first rule is the Falco documentation's example (it uses WARNING, although the guidance would rate a shell NOTICE). The second uses only fields from Falco's supported-fields reference; it is ERROR because it writes state.</figcaption></figure>
+<p>Falco ships a default rule set; names worth knowing from its <a href="https://falco.org/docs/reference/rules/default-rules/">default rules list</a> include &quot;Terminal shell in container&quot;, &quot;Drop and execute new binary in container&quot; (a program that was not in the image's layers is executed: a read-only root filesystem makes this rarer and its alerts louder), &quot;Contact K8S API Server From Container&quot;, &quot;Contact cloud metadata service from container&quot;, &quot;Launch Privileged Container&quot;, and several crypto-miner rules. Some are disabled by default or carry sandbox or incubating maturity tags, so read the tags before relying on one.</p>
+<p>Why kernel-level matters: Hildegard hid its miner with LD_PRELOAD so that <code>ps</code> and <code>top</code> inside the container did not list it. A system call sensor on the node does not ask the container's userspace what is running; it sees the <code>execve</code> and the network connection directly.</p>
+<figure><p><strong>Animation: One intrusion, three sensors: what each one sees</strong></p><ol><li>Minute 0: the attacker uses an anonymous kubelet to exec into a container (the Hildegard pattern). Times are illustrative.</li><li>Falco on the node sees a shell spawned in the container right away. The API audit log sees nothing: the request went straight to the kubelet, never through the API server.</li><li>Minutes 2 to 6: tools are downloaded and run, and ld.so.preload is written to hide them. Falco flags a new binary not in the image and the preload write.</li><li>Minutes 6 to 14: scanning for more kubelets. Network flow logs show one pod opening connections to port 10250 across the node range.</li><li>Minute 14 on: miners run and connect to a pool. Falco's miner rules and egress logs fire. Had the attacker used a stolen token through the API server instead, the audit log would be the sensor that saw it.</li></ol></figure>
+<figure><pre><code>apiVersion: audit.k8s.io/v1
+kind: Policy
+omitStages:
+  - &quot;RequestReceived&quot;
+rules:
+  # Secrets and ConfigMaps: who touched them, never their values
+  - level: Metadata
+    resources:
+    - group: &quot;&quot;
+      resources: [&quot;secrets&quot;, &quot;configmaps&quot;]
+  # RBAC changes: record the full object, they are rare and critical
+  - level: RequestResponse
+    resources:
+    - group: &quot;rbac.authorization.k8s.io&quot;
+      resources: [&quot;clusterrolebindings&quot;, &quot;rolebindings&quot;, &quot;clusterroles&quot;, &quot;roles&quot;]
+  # Pod creation and exec, with the request body (privileged? hostPath?)
+  - level: Request
+    resources:
+    - group: &quot;&quot;
+      resources: [&quot;pods&quot;, &quot;pods/exec&quot;]
+  # Everything else: metadata only
+  - level: Metadata</code></pre><figcaption>Built from the structure of the documentation's example policy. Pass it with --audit-policy-file and a log or webhook backend, and ship the events off the control plane.</figcaption></figure>
+<p>Audit-log signals worth an alert, each tied to an earlier lesson: a new ClusterRoleBinding to cluster-admin (lesson 8); <code>list</code> or <code>watch</code> on Secrets by a service account that never did it before (lessons 8, 12); pods created with privileged, hostPID, hostNetwork or hostPath (lesson 5); <code>pods/exec</code> into production; TokenRequest calls for service accounts by unusual users (lesson 9); requests from <code>system:anonymous</code> that succeed. And the blind spot: direct kubelet API calls and <code>nodes/proxy</code> bypass the audit log's view of pod exec, which is one more reason the node needs its own sensor.</p>
+<aside><strong>Warn:</strong> <p>Misconception: &quot;we have audit logging, so we would see an attack&quot;. The audit log sees API requests. An attacker who never calls the API server (kubelet exec, a runtime escape, a miner in an existing pod) leaves no audit events. Pair it with node-level runtime detection and network flow logs.</p></aside>
+<aside><strong>Key:</strong> <p>Use both views: the audit log for who changed what through the API, and a syscall-level sensor such as Falco for what processes actually do. Each covers the other's blind spot.</p></aside>
+<section><p><strong>Quiz:</strong> Inside a compromised container, <code>ps aux</code> shows nothing unusual, yet the node's CPU is high. Falco reports a known miner process in that pod. Which explanation fits best?</p><ol type="A"><li>The attacker hid the process from userspace tools inside the container (for example with an LD_PRELOAD library), but the kernel-level sensor still sees the exec</li><li>The audit log hid the process</li><li>The miner runs on a different node</li><li>Falco is wrong because ps is authoritative</li></ol><details><summary>Answer</summary><p><strong>The attacker hid the process from userspace tools inside the container (for example with an LD_PRELOAD library), but the kernel-level sensor still sees the exec</strong>. Userspace inside a compromised container can lie. Hildegard filtered /proc reads through ld.so.preload. A sensor reading system calls from the kernel does not depend on the container's userspace.</p></details></section>
+<section><p><strong>Quiz:</strong> Which event would appear in the Kubernetes audit log but not necessarily in Falco?</p><ol type="A"><li>A write to /etc/ld.so.preload</li><li>A shell spawned in a container through an anonymous kubelet</li><li>A service account listing all Secrets through the API server</li><li>A miner connecting to a pool</li></ol><details><summary>Answer</summary><p><strong>A service account listing all Secrets through the API server</strong>. Listing Secrets is an API request, recorded by the audit log, and produces no unusual process activity on a node for a syscall sensor to see. The others happen on nodes, outside the API server.</p></details></section>
+<p><a href="/courses/container-kubernetes-security/14">← Escapes in the runtime: runc CVE-2019-5736 and Leaky Vessels</a>  ·  <a href="/courses/container-kubernetes-security/16">Putting it together: a hardening map and where to practise →</a></p>
+</main></div>
+  </body>
+</html>

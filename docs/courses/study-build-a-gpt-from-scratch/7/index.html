@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Making it fast: TF32, bfloat16, torch.compile, fused attention and DDP (Build a GPT from scratch, lesson 7) | DevDump</title>
+    <meta name="description" content="Here is the whole lesson in one measurement. In Let's reproduce GPT-2, Karpathy times one training step of the 124M model on 16 sequences of 1,024 tokens on a single NVIDIA A100 GPU. In plain float32 it takes about 1,000 ms. After six changes, which leave the model's math unchanged (two of them…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/study-build-a-gpt-from-scratch/7" />
+    <meta property="og:title" content="Making it fast: TF32, bfloat16, torch.compile, fused attention and DDP (Build a GPT from scratch, lesson 7)" />
+    <meta property="og:description" content="Here is the whole lesson in one measurement. In Let's reproduce GPT-2, Karpathy times one training step of the 124M model on 16 sequences of 1,024 tokens on a single NVIDIA A100 GPU. In plain float32 it takes about 1,000 ms. After six changes, which leave the model's math unchanged (two of them…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/study-build-a-gpt-from-scratch/7" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/study-build-a-gpt-from-scratch.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Making it fast: TF32, bfloat16, torch.compile, fused attention and DDP","url":"https://devdump.katkode.com/courses/study-build-a-gpt-from-scratch/7","isPartOf":{"@type":"Course","name":"Build a GPT from scratch","url":"https://devdump.katkode.com/courses/study-build-a-gpt-from-scratch"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/study-build-a-gpt-from-scratch.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/study-build-a-gpt-from-scratch">Build a GPT from scratch</a> · lesson 7 of 8</p><h1>Making it fast: TF32, bfloat16, torch.compile, fused attention and DDP</h1>
+<p>Here is the whole lesson in one measurement. In <em>Let's reproduce GPT-2</em>, Karpathy times one training step of the 124M model on 16 sequences of 1,024 tokens on a single NVIDIA A100 GPU. In plain float32 it takes about 1,000 ms. After six changes, which leave the model's math unchanged (two of them round the matrix multiplies more coarsely, and one adds 47 never-used vocabulary rows), the same step takes about 90 ms, roughly 11 times faster. We walk through the changes in order. Every timing here is Karpathy's, as reported in his video, not ours.</p>
+<p>First, how to measure. The honest unit is <strong>tokens per second</strong>, $B \times T \times$ micro-steps $\times$ GPUs divided by the step time, because it stays comparable when the batch changes. One trap: PyTorch hands work to the GPU <em>asynchronously</em>, queueing kernels (single GPU programs) and returning at once, so a timer around Python code measures how fast you queued, not how fast the GPU ran. Call <code>torch.cuda.synchronize()</code> before reading the clock, and skip the first steps, which include one-time setup and compilation.</p>
+<figure><pre><code>import time
+torch.set_float32_matmul_precision('high')          # TF32 matmuls
+model = torch.compile(GPT(GPTConfig(vocab_size=50304)).to('cuda'))
+optimizer = torch.optim.AdamW(model.parameters(), lr=6e-4, fused=True)
+for step in range(50):
+    t0 = time.time()
+    x, y = train_loader.next_batch()                  # B=16, T=1024
+    x, y = x.to('cuda'), y.to('cuda')
+    optimizer.zero_grad()
+    with torch.autocast(device_type='cuda', dtype=torch.bfloat16):
+        logits, loss = model(x, y)
+    loss.backward()
+    optimizer.step()
+    torch.cuda.synchronize()                          # wait for the GPU to finish
+    dt = time.time() - t0
+    print(f&quot;step {step} | {dt*1000:.0f} ms | {16*1024/dt:.0f} tok/s&quot;)</code></pre><figcaption>A timing harness in the style of build-nanogpt's train_gpt2.py with all the speedups switched on; train_loader is its DataLoaderLite, which hands out consecutive B x T chunks of a token file. Not run here: it needs a CUDA GPU.</figcaption></figure>
+<figure><p><strong>Animation: One A100, GPT-2 124M, 16 x 1,024 tokens: ms per step</strong></p><ol><li>Baseline, everything in float32: about 1,000 ms per step, roughly 16,000 tokens per second.</li><li>TF32 matmuls: about 333 ms, 50,000 tokens per second. A 3x gain where the GPU's spec sheet promises 8x.</li><li>bfloat16 autocast: about 300 ms, 55,000 tokens per second. Small, because memory traffic, not arithmetic, is now the limit.</li><li>torch.compile: about 129 ms, 2.3x from one line, by fusing operations so fewer tensors make round trips to GPU memory.</li><li>scaled_dot_product_attention with is_causal=True (a Flash Attention kernel): about 96 ms, from about 130.</li><li>Vocabulary padded to 50,304, then the fused AdamW kernel: about 93 ms, then 90 ms. All values as reported in the video, eyeballed from its logs.</li></ol></figure>
+<p><strong>TF32</strong> (TensorFloat-32) is a format NVIDIA's tensor cores (the GPU's matrix-multiply units) use inside matrix multiplies: fp32's 8 exponent bits but only 10 stored mantissa bits. Inputs and outputs stay float32; only the internal products are rounded. One line turns it on, <code>torch.set_float32_matmul_precision('high')</code>, which PyTorch's docs say is equivalent to <code>allow_tf32 = True</code> on CUDA. The A100 figures Karpathy quotes are 19.5 TFLOP/s (trillion floating-point operations per second) for fp32, 156 for TF32 and 312 for bf16: the dense figures, not the doubled ones NVIDIA quotes for specially pruned sparse matrices.</p>
+<section><p><strong>Predict:</strong> TF32 matmuls are promised 8 times faster, yet the step only got 3 times faster. Why?</p><details><summary>Answer</summary><p>Most of a training step is not matrix multiplies. LayerNorms, GELU, softmax, residual additions and the optimizer each read whole tensors from GPU memory and write them back, and those tensors are still 4-byte floats. Those parts are <strong>memory-bound</strong>: they wait on bytes, not arithmetic, so faster multiplies cannot help them. That is why the next changes target memory traffic: 16-bit tensors (half the bytes) and fusion (fewer trips).</p></details></section>
+<p><strong>bfloat16 autocast</strong> is the prerequisite course's mixed precision: inside <code>torch.autocast(device_type='cuda', dtype=torch.bfloat16)</code>, matrix multiplies run in bf16 while precision-sensitive ops such as softmax, LayerNorm and the loss stay in float32, and the parameters themselves stay float32. bf16 has fp32's exponent range, so unlike fp16 it needs no <code>GradScaler</code>; nanoGPT uses bfloat16 when the GPU supports it and falls back to float16 with a scaler otherwise.</p>
+<p><strong>torch.compile</strong> captures the model on its first call and generates optimized GPU kernels for it, just in time. PyTorch's tutorial says the speedup mainly comes from reducing Python overhead and GPU read/writes. Take the tanh GELU from lesson 3: run op by op, each of its multiplies, adds and the tanh is a separate kernel that reads the whole (B, T, 3072) activation from GPU memory and writes a result back. Compiled, the chain becomes one kernel that reads the input once, does all the arithmetic in on-chip registers, and writes once.</p>
+<figure><p><strong>Animation: Simplified: GELU op by op vs fused into one kernel</strong></p><ol><li>Op by op, every elementwise step of 0.5 x (1 + tanh(c (x + 0.044715 x^3))) reads the full tensor and writes it back: memory passes pile up.</li><li>Compiled: one fused kernel, one read and one write. Same arithmetic, far fewer bytes moved. (Simplified: a real eager GELU is one built-in kernel; the point is the chain of small ops that compile fuses everywhere.)</li></ol></figure>
+<p><strong>Fused attention.</strong> Lesson 2's manual attention materializes a (12, 12, 1024, 1024) score tensor, about 302 MB per layer in 16-bit floats, and in Karpathy's run torch.compile did not turn it into a Flash Attention kernel by itself. Calling <code>F.scaled_dot_product_attention(q, k, v, is_causal=True)</code> lets PyTorch pick a fused kernel (its docs list FlashAttention-2 and a memory-efficient kernel on CUDA) that never stores that matrix. It even does more FLOPs, recomputing what it does not store, yet cut the step time by about a quarter, from about 130 to 96 ms. In a CPU run the fused call and the manual masked softmax agreed to within $7 \times 10^{-7}$.</p>
+<p><strong>Nice numbers.</strong> Padding the vocabulary from 50,257 to 50,304 ($786 \times 64$) adds 47 token rows that never occur in the data; the model quickly learns to push their logits toward minus infinity, and the GPU's kernels, which work in tiles sized by powers of two, no longer need a slow cleanup pass for the ragged remainder: 96.5 to 93 ms. The <strong>fused AdamW</strong> (<code>fused=True</code>) updates all parameters in one kernel instead of a loop of small ones: 93 to 90 ms.</p>
+<p>Then more GPUs. <strong>DistributedDataParallel</strong> (DDP) runs one process per GPU, launched by <code>torchrun</code>, which sets each process's <code>RANK</code>, <code>LOCAL_RANK</code> and <code>WORLD_SIZE</code>. Every process holds a full copy of the model and reads a different slice of the data. During <code>backward()</code>, DDP's reducer groups gradients into buckets and starts an <strong>all-reduce</strong> (a collective operation after which every process holds the same combined result, here the mean) on each bucket as soon as it is ready, overlapping communication with the rest of the backward pass. All replicas then take an identical optimizer step.</p>
+<figure><p><strong>Animation: Two micro-steps on 3 GPUs with DDP (simplified)</strong></p><ol><li>Micro-step 1: each rank runs forward and backward on its own micro-batch. Sync is off, so gradients just accumulate locally.</li><li>Micro-step 2, the last: sync is on. As each gradient bucket fills, DDP all-reduces it: every rank sends and receives pieces.</li><li>After the all-reduce every rank holds the same averaged gradient (shown as one more pass for simplicity).</li><li>Identical gradients and identical optimizer steps keep the replicas identical, with no weights ever sent.</li></ol></figure>
+<figure><pre><code># launch: torchrun --standalone --nproc_per_node=8 train_gpt2.py
+import os
+from torch.distributed import init_process_group
+from torch.nn.parallel import DistributedDataParallel as DDP
+init_process_group(backend='nccl')
+rank, local_rank = int(os.environ['RANK']), int(os.environ['LOCAL_RANK'])
+world_size = int(os.environ['WORLD_SIZE'])
+torch.cuda.set_device(local_rank)
+model = DDP(model.to(local_rank), device_ids=[local_rank])
+grad_accum_steps = total_batch_size // (B * T * world_size)
+for micro_step in range(grad_accum_steps):
+    x, y = train_loader.next_batch()     # this rank's own slice of the data
+    # all-reduce only on the last micro-step (what model.no_sync() toggles)
+    model.require_backward_grad_sync = (micro_step == grad_accum_steps - 1)
+    with torch.autocast(device_type='cuda', dtype=torch.bfloat16):
+        logits, loss = model(x, y)
+    (loss / grad_accum_steps).backward()</code></pre><figcaption>The DDP lines from build-nanogpt's train_gpt2.py. Not run here (it needs several CUDA GPUs and NCCL, NVIDIA's communication library).</figcaption></figure>
+<p>Gradient accumulation and DDP combine. Syncing on every micro-step would waste communication, so only the last micro-step all-reduces; build-nanogpt sets <code>require_backward_grad_sync</code>, the flag that DDP's <code>no_sync()</code> context manager toggles. The global batch is then micro-batch x $T$ x micro-steps x GPUs: $12 \times 1024 \times 5 \times 8 = 491{,}520$ tokens in nanoGPT's config, and $64 \times 1024 \times 1 \times 8 = 524{,}288 = 2^{19}$ in build-nanogpt's. On 8 A100s, Karpathy's run processed about 1.5 million tokens per second, 330 ms per step, so 19,073 steps (10 billion tokens) took about 1.7 hours.</p>
+<figure><pre><code class="language-latex">\text{MFU}=\frac{\text{tokens/s per GPU}\times\big(6N+12\,L\,H\,d_h\,T\big)}{\text{peak FLOP/s}}</code></pre><figcaption>Lesson 5's FLOPs per token times measured throughput, over the GPU's peak. nanoGPT's estimate_mfu uses the A100's 312e12 bf16 peak.</figcaption></figure>
+<p>Now lesson 5's formula pays off. With the padded vocabulary, nanoGPT's count (no position table) gives $N = 123{,}689{,}472$, so $6N + 12LHd_hT = 855{,}383{,}040$ FLOPs per token. At 1.5 million tokens per second over 8 GPUs that is $1.6 \times 10^{14}$ FLOP/s per GPU, an <strong>MFU</strong> of about 51% of 312 TFLOP/s. The float32 baseline, 16,384 tokens in about 1 s, works out to 4.5% of that bf16 peak; against the 19.5 TFLOP/s fp32 peak it would be 72%, so always say which peak an MFU uses. These are our calculations from Karpathy's reported throughput, not measurements.</p>
+<aside><strong>Warn:</strong> <p>Speedups are workload- and hardware-specific. The ladder above is one A100 at one batch shape; the same changes on another GPU, model size or PyTorch version give different factors. Measure your own tokens per second, after synchronizing, and change one thing at a time.</p></aside>
+<section><p><strong>Quiz:</strong> Which of these changes alters the numbers the model computes, not just how fast it computes them?</p><ol type="A"><li>Switching from manual attention to scaled_dot_product_attention</li><li>Moving matmuls from float32 to TF32 or bfloat16</li><li>Wrapping the model in DDP with gradients averaged across 8 GPUs</li><li>Fusing AdamW into one kernel</li></ol><details><summary>Answer</summary><p><strong>Moving matmuls from float32 to TF32 or bfloat16</strong>. Lower-precision formats round the matmul inputs, so results differ slightly from float32; that is the accuracy traded for speed. Fused attention computes the same function (we saw agreement to 7e-7), DDP's averaged gradient equals one big batch's, and a fused optimizer does the same update.</p></details></section>
+<section><p><strong>Quiz:</strong> You have 4 GPUs, micro-batch B = 16, T = 1024, and want build-nanogpt's 524,288 tokens per optimizer step. How many micro-steps must each GPU accumulate?</p><ol type="A"><li>32</li><li>4</li><li>2</li><li>8</li></ol><details><summary>Answer</summary><p><strong>8</strong>. 524,288 / (16 x 1024 x 4) = 8. Each GPU runs 8 micro-steps, all-reducing only on the last one, and the 4 GPUs together cover 524,288 tokens.</p></details></section>
+<section><p><strong>Quiz:</strong> A run of GPT-2 124M processes 400,000 tokens per second on one GPU with a 989 TFLOP/s bf16 peak. Using 855 million FLOPs per token, what is its MFU?</p><ol type="A"><li>About 86%</li><li>About 4%</li><li>About 35%</li><li>About 12%</li></ol><details><summary>Answer</summary><p><strong>About 35%</strong>. 400,000 x 855e6 = 3.42e14 FLOP/s, and 3.42e14 / 9.89e14 = 0.35. MFU compares useful model FLOPs to the hardware peak, the same calculation as for the A100 run.</p></details></section>
+<p><a href="/courses/study-build-a-gpt-from-scratch/6">← The training loop end to end: data, evals, overfitting, checkpoints</a>  ·  <a href="/courses/study-build-a-gpt-from-scratch/8">Generating text: the sampling loop, temperature, top-k and top-p →</a></p>
+</main></div>
+  </body>
+</html>

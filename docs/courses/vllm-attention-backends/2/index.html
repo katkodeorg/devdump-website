@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>How vLLM chooses a backend: priority lists and validation (vLLM attention backends: selection, batching, KV layout, CUDA graphs, lesson 2) | DevDump</title>
+    <meta name="description" content="At startup each attention layer calls getattnbackend in vllm/v1/attention/selector.py. That function packs the layer's facts into an AttentionSelectorConfig: head size, model dtype, KV cache dtype, block size (only if you pinned --block-size), MLA or not, sinks, sparse (attention that reads only a…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/vllm-attention-backends/2" />
+    <meta property="og:title" content="How vLLM chooses a backend: priority lists and validation (vLLM attention backends: selection, batching, KV layout, CUDA graphs, lesson 2)" />
+    <meta property="og:description" content="At startup each attention layer calls getattnbackend in vllm/v1/attention/selector.py. That function packs the layer's facts into an AttentionSelectorConfig: head size, model dtype, KV cache dtype, block size (only if you pinned --block-size), MLA or not, sinks, sparse (attention that reads only a…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/vllm-attention-backends/2" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/vllm-attention-backends.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"How vLLM chooses a backend: priority lists and validation","url":"https://devdump.katkode.com/courses/vllm-attention-backends/2","isPartOf":{"@type":"Course","name":"vLLM attention backends: selection, batching, KV layout, CUDA graphs","url":"https://devdump.katkode.com/courses/vllm-attention-backends"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/vllm-attention-backends.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/vllm-attention-backends">vLLM attention backends: selection, batching, KV layout, CUDA graphs</a> · lesson 2 of 8</p><h1>How vLLM chooses a backend: priority lists and validation</h1>
+<p>At startup each attention layer calls <code>get_attn_backend</code> in <code>vllm/v1/attention/selector.py</code>. That function packs the layer's facts into an <code>AttentionSelectorConfig</code>: head size, model dtype, KV cache dtype, block size (only if you pinned <code>--block-size</code>), MLA or not, sinks, sparse (attention that reads only a chosen subset of earlier tokens, as in DeepSeek-V3.2), sliding window, and more. The platform's <code>get_attn_backend_cls</code> then picks a class.</p>
+<p>On CUDA the rule (<code>vllm/platforms/cuda.py</code>) is short:</p>
+<ol><li>If you named a backend, validate only that one. If it fails, raise <code>ValueError</code> with the reasons. There is no silent fallback.</li><li>Otherwise take the priority list for this GPU and attention type. Run <code>validate_configuration</code> on every entry and keep the valid ones.</li><li>Pick the valid backend with the best priority. Log the full list of valid candidates at debug level.</li><li>If nothing is valid, raise an error that lists every backend and why it failed.</li></ol>
+<figure><p><strong>Animation: Walking the CUDA priority list (standard attention)</strong></p><ol><li>On any GPU that is not compute capability 10.x, the standard list is FLASH_ATTN, FLASHINFER, TRITON_ATTN, FLEX_ATTENTION, TURBOQUANT. TURBOQUANT serves vLLM's TurboQuant compressed KV formats. Each entry is checked against the same config.</li><li>H100 (compute capability 9.0), BF16 model, head size 128, block size not pinned. FLASH_ATTN validates, and on Hopper it defaults to FlashAttention-3. Priority 1 wins.</li><li>T4 (compute capability 7.5, Turing), FP16 model. FLASH_ATTN needs capability 8.0 or higher, and FLASHINFER is currently limited to 8.0 through 12.1. TRITON_ATTN accepts any capability and head sizes of 32 or more, so it wins.</li><li>On compute capability 10.x (data-center Blackwell) with causal attention, the list puts FLASHINFER first (its kernels from TensorRT-LLM, NVIDIA's inference library), then FLASH_ATTN. If you set non-causal attention, FLASH_ATTN goes back to the front.</li><li>Back on the T4: --attention-backend FLASHINFER skips the list. Only FLASHINFER is validated, it fails the capability check, and startup stops with a ValueError naming the reason.</li></ol></figure>
+<p>MLA models (<code>use_mla=True</code>) use separate lists. On compute capability 10.x the dense part (backends that attend to every earlier token) starts <code>FLASHINFER_MLA</code>, <code>TOKENSPEED_MLA</code>, <code>CUTLASS_MLA</code>, <code>FLASH_ATTN_MLA</code>, <code>FLASHMLA</code>, <code>TRITON_MLA</code>. On other capabilities, 9.x included, it starts <code>FLASH_ATTN_MLA</code>, <code>FLASHMLA</code>, <code>FLASHINFER_MLA</code>, <code>TRITON_MLA</code>. On 12.x (consumer Blackwell, such as RTX 50-series cards) the list is <code>TRITON_MLA</code> and then a sparse backend. Sparse MLA entries come after the dense ones, and their order depends on the KV dtype and head count.</p>
+<p>MLA has two halves. The backend above handles decode. Prefill is chosen separately (<code>-ac.mla_prefill_backend</code>, with options such as <code>FLASH_ATTN</code>, <code>FLASHINFER</code> and <code>TRTLLM_RAGGED</code>, a TensorRT-LLM kernel for ragged batches, meaning variable-length sequences packed without padding), automatically by default.</p>
+<p>Other platforms have their own logic (ROCm's lists live in <code>vllm/platforms/rocm.py</code>). On CPU, standard attention always gets <code>CPU_ATTN</code>. MLA gets <code>AMX_MLA</code> when the x86 CPU has AMX (Advanced Matrix Extensions, Intel's on-chip matrix-multiply tile units), and <code>CPU_MLA</code> otherwise.</p>
+<figure><pre><code># simple form
+vllm serve Qwen/Qwen3-0.6B --attention-backend FLASH_ATTN
+
+# structured form (mutually exclusive with the flag above)
+vllm serve Qwen/Qwen3-0.6B -ac.backend FLASH_ATTN
+vllm serve Qwen/Qwen3-0.6B -ac '{&quot;backend&quot;: &quot;FLASH_ATTN&quot;, &quot;flash_attn_version&quot;: 2}'
+
+# Python
+from vllm import LLM
+llm = LLM(model=&quot;Qwen/Qwen3-0.6B&quot;, attention_backend=&quot;FLASH_ATTN&quot;)</code></pre><figcaption>Ways to pin a backend, from the vLLM attention backends design doc. flash_attn_version accepts 2, 3 or 4.</figcaption></figure>
+<aside><strong>Warn:</strong> <p>Older guides set the <code>VLLM_ATTENTION_BACKEND</code> environment variable. It existed in <code>vllm/envs.py</code> up to the v0.14 release and is gone from main. Use <code>--attention-backend</code> or <code>--attention-config</code> (<code>-ac</code>). <code>AttentionConfig.backend_per_kind</code> can also set a backend per KV cache group kind, for example a different one for sliding-window MLA layers.</p></aside>
+<p>Two smaller rules matter in practice. FlashAttention picks its version by GPU: FA3 (FlashAttention-3) on compute capability 9.x, FA4 (FlashAttention-4) on 10.x when it is installed, and FA2 (FlashAttention-2) otherwise. You can override this with <code>flash_attn_version</code>. And if you pin <code>--block-size</code> without pinning a backend, a higher-priority backend may be rejected only because of the block size. vLLM then logs a warning that <code>--block-size</code> precluded those backends and suggests removing the flag.</p>
+<p>Selection picks the first <em>valid</em> backend, not the fastest one for your workload. To check, pin two backends on the same model and time them with <code>vllm bench latency</code>, which accepts every engine flag, <code>--attention-backend</code> included. Set <code>VLLM_LOGGING_LEVEL=DEBUG</code> to see the selector's line <em>Using X attention backend out of potential backends: [...]</em>, which lists every candidate that passed validation.</p>
+<p>Run two shapes. A decode-heavy run (short prompts, long outputs) spends nearly all its steps in single-token decode, so latency per output token approximates the average decode step (TPOT, not ITL): the decode kernel and whether the backend can replay full CUDA graphs (lesson 8). It times whole batches; ITL percentiles need <code>vllm bench serve</code>. A prefill-heavy run (long prompts, one output token) measures the prefill kernel, which sets time to first token (TTFT). A backend can win one and lose the other. For percentiles under load and how to avoid fooling yourself, see lesson 3 of <em>LLM inference systems and KV-cache memory management</em>.</p>
+<figure><pre><code># needs an NVIDIA GPU
+export VLLM_LOGGING_LEVEL=DEBUG
+for b in FLASH_ATTN FLASHINFER; do
+  # decode-heavy: 64 requests, 128-token prompts, 1024 output tokens
+  vllm bench latency --model Qwen/Qwen3-8B --attention-backend $b \
+      --input-len 128 --output-len 1024 --batch-size 64 --num-iters 5
+  # prefill-heavy: 8 requests, 8192-token prompts, 1 output token
+  vllm bench latency --model Qwen/Qwen3-8B --attention-backend $b \
+      --input-len 8192 --output-len 1 --batch-size 8 --num-iters 5
+done
+# each run prints &quot;Avg latency: ... seconds&quot; and 10..99% percentile latencies</code></pre><figcaption>Flags from vllm/benchmarks/latency.py. Compare the same shape across backends, repeat each run, and treat a few percent as noise until repeated runs agree.</figcaption></figure>
+<aside><strong>Key:</strong> <p>Automatic selection takes the first backend in the platform's priority list that passes <code>validate_configuration</code>. Explicit selection validates one backend and fails loudly. Neither path guesses.</p></aside>
+<section><p><strong>Quiz:</strong> On an A100 (compute capability 8.0) you start a BF16 model with <code>--attention-backend FLASHMLA</code>. The model is not MLA. What happens?</p><ol type="A"><li>vLLM ignores the flag and uses FLASH_ATTN, the first valid entry</li><li>Startup fails with a ValueError listing reasons such as compute capability not supported and non-MLA not supported</li><li>FLASHMLA runs, but more slowly than FLASH_ATTN</li><li>vLLM switches to TRITON_MLA because it accepts any GPU</li></ol><details><summary>Answer</summary><p><strong>Startup fails with a ValueError listing reasons such as compute capability not supported and non-MLA not supported</strong>. An explicit backend is validated alone. FLASHMLA reports <code>is_mla()</code> as true and accepts only capability 9.x or 10.x, so <code>validate_configuration</code> returns reasons and <code>get_attn_backend_cls</code> raises. The design doc shows this same error format.</p></details></section>
+<section><p><strong>Quiz:</strong> On a B200 serving a DeepSeek-style MLA model you pinned <code>--block-size 16</code>. The log warns that block size 16 precluded the higher-priority backends FLASHINFER_MLA, CUTLASS_MLA and FLASHMLA. FLASHINFER_MLA supports block sizes 32 and 64. What fixes it?</p><ol type="A"><li>Keep the flag and add <code>--attention-backend FLASHINFER_MLA</code></li><li>Set <code>VLLM_ATTENTION_BACKEND=FLASHINFER_MLA</code></li><li>Raise <code>--gpu-memory-utilization</code> so the larger blocks fit</li><li>Remove <code>--block-size</code> (or pin 32 or 64), so FLASHINFER_MLA passes validation and wins on priority</li></ol><details><summary>Answer</summary><p><strong>Remove <code>--block-size</code> (or pin 32 or 64), so FLASHINFER_MLA passes validation and wins on priority</strong>. A pinned block size goes into the selector config, and <code>supports_block_size</code> rejects 16 because it is not a multiple of 32 or 64. Forcing the backend while keeping 16 fails validation with a ValueError. The environment variable no longer exists. Removing the pin lets vLLM use the backend's preferred size.</p></details></section>
+<p><a href="/courses/vllm-attention-backends/1">← One attention layer, many kernels: the backend abstraction</a>  ·  <a href="/courses/vllm-attention-backends/3">Mixed prefill and decode in one forward pass →</a></p>
+</main></div>
+  </body>
+</html>

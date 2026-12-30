@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>A real hunt with libFuzzer: harness, run log and the crash (Fuzzing and vulnerability research, lesson 4) | DevDump</title>
+    <meta name="description" content="libFuzzer is, in its documentation's words, &quot;an in-process, coverage-guided, evolutionary fuzzing engine&quot;. In-process means it is a library linked into the program under test, calling your code in a loop with no new process per input, which is why it runs hundreds of thousands of inputs per…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/fuzzing-vuln-research/4" />
+    <meta property="og:title" content="A real hunt with libFuzzer: harness, run log and the crash (Fuzzing and vulnerability research, lesson 4)" />
+    <meta property="og:description" content="libFuzzer is, in its documentation's words, &quot;an in-process, coverage-guided, evolutionary fuzzing engine&quot;. In-process means it is a library linked into the program under test, calling your code in a loop with no new process per input, which is why it runs hundreds of thousands of inputs per…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/fuzzing-vuln-research/4" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/fuzzing-vuln-research.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"A real hunt with libFuzzer: harness, run log and the crash","url":"https://devdump.katkode.com/courses/fuzzing-vuln-research/4","isPartOf":{"@type":"Course","name":"Fuzzing and vulnerability research","url":"https://devdump.katkode.com/courses/fuzzing-vuln-research"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/fuzzing-vuln-research.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/fuzzing-vuln-research">Fuzzing and vulnerability research</a> · lesson 4 of 16</p><h1>A real hunt with libFuzzer: harness, run log and the crash</h1>
+<p><strong>libFuzzer</strong> is, in its documentation's words, &quot;an in-process, coverage-guided, evolutionary fuzzing engine&quot;. <em>In-process</em> means it is a library linked into the program under test, calling your code in a loop with no new process per input, which is why it runs hundreds of thousands of inputs per second. Coverage comes from LLVM's SanitizerCoverage instrumentation, the compiler-inserted counters of the last lesson. (Its original authors have since moved on to a newer engine called Centipede; libFuzzer still gets bug fixes and is used everywhere.)</p>
+<p>The target for this lesson is a small parser for an invented format, TLV (type, length, value: each record is a type byte, a length byte, then that many bytes). It has one planted bug, the one from lesson 1.</p>
+<figure><pre><code>#include &lt;stddef.h&gt;
+#include &lt;stdint.h&gt;
+#include &lt;string.h&gt;
+
+/* Format: &quot;TLV1&quot; then records of [type][len][len bytes of value]. */
+struct rec { char name[16]; uint32_t count; };
+
+int parse_tlv(const uint8_t *buf, size_t n, struct rec *out) {
+    if (n &lt; 4 || memcmp(buf, &quot;TLV1&quot;, 4) != 0) return -1;
+    size_t i = 4;
+    while (i + 2 &lt;= n) {
+        uint8_t type = buf[i], len = buf[i + 1];
+        i += 2;
+        if (i + len &gt; n) return -1;           /* value fits in input */
+        if (type == 'N') {
+            memcpy(out-&gt;name, buf + i, len);  /* BUG: len can exceed 16 */
+        } else if (type == 'C' &amp;&amp; len == 4) {
+            memcpy(&amp;out-&gt;count, buf + i, 4);
+        }
+        i += len;
+    }
+    return 0;
+}</code></pre><figcaption>tlv.c. The length check on line 14 only proves the value fits in the input, not in the 16-byte name field.</figcaption></figure>
+<p>You connect libFuzzer to code with a <strong>harness</strong> (or <em>fuzz target</em>): a function named <code>LLVMFuzzerTestOneInput</code> that receives the fuzzer's bytes and passes them to the code under test. Building with <code>-fsanitize=fuzzer,address</code> links libFuzzer's <code>main</code> and turns on AddressSanitizer (ASan), which the memory-safety-bugs course introduced: it turns silent memory corruption into an immediate report.</p>
+<figure><pre><code>#include &lt;stdint.h&gt;
+#include &lt;stdlib.h&gt;
+#include &lt;stddef.h&gt;
+
+struct rec { char name[16]; uint32_t count; };
+int parse_tlv(const uint8_t *buf, size_t n, struct rec *out);
+
+int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
+    struct rec *r = calloc(1, sizeof *r);   /* fresh state every run */
+    parse_tlv(data, size, r);
+    free(r);
+    return 0;                               /* never exit(), never keep globals */
+}
+
+/* Build and run (macOS: Homebrew LLVM, since Apple's clang lacks libFuzzer):
+   clang -g -O1 -fsanitize=fuzzer,address tlv.c fuzz_tlv.c -o fuzz_tlv
+   mkdir corpus &amp;&amp; ./fuzz_tlv -seed=1 corpus */</code></pre><figcaption>The harness allocates a fresh struct on the heap each run, so ASan can see writes past its 20 bytes. It returns 0 for every input; rejecting bad input is the parser's job, not a crash.</figcaption></figure>
+<p>Started with an empty corpus directory, the real run (Homebrew clang 22) found the bug in about half a second. Each status line is an event: <code>NEW</code> means an input reached new coverage and joined the corpus, <code>REDUCE</code> means a smaller input with the same features replaced one. The libFuzzer docs define the fields: <code>cov</code> is edges or blocks covered, <code>ft</code> is <em>features</em> (coverage plus hit-count signals), <code>corp</code> is corpus entries and bytes, <code>lim</code> is the current input length limit, and <code>MS</code> lists the mutations that produced the input.</p>
+<figure><pre><code>INFO: Seed: 1
+INFO: A corpus is not provided, starting from an empty corpus
+#2      INITED cov: 3 ft: 3 corp: 1/1b exec/s: 0 rss: 34Mb
+#12     NEW    cov: 4 ft: 4 corp: 2/5b lim: 4 ... MS: 5 CrossOver-InsertByte-CopyPart-ChangeBit-CrossOver-
+#1045   NEW    cov: 6 ft: 6 corp: 3/13b lim: 14 ... MS: 3 ShuffleBytes-ChangeByte-CMP- DE: &quot;TLV1&quot;-
+#1079   NEW    cov: 9 ft: 9 corp: 5/31b lim: 14 ... MS: 3 ChangeByte-InsertRepeatedBytes-PersAutoDict- DE: &quot;TLV1&quot;-
+#8505   REDUCE cov: 10 ft: 20 corp: 11/122b lim: 68 ... MS: 1 InsertByte-
+#33022  NEW    cov: 11 ft: 23 corp: 13/211b lim: 285 ... MS: 4 InsertByte-EraseBytes-InsertByte-ChangeBit-
+==32873==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x6030001ca364 ...
+WRITE of size 78 at 0x6030001ca364 thread T0
+    #1 in parse_tlv tlv.c:16
+    #2 in LLVMFuzzerTestOneInput fuzz_tlv.c:10
+artifact_prefix='./'; Test unit written to ./crash-fdaa623c1525f0600847bbdb20a0edb07a40f84b</code></pre><figcaption>Real output, trimmed (&quot;...&quot; marks removed fields and lines). Wall time for the whole run: 0.52 s. The crash file holds the 114-byte input that triggered the report.</figcaption></figure>
+<p>Look at execution #1045: <code>MS: ... CMP- DE: &quot;TLV1&quot;</code>. Random mutation did not guess the magic. libFuzzer builds with <code>-fsanitize-coverage=trace-cmp</code> by default, which reports the operands of comparisons (and of <code>memcmp</code>) back to the fuzzer. It saw the program compare input bytes against <code>TLV1</code> and put that string into the input as a dictionary entry (<code>DE</code>). This is how modern fuzzers get past the check that defeated a million random inputs in lesson 2.</p>
+<p>The animation shows a simplified lineage of how a crashing input grows, using the mutation operators that appear in the log.</p>
+<figure><p><strong>Animation: From empty input to crash: a simplified mutation lineage</strong></p><ol><li>Execution #12: a few random bytes. The magic check fails at the first byte; only the rejection path is covered.</li><li>CMP mutation: libFuzzer saw memcmp compare input with 'TLV1' and copied those bytes in. New coverage (the loop), so the input is kept.</li><li>InsertByte adds a record: type 'N' with length 3 and value 'bob'. The N branch is new coverage. Kept.</li><li>ChangeByte turns the length into 17 hex (23) and InsertRepeatedBytes adds enough value bytes for line 14's check to pass.</li><li>memcpy writes 23 bytes into a 16-byte field of a 20-byte object. ASan stops the program and the fuzzer saves the input as crash-...</li></ol></figure>
+<aside><strong>Warn:</strong> <p>On macOS, Apple's Xcode clang ships without libFuzzer (the Atheris documentation says the same), and Homebrew's clang needs the SDK path (<code>-isysroot $(xcrun --show-sdk-path)</code>) to find system headers. On Linux, distribution clang packages include it.</p></aside>
+<aside><strong>Key:</strong> <p>A harness plus a sanitizer turns 'run the parser on generated bytes' into an automatic bug finder: coverage guidance reaches deep code, comparison tracing gets past magic values, and ASan converts silent corruption into a report with a saved reproducer.</p></aside>
+<section><p><strong>Quiz:</strong> In the run log, what does the line '#1045 NEW cov: 6 ... DE: &quot;TLV1&quot;' tell you?</p><ol type="A"><li>The fuzzer crashed at execution 1045</li><li>The user supplied a dictionary file containing TLV1</li><li>Input number 1045 reached new coverage, built with a dictionary entry TLV1 that comparison tracing discovered</li><li>The corpus was minimised to 6 inputs</li></ol><details><summary>Answer</summary><p><strong>Input number 1045 reached new coverage, built with a dictionary entry TLV1 that comparison tracing discovered</strong>. NEW means new coverage and a new corpus entry; the DE field names the dictionary entry used. No dictionary file was supplied: trace-cmp observed the comparison against TLV1 and learned the token.</p></details></section>
+<section><p><strong>Quiz:</strong> Why does the harness allocate the struct with calloc inside LLVMFuzzerTestOneInput instead of using one global struct?</p><ol type="A"><li>calloc is faster than a global</li><li>libFuzzer forbids global variables</li><li>Globals cannot be written by memcpy</li><li>A fresh, zeroed object per run keeps runs independent, so a crash depends only on the current input</li></ol><details><summary>Answer</summary><p><strong>A fresh, zeroed object per run keeps runs independent, so a crash depends only on the current input</strong>. State left over from a previous input makes results irreproducible, and a heap object gets ASan redzones right after its last byte. (A global would also get redzones, but leftover state between runs is the bigger problem.)</p></details></section>
+<p><a href="/courses/fuzzing-vuln-research/3">← Coverage-guided fuzzing: how AFL's edge bitmap steers mutation</a>  ·  <a href="/courses/fuzzing-vuln-research/5">Writing good harnesses: fast, deterministic and structure-aware →</a></p>
+</main></div>
+  </body>
+</html>

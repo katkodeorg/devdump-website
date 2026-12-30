@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Diagnosing GC problems: logs, headroom and allocation rate (Garbage collection: tracing, generational and concurrent collectors, lesson 15) | DevDump</title>
+    <meta name="description" content="When a service on a garbage-collected runtime misbehaves, GC is a common suspect and a common scapegoat. Start by measuring three things from the collector's own logs (GODEBUG=gctrace=1 in Go, -Xlog:gc on the JVM): 1. Heap after each collection: the live set. The line 127-128-64 MB in Go, or…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/garbage-collection/15" />
+    <meta property="og:title" content="Diagnosing GC problems: logs, headroom and allocation rate (Garbage collection: tracing, generational and concurrent collectors, lesson 15)" />
+    <meta property="og:description" content="When a service on a garbage-collected runtime misbehaves, GC is a common suspect and a common scapegoat. Start by measuring three things from the collector's own logs (GODEBUG=gctrace=1 in Go, -Xlog:gc on the JVM): 1. Heap after each collection: the live set. The line 127-128-64 MB in Go, or…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/garbage-collection/15" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/garbage-collection.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Diagnosing GC problems: logs, headroom and allocation rate","url":"https://devdump.katkode.com/courses/garbage-collection/15","isPartOf":{"@type":"Course","name":"Garbage collection: tracing, generational and concurrent collectors","url":"https://devdump.katkode.com/courses/garbage-collection"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/garbage-collection.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/garbage-collection">Garbage collection: tracing, generational and concurrent collectors</a> · lesson 15 of 15</p><h1>Diagnosing GC problems: logs, headroom and allocation rate</h1>
+<p>When a service on a garbage-collected runtime misbehaves, GC is a common suspect and a common scapegoat. Start by measuring three things from the collector's own logs (<code>GODEBUG=gctrace=1</code> in Go, <code>-Xlog:gc</code> on the JVM):</p>
+<ol><li><strong>Heap after each collection</strong>: the live set. The line <code>127-&gt;128-&gt;64 MB</code> in Go, or <code>240M-&gt;129M</code> in G1.</li><li><strong>Share of time or CPU in GC</strong>: Go's <code>21%</code> field; total pause time over wall time on the JVM.</li><li><strong>Pause durations</strong>: each stop-the-world phase, plus anything else that stops threads, such as time-to-safepoint (lesson 10).</li></ol>
+<p>Then match the symptom.</p>
+<figure><p><strong>Animation: From symptom to fix</strong></p><ol><li>Live set growing after every collection, whatever the heap size: something reachable is accumulating. No collector setting fixes a leak (lesson 1).</li><li>Live set flat but GC busy: too little headroom for the allocation rate (lesson 7). Raise GOGC or the heap size, or allocate less.</li><li>Long individual pauses: a stop-the-world collector with a big live set, or threads slow to reach safepoints. Consider G1 or ZGC tuning, or a concurrent collector.</li></ol></figure>
+<p><strong>Allocate less</strong> is often the cheapest fix, because every byte not allocated is a byte no collector must ever handle. Go's compiler helps automatically with <strong>escape analysis</strong>: if it can prove a value never outlives its function, the value goes on the stack and the GC never sees it. <code>go build -gcflags=-m</code> prints its decisions:</p>
+<figure><pre><code>package main
+
+type point struct{ x, y int }
+
+var sink *point
+
+func local() int {
+	p := point{1, 2} // used only here
+	return p.x + p.y
+}
+
+func escapes() {
+	p := &amp;point{3, 4} // stored in a global: outlives the call
+	sink = p
+}
+
+func buffer() int {
+	b := make([]byte, 4096) // constant size, does not leave the function
+	return len(b)
+}
+
+func main() {
+	_ = local()
+	escapes()
+	_ = buffer()
+}</code></pre><figcaption>Three allocations: one used locally, one stored in a global, one constant-size buffer that never leaves its function.</figcaption></figure>
+<figure><pre><code>./main.go:13:7: &amp;point{...} escapes to heap
+./main.go:18:11: make([]byte, 4096) does not escape
+./main.go:24:9: &amp;point{...} escapes to heap
+./main.go:25:12: make([]byte, 4096) does not escape</code></pre><figcaption>Real output from Go 1.24 (inlining lines trimmed). The point stored in <code>sink</code> escapes to the heap; the 4 KiB buffer does not.</figcaption></figure>
+<p>This changed the lesson 12 experiment completely. In the first version of that program the 4 KiB buffer was only used inside the loop, so it did not escape and lived on the stack: allocating 781 MiB of buffers caused no extra collections at all, only the 4 cycles needed while the 64 MiB live set was built. Adding one line that stored each buffer in a global (<code>sink = b</code>) made the buffers escape, and the same run took 17 cycles.</p>
+<figure><p><strong>Animation: GC cycles for the same loop, depending on escape analysis</strong></p><ol><li>Real gctrace counts, GOGC=100, GOMAXPROCS=2. Same work, same 781 MiB of buffers: 4 cycles versus 17.</li></ol></figure>
+<p>Other practical points:</p>
+<ul><li><strong>Containers.</strong> GOGC alone knows nothing about the container's memory limit. Go's GC guide recommends <code>GOMEMLIMIT</code> when the program is the only user of a fixed memory reservation, such as a web service in a container, with 5 to 10 percent of headroom left for memory the Go runtime does not know about. It also warns against using the limit to dodge out-of-memory errors when the live heap is already close to the environment's limit.</li><li><strong>Pauses hit the tail.</strong> Every request that arrives during a pause waits for it, so GC shows up in p99 and p99.9 latency long before it shows in averages. The <em>Tail latency (p99, p99.9) and coordinated omission</em> course covers why load testers can hide exactly these stalls.</li><li><strong>Forking servers in Python.</strong> Call <code>gc.freeze()</code> just before <code>fork()</code> so the cycle collector does not touch shared pages in the children (lesson 3).</li></ul>
+<aside><strong>Key:</strong> <p>Measure first: live set after GC, share of time in GC, and pause lengths. A rising live set is a leak; a busy GC with a flat live set needs headroom or less allocation; long pauses call for a concurrent collector or a look at time-to-safepoint.</p></aside>
+<section><p><strong>Quiz:</strong> A Go service in a container with a 1 GiB memory limit has a steady live heap of about 550 MiB and runs with the default <code>GOGC=100</code>. It is occasionally killed for exceeding the limit. What is the best first change?</p><ol type="A"><li>Set <code>GOGC=200</code> so collections are less frequent</li><li>Set <code>GOGC=off</code></li><li>Set <code>GOMEMLIMIT</code> to about 920 MiB (5 to 10 percent below the limit) so the collector works harder as the heap nears it</li><li>Call <code>runtime.GC()</code> after every request</li></ol><details><summary>Answer</summary><p><strong>Set <code>GOMEMLIMIT</code> to about 920 MiB (5 to 10 percent below the limit) so the collector works harder as the heap nears it</strong>. With GOGC=100 the heap target is about twice the live heap, about 1.1 GiB, which is past the container limit. A memory limit makes the GC collect before reaching it while keeping GOGC's behaviour when memory is plentiful. Raising GOGC or turning it off makes the heap even larger, and forcing GC per request wastes CPU.</p></details></section>
+<section><p><strong>Quiz:</strong> A Java service's heap after each full collection grows from 1.1 GB to 1.4 GB to 1.8 GB over a day, and pauses get longer. Which action addresses the cause?</p><ol type="A"><li>Switch from G1 to ZGC</li><li>Increase the maximum heap size</li><li>Take heap dumps or a heap profile at two points in time and find which objects are accumulating and what holds them</li><li>Lower MaxGCPauseMillis</li></ol><details><summary>Answer</summary><p><strong>Take heap dumps or a heap profile at two points in time and find which objects are accumulating and what holds them</strong>. A rising live set after full collections means reachable objects are accumulating: a leak. Another collector or a bigger heap only delays the failure. Comparing heap snapshots shows which object types grow and which references keep them reachable, such as an unbounded cache or a listener list.</p></details></section>
+<p><a href="/courses/garbage-collection/14">← HotSpot in practice: G1 regions, pause goals and ZGC</a>  </p>
+</main></div>
+  </body>
+</html>

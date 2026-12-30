@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Idempotency keys: safe retries, and what they do not stop (Race conditions and business logic flaws, lesson 10) | DevDump</title>
+    <meta name="description" content="Not every duplicate request is an attack. A user double-clicks Pay; a phone loses signal after sending a request and the app sends it again; a background job times out and is retried. The IETF (Internet Engineering Task Force, which writes internet standards) draft on idempotency keys describes…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/race-conditions-business-logic/10" />
+    <meta property="og:title" content="Idempotency keys: safe retries, and what they do not stop (Race conditions and business logic flaws, lesson 10)" />
+    <meta property="og:description" content="Not every duplicate request is an attack. A user double-clicks Pay; a phone loses signal after sending a request and the app sends it again; a background job times out and is retried. The IETF (Internet Engineering Task Force, which writes internet standards) draft on idempotency keys describes…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/race-conditions-business-logic/10" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/race-conditions-business-logic.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Idempotency keys: safe retries, and what they do not stop","url":"https://devdump.katkode.com/courses/race-conditions-business-logic/10","isPartOf":{"@type":"Course","name":"Race conditions and business logic flaws","url":"https://devdump.katkode.com/courses/race-conditions-business-logic"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/race-conditions-business-logic.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/race-conditions-business-logic">Race conditions and business logic flaws</a> · lesson 10 of 14</p><h1>Idempotency keys: safe retries, and what they do not stop</h1>
+<p>Not every duplicate request is an attack. A user double-clicks Pay; a phone loses signal after sending a request and the app sends it again; a background job times out and is retried. The IETF (Internet Engineering Task Force, which writes internet standards) draft on idempotency keys describes the problem: after a timed-out POST &quot;the client is left uncertain about the status of the resource&quot; and &quot;does not know if it can safely retry the request&quot;.</p>
+<p><strong>Idempotent</strong> comes from Latin <em>idem</em>, &quot;same&quot;, plus <em>potent</em>, &quot;having power&quot;: having the same effect however many times it is applied, a term <a href="https://en.wiktionary.org/wiki/idempotent">Wiktionary</a> traces to Benjamin Peirce, a mathematician, in 1870. HTTP's definition, in the standard RFC 9110 (RFC: Request for Comments, the IETF's numbered series): a method is idempotent &quot;if the intended effect on the server of multiple identical requests with that method is the same as the effect for a single such request&quot;. PUT, DELETE and the safe methods (GET, HEAD, OPTIONS and TRACE) are; POST and PATCH are not. A payment is usually a POST.</p>
+<p>An <strong>idempotency key</strong> makes one POST safe to repeat. The client generates a unique value per intended operation (the draft recommends a UUID, a universally unique identifier, usually random) and sends it in an <code>Idempotency-Key</code> header. The server remembers each key and what happened:</p>
+<ul><li><strong>First time</strong> it sees the key: do the work, store the result with the key.</li><li><strong>Retry after completion</strong>: do not repeat the work; return the stored result.</li><li><strong>Retry while the first is still running</strong>: reply <strong>409 Conflict</strong> (the draft's choice).</li><li><strong>Same key, different request body</strong>: reply <strong>422 Unprocessable Content</strong>, because the key is being misused.</li></ul>
+<p>Stripe, the payments company, documents the same contract for its v1 API: &quot;all POST requests accept idempotency keys&quot;, keys are &quot;up to 255 characters long&quot;, it &quot;compares incoming parameters to those of the original request and errors if they're not the same&quot;, and stored keys may be pruned once at least 24 hours old, after which a reused key counts as new. The header is still an Internet-Draft, not an RFC.</p>
+<figure><p><strong>Animation: One payment, a double click and a late retry</strong></p><ol><li>The browser sends POST /charge with Idempotency-Key k-1. The server inserts (user 7, k-1) into its key table: the insert succeeds, so this request owns the key.</li><li>A double click sends the same request again while the first is still charging. Its insert hits the primary key, the stored status is 'started', so it gets 409.</li><li>The first request finishes: one charge row is written, the key is marked done with its response, and the client gets 201.</li><li>Later the app retries after a timeout. The key is done and the body hash matches, so the stored response is replayed. Still one charge.</li></ol></figure>
+<figure><pre><code>import hashlib, json, time
+
+def charge(conn, user_id, key, body):
+    h = hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
+    # 1. Claim the key. The primary key (user_id, key) lets only one insert win.
+    won = conn.execute(&quot;&quot;&quot;INSERT INTO idem_keys VALUES (%s, %s, %s, 'started', NULL)
+                          ON CONFLICT DO NOTHING RETURNING key&quot;&quot;&quot;,
+                       (user_id, key, h)).fetchone()
+    if won is None:                           # 2. Seen before: compare and reply
+        old_h, status, resp = conn.execute(
+            &quot;SELECT body_hash, status, response FROM idem_keys &quot;
+            &quot;WHERE user_id = %s AND key = %s&quot;, (user_id, key)).fetchone()
+        if old_h != h:
+            return &quot;422 key reused with a different body&quot;
+        if status == &quot;started&quot;:
+            return &quot;409 original still in progress&quot;
+        return &quot;200 replayed: &quot; + resp
+    time.sleep(0.05)                          # 3. First time: do the work once
+    (cid,) = conn.execute(&quot;INSERT INTO charges (user_id, amount) VALUES (%s, %s) &quot;
+                          &quot;RETURNING id&quot;, (user_id, body[&quot;amount&quot;])).fetchone()
+    conn.execute(&quot;UPDATE idem_keys SET status = 'done', response = %s &quot;
+                 &quot;WHERE user_id = %s AND key = %s&quot;, (f&quot;charge {cid}&quot;, user_id, key))
+    return f&quot;201 created: charge {cid}&quot;</code></pre><figcaption>A minimal idempotency layer in Python and PostgreSQL (idem_core.py). The key table's primary key is (user_id, key).</figcaption></figure>
+<figure><pre><code>import threading, psycopg
+from common import DSN
+from idem_core import charge
+
+with psycopg.connect(DSN, autocommit=True) as c:
+    c.execute(&quot;DROP TABLE IF EXISTS idem_keys, charges&quot;)
+    c.execute(&quot;&quot;&quot;CREATE TABLE idem_keys (user_id int, key text, body_hash text,
+                 status text, response text, PRIMARY KEY (user_id, key))&quot;&quot;&quot;)
+    c.execute(&quot;CREATE TABLE charges (id serial, user_id int, amount int)&quot;)
+
+conns = [psycopg.connect(DSN, autocommit=True) for _ in range(2)]
+body, out = {&quot;amount&quot;: 500}, [None, None]
+def click(i):
+    out[i] = charge(conns[i], 7, &quot;k-1&quot;, body)
+ts = [threading.Thread(target=click, args=(i,)) for i in range(2)]
+for t in ts: t.start()
+for t in ts: t.join()
+print(&quot;double click:&quot;, sorted(out))
+print(&quot;retry later:&quot;, charge(conns[0], 7, &quot;k-1&quot;, body))
+print(&quot;same key, new body:&quot;, charge(conns[0], 7, &quot;k-1&quot;, {&quot;amount&quot;: 900}))
+print(&quot;new key each time:&quot;, charge(conns[0], 7, &quot;k-2&quot;, body), &quot;|&quot;,
+      charge(conns[0], 7, &quot;k-3&quot;, body))
+print(&quot;charges made:&quot;, conns[0].execute(&quot;SELECT count(*) FROM charges&quot;).fetchone()[0])</code></pre><figcaption>The scenario runner: two copies at once, a late retry, a reused key with a new body, then two fresh keys.</figcaption></figure>
+<figure><pre><code>double click: ['201 created: charge 1', '409 original still in progress']
+retry later: 200 replayed: charge 1
+same key, new body: 422 key reused with a different body
+new key each time: 201 created: charge 2 | 201 created: charge 3
+charges made: 3</code></pre><figcaption>Real output. The first three lines are the honest-retry cases: one charge. The fourth line is the catch.</figcaption></figure>
+<p>Why it works: step 1 <strong>claims the key before doing any work</strong>, with an <code>INSERT ... ON CONFLICT DO NOTHING</code> against a primary key, so the database guarantees only one request can own a key (lesson 9's uniqueness pattern again). The body hash binds the key to one exact request. Keys are scoped by <code>user_id</code>, which the OWASP cheat sheet also requires: scope keys &quot;to the authenticated caller and operation&quot;, bind them to the parameters, and &quot;authorize the request before returning a cached result; possession of a key is not authorization&quot;, or one user could replay another user's stored response by guessing a key.</p>
+<p>Two gaps a production version must close, both from the cheat sheet: decide what happens if the server crashes after charging but before marking the key done (a row stuck in 'started' needs recovery, and &quot;A local database transaction alone cannot make an external side effect atomic with saving its result&quot;), and set a retention window after which old keys are deleted and outcomes are reconciled before any resubmission.</p>
+<aside><strong>Warn:</strong> <p>Look at line four of the output. Idempotency keys are chosen by the client, so an attacker racing a coupon or a withdrawal simply sends a different key with each request. Keys make honest retries safe; they do nothing for limits. The limit itself still needs lesson 9's atomic check.</p></aside>
+<aside><strong>Key:</strong> <p>Use idempotency keys so that retries and double clicks cause one effect, and atomic database checks so that many different requests cannot exceed a limit. They solve different problems, and a payment flow needs both.</p></aside>
+<p><strong>Defender view.</strong> <em>Prevent</em>: require keys on money-moving POSTs, store them per user with a body hash, claim before acting, and pass your own key on to payment providers when you call them so your retries are safe too. <em>Detect</em>: 422 responses (a key reused with a different body) are rare for honest clients and worth logging; many distinct keys for the same operation in one millisecond means someone is racing, not retrying. <em>Respond</em>: use the key table as evidence: it records which requests were duplicates and which were new operations.</p>
+<section><p><strong>Quiz:</strong> A coupon endpoint requires an Idempotency-Key header and stores keys per user. Does this stop a limit-overrun race on the coupon?</p><ol type="A"><li>Yes, because each request must carry a key</li><li>Yes, because keys are stored in the database</li><li>Only if keys are UUIDs</li><li>No, because the attacker can send a different key with each parallel request, and each is treated as a new operation</li></ol><details><summary>Answer</summary><p><strong>No, because the attacker can send a different key with each parallel request, and each is treated as a new operation</strong>. The key deduplicates repeats of one intended operation. An attacker who wants five redemptions sends five keys, and the endpoint sees five distinct operations. The one-redemption rule must be enforced by an atomic check or a unique constraint on the redemption itself.</p></details></section>
+<section><p><strong>Quiz:</strong> Why does the idempotency layer reply 422 when a known key arrives with a different request body?</p><ol type="A"><li>To hide whether the key exists</li><li>Because reusing a key for a different request is a client bug or misuse, and replaying the old response would answer a question that was not asked</li><li>Because 422 means the request was too large</li><li>Because HTTP forbids reusing headers</li></ol><details><summary>Answer</summary><p><strong>Because reusing a key for a different request is a client bug or misuse, and replaying the old response would answer a question that was not asked</strong>. The key promises &quot;this is the same operation as before&quot;. If the body differs, either the client generated keys wrongly or someone is probing. Replaying the stored result would silently ignore the new request; the draft and Stripe both reject it instead.</p></details></section>
+<p><a href="/courses/race-conditions-business-logic/9">← Fixing races in the database: atomic updates, locks, constraints</a>  ·  <a href="/courses/race-conditions-business-logic/11">Why &quot;too fast to exploit&quot; fails: jitter and the single-packet attack →</a></p>
+</main></div>
+  </body>
+</html>

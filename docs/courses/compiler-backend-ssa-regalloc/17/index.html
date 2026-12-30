@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>LLVM's greedy allocator: eviction, splitting and calling conventions (Compiler back ends: SSA, dataflow, instruction selection, regalloc, lesson 17) | DevDump</title>
+    <meta name="description" content="Jakob Stoklund Olesen's 2011 post Greedy Register Allocation in LLVM 3.0 explains why LLVM replaced linear scan, its default since 2004. LLVM's linear scan, once out of registers, spilled a whole live range; splitting it into pieces would have needed backtracking, which its single sweep could not…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/compiler-backend-ssa-regalloc/17" />
+    <meta property="og:title" content="LLVM's greedy allocator: eviction, splitting and calling conventions (Compiler back ends: SSA, dataflow, instruction selection, regalloc, lesson 17)" />
+    <meta property="og:description" content="Jakob Stoklund Olesen's 2011 post Greedy Register Allocation in LLVM 3.0 explains why LLVM replaced linear scan, its default since 2004. LLVM's linear scan, once out of registers, spilled a whole live range; splitting it into pieces would have needed backtracking, which its single sweep could not…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/compiler-backend-ssa-regalloc/17" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/compiler-backend-ssa-regalloc.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"LLVM's greedy allocator: eviction, splitting and calling conventions","url":"https://devdump.katkode.com/courses/compiler-backend-ssa-regalloc/17","isPartOf":{"@type":"Course","name":"Compiler back ends: SSA, dataflow, instruction selection, regalloc","url":"https://devdump.katkode.com/courses/compiler-backend-ssa-regalloc"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/compiler-backend-ssa-regalloc.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/compiler-backend-ssa-regalloc">Compiler back ends: SSA, dataflow, instruction selection, regalloc</a> · lesson 17 of 18</p><h1>LLVM's greedy allocator: eviction, splitting and calling conventions</h1>
+<p>Jakob Stoklund Olesen's 2011 post <em>Greedy Register Allocation in LLVM 3.0</em> explains why LLVM replaced linear scan, its default since 2004. LLVM's linear scan, once out of registers, spilled a whole live range; splitting it into pieces would have needed backtracking, which its single sweep could not afford. Its messes were cleaned up by a rewriter that, the post says, took about half of linear scan's compile time.</p>
+<p>The replacement keeps two ideas from the previous lessons and drops the sweep:</p>
+<ul><li>Live ranges are visited from a <strong>priority queue</strong>, not in program order.</li><li>Interference with already-assigned ranges is checked against a <strong>live interval union</strong> per physical register (a B+ tree of the ranges assigned to it), so any visiting order works.</li></ul>
+<p>The greedy allocator's loop, per the post:</p>
+<ol><li>Take the next live range from the queue. Large ranges go first, so they get the full register class instead of fighting over leftovers.</li><li>If a register is free for its whole range, assign it.</li><li>Otherwise, try <strong>eviction</strong>: if the interfering ranges assigned to some register have a lower <strong>spill weight</strong> (a use-density estimate of how costly they would be to spill), unassign them, take the register, and put them back in the queue for a second chance.</li><li>Otherwise, try <strong>splitting</strong>: cut the range into smaller pieces, for example one covering a hot loop where it is used heavily and others where it is idle, and requeue the pieces.</li><li>Spill only when splitting will not help.</li></ol>
+<p>Splitting and eviction refine each other: split pieces are busier, so they get higher spill weights, so they can evict less busy ranges, which are then split in turn. The post reports code 1 to 2% smaller and up to 10% faster than linear scan, with a rewriter of 85 lines instead of 2,600.</p>
+<figure><p><strong>Animation: Splitting a long live range around a hot loop (simplified)</strong></p><ol><li>v is live for the whole function but used mostly inside a loop. Other ranges crowd the registers outside the loop.</li><li>No register is free for all of v, and the other ranges outweigh v. Linear scan would spill v entirely, so every use in the loop reloads from memory.</li><li>Greedy splits v at the loop boundaries into three pieces joined by copies. The loop piece is short and busy, so it gets a register.</li></ol></figure>
+<p>Calling conventions are a second source of constraints. The ABI (the platform's binary calling rules) fixes which registers carry arguments and results and splits the rest into two groups:</p>
+<ul><li><strong>Caller-saved</strong> registers may be overwritten by any call; a value that must survive a call cannot stay in one unless the caller saves it around the call.</li><li><strong>Callee-saved</strong> registers must hold the same value after a call returns; a function that uses one must save it on entry and restore it on exit.</li></ul>
+<p>On AArch64 the AAPCS64 standard makes r19 to r29 and sp callee-saved (x19 to x28 for general use; x29 is the frame pointer). On x86-64 the System V ABI makes rbx, rbp and r12 to r15 callee-saved; Windows x64 uses a different list, and AArch64 also preserves the low 64 bits of the vector registers v8 to v15. A value live across a call therefore wants a callee-saved register: one save and restore in the prologue and epilogue, instead of a save and reload around every call.</p>
+<figure><pre><code>long g(long);
+long f(long a, long b) {
+    long x = g(a);
+    return x + b;          // b must survive the call to g
+}
+
+f:                         // AArch64, clang -O2 -fomit-frame-pointer
+	stp	x30, x19, [sp, #-16]!   // save return address and x19
+	mov	x19, x1                 // b into callee-saved x19
+	bl	g
+	add	x0, x0, x19
+	ldp	x30, x19, [sp], #16     // restore
+	ret
+
+f:                         // x86-64, clang -O2
+	push	rbx                     // save callee-saved rbx
+	mov	rbx, rsi                // b into rbx
+	call	g@PLT
+	add	rax, rbx
+	pop	rbx
+	ret</code></pre><figcaption>Real Clang 22 output. b arrives in a caller-saved argument register (x1, rsi) that g may overwrite, so the allocator moves it into a callee-saved register, and prologue/epilogue insertion saves and restores that register.</figcaption></figure>
+<p>The greedy post lists more tricks that come from being able to evict and requeue at any time: honouring <strong>register preferences</strong> from ABI copies, preferring registers with <strong>smaller encodings</strong> on x86-64 and Thumb-2 (some registers need longer instructions), deleting code made dead by <strong>rematerialization</strong>, and <strong>register class inflation</strong> (a split piece freed of a constraint may move to a larger register class).</p>
+<p>Other production allocators made similar choices. GCC's <a href="https://gcc.gnu.org/onlinedocs/gccint/RTL-passes.html">IRA</a> (integrated register allocator) is a regional allocator that becomes a Chaitin-Briggs allocator when there is one region, and does coalescing, live-range splitting and register preferencing during coloring. Cranelift's regalloc2 started, in its README's words, as a port of IonMonkey's backtracking allocator (Firefox's JavaScript JIT) to Rust; it groups live ranges into <strong>bundles</strong>, splits them, and ships fuzzing harnesses and a checker that can verify the allocations it produces.</p>
+<aside><strong>Warn:</strong> <p>Misconception: &quot;spilling means the whole variable lives in memory.&quot; Modern allocators spill pieces. After splitting, a value can sit in a register through a hot loop and on the stack around it, with copies, stores and reloads only at the boundaries.</p></aside>
+<aside><strong>Key:</strong> <p>LLVM's greedy allocator visits live ranges by priority, assigns free registers, evicts lighter ranges, splits ranges around busy regions, and spills last. Callee-saved registers hold values across calls at the cost of a save and restore in the prologue and epilogue.</p></aside>
+<section><p><strong>Quiz:</strong> In <code>f</code>, why did the compiler move <code>b</code> into x19 instead of leaving it in x1 and reloading after the call?</p><ol type="A"><li>x1 is reserved for the stack pointer</li><li>x1 is a caller-saved argument register that g may overwrite; x19 is callee-saved, so g must preserve it, costing one save and restore in f's prologue and epilogue</li><li>x19 is faster than x1</li><li>AArch64 forbids using x1 after a call</li></ol><details><summary>Answer</summary><p><strong>x1 is a caller-saved argument register that g may overwrite; x19 is callee-saved, so g must preserve it, costing one save and restore in f's prologue and epilogue</strong>. Under AAPCS64, argument registers like x1 are not preserved across calls. Keeping b in callee-saved x19 makes g responsible for preserving it; f pays once, by saving and restoring x19 (paired with x30 in one stp/ldp).</p></details></section>
+<p><a href="/courses/compiler-backend-ssa-regalloc/16">← Linear scan: one pass over live intervals</a>  ·  <a href="/courses/compiler-backend-ssa-regalloc/18">Lab: reading spills and comparing allocators →</a></p>
+</main></div>
+  </body>
+</html>

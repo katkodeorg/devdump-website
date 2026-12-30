@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Recap: why the vLLM paper paged the KV cache (PagedAttention and prefix caching, lesson 1) | DevDump</title>
+    <meta name="description" content="Recall from the prerequisite course (LLM inference systems and KV-cache memory management): decoding keeps every token's key and value vectors in GPU memory, the batch size is capped by how many of those KV caches fit, and older servers wasted most of that memory by reserving one contiguous…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/paged-attention-prefix-caching/1" />
+    <meta property="og:title" content="Recap: why the vLLM paper paged the KV cache (PagedAttention and prefix caching, lesson 1)" />
+    <meta property="og:description" content="Recall from the prerequisite course (LLM inference systems and KV-cache memory management): decoding keeps every token's key and value vectors in GPU memory, the batch size is capped by how many of those KV caches fit, and older servers wasted most of that memory by reserving one contiguous…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/paged-attention-prefix-caching/1" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/paged-attention-prefix-caching.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Recap: why the vLLM paper paged the KV cache","url":"https://devdump.katkode.com/courses/paged-attention-prefix-caching/1","isPartOf":{"@type":"Course","name":"PagedAttention and prefix caching","url":"https://devdump.katkode.com/courses/paged-attention-prefix-caching"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/paged-attention-prefix-caching.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/paged-attention-prefix-caching">PagedAttention and prefix caching</a> · lesson 1 of 8</p><h1>Recap: why the vLLM paper paged the KV cache</h1>
+<p>Recall from the prerequisite course (LLM inference systems and KV-cache memory management): decoding keeps every token's key and value vectors in GPU memory, the batch size is capped by how many of those KV caches fit, and older servers wasted most of that memory by reserving one contiguous max-length chunk per request. This short lesson keeps only the vLLM paper's own numbers, because later lessons build on them.</p>
+<p>The vLLM paper (Kwon et al., SOSP 2023, the Symposium on Operating Systems Principles) measured a 13B-parameter model on a 40 GB NVIDIA A100: about 65% of memory holds the weights, which never change, and close to 30% holds the KV cache. So the way the KV cache is managed decides the batch size.</p>
+<figure><pre><code class="language-latex">\underbrace{2}_{K,V}\times\underbrace{5120}_{\text{hidden}}\times\underbrace{40}_{\text{layers}}\times\underbrace{2}_{\text{bytes (FP16)}} = 819{,}200 \text{ bytes} \approx 800\text{ KB per token}</code></pre><figcaption>KV cache per token for OPT-13B, the paper's own example. At the model's 2048-token maximum, one request can need about 1.6 GB (1.68 billion bytes).</figcaption></figure>
+<p>In the paper's setup (Table 1), OPT-13B on one A100 leaves 12 GB for the KV cache, which is about 15,728 token slots: 12 GB, counted as 12 x 1024 x 1024 x 1024 bytes, divided by 819,200 bytes per token. FasterTransformer and Orca stored each request's KV cache as one contiguous tensor sized for its maximum possible length, which wastes slots three ways (reserved, internal fragmentation, external fragmentation; the prerequisite course's lesson on fragmentation and block tables walks through each). The paper measured how much of the KV memory ended up holding real token states:</p>
+<figure><p><strong>Animation: Share of KV memory holding actual token states</strong></p><ol><li>Measured in the vLLM paper (Fig. 2). Orca variants reserve the model maximum, up to 2x the true output, or exactly the true output (an impossible oracle). Even the oracle wastes most memory to fragmentation.</li></ol></figure>
+<section><p><strong>Predict:</strong> Simplified model: 15.7K slots, every request reserves the 2048-token maximum, versus an allocator that only spends what a request actually uses. ShareGPT requests (shared ChatGPT chats) in the paper average about 499 tokens (input plus output). Roughly how many requests fit in each case?</p><details><summary>Answer</summary><p>Contiguous at maximum length: 15,728 / 2048 = <strong>7</strong> requests. Allocating only what is used, with at most a few slots of slack each: about 15,728 / 507 = <strong>31</strong> requests, over 4x more. The 507 is the 499 average tokens plus about 7.5 slots of slack (rounded up), the average unfilled tail of a 16-token block (lesson 2 derives it).</p>
+<p>This back-of-the-envelope estimate ignores that live requests are only partly grown, but it lands near the paper's measurement: vLLM batched 4.3x more requests than Orca (Max) on OPT-13B with ShareGPT.</p></details></section>
+<figure><p><strong>Animation: Requests that fit in a 15,728-slot KV pool</strong></p><ol><li>Reserving the 2048-token maximum fits 15,728 / 2048 = 7 requests, however few tokens each one really uses: the curve is flat.</li><li>Allocating 16-token blocks only as tokens arrive costs each request its length plus on average 7.5 empty slots in its last block. At the ShareGPT average of 499 tokens, 31 requests fit.</li><li>With 128-token blocks the last block wastes 63.5 slots on average, which costs little at 2,000 tokens but a lot at 150. Lesson 2 derives that average and the paper's choice of 16.</li></ol></figure>
+<aside><strong>Key:</strong> <p>Decoding is memory-bound: each step reads all the weights and every request's KV cache from GPU memory to produce just one token per request, so memory traffic, not arithmetic, sets the step time. A bigger batch reuses the same weight reads for more requests, so throughput comes from batch size, and batch size comes from how many KV caches fit. Any slot that is reserved, fragmented, or duplicated is a request you could not batch.</p></aside>
+<aside><strong>Warn:</strong> <p>Knowing the exact output length would not fix this. Orca (Oracle) assumes perfect knowledge and still stores real token states in only 38.2% of KV memory, because contiguous chunks of different sizes still fragment the space and still cannot be shared.</p></aside>
+<section><p><strong>Quiz:</strong> Which change would most increase batch size for a contiguous-allocation server?</p><ol type="A"><li>Use a faster attention kernel</li><li>Increase the maximum sequence length so fewer requests are rejected</li><li>Allocate KV memory in small fixed-size pieces on demand instead of one max-length chunk per request</li><li>Sort waiting requests by prompt length before batching them</li></ol><details><summary>Answer</summary><p><strong>Allocate KV memory in small fixed-size pieces on demand instead of one max-length chunk per request</strong>. Waste comes from reserving for the worst case in one contiguous piece. Allocating small fixed-size pieces only when tokens arrive removes reservation and external fragmentation and caps internal fragmentation at one piece per sequence. That is exactly PagedAttention's design.</p></details></section>
+<p>  <a href="/courses/paged-attention-prefix-caching/2">Block tables: virtual memory for the KV cache →</a></p>
+</main></div>
+  </body>
+</html>

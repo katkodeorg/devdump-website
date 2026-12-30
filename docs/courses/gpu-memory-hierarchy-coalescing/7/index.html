@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Shared memory for reuse: the tiled matrix multiply (GPU memory hierarchy and coalescing, lesson 7) | DevDump</title>
+    <meta name="description" content="The transpose used shared memory to reorder bytes: every element was loaded once and stored once. Matrix multiply uses it for something worth more, reuse: the same element is needed by many threads. Take $C = AB$ with all three matrices $N \times N$. Element $C{rc} = \sumk A{rk} B{kc}$ needs row r…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/gpu-memory-hierarchy-coalescing/7" />
+    <meta property="og:title" content="Shared memory for reuse: the tiled matrix multiply (GPU memory hierarchy and coalescing, lesson 7)" />
+    <meta property="og:description" content="The transpose used shared memory to reorder bytes: every element was loaded once and stored once. Matrix multiply uses it for something worth more, reuse: the same element is needed by many threads. Take $C = AB$ with all three matrices $N \times N$. Element $C{rc} = \sumk A{rk} B{kc}$ needs row r…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/gpu-memory-hierarchy-coalescing/7" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/gpu-memory-hierarchy-coalescing.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Shared memory for reuse: the tiled matrix multiply","url":"https://devdump.katkode.com/courses/gpu-memory-hierarchy-coalescing/7","isPartOf":{"@type":"Course","name":"GPU memory hierarchy and coalescing","url":"https://devdump.katkode.com/courses/gpu-memory-hierarchy-coalescing"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/gpu-memory-hierarchy-coalescing.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/gpu-memory-hierarchy-coalescing">GPU memory hierarchy and coalescing</a> · lesson 7 of 8</p><h1>Shared memory for reuse: the tiled matrix multiply</h1>
+<p>The transpose used shared memory to <em>reorder</em> bytes: every element was loaded once and stored once. Matrix multiply uses it for something worth more, <strong>reuse</strong>: the same element is needed by many threads.</p>
+<p>Take $C = AB$ with all three matrices $N \times N$. Element $C_{rc} = \sum_k A_{rk} B_{kc}$ needs row r of A and column c of B, 2N loads. A naive kernel gives each of the $N^2$ threads one output element and lets it read those 2N values from global memory: $2N^3$ loads in all, although A and B hold only $2N^2$ distinct values. The legacy CUDA C++ Programming Guide puts it this way: A is read N times (once per column of C) and B is read N times.</p>
+<p><strong>Tiling</strong> cuts the repeats. A block of T x T threads computes one T x T tile of C and walks along k in steps of T. At each step every thread loads one element of a T x T tile of A and one of B into shared memory, the block waits at a barrier, each thread does T multiply-adds out of shared memory, the block waits again, and the tiles slide. Every value fetched from global memory now serves T threads, so global loads fall by a factor of T. In the guide's words, A is then read only N/T times. It is the loop blocking from lesson 8 of the cache hierarchy course made explicit: the block, not the cache's replacement policy, decides what stays on chip.</p>
+<figure><pre><code class="language-latex">\text{loads}_{\text{naive}} = N^2 \cdot 2N = 2N^3, \qquad \text{loads}_{\text{tiled}} = \underbrace{(N/T)^2}_{\text{blocks}} \cdot \underbrace{N/T}_{\text{steps}} \cdot 2T^2 = \frac{2N^3}{T}</code></pre><figcaption>Each block loads two T x T tiles per step. The reuse factor is T: 16 for 16 x 16 tiles, 32 for 32 x 32.</figcaption></figure>
+<section><p><strong>Predict:</strong> N = 4 and T = 2. How many global loads does the naive kernel make, and how many does the tiled kernel make?</p><details><summary>Answer</summary><p><strong>128 and 64.</strong> Naive: 16 threads, each reading a row and a column of 4, so 16 x 8 = 128. Tiled: 4 blocks, 2 steps each, 2 tiles of 4 elements per step: 4 x 2 x 8 = 64. The ratio is T = 2. At N = 1,024 and T = 16 the same formulas give about 2.15 billion versus 134 million.</p></details></section>
+<figure><p><strong>Animation: Block (0, 0) of a 4 x 4 multiply with 2 x 2 tiles</strong></p><ol><li>A holds 1 to 16 row by row; B[r][c] = (r + c) mod 3. Block (0, 0) computes C's top-left 2 x 2 tile and starts with four zero accumulators, one per thread.</li><li>Step 0: each thread loads one element of A's tile (rows 0-1, columns 0-1) and one of B's (rows 0-1, columns 0-1). Then the first barrier.</li><li>Each thread does T = 2 multiply-adds from shared memory: acc[0][0] = 1 x 0 + 2 x 1 = 2. Then the second barrier, so nobody overwrites a tile still in use.</li><li>Step 1: the tiles slide along k. A's tile is now columns 2-3, B's tile rows 2-3: 8 more loads into the same shared arrays.</li><li>acc[0][0] = 2 + 3 x 2 + 4 x 0 = 8. The tile is done: 8, 9, 20, 25, matching the top-left 2 x 2 of the full product, which a script checked.</li></ol></figure>
+<figure><pre><code>#define TILE 16
+// C = A x B, all N x N row-major; launch with TILE x TILE blocks and
+// a grid of ceil(N / TILE) x ceil(N / TILE) blocks
+__global__ void matmulTiled(const float* A, const float* B, float* C, int N)
+{
+    __shared__ float As[TILE][TILE];
+    __shared__ float Bs[TILE][TILE];
+    int tx = threadIdx.x, ty = threadIdx.y;
+    int row = blockIdx.y * TILE + ty;
+    int col = blockIdx.x * TILE + tx;
+    float acc = 0.0f;
+    for (int k0 = 0; k0 &lt; N; k0 += TILE) {
+        // each thread loads one element of each tile; zero-pad past the edge
+        As[ty][tx] = (row &lt; N &amp;&amp; k0 + tx &lt; N) ? A[row * N + k0 + tx] : 0.0f;
+        Bs[ty][tx] = (k0 + ty &lt; N &amp;&amp; col &lt; N) ? B[(k0 + ty) * N + col] : 0.0f;
+        __syncthreads();                      // tiles fully written
+        for (int k = 0; k &lt; TILE; ++k)
+            acc += As[ty][k] * Bs[k][tx];      // TILE products from shared memory
+        __syncthreads();                      // all reads done before overwrite
+    }
+    if (row &lt; N &amp;&amp; col &lt; N) C[row * N + col] = acc;
+}</code></pre><figcaption>The tiled kernel in the shape of the legacy Programming Guide's shared-memory matrix multiply, with plain pointers and zero padding for edges. Syntax-checked with clang against a stub header; not run on an NVIDIA GPU.</figcaption></figure>
+<p><strong>Why two barriers.</strong> The first <code>__syncthreads()</code> is a read-after-write guard: thread (ty, tx) reads <code>As[ty][k]</code> and <code>Bs[k][tx]</code> for every k, elements other threads, usually in other warps, just wrote. The second is a write-after-read guard: without it a fast warp could start the next step and overwrite <code>As</code> and <code>Bs</code> while a slower warp is still reading the current tiles. The legacy guide's kernel has both, with comments saying exactly this, and compute-sanitizer's racecheck from the programming-model course reports the hazard if either is missing.</p>
+<p><strong>Edges.</strong> When N is not a multiple of T, the kernel above loads zeros for elements past the edge, which add nothing to any sum, and only threads inside C store a result.</p>
+<figure><p><strong>Animation: One thread of matmulTiled through one step</strong></p><ol><li>Each block owns a 16 x 16 tile of C; thread (ty, tx) owns one element of it and one accumulator register.</li><li>Load phase: one element of A's tile and one of B's per thread, zero past the edge. Both global reads are coalesced: tx runs along a row.</li><li>Barrier 1: every element of both tiles is written before anyone reads.</li><li>16 multiply-adds from shared memory. As[ty][k] is the same word for a half-warp (a broadcast) and Bs[k][tx] is 16 consecutive words: no bank conflicts.</li><li>Barrier 2: nobody may overwrite the tiles for k0 = 16 until every warp has finished reading these.</li><li>After N/16 steps, one coalesced store per thread.</li></ol></figure>
+<p><strong>Banks, with lesson 5's rule.</strong> In a 16 x 16 block one warp covers two rows of threads, ty and ty + 1. <code>As[ty][k]</code> gives those half-warps two words, 16 apart in banks: two broadcasts, no conflict. <code>Bs[k][tx]</code> gives both half-warps the same 16 consecutive words: broadcasts again, no conflict. With 32 x 32 tiles a warp is one row and the same holds. A script checking every lane agrees.</p>
+<p><strong>Measured here.</strong> The naive and tiled kernels in MSL, N = 1,024, 16 x 16 threadgroups, on an Apple GPU (best of 5 timings per run; sampled outputs matched a CPU reference exactly, since the inputs are small integers). Over four runs:</p>
+<ul><li>naive: 3.06 to 3.60 ms, about 700 down to 600 GFLOP/s ($2N^3$ = 2.15 GFLOP);</li><li>tiled: 1.48 ms in every run checked, about 1,450 GFLOP/s.</li></ul>
+<p>That is 2.1 to 2.4 times faster for 16 times fewer global loads: caches already captured part of the reuse in the naive kernel, and the tiled kernel now has other limits (barriers, shared memory traffic, one output per thread). The Best Practices Guide's V100 version of the idea, with the inner dimension equal to one tile, went from 119.9 to 144.4 to 195.5 GB/s effective as it moved first A's tile and then B's into shared memory.</p>
+<figure><p><strong>Animation: Apple GPU: matrix multiply, N = 1,024</strong></p><ol><li>GFLOP/s is 2N^3 divided by GPU time. 16 x 16 shared tiles more than double throughput here. The naive kernel varied by about 18% across four runs (3.06 to 3.60 ms); the tiled kernel stayed at 1.48 ms.</li></ol></figure>
+<aside><strong>Warn:</strong> <p><strong>Misconception:</strong> the tiled kernel wins because its loads are better coalesced. The naive kernel's B reads are already coalesced and its A reads are broadcasts. The Best Practices Guide says it directly: the improvement is not due to improved coalescing but to avoiding redundant transfers from global memory.</p></aside>
+<p><strong>What this kernel does not do.</strong> Each thread still computes one output and reads two shared values per multiply-add. Fast GEMMs go further: each thread computes a small block of outputs from registers (register tiling), tensor cores do the multiply-adds, and asynchronous copies load the next tiles while the current ones are used (pipelining). The <em>CUTLASS and CuTe</em> course builds that hierarchy. Counted from global loads alone, this kernel's arithmetic intensity is $2N^3 / (4 \cdot 2N^3/T) = T/4$ FLOP per byte: 0.25 naive, 4 at T = 16. The <em>roofline model</em> course places such points on its chart.</p>
+<aside><strong>Key:</strong> <p>Shared memory tiling turns N global reads of each value into N/T: load a tile cooperatively, barrier, compute from shared memory, barrier, slide. The reuse factor is the tile width.</p></aside>
+<section><p><strong>Quiz:</strong> A teammate deletes the second <code>__syncthreads()</code> in <code>matmulTiled</code>, the one after the inner loop, because &quot;the tiles are already loaded.&quot; What can go wrong?</p><ol type="A"><li>Nothing; one barrier per step is enough</li><li>A fast warp can overwrite As and Bs with the next step's tiles while slower warps still read the current ones</li><li>The global loads become uncoalesced</li><li>The kernel deadlocks because barriers must come in pairs</li></ol><details><summary>Answer</summary><p><strong>A fast warp can overwrite As and Bs with the next step's tiles while slower warps still read the current ones</strong>. The second barrier guards a write-after-read hazard. After it is gone, warp 0 may finish its 16 multiply-adds, loop, and store the k0 = 16 tile into As and Bs while warp 5 is still reading the k0 = 0 values. The result is silently wrong sums, and compute-sanitizer racecheck would flag the shared memory hazard.</p></details></section>
+<section><p><strong>Quiz:</strong> For N = 1,024, 16 x 16 tiles need about 134 million global loads. What do 32 x 32 tiles need, and what does it cost in shared memory per block?</p><ol type="A"><li>About 134 million, since the matrix size did not change; 8 KB</li><li>About 34 million, since loads fall with the tile area; 2 KB</li><li>About 67 million; no shared memory change</li><li>About 67 million; 8 KB of shared memory (two 32 x 32 float tiles)</li></ol><details><summary>Answer</summary><p><strong>About 67 million; 8 KB of shared memory (two 32 x 32 float tiles)</strong>. Loads are 2N^3 / T, so doubling T halves them: 2 x 1,024^3 / 32 is about 67 million. The block now holds two 32 x 32 float tiles, 2 x 1,024 x 4 = 8 KB, against 2 KB for T = 16, and has 1,024 threads. Bigger tiles buy reuse with shared memory and threads.</p></details></section>
+<p><a href="/courses/gpu-memory-hierarchy-coalescing/6">← Case study: one matrix transpose, three kernels</a>  ·  <a href="/courses/gpu-memory-hierarchy-coalescing/8">The other paths: constant memory, read-only loads and L2 control →</a></p>
+</main></div>
+  </body>
+</html>

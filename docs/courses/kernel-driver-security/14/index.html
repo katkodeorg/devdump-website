@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Seeing driver loads: Sysmon 6, CodeIntegrity, 7045 and callbacks (Windows kernel and driver security: BYOVD and kernel hardening, lesson 14) | DevDump</title>
+    <meta name="description" content="Plain idea. Every BYOVD attack has to load a driver, and loading a driver is noisy if you are listening in the right places. Tiny example: one malicious load can leave a service installed record, a driver loaded record with hashes and signer, and, if a policy objected, a blocked or would have…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/kernel-driver-security/14" />
+    <meta property="og:title" content="Seeing driver loads: Sysmon 6, CodeIntegrity, 7045 and callbacks (Windows kernel and driver security: BYOVD and kernel hardening, lesson 14)" />
+    <meta property="og:description" content="Plain idea. Every BYOVD attack has to load a driver, and loading a driver is noisy if you are listening in the right places. Tiny example: one malicious load can leave a service installed record, a driver loaded record with hashes and signer, and, if a policy objected, a blocked or would have…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/kernel-driver-security/14" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/kernel-driver-security.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Seeing driver loads: Sysmon 6, CodeIntegrity, 7045 and callbacks","url":"https://devdump.katkode.com/courses/kernel-driver-security/14","isPartOf":{"@type":"Course","name":"Windows kernel and driver security: BYOVD and kernel hardening","url":"https://devdump.katkode.com/courses/kernel-driver-security"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/kernel-driver-security.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/kernel-driver-security">Windows kernel and driver security: BYOVD and kernel hardening</a> · lesson 14 of 16</p><h1>Seeing driver loads: Sysmon 6, CodeIntegrity, 7045 and callbacks</h1>
+<p><strong>Plain idea.</strong> Every BYOVD attack has to load a driver, and loading a driver is noisy if you are listening in the right places. Tiny example: one malicious load can leave a <em>service installed</em> record, a <em>driver loaded</em> record with hashes and signer, and, if a policy objected, a <em>blocked</em> or <em>would have blocked</em> record, all within a second.</p>
+<p>The sources, from the prereq courses and Microsoft's documentation:</p>
+<ul><li><strong>System event 7045</strong>: a service was installed; for drivers the service type reads <em>kernel mode driver</em> (<em>Windows for security</em>).</li><li><strong>Sysmon event 6, Driver loaded</strong>: &quot;information about a driver being loaded on the system. The configured hashes are provided as well as signature information. The signature is created asynchronously for performance reasons and indicates if the file was removed after loading.&quot; Fields include <code>ImageLoaded</code>, <code>Hashes</code>, <code>Signed</code>, <code>Signature</code> and <code>SignatureStatus</code>. Hashes can be SHA1 (the default), MD5, SHA256 or IMPHASH.</li><li><strong>CodeIntegrity/Operational</strong> (an ETW channel, like every modern event log): 3001 an unsigned driver tried to load, 3004 an invalid signature (for example not WHQL where WHQL is required), 3033, 3036 and 3112 for revocations, 3076 and 3077 for policy audit and block, 3089 with signature details, 3099 for a policy load, 3111 for a file that did not meet the HVCI policy.</li></ul>
+<figure><p><strong>Animation: One driver load and the records it leaves</strong></p><ol><li>An admin (or attacker) creates a kernel driver service. The Service Control Manager records System event 7045 with the service type 'kernel mode driver'.</li><li>Starting the service asks the kernel to load the .sys file. Code integrity checks signature and policy first.</li><li>If a policy objects, CodeIntegrity logs 3077 (enforced block) or 3076 (audit), each with a 3089 holding signature details, and the load fails or goes ahead.</li><li>If it loads, the kernel runs image-load notify routines. For a driver, the routine's ProcessId is zero. Sysmon's driver turns this into event 6.</li></ol></figure>
+<p><strong>What to look for in each record.</strong></p>
+<ul><li><strong>Where it was loaded from.</strong> Drivers normally live under <code>System32\drivers</code> or the driver store. A driver loaded from a user profile, <code>Temp</code> or <code>ProgramData</code> is unusual.</li><li><strong>Who signed it, and is the signature still good?</strong> <code>SignatureStatus</code> other than <em>Valid</em> (for example <em>Expired</em> or <em>Revoked</em>) deserves a look, but remember from lesson 9 that a valid Microsoft signature is no proof of innocence.</li><li><strong>Is it in your inventory?</strong> A hardware-utility driver on a machine without that hardware is a strong signal.</li><li><strong>Is its hash known bad?</strong> Match Sysmon's flat-file hashes against intelligence that uses flat-file hashes, not against the Authenticode hashes in App Control policies (lesson 10).</li><li><strong>What happened around it?</strong> A new 7045, a 3077 a second earlier for a <em>different</em> driver (the attacker trying again), and a sensor that stops reporting minutes later tell a story no single event tells.</li></ul>
+<p>EDR sensors see the same moment through the image-load notify routine from <em>How EDR works</em>: Microsoft documents that its <code>ProcessId</code> &quot;is zero if the newly loaded image is a driver.&quot;</p>
+<figure><pre><code># Triage synthetic Sysmon event 6 (driver loaded) records.
+import xml.etree.ElementTree as ET
+EV = &quot;&quot;&quot;&lt;Events&gt;
+&lt;Event&gt;&lt;EventData&gt;&lt;Data Name=&quot;ImageLoaded&quot;&gt;C:\\Windows\\System32\\drivers\\netx.sys&lt;/Data&gt;
+&lt;Data Name=&quot;Hashes&quot;&gt;SHA1=C3,SHA256=AA11&lt;/Data&gt;&lt;Data Name=&quot;Signature&quot;&gt;Contoso HW&lt;/Data&gt;
+&lt;Data Name=&quot;SignatureStatus&quot;&gt;Valid&lt;/Data&gt;&lt;/EventData&gt;&lt;/Event&gt;
+&lt;Event&gt;&lt;EventData&gt;&lt;Data Name=&quot;ImageLoaded&quot;&gt;C:\\Users\\kim\\AppData\\Local\\Temp\\fan2.sys&lt;/Data&gt;
+&lt;Data Name=&quot;Hashes&quot;&gt;SHA1=D4,SHA256=BB22&lt;/Data&gt;&lt;Data Name=&quot;Signature&quot;&gt;Fabrikam Code Signing&lt;/Data&gt;
+&lt;Data Name=&quot;SignatureStatus&quot;&gt;Valid&lt;/Data&gt;&lt;/EventData&gt;&lt;/Event&gt;
+&lt;/Events&gt;&quot;&quot;&quot;
+KNOWN_BAD_SHA256 = {&quot;BB22&quot;}       # flat-file hashes, made up
+INVENTORY = {&quot;netx.sys&quot;}          # drivers this fleet is expected to load
+
+for ev in ET.fromstring(EV).iter(&quot;Event&quot;):
+    f = {d.get(&quot;Name&quot;): d.text for d in ev.iter(&quot;Data&quot;)}
+    sha = dict(x.split(&quot;=&quot;) for x in f[&quot;Hashes&quot;].split(&quot;,&quot;))[&quot;SHA256&quot;]
+    path = f[&quot;ImageLoaded&quot;].lower(); name = path.split(&quot;\\&quot;)[-1]
+    why = []
+    if sha in KNOWN_BAD_SHA256: why.append(&quot;hash on blocklist&quot;)
+    if f[&quot;SignatureStatus&quot;] != &quot;Valid&quot;: why.append(&quot;signature not valid&quot;)
+    if &quot;\\temp\\&quot; in path or &quot;\\users\\&quot; in path: why.append(&quot;user-writable path&quot;)
+    if name not in INVENTORY: why.append(&quot;not in inventory&quot;)
+    print(name, &quot;|&quot;, f[&quot;Signature&quot;], &quot;|&quot;, &quot;, &quot;.join(why) or &quot;expected&quot;)</code></pre><figcaption>Triage synthetic Sysmon event 6 records with four checks: known-bad hash, signature status, user-writable path and inventory. Every value is made up.</figcaption></figure>
+<figure><pre><code>netx.sys | Contoso HW | expected
+fan2.sys | Fabrikam Code Signing | hash on blocklist, user-writable path, not in inventory</code></pre><figcaption>Output of the script above (run with Python 3).</figcaption></figure>
+<aside><strong>Warn:</strong> <p>Sysmon's documented sample configuration excludes driver loads whose signature contains 'microsoft' or 'windows'. It keeps the log small and, as lesson 9 showed, hides Microsoft-signed abuse. Exclude by known-good hash or exact inventory instead, and test your filter against the cases in this course.</p></aside>
+<section><p><strong>Quiz:</strong> A Sysmon event 6 shows SignatureStatus 'Valid' for a driver loaded from a user's Temp folder, and the host has no matching hardware. Which reading is best?</p><ol type="A"><li>Suspicious: valid signatures are exactly what BYOVD drivers carry, and the path and missing hardware are anomalies</li><li>Benign, because the signature is valid</li><li>A Sysmon bug, because drivers cannot load from Temp</li><li>Benign, because Sysmon would mark a vulnerable driver as Revoked</li></ol><details><summary>Answer</summary><p><strong>Suspicious: valid signatures are exactly what BYOVD drivers carry, and the path and missing hardware are anomalies</strong>. BYOVD relies on valid signatures, so the signature status alone clears nothing. Drivers can load from any path an admin chooses. Sysmon reports signature validity, not vulnerability, so a vulnerable driver shows as Valid unless its certificate was revoked.</p></details></section>
+<section><p><strong>Quiz:</strong> You want to correlate a CodeIntegrity 3077 block event with the signature details of the blocked file. What links them?</p><ol type="A"><li>The process ID</li><li>The file's flat SHA-256 hash</li><li>The event record number plus one</li><li>The Correlation ActivityID in the System portion of the events</li></ol><details><summary>Answer</summary><p><strong>The Correlation ActivityID in the System portion of the events</strong>. Microsoft documents that 3089 signature events are correlated with 3004, 3033, 3034, 3076 and 3077 events and can be matched using the Correlation ActivityID in the System portion of the event. One 3089 is written for each signature on the file.</p></details></section>
+<p><a href="/courses/kernel-driver-security/13">← Kernel Data Protection and PatchGuard: guarding data, catching patches</a>  ·  <a href="/courses/kernel-driver-security/15">Detection as code for drivers: Sigma rules, tests and conversion →</a></p>
+</main></div>
+  </body>
+</html>

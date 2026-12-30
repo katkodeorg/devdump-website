@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Site isolation in depth: process locks, jail and citadel checks (Browser security internals: architecture, sandboxes and patch gaps, lesson 4) | DevDump</title>
+    <meta name="description" content="Plain idea: site isolation is two promises. First, a process only ever holds documents from one site. Second, the browser process only ever gives that process data belonging to that site, even if the process lies about who it is. The first promise defeats reading memory you share; the second…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/browser-security-internals/4" />
+    <meta property="og:title" content="Site isolation in depth: process locks, jail and citadel checks (Browser security internals: architecture, sandboxes and patch gaps, lesson 4)" />
+    <meta property="og:description" content="Plain idea: site isolation is two promises. First, a process only ever holds documents from one site. Second, the browser process only ever gives that process data belonging to that site, even if the process lies about who it is. The first promise defeats reading memory you share; the second…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/browser-security-internals/4" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/browser-security-internals.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Site isolation in depth: process locks, jail and citadel checks","url":"https://devdump.katkode.com/courses/browser-security-internals/4","isPartOf":{"@type":"Course","name":"Browser security internals: architecture, sandboxes and patch gaps","url":"https://devdump.katkode.com/courses/browser-security-internals"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/browser-security-internals.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/browser-security-internals">Browser security internals: architecture, sandboxes and patch gaps</a> · lesson 4 of 15</p><h1>Site isolation in depth: process locks, jail and citadel checks</h1>
+<p>Plain idea: site isolation is two promises. First, a process only ever <strong>holds</strong> documents from one site. Second, the browser process only ever <strong>gives</strong> that process data belonging to that site, even if the process lies about who it is. The first promise defeats reading memory you share; the second defeats asking for memory you do not.</p>
+<p>Tiny example: a renderer for <code>ads.example</code> is compromised. Under the first promise, <code>bank.example</code> pages are not in its memory at all. Under the second, when it asks the browser for <code>bank.example</code>'s cookies, the browser checks which site that process is locked to and refuses.</p>
+<p><strong>Why Spectre forced it.</strong> Spectre (2018) let ordinary code infer memory in its own process through the CPU's speculative execution; the mechanics are taught in <strong>Side channels and hardware security</strong> (lesson &quot;Spectre variant 1: speculating past a bounds check&quot;). Ben Titzer and Jaroslav Sevcik of the V8 team wrote in <a href="https://v8.dev/blog/spectre">A year with Spectre</a> (April 2019) that mitigating every Spectre leak in software was infeasible: putting speculation barriers (such as Intel's LFENCE) on every critical branch and retpolines (<em>return trampolines</em> that keep indirect branches from being speculated) on indirect branches made code 2 to 3 times slower on the Octane JavaScript benchmark. Their conclusion: &quot;The only effective mitigation is to move sensitive data out of the process's address space.&quot; Meanwhile Chrome cut <code>performance.now()</code> resolution from 5 to 100 microseconds and added jitter, and browser vendors switched off <code>SharedArrayBuffer</code>, which returned only for cross-origin isolated pages (the COOP and COEP headers you met in the prerequisite).</p>
+<p><strong>What a site is.</strong> Chromium's <a href="https://chromium.googlesource.com/chromium/src/+/main/docs/process_model_and_site_isolation.md">process model document</a> defines a site as scheme plus <strong>eTLD+1</strong>: the effective top-level domain plus one more label. The effective TLD comes from the <a href="https://publicsuffix.org/">Public Suffix List</a>, an initiative of Mozilla listing suffixes under which anyone can register names, such as <code>com</code>, <code>co.uk</code> and <code>github.io</code>. So <code>login.news.co.uk</code> and <code>news.co.uk</code> are one site, while <code>alice.github.io</code> and <code>bob.github.io</code> are two, and <code>http://news.co.uk</code> differs from <code>https://news.co.uk</code>.</p>
+<p><strong>Process locks.</strong> When a renderer is assigned a site, the browser records a <strong>ProcessLock</strong> for it; locks can be per site, per origin, per scheme (for example <code>file://</code>) or &quot;allow any site&quot; where isolation is off. Once a site lock is set it lasts for the life of that process host. A cross-site iframe gets its own process too: an <strong>out-of-process iframe</strong> (OOPIF).</p>
+<figure><pre><code># Toy site isolation: site = scheme + eTLD+1, one locked process per site
+from urllib.parse import urlsplit
+
+PUBLIC_SUFFIXES = {&quot;com&quot;, &quot;example&quot;, &quot;co.uk&quot;, &quot;github.io&quot;}  # tiny toy list
+
+def site_of(url):
+    u = urlsplit(url)
+    labels = u.hostname.split(&quot;.&quot;)
+    for i in range(len(labels)):            # longest suffix wins
+        if &quot;.&quot;.join(labels[i:]) in PUBLIC_SUFFIXES:
+            return f&quot;{u.scheme}://&quot; + &quot;.&quot;.join(labels[max(i - 1, 0):])
+    return f&quot;{u.scheme}://{u.hostname}&quot;
+
+locks = {}                                   # process id -&gt; site lock
+def process_for(url):
+    site = site_of(url)
+    for pid, lock in locks.items():
+        if lock == site:
+            return pid
+    pid = 100 + len(locks)
+    locks[pid] = site
+    return pid
+
+frames = [&quot;https://news.co.uk/today&quot;, &quot;https://ads.example/banner&quot;,
+          &quot;https://login.news.co.uk/&quot;, &quot;https://alice.github.io/&quot;,
+          &quot;https://bob.github.io/&quot;, &quot;http://news.co.uk/old&quot;]
+for url in frames:
+    print(f&quot;{url:28} site {site_of(url):24} process {process_for(url)}&quot;)
+
+def can_access_data_for(pid, url):           # the browser-side &quot;jail&quot; check
+    return locks.get(pid) == site_of(url)
+
+print(&quot;renderer 101 asks for news.co.uk cookies:&quot;,
+      can_access_data_for(101, &quot;https://news.co.uk/&quot;))</code></pre><figcaption>Toy model: sites from a tiny suffix list, one locked process per site, and a browser-side check keyed on the lock.</figcaption></figure>
+<figure><pre><code>https://news.co.uk/today     site https://news.co.uk       process 100
+https://ads.example/banner   site https://ads.example      process 101
+https://login.news.co.uk/    site https://news.co.uk       process 100
+https://alice.github.io/     site https://alice.github.io  process 102
+https://bob.github.io/       site https://bob.github.io    process 103
+http://news.co.uk/old        site http://news.co.uk        process 104
+renderer 101 asks for news.co.uk cookies: False</code></pre><figcaption>Output of python3 l4_site.py.</figcaption></figure>
+<p><strong>Enforcement in the browser process.</strong> The same document describes two kinds of browser-side check on what a renderer asks for (for example in <code>ChildProcessSecurityPolicy::CanAccessDataForOrigin</code>):</p>
+<ul><li><strong>Jail checks</strong>: a process locked to a site may only access data belonging to that site. If every process is locked, this is enough.</li><li><strong>Citadel checks</strong>: an <em>unlocked</em> process may not access data for sites that require a dedicated process. This matters where full isolation is not available, such as Android, where only some sites get locked processes.</li></ul>
+<p>Plus <strong>network response limits</strong>: a locked renderer receives HTML, XML and JSON responses only from its own site, using CORB (Cross-Origin Read Blocking) or its successor ORB (Opaque Response Blocking, recalled from the prerequisite), which delivers a cross-site response body only if it is recognised as an image, media, script or stylesheet.</p>
+<figure><p><strong>Animation: A compromised ads renderer meets the jail check</strong></p><ol><li>Normal case: the news renderer asks for its own cookies. The browser looks up the lock it set when it created that process, not anything the renderer says.</li><li>The ads renderer is compromised and asks for bank cookies. Its lock says ads.example, so the jail check fails.</li><li>A lying renderer is evidence of compromise, so the browser does not just refuse: it terminates the process (a bad-message kill).</li><li>A fresh ads renderer fetches bank JSON directly. The network service sees a JSON response for another site and withholds the body (ORB), so it never enters that process.</li></ol></figure>
+<p><strong>What it costs, and where it stops.</strong> Chromium's <a href="https://www.chromium.org/Home/chromium-security/site-isolation/">site isolation page</a> reports about 10 to 13% more memory on desktop when isolating all sites with many tabs (Chrome 67), and 3 to 5% on Android when isolating sites users log into (Chrome 77). Because processes cost memory, desktop Chrome has a soft process limit; above it Chromium tries to reuse a process <em>of the same site</em>, never mixing sites in a locked process. Charles Reis, Alexander Moshchuk and Nasko Oskov of Google describe the design in <a href="https://www.usenix.org/conference/usenixsecurity19/presentation/reis">their USENIX Security 2019 paper</a>, which says it &quot;locks each renderer process to documents from a single site&quot;.</p>
+<p>Defenders can see it: <code>chrome://process-internals</code> shows whether a Site Isolation mode is on and how documents map to processes. Enterprises can force it with the <code>SitePerProcess</code> or <code>IsolateOrigins</code> policies; when a policy enables it, users cannot turn it off.</p>
+<aside><strong>Key:</strong> <p>Site isolation keeps other sites' data out of a compromised renderer and refuses its forged requests. It does not stop that renderer from attacking the browser process through the IPC it is allowed to use. That boundary is the next two lessons.</p></aside>
+<section><p><strong>Quiz:</strong> Which pair of URLs would Chromium put in the same site, and so possibly the same locked process?</p><ol type="A"><li>https://login.news.co.uk and https://news.co.uk</li><li>https://alice.github.io and https://bob.github.io</li><li>http://news.co.uk and https://news.co.uk</li><li>https://news.co.uk and https://news.com</li></ol><details><summary>Answer</summary><p><strong>https://login.news.co.uk and https://news.co.uk</strong>. Site is scheme plus eTLD+1. co.uk is a public suffix, so news.co.uk is the registrable part and login.news.co.uk shares it. github.io is itself a public suffix, so alice and bob are different sites; a different scheme or TLD is also a different site.</p></details></section>
+<section><p><strong>Quiz:</strong> Android Chrome locks only some sites to dedicated processes. Which check stops an unlocked renderer from asking for cookies of a site that should have a dedicated process?</p><ol type="A"><li>The jail check</li><li>Opaque Response Blocking</li><li>The same-origin policy inside the renderer</li><li>The citadel check</li></ol><details><summary>Answer</summary><p><strong>The citadel check</strong>. Jail checks constrain locked processes to their own site. Citadel checks constrain unlocked processes from touching sites that require isolation, which is exactly the partial-isolation case. ORB limits network responses, and in-renderer SOP checks are what a compromised renderer bypasses.</p></details></section>
+<section><p><strong>Quiz:</strong> Why did the V8 team conclude that site isolation, not compiler changes, was the real Spectre defence?</p><ol type="A"><li>Software mitigation of every possible Spectre leak was infeasible and costly, so the only effective fix was to keep sensitive data out of the attacker's address space</li><li>Compiler barriers were too hard to write</li><li>Spectre only affects the browser process</li><li>Site isolation also fixes the CPU</li></ol><details><summary>Answer</summary><p><strong>Software mitigation of every possible Spectre leak was infeasible and costly, so the only effective fix was to keep sensitive data out of the attacker's address space</strong>. Titzer and Sevcik found full software mitigation infeasible, with barriers costing 2 to 3 times on Octane. If another site's data is not in the process, there is nothing for a speculative read to find.</p></details></section>
+<p><a href="/courses/browser-security-internals/3">← Firefox Fission and WebKit: the same idea, different shapes</a>  ·  <a href="/courses/browser-security-internals/5">IPC and Mojo: the renderer asks, the browser decides →</a></p>
+</main></div>
+  </body>
+</html>

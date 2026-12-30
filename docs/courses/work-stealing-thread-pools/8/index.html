@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Build it: a small work-stealing pool, measured (Work stealing and thread pools, lesson 8) | DevDump</title>
+    <meta name="description" content="Time to assemble the pieces into a pool you can run. It is a few hundred lines of Rust on the crossbeam-deque crate: each worker owns a Worker (a Chase-Lev-style deque, LIFO for the owner), the pool has one global Injector for submissions from outside, and every worker holds a Stealer for every…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/work-stealing-thread-pools/8" />
+    <meta property="og:title" content="Build it: a small work-stealing pool, measured (Work stealing and thread pools, lesson 8)" />
+    <meta property="og:description" content="Time to assemble the pieces into a pool you can run. It is a few hundred lines of Rust on the crossbeam-deque crate: each worker owns a Worker (a Chase-Lev-style deque, LIFO for the owner), the pool has one global Injector for submissions from outside, and every worker holds a Stealer for every…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/work-stealing-thread-pools/8" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/work-stealing-thread-pools.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Build it: a small work-stealing pool, measured","url":"https://devdump.katkode.com/courses/work-stealing-thread-pools/8","isPartOf":{"@type":"Course","name":"Work stealing and thread pools","url":"https://devdump.katkode.com/courses/work-stealing-thread-pools"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/work-stealing-thread-pools.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/work-stealing-thread-pools">Work stealing and thread pools</a> · lesson 8 of 8</p><h1>Build it: a small work-stealing pool, measured</h1>
+<p>Time to assemble the pieces into a pool you can run. It is a few hundred lines of Rust on the crossbeam-deque crate: each worker owns a <code>Worker</code> (a Chase-Lev-style deque, LIFO for the owner), the pool has one global <code>Injector</code> for submissions from outside, and every worker holds a <code>Stealer</code> for every other worker. Idle workers park with <code>thread::park</code> using lesson 6's searching count, and completion is tracked by counting, as lesson 6 argued.</p>
+<p>The search loop follows the <code>find_task</code> example in the crossbeam-deque docs: local pop first, then a batch from the injector, then the other workers, and retry while any steal returned <code>Retry</code>.</p>
+<figure><pre><code>fn steal_any(&amp;self, me: usize, local: &amp;Worker&lt;Task&gt;, seed: &amp;mut u64) -&gt; Option&lt;Task&gt; {
+    loop {
+        let mut retry = false;
+        match self.injector.steal_batch_and_pop(local) {   // outside submissions
+            Steal::Success(t) =&gt; return Some(t),
+            Steal::Retry =&gt; retry = true,
+            Steal::Empty =&gt; {}
+        }
+        // random starting victim, then each in turn (xorshift for the seed)
+        *seed ^= *seed &lt;&lt; 13; *seed ^= *seed &gt;&gt; 7; *seed ^= *seed &lt;&lt; 17;
+        let start = (*seed as usize) % self.n;
+        for k in 0..self.n {
+            let v = (start + k) % self.n;
+            if v == me { continue; }
+            match self.stealers[v].steal() {
+                Steal::Success(t) =&gt; return Some(t),
+                Steal::Retry =&gt; retry = true,               // lost a race, not empty
+                Steal::Empty =&gt; {}
+            }
+        }
+        if !retry { return None; }
+    }
+}</code></pre><figcaption>From the pool. Retry means a lost race (lesson 4), so the loop goes around again instead of concluding the pool is empty.</figcaption></figure>
+<p>Parking uses lesson 6's protocol. The submitter pushes, then wakes one idle worker only if nobody is searching. A worker that gives up first registers as idle and stops searching, then rechecks every queue once before it sleeps. Each side writes one variable and then reads the other's, so each needs a StoreLoad fence.</p>
+<figure><pre><code>// submitter side, after pushing a task
+fn notify(&amp;self) {
+    if self.use_fence { fence(SeqCst); }          // StoreLoad: push before the reads
+    if self.searching.load(Relaxed) != 0 { return; }   // a searcher will find it
+    if self.n_idle.load(Relaxed) == 0 { return; }
+    let mut idle = self.idle.lock().unwrap();
+    if let Some(i) = idle.pop() {
+        self.n_idle.fetch_sub(1, Relaxed);
+        self.notified[i].store(true, Release);
+        drop(idle);
+        self.threads.get().unwrap()[i].unpark();
+    }
+}
+
+// worker side, after a search found nothing
+{ let mut idle = sh.idle.lock().unwrap(); idle.push(me); sh.n_idle.fetch_add(1, Relaxed); }
+if searching { sh.searching.fetch_sub(1, Relaxed); searching = false; }
+if sh.use_fence { fence(SeqCst); }                // StoreLoad: decrement before recheck
+let mut found = sh.steal_any(me, &amp;local, &amp;mut seed);
+// if still nothing: park (with a 50 ms timeout as a safety net we can count)</code></pre><figcaption>Excerpts from the pool's notify and park path; use_fence lets the test below remove both fences.</figcaption></figure>
+<p>The workload is a recursive sum of a hash of every index from 0 to $2^{26}$ (the splitmix64 finalizer, well under a nanosecond of compute per element). A task larger than the <strong>grain</strong> splits at its midpoint, pushes the right half and keeps the left: child stealing, as in lesson 3. The baseline pool runs the same splitting on one <code>Mutex&lt;VecDeque&gt;</code> with a condition variable.</p>
+<p>Setup: an 18-core ARM CPU with two core types (6 faster and 12 slower cores), shared with other jobs (load average 4 to 6), threads not pinned. Thread counts 1, 2, 4 and 8; 5 runs per point in each of two full sweeps, run one at a time. Numbers are medians of the 10 runs, compared as ratios.</p>
+<section><p><strong>Predict:</strong> At grain 16 (4.2 million leaf tasks) the mutex pool takes 158 ms on 1 thread and the work-stealing pool takes 110 ms. Predict both on 8 threads.</p><details><summary>Answer</summary><p>Work stealing: <strong>16.0 ms</strong>, 6.9 times faster than its own 1-thread run (range 15.4 to 17.2 ms). Mutex pool: <strong>1,437 ms</strong>, 9 times <em>slower</em> than its 1-thread run (range 1,281 to 1,575 ms). Each extra thread adds another contender for one lock and its cache line. This is lesson 1's knee, measured: with tasks this short the knee is below 2 threads.</p></details></section>
+<figure><p><strong>Animation: Speedup on 8 threads vs grain size (2^26 elements)</strong></p><ol><li>Work-stealing pool, median of 10 runs, relative to 25.17 ms on 1 thread. Tiny grains drown in per-task cost; 4 tasks cap speedup near 4. The sweet spot is a wide plateau, 4K to 1M.</li><li>Mutex&lt;VecDeque&gt; pool, same work and splitting. At grain 16 it is 57 times slower than the 25 ms single-thread baseline. It needs grains of 64K and up, where tasks are long enough that the lock is rarely hit.</li></ol></figure>
+<p>The grain curve is lesson 2's tradeoff, measured. On 1 thread, grain 16 takes 110 ms against 25 ms for large grains, so each leaf costs about 20 ns of pool overhead (mostly the per-split latch allocation below: the global-counter variant costs about 7 ns), about three times the 6 ns its 16 elements of work take. At grain 16M there are only 4 tasks, the parallelism is 4, and 8 threads give 3.9x. Between those, grains from 4K to 1M all land within about 12 percent of the best, which is why a grain size only needs to be roughly right.</p>
+<figure><p><strong>Animation: Tasks per microsecond vs threads at grain 4096</strong></p><ol><li>Mutex&lt;VecDeque&gt; pool: throughput rises to 4 threads and then falls. Lesson 1's model predicted a flat cap past the knee; a real contended lock gets worse, not just full.</li><li>Work-stealing pool on the same tasks (about 1.5 us each): near-linear to 4 threads and 6 times one thread at 8, with other jobs running and threads unpinned.</li></ol></figure>
+<p>At grain 4096 each task computes for about 1.5 us. From the grain-16 run on 8 threads (343 ns per task) the mutex pool's serialized cost is a few hundred nanoseconds per task, so lesson 1's knee $(s+c)/c$ lands at about 5 threads; the measured peak is at 4. The work-stealing pool has no shared queue on the common path and keeps scaling.</p>
+<aside><strong>Warn:</strong> <p>A lock-free counter is still a serial section. The same pool with one global outstanding-task counter (a fetch_add per spawn, a fetch_sub per completion) ran grain 16 in 54 ms on 1 thread but 302 ms on 8, because every task moves that counter's cache line between cores (true sharing of one atomic, as in the atomics-cas course). At grain 4096 it scaled fine. The version measured above uses one small latch per split instead, like Rayon's join.</p></aside>
+<figure><pre><code>struct Node { count: AtomicUsize, parent: Option&lt;Arc&lt;Node&gt;&gt; }
+
+// split: the pushed right half and the continuing left half share a new node
+let c = Arc::new(Node { count: AtomicUsize::new(2), parent: t.node.take() });
+t.node = Some(c.clone());
+let right = Task { lo: mid, hi: t.hi, node: Some(c) };
+
+// a finished leaf counts down, walking up while it was the last of a pair
+fn finish(node: Arc&lt;Node&gt;) -&gt; bool {          // true: the whole sum is done
+    let mut n = node;
+    loop {
+        if n.count.fetch_sub(1, AcqRel) != 1 { return false; }
+        match &amp;n.parent { Some(p) =&gt; { let p = p.clone(); n = p; } None =&gt; return true }
+    }
+}</code></pre><figcaption>Completion as a tree of latches: each atomic is shared by two tasks only, so nothing global is touched per task.</figcaption></figure>
+<p>Last, the fences. Six stress runs of 100,000 rounds each, three with the fences and three without, the main thread submitting one task and waiting for it; one run of each kind adds a random spin of up to 30 us before every submission to land in the give-up window. Without the fences no round took longer than 20 ms and no task was stranded, the same as with them.</p>
+<p>The reason is hidden fences: crossbeam's <code>Injector::push</code> advances its tail with a SeqCst compare-exchange, and its steal operations, including the <code>steal_batch_and_pop</code> this pool calls, run a SeqCst fence before reading the tail. The library ordered both sides for us. (A worker's own pushes to its Worker deque carry no SeqCst operation, but a lost wakeup there cannot strand a task: the pushing worker pops it itself.) The pattern itself is real on ARM hardware: the store-buffering test below, which is exactly the shape of the parking protocol, shows it.</p>
+<figure><pre><code>// thread 0: x = 1; [fence]; r0 = y      thread 1: y = 1; [fence]; r1 = x
+litmus trials=1000000 fence=false both_read_0=893570
+litmus trials=1000000 fence=false both_read_0=924914
+litmus trials=1000000 fence=false both_read_0=698468
+litmus trials=1000000 fence=true  both_read_0=0   (each of 3 runs)</code></pre><figcaption>Real output, Relaxed stores and loads. Without the fence most trials see both loads run before the other thread's store; with SeqCst fences, none in 3 million. Rates depend on the harness (lockstep here; the memory-ordering course's random-delay harness caught about 6 percent).</figcaption></figure>
+<aside><strong>Key:</strong> <p>A stress test that passes proves little: here it passed because a library hid the fences. Keep the fences your protocol needs even when a library provides them today, and check the protocol with a model checker such as loom (a later course, concurrency-testing, covers it) rather than with luck.</p></aside>
+<section><p><strong>Quiz:</strong> Your pool runs a job 7 times faster on 8 threads than on 1, but its 1-thread time is 4 times the plain serial loop. What should you change first?</p><ol type="A"><li>Add more threads, since scaling is good</li><li>Switch to a Mutex&lt;VecDeque&gt; queue</li><li>Remove the fences from the parking path</li><li>Raise the grain size so per-task overhead stops dominating the work</li><li>Steal one task at a time instead of batches</li></ol><details><summary>Answer</summary><p><strong>Raise the grain size so per-task overhead stops dominating the work</strong>. Good scaling of a slow baseline is overhead scaling. With grain 16 above, 20 ns of pool cost per leaf was about three times the leaf's own work; at grain 4K or more the 1-thread run is within about 7 percent of the 25 ms large-grain time and the speedup is real.</p></details></section>
+<section><p><strong>Quiz:</strong> Why does the mutex pool get slower, not just flat, as threads go from 4 to 8 at grain 4096?</p><ol type="A"><li>Contended lock handoffs cost more than uncontended ones (cache-line transfers, sleeping and waking waiters), so the serialized cost per task grows with the number of contenders</li><li>The FIFO queue runs tasks in the wrong order and computes a wrong sum</li><li>VecDeque reallocates on every push</li><li>Eight threads exceed the number of cores</li></ol><details><summary>Answer</summary><p><strong>Contended lock handoffs cost more than uncontended ones (cache-line transfers, sleeping and waking waiters), so the serialized cost per task grows with the number of contenders</strong>. Lesson 1's model assumes a fixed cost c per queue operation. A real lock's cost rises with contention, so past the knee throughput falls. Eight threads are fewer than the 18 cores, and the sums were checked on every run.</p></details></section>
+<section><p><strong>Quiz:</strong> With the parking fences removed the stress test still never stranded a task. What is the right conclusion?</p><ol type="A"><li>The fences were never needed in any work-stealing pool</li><li>ARM processors never reorder a store with a later load</li><li>Here the library's own SeqCst operations happened to order both sides; the protocol still needs them, as the litmus test shows</li><li>100,000 rounds prove the protocol correct</li></ol><details><summary>Answer</summary><p><strong>Here the library's own SeqCst operations happened to order both sides; the protocol still needs them, as the litmus test shows</strong>. crossbeam's Injector::push uses a SeqCst compare-exchange and steal runs a SeqCst fence, which supply the StoreLoad ordering. The bare litmus test shows the hardware reorders constantly. A passing stress run is weak evidence; a model checker explores the schedules.</p></details></section>
+<p><a href="/courses/work-stealing-thread-pools/7">← Sizing a pool and surviving tasks that block</a>  </p>
+</main></div>
+  </body>
+</html>

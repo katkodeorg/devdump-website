@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Flushes, fences and the order things become durable (Persistent memory data structures: crash consistency per cache line, lesson 2) | DevDump</title>
+    <meta name="description" content="In the memory-ordering course you controlled visibility order: the order in which other threads see your stores. Persistent memory adds a second order, the persistence order: the order in which cache lines reach the persistence domain. The two can differ, because eviction and write-back happen per…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/persistent-memory-data-structures/2" />
+    <meta property="og:title" content="Flushes, fences and the order things become durable (Persistent memory data structures: crash consistency per cache line, lesson 2)" />
+    <meta property="og:description" content="In the memory-ordering course you controlled visibility order: the order in which other threads see your stores. Persistent memory adds a second order, the persistence order: the order in which cache lines reach the persistence domain. The two can differ, because eviction and write-back happen per…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/persistent-memory-data-structures/2" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/persistent-memory-data-structures.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Flushes, fences and the order things become durable","url":"https://devdump.katkode.com/courses/persistent-memory-data-structures/2","isPartOf":{"@type":"Course","name":"Persistent memory data structures: crash consistency per cache line","url":"https://devdump.katkode.com/courses/persistent-memory-data-structures"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/persistent-memory-data-structures.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/persistent-memory-data-structures">Persistent memory data structures: crash consistency per cache line</a> · lesson 2 of 9</p><h1>Flushes, fences and the order things become durable</h1>
+<p>In the memory-ordering course you controlled <strong>visibility order</strong>: the order in which other threads see your stores. Persistent memory adds a second order, the <strong>persistence order</strong>: the order in which cache lines reach the persistence domain. The two can differ, because eviction and write-back happen per cache line, at times the hardware picks.</p>
+<p>On x86 you control persistence with three cache-line instructions and a fence.</p>
+<ul><li><strong>CLFLUSH</strong> writes back a dirty line and invalidates it. Executions are ordered with each other and with writes, so a run of them is effectively serialized.</li><li><strong>CLFLUSHOPT</strong> (an optimized CLFLUSH) does the same but is weakly ordered: it is not ordered with other CLFLUSHOPT or CLWB, nor with younger (later in program order) writes to the same line.</li><li><strong>CLWB</strong> writes back a modified line and <em>may</em> keep it in the cache in a clean state, so a later read can still hit. Same weak ordering as CLFLUSHOPT.</li><li><strong>SFENCE</strong> (store fence) makes every prior store, and every prior CLWB/CLFLUSHOPT, globally ordered before any later store.</li></ul>
+<p>PMDK picks CLWB when the CPU has it, else CLFLUSHOPT, else CLFLUSH, and implements &quot;drain&quot; as SFENCE.</p>
+<p>x86 also has <strong>non-temporal stores</strong> (MOVNTI and its relatives, labeled ntstore in later charts). Non-temporal means the data is not expected to be reused soon, so these stores bypass the caches and head straight toward memory. They are weakly ordered too, so they also need an SFENCE.</p>
+<figure><pre><code>void persist(const void *addr, size_t len)
+{
+    uintptr_t end = (uintptr_t)addr + len;
+    uintptr_t p = (uintptr_t)addr &amp; ~(uintptr_t)63;
+    for (; p &lt; end; p += 64)
+        _mm_clwb((void *)p);   /* write back one 64 B line */
+    _mm_sfence();              /* order: all write-backs done */
+}</code></pre><figcaption>Simplified from PMDK's x86 flush loop (src/libpmem2/x86_64/flush.h) plus its drain. PMDK calls this flush plus drain pmem_persist.</figcaption></figure>
+<figure><p><strong>Animation: Persisting a 100-byte record that starts at offset 40</strong></p><ol><li>The record covers bytes 40 to 139 (addr 0x28 is 40 in hexadecimal) of a 64-byte-aligned region. Flushes work on whole lines, so first compute where the range ends: 40 plus 100 is 140, or 0x8c.</li><li>Round addr down to its cache line by clearing the low 6 bits, which hold the offset inside a 64-byte line (64 is 2 to the 6th): 0x28 becomes 0x00. The record starts in the middle of that line.</li><li>Write back line 0x00. It holds bytes 40 to 63 of the record (plus 40 bytes of neighbors, which get written back too).</li><li>Next line, 0x40, is fully inside the record.</li><li>Line 0x80 holds the last 12 bytes (128 to 139). A 100-byte record touched 3 lines because it was not aligned.</li><li>p = 0xc0 is past end = 0x8c, so the loop exits. The three write-backs may still be in flight and in any order.</li><li>SFENCE: no later store becomes visible until the three write-backs are ordered. After this line, the record is durable on an ADR platform.</li></ol></figure>
+<p>Arm has the same shape under different names. Armv8.2 added <strong>DC CVAP</strong>, &quot;clean data cache by address to Point of Persistence&quot; (feature FEAT_DPB): it writes a dirty line back to the point the platform declares safe from power loss, and if the memory system identifies no Point of Persistence it behaves as DC CVAC, a clean to the point of coherency. Armv8.5's <strong>DC CVADP</strong> (FEAT_DPB2) cleans to a Point of Deep Persistence. Like CLWB, the clean is asynchronous: the Linux kernel's arm64 helper for persistent memory issues DC CVAP for each line, then <strong>DSB SY</strong> (a data synchronization barrier that waits for the cleans to finish), and falls back to DC CVAC on CPUs without the feature.</p>
+<p>Do not hard-code 64 bytes: read the line size from the CTR_EL0 register, which Linux lets user code read (macOS does not: the read traps). Some Arm laptop chips report 128-byte lines and both FEAT_DPB and FEAT_DPB2 but have no persistent memory, so the code below was compiled, not run.</p>
+<figure><pre><code>#include &lt;stdint.h&gt;
+#include &lt;stddef.h&gt;
+
+/* Smallest data cache line, from CTR_EL0.DminLine (log2 of words). */
+static size_t dcache_line(void)
+{
+    uint64_t ctr;
+    __asm__ volatile(&quot;mrs %0, ctr_el0&quot; : &quot;=r&quot;(ctr));
+    return (size_t)4 &lt;&lt; ((ctr &gt;&gt; 16) &amp; 0xf);
+}
+
+/* Clean every line of [addr, addr+len) to the Point of Persistence,
+ * then wait for completion. Needs FEAT_DPB (Armv8.2 DC CVAP). */
+void persist_arm64(const void *addr, size_t len)
+{
+    size_t line = dcache_line();
+    uintptr_t end = (uintptr_t)addr + len;
+    uintptr_t p = (uintptr_t)addr &amp; ~(uintptr_t)(line - 1);
+    for (; p &lt; end; p += line)
+        __asm__ volatile(&quot;dc cvap, %0&quot; : : &quot;r&quot;(p) : &quot;memory&quot;);
+    __asm__ volatile(&quot;dsb sy&quot; : : : &quot;memory&quot;);
+}</code></pre><figcaption>Arm64 version of persist(), following the kernel's dcache_clean_pop. Compiled with clang for arm64; not run (it needs persistent memory).</figcaption></figure>
+<p>Back to the non-temporal stores from the list above: they leave no dirty line behind, so there is nothing to CLWB, but being weakly ordered they still need the SFENCE. When does it win? Yang et al. (FAST 2020, the USENIX Conference on File and Storage Technologies) measured that ntstores had lower latency than store plus clwb for accesses over 512 B and the highest bandwidth over 256 B, which the authors attribute to a store plus clwb first having to read the line into the cache. Lesson 9 turns this into their design guideline. PMDK's <code>pmem_memcpy</code> family exposes the choice as the flags <code>PMEM_F_MEM_NONTEMPORAL</code> and <code>PMEM_F_MEM_TEMPORAL</code>, and without a flag it guesses from the size.</p>
+<figure><pre><code>#include &lt;immintrin.h&gt;
+#include &lt;stdint.h&gt;
+#include &lt;stddef.h&gt;
+
+/* Copy n bytes (dst and n 8-byte aligned) with non-temporal stores:
+ * the data bypasses the caches, so no CLWB is needed, but the
+ * stores are weakly ordered, so one SFENCE makes them durable
+ * (on ADR) before anything that depends on them. */
+void nt_copy_persist(void *dst, const void *src, size_t n)
+{
+    long long *d = dst;
+    const long long *s = src;
+    for (size_t i = 0; i &lt; n / 8; i++)
+        _mm_stream_si64(&amp;d[i], s[i]);   /* MOVNTI */
+    _mm_sfence();
+}</code></pre><figcaption>x86-64 sketch of a large persistent copy with MOVNTI. Syntax-checked with clang for an x86-64 target; not run (it needs an x86 machine with persistent memory).</figcaption></figure>
+<p>Now the classic pattern. You append a node to a persistent linked list: first fill the node, then point <code>head</code> at it. The node and <code>head</code> live in different cache lines, so each line is independently maybe-persisted at a crash. Let us count the possible states of the media after a crash at any point during this sequence.</p>
+<section><p><strong>Predict:</strong> Without any flush or fence, how many of the 4 combinations (node persisted or not, head persisted or not) are possible after a crash, and which one is dangerous?</p><details><summary>Answer</summary><p>All 4 are possible, because either line can be evicted at any time. The dangerous one is <strong>head persisted, node not</strong>: after reboot <code>head</code> points at garbage.</p>
+<p>If you persist the node (CLWB on its lines, then SFENCE) before storing <code>head</code>, the state &quot;head only&quot; becomes impossible and the remaining 3 states are all consistent.</p></details></section>
+<figure><p><strong>Animation: Reachable crash states for: fill node, then set head</strong></p><ol><li>No flushes: every combination of the two cache lines is reachable after a crash, including head only, where head points at an unwritten node.</li><li>Flush the node lines but omit the SFENCE: CLWB is not ordered with younger stores, so head can still reach memory first. Still 4 states.</li><li>CLWB the node, SFENCE, then store head: head cannot become durable before the node. 3 reachable states, all consistent (the first two simply lose the append).</li></ol></figure>
+<p>One more hardware fact makes this work: the store to <code>head</code> itself must not tear. A torn write is one where, after a crash, part of it holds the new bytes and part the old. The guarantee persistent designs build on is that an <strong>aligned</strong> 8-byte word is written all or nothing even if power fails mid-write. Chen and Jin (VLDB 2015) assume exactly that, and explicitly not whole cache lines; the FAST&amp;FAIR authors (FAST 2018) say failure-atomicity is &quot;guaranteed in the granularity of 8 bytes rather than cache lines&quot;.</p>
+<p>Alignment is part of the deal. An 8-byte store at an address that is not a multiple of 8 covers two words, and one that crosses a line boundary covers two lines that are written back independently, so both can tear (the next lesson's simulator shows it). RECIPE, a 2019 SOSP paper on converting concurrent in-memory indexes into persistent ones, states the size limit: &quot;If the write is larger than eight bytes, a crash could lead to a torn write.&quot;</p>
+<aside><strong>Warn:</strong> <p>A fence without a flush does nothing for durability on ADR platforms, and a flush without a fence gives no ordering: CLWB and CLFLUSHOPT are not ordered with each other or with later stores. You need both, in the order store, flush, fence, then the dependent store.</p></aside>
+<section><p><strong>Quiz:</strong> Spot the bug: <code>n-&gt;key = k; n-&gt;next = old; clwb(n); head = n; clwb(&amp;head); sfence();</code> (n fits in one line; head is in another line).</p><ol type="A"><li>Nothing: the final sfence orders everything before it</li><li>CLWB should be CLFLUSH, because CLWB keeps the line in cache so it is not durable</li><li>The sfence must come between clwb(n) and head = n; otherwise head can be durable before the node</li><li>head must be written with a non-temporal store</li></ol><details><summary>Answer</summary><p><strong>The sfence must come between clwb(n) and head = n; otherwise head can be durable before the node</strong>. The single trailing fence only guarantees both lines are durable at the end. Before it, head = n may be evicted or written back first, giving the head-only crash state. CLWB keeping a clean copy in cache is fine: the data was written back.</p></details></section>
+<section><p><strong>Quiz:</strong> A record has two 8-byte fields, version and value, in different cache lines, and you update both in place with two ordinary stores, then persist both. A crash happens before the persist completes. How many of the 4 combinations of old and new fields can appear after reboot?</p><ol type="A"><li>Only 2: all old or all new</li><li>3: the hardware never persists value before version</li><li>1: the persist call makes the update atomic</li><li>4, two of which are torn mixes of old and new</li></ol><details><summary>Answer</summary><p><strong>4, two of which are torn mixes of old and new</strong>. Each 8-byte field is failure-atomic on its own, but together they are 16 bytes: old/old, new/new, old/new and new/old are all reachable, so 2 of the 4 are torn. pmem_persist is explicitly not atomic. You need an out-of-place copy or a log.</p></details></section>
+<p><a href="/courses/persistent-memory-data-structures/1">← Why a finished store is not yet durable</a>  ·  <a href="/courses/persistent-memory-data-structures/3">Build it: emulate persistent memory and enumerate crash states →</a></p>
+</main></div>
+  </body>
+</html>

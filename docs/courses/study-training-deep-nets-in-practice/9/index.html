@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Instrumenting a run: gradient norms, update ratios, activation stats (Training deep nets in practice: init, optimizers, schedules, debugging, lesson 9) | DevDump</title>
+    <meta name="description" content="Lesson 8's checks happen before or at the very start of training. Once a run is going, the loss curve is a slow, noisy signal: by the time it shows NaN, the cause is many steps old. A handful of cheap numbers logged every step give earlier and more specific signals. To see them we trained one…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/study-training-deep-nets-in-practice/9" />
+    <meta property="og:title" content="Instrumenting a run: gradient norms, update ratios, activation stats (Training deep nets in practice: init, optimizers, schedules, debugging, lesson 9)" />
+    <meta property="og:description" content="Lesson 8's checks happen before or at the very start of training. Once a run is going, the loss curve is a slow, noisy signal: by the time it shows NaN, the cause is many steps old. A handful of cheap numbers logged every step give earlier and more specific signals. To see them we trained one…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/study-training-deep-nets-in-practice/9" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/study-training-deep-nets-in-practice.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Instrumenting a run: gradient norms, update ratios, activation stats","url":"https://devdump.katkode.com/courses/study-training-deep-nets-in-practice/9","isPartOf":{"@type":"Course","name":"Training deep nets in practice: init, optimizers, schedules, debugging","url":"https://devdump.katkode.com/courses/study-training-deep-nets-in-practice"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/study-training-deep-nets-in-practice.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/study-training-deep-nets-in-practice">Training deep nets in practice: init, optimizers, schedules, debugging</a> · lesson 9 of 9</p><h1>Instrumenting a run: gradient norms, update ratios, activation stats</h1>
+<p>Lesson 8's checks happen before or at the very start of training. Once a run is going, the loss curve is a slow, noisy signal: by the time it shows NaN, the cause is many steps old. A handful of cheap numbers logged every step give earlier and more specific signals. To see them we trained one small network three ways and recorded everything: an MLP with 6 hidden layers of 256 ReLU units on MNIST, SGD with momentum 0.9, batches of 128, 300 steps, on CPU.</p>
+<p><strong>1. Global gradient norm</strong>: the square root of the sum of all squared gradient entries, the same number <code>clip_grad_norm_</code> computes and returns (with <code>max_norm=float('inf')</code> it measures without clipping). Sudden jumps in it come before divergence.</p>
+<p><strong>2. Update-to-weight ratio</strong> per layer: $\|\Delta W\| / \|W\|$, the size of the step actually taken relative to the weights. Measure the real change by copying the weights before <code>opt.step()</code>, since momentum and Adam make it differ from the learning rate times the gradient. The CS231n notes give about $10^{-3}$ as a rough healthy value: much lower suggests the learning rate is too low, much higher that it is too high.</p>
+<p><strong>3. Activation statistics</strong> per layer: the standard deviation of each ReLU's output (lesson 1's signal scale) and the fraction of <strong>dead units</strong>, ReLUs that output 0 for every example in the batch, so their incoming weights get no gradient from it. PyTorch's <a href="https://docs.pytorch.org/docs/stable/generated/torch.nn.Module.html">forward hooks</a> collect these without touching the model: <code>register_forward_hook(fn)</code> calls <code>fn(module, args, output)</code> every time the module's forward pass runs.</p>
+<figure><pre><code>stats = {}
+def watch(name):
+    def hook(module, args, out):
+        stats[name] = (out.std().item(),                       # scale
+                       (out.amax(0) == 0).float().mean().item())  # dead
+    return hook
+relus = [m for m in model.modules() if isinstance(m, nn.ReLU)]
+for i, r in enumerate(relus):
+    r.register_forward_hook(watch(f&quot;relu{i + 1}&quot;))
+linears = [m for m in model.modules() if isinstance(m, nn.Linear)]
+
+for step, (x, y) in enumerate(loader):
+    loss = F.cross_entropy(model(x), y)      # hooks fill stats
+    opt.zero_grad(); loss.backward()
+    gnorm = nn.utils.clip_grad_norm_(model.parameters(), float(&quot;inf&quot;))
+    before = [l.weight.detach().clone() for l in linears]
+    opt.step()
+    ratios = [((l.weight.detach() - b).norm() / b.norm()).item()
+              for l, b in zip(linears, before)]
+    log(step, loss.item(), gnorm.item(), ratios, stats,
+        opt.param_groups[0][&quot;lr&quot;])</code></pre><figcaption>The collector used for the runs below. Each ReLU must be its own module instance for the hooks to tell the layers apart.</figcaption></figure>
+<figure><p><strong>Animation: Three runs, three dashboards (columns are layers)</strong></p><ol><li>Healthy run (He init, lr 0.01), step 299, validation loss 0.19. Activation scale stays between 0.37 and 0.98, few dead units, update ratios 4e-4 to 2e-3, near the 1e-3 guide. The 7th ratio is the output layer, which has no ReLU.</li><li>Init too small (std 0.01), step 299: the loss is still 2.30, ln 10. The scale shrinks 8 to 9x per layer through layer 4, as lesson 1 predicts; updates are 1e-8 of the weights (frozen), and 88 percent of layer 6 is dead.</li><li>Learning rate 0.3 (30x the healthy run), step 30, six steps before the loss becomes infinite. Update ratios are 2e-2, 20x the guide, and 40 to 79 percent of units are dead. The activation scale looks fine: no single number catches everything.</li></ol></figure>
+<p>The lr 0.3 run also shows the gradient norm's warning. For 30 steps it wandered between 0.4 and 20 while the loss never got below about 1.8. Then it ran away: 3.8 at step 30, then 7.3, 46, 317, 5,620, $1.3 \times 10^{9}$, and infinity at step 36. A gradient norm that multiplies several times over on consecutive steps is worth an alert: here it grew 2x to 7x per step from step 30 to step 33, while the loss stayed under 5 until step 33. By the time the loss prints NaN it is too late.</p>
+<figure><p><strong>Animation: The last steps of the lr 0.3 run</strong></p><ol><li>Steps 29 to 31: the loss has only crept from 1.8 to 3.5, but the gradient norm has gone from 1.1 to 7.3 in two steps.</li><li>Steps 32 and 33: the norm jumps 6x and then 7x per step, and only now does the loss leave its usual range.</li><li>Steps 34 to 36: overflow. The loss hits infinity at step 36, and the next update would turn every weight into NaN.</li></ol></figure>
+<p>What would have saved it? With <code>clip_grad_norm_(..., max_norm=1.0)</code> (lesson 4) the same lr 0.3 run trained to validation loss 0.29, but its update ratios stayed around $10^{-2}$ and it finished worse than the healthy run's 0.19: clipping removed the spikes, not the cause. At 10x the healthy rate (0.1) the run survived without clipping (validation loss 0.23), yet 45 percent of layer 1's units were dead by step 299. In both cases the ratio and dead-unit numbers flagged the problem long before the loss did.</p>
+<p>Log the <strong>learning rate</strong> itself, too. A scheduler written for epochs but stepped every batch, or the reverse, stretches or squeezes the schedule by the number of batches per epoch, and only the logged rate shows it (lesson 8's warning about copied decay schedules). PyTorch's docs add that calling <code>scheduler.step()</code> before <code>optimizer.step()</code> skips the first value of the schedule.</p>
+<p><strong>Fix the seed</strong> with <code>torch.manual_seed</code>, which seeds every device, but do not expect bit-identical reruns everywhere: PyTorch's <a href="https://docs.pytorch.org/docs/stable/notes/randomness.html">reproducibility notes</a> say results are not guaranteed across releases, platforms, or CPU versus GPU. On one machine, <code>torch.backends.cudnn.benchmark = False</code> and <code>torch.use_deterministic_algorithms(True)</code> remove further sources of nondeterminism.</p>
+<p><strong>Checkpoint</strong> the whole training state, not just the weights: the model's <code>state_dict</code>, the optimizer's (it holds Adam's $m$ and $v$ and the momentum buffers), the scheduler's, the GradScaler's if you use one, and the step counter. Resuming with fresh optimizer state restarts Adam's averages from zero and the schedule from step 0. With everything saved, a run that spikes at step 50,000 can restart from the step 48,000 checkpoint, perhaps with a lower peak rate or the bad batch skipped, instead of from scratch.</p>
+<figure><pre><code>torch.save({&quot;step&quot;: step,
+            &quot;model&quot;: model.state_dict(),
+            &quot;opt&quot;: opt.state_dict(),        # Adam's m and v live here
+            &quot;sched&quot;: sched.state_dict(),
+            &quot;scaler&quot;: scaler.state_dict()}, &quot;ckpt.pt&quot;)
+
+ckpt = torch.load(&quot;ckpt.pt&quot;)
+model.load_state_dict(ckpt[&quot;model&quot;]); opt.load_state_dict(ckpt[&quot;opt&quot;])
+sched.load_state_dict(ckpt[&quot;sched&quot;]); scaler.load_state_dict(ckpt[&quot;scaler&quot;])
+step = ckpt[&quot;step&quot;]</code></pre><figcaption>A resumable checkpoint, following the PyTorch tutorial on saving a general checkpoint (which saves the optimizer's state_dict alongside the model's).</figcaption></figure>
+<aside><strong>Key:</strong> <p>Log per step: loss, global gradient norm and learning rate. Log per layer: update-to-weight ratio (about 1e-3), activation std and dead fraction. Each failure in this course has a signature: shrinking scale with depth and ratios near 1e-8 for a bad init; ratios near 1e-2, dead units and a climbing gradient norm for too high a rate.</p></aside>
+<section><p><strong>Quiz:</strong> A run's loss sits at 2.30 (10 classes) for 300 steps. Every layer's update-to-weight ratio is about 1e-8, and the activation std drops about 8x per layer. Most likely cause?</p><ol type="A"><li>Weights initialized far too small, so the signal and gradients vanish</li><li>A learning rate 30x too high</li><li>model.eval() was never called</li><li>Dropout is too strong</li></ol><details><summary>Answer</summary><p><strong>Weights initialized far too small, so the signal and gradients vanish</strong>. A constant ln 10 loss means the network predicts uniformly. The per-layer scale collapse matches lesson 1's analysis of a too-small init, and ratios of 1e-8 mean the weights are effectively frozen. A too-high rate gives large ratios and climbing gradient norms instead.</p></details></section>
+<section><p><strong>Quiz:</strong> Which logged signal most directly catches a scheduler, written for per-step use, being stepped only once per epoch?</p><ol type="A"><li>The global gradient norm</li><li>The dead ReLU fraction</li><li>The learning rate itself</li><li>The last layer's activation std</li></ol><details><summary>Answer</summary><p><strong>The learning rate itself</strong>. The other signals change only indirectly and slowly. The logged learning rate shows immediately that warmup is crawling or the decay is far too slow.</p></details></section>
+<section><p><strong>Quiz:</strong> You resume a crashed AdamW run from a checkpoint that contains only <code>model.state_dict()</code>. What goes wrong?</p><ol type="A"><li>Nothing: AdamW keeps no state between steps</li><li>The weights are reloaded in fp16</li><li>Gradients from before the crash are added to the first new step</li><li>Adam's m and v, its step count and the schedule all restart, so the first steps behave like the start of a new run</li></ol><details><summary>Answer</summary><p><strong>Adam's m and v, its step count and the schedule all restart, so the first steps behave like the start of a new run</strong>. Adam's state lives in the optimizer's state_dict and the schedule's position in the scheduler's. Without them the moment estimates restart at zero and warmup starts over, a different trajectory from the one you interrupted.</p></details></section>
+<p><a href="/courses/study-training-deep-nets-in-practice/8">← A debugging recipe: loss at init, overfit one batch, read the curves</a>  </p>
+</main></div>
+  </body>
+</html>

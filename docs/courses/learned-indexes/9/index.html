@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Lab: build an RMI and a PGM-index and race them against binary search (Learned indexes: replacing B-tree search with a fitted model, lesson 9) | DevDump</title>
+    <meta name="description" content="Time to build the structures yourself. The plan: generate 10 million sorted 64-bit keys from three distributions (uniform, log-normal with $\mu = 0, \sigma = 2$ scaled by $10^9$, and sequential ids with random gaps of 1 to 3), build a 2-stage linear RMI with per-leaf error bounds in NumPy, measure…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/learned-indexes/9" />
+    <meta property="og:title" content="Lab: build an RMI and a PGM-index and race them against binary search (Learned indexes: replacing B-tree search with a fitted model, lesson 9)" />
+    <meta property="og:description" content="Time to build the structures yourself. The plan: generate 10 million sorted 64-bit keys from three distributions (uniform, log-normal with $\mu = 0, \sigma = 2$ scaled by $10^9$, and sequential ids with random gaps of 1 to 3), build a 2-stage linear RMI with per-leaf error bounds in NumPy, measure…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/learned-indexes/9" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/learned-indexes.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Lab: build an RMI and a PGM-index and race them against binary search","url":"https://devdump.katkode.com/courses/learned-indexes/9","isPartOf":{"@type":"Course","name":"Learned indexes: replacing B-tree search with a fitted model","url":"https://devdump.katkode.com/courses/learned-indexes"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/learned-indexes.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/learned-indexes">Learned indexes: replacing B-tree search with a fitted model</a> · lesson 9 of 9</p><h1>Lab: build an RMI and a PGM-index and race them against binary search</h1>
+<p>Time to build the structures yourself. The plan: generate 10 million sorted 64-bit keys from three distributions (uniform, log-normal with $\mu = 0, \sigma = 2$ scaled by $10^9$, and sequential ids with random gaps of 1 to 3), build a 2-stage linear RMI with per-leaf error bounds in NumPy, measure its windows and correctness against <code>np.searchsorted</code>, then time one-at-a-time lookups in C for binary search, a static B+tree, the RMI, a PGM-index and RadixSpline. Every number below was measured single-threaded on a CPU with 128-byte cache lines; yours will differ, so interpret only your own runs.</p>
+<figure><pre><code>import numpy as np, time, sys
+rng = np.random.default_rng(0)
+def make(dist, n=10_000_000):
+    if dist == &quot;uniform&quot;:   k = rng.integers(0, 2**63, int(n * 1.01), dtype=np.uint64)
+    if dist == &quot;lognormal&quot;: k = (rng.lognormal(0, 2, int(n * 1.05)) * 1e9).astype(np.uint64)
+    if dist == &quot;seqgaps&quot;:   return np.cumsum(rng.integers(1, 4, n)).astype(np.uint64)
+    k = np.unique(k); return np.sort(rng.choice(k, n, replace=False))
+
+def build_rmi(keys, M):
+    n = len(keys); x = keys.astype(np.float64); y = np.arange(n, dtype=np.float64)
+    a0, b0 = np.polyfit(x, y, 1)                       # stage 0: one line
+    leaf = np.clip(np.floor((a0 * x + b0) * M / n), 0, M - 1).astype(np.int64)
+    cnt = np.bincount(leaf, minlength=M)
+    xm = np.bincount(leaf, x, M) / np.maximum(cnt, 1)
+    ym = np.bincount(leaf, y, M) / np.maximum(cnt, 1)
+    dx, dy = x - xm[leaf], y - ym[leaf]
+    sxx = np.bincount(leaf, dx * dx, M)
+    a = np.divide(np.bincount(leaf, dx * dy, M), sxx, out=np.zeros(M), where=sxx &gt; 0)
+    b = ym - a * xm                                    # stage 1: line per leaf
+    err = y - np.rint(a[leaf] * x + b[leaf])
+    lo = np.full(M, 0.0); hi = np.full(M, 0.0)
+    np.minimum.at(lo, leaf, err); np.maximum.at(hi, leaf, err)
+    return (a0, b0, a, b, lo.astype(np.int64), hi.astype(np.int64))</code></pre><figcaption>lab.py, part 1: data and a 2-stage RMI built with grouped least squares (np.bincount sums per leaf) and per-leaf min and max error.</figcaption></figure>
+<figure><pre><code>def lookup_rmi(keys, rmi, q):                          # vectorized lower_bound
+    a0, b0, a, b, lo, hi = rmi; n, M = len(keys), len(a)
+    xq = q.astype(np.float64)
+    j = np.clip(np.floor((a0 * xq + b0) * M / n), 0, M - 1).astype(np.int64)
+    p = np.rint(a[j] * xq + b[j]).astype(np.int64)
+    L = np.clip(p + lo[j], 0, n); R = np.clip(p + hi[j] + 1, 0, n)
+    probes = int(np.ceil(np.log2(max(1, (R - L).max())))) + 1
+    for _ in range(probes):                            # same step count for all
+        mid = (L + R) // 2
+        go = (L &lt; R) &amp; (keys[np.minimum(mid, n - 1)] &lt; q)
+        L = np.where(go, mid + 1, L); R = np.where(go | (L &gt;= R), R, mid)
+    return L, R - L</code></pre><figcaption>lab.py, part 2: lower_bound for a whole batch of queries, each searching only its leaf's window. Every query runs the same number of halving steps.</figcaption></figure>
+<figure><pre><code>import time
+from lab import *
+for dist in [&quot;uniform&quot;, &quot;lognormal&quot;, &quot;seqgaps&quot;]:
+    keys = make(dist); n = len(keys)
+    qi = rng.integers(0, n, 1_000_000); q = keys[qi]
+    t = time.perf_counter(); r0 = np.searchsorted(keys, q)
+    ts = (time.perf_counter() - t) * 1e9 / len(q)
+    for M in [1 &lt;&lt; 10, 1 &lt;&lt; 14, 1 &lt;&lt; 18]:
+        rmi = build_rmi(keys, M); a0, b0, a, b, lo, hi = rmi
+        x = keys.astype(np.float64)
+        j = np.clip(np.floor((a0 * x + b0) * M / n), 0, M - 1).astype(np.int64)
+        w = (hi - lo + 1)[j]                        # window each stored key gets
+        t = time.perf_counter(); r, _ = lookup_rmi(keys, rmi, q)
+        tl = (time.perf_counter() - t) * 1e9 / len(q)
+        assert (r == qi).all() and (r0 == qi).all()
+        print(f&quot;{dist:9s} M={M:&lt;6d} window mean {w.mean():8.1f} max {w.max():6d}&quot;
+              f&quot;  rmi {tl:5.1f} ns  searchsorted {ts:4.1f} ns  {M*32/1e6:.2f} MB&quot;)</code></pre><figcaption>lab_run.py: windows over all stored keys, correctness against np.searchsorted, and batch timings.</figcaption></figure>
+<section><p><strong>Predict:</strong> Before running it: with a least-squares line as stage 0, which distribution will give the RMI the widest windows, and will adding leaves fix it?</p><details><summary>Answer</summary><p>Log-normal, by far: a mean window of 377,815 slots with 1,024 leaves. The line through a long-tailed CDF predicts almost every key into the first few leaves, so those leaves cover huge, curved slices. More leaves help (196 slots at 262,144 leaves) but the worst leaf stays at 61,316 slots, because routing, not leaf capacity, is the problem. Uniform and sequential keys shrink about four times per 16 times more leaves, as expected for well-routed leaves.</p></details></section>
+<figure><pre><code>$ python3 lab_run.py          # one thread
+uniform   M=1024   window mean    116.4 max    227  rmi  64.0 ns  searchsorted 38.0 ns  0.03 MB
+uniform   M=16384  window mean     29.1 max     62  rmi  50.5 ns  searchsorted 38.0 ns  0.52 MB
+uniform   M=262144 window mean      7.0 max     39  rmi  46.9 ns  searchsorted 38.0 ns  8.39 MB
+lognormal M=1024   window mean 377815.0 max 834691  rmi 131.6 ns  searchsorted 37.6 ns  0.03 MB
+lognormal M=16384  window mean   5430.4 max  61316  rmi 102.9 ns  searchsorted 37.6 ns  0.52 MB
+lognormal M=262144 window mean    196.3 max  61316  rmi 105.8 ns  searchsorted 37.6 ns  8.39 MB
+seqgaps   M=1024   window mean     48.4 max     94  rmi  52.7 ns  searchsorted 37.1 ns  0.03 MB
+seqgaps   M=16384  window mean     12.6 max     28  rmi  40.0 ns  searchsorted 37.1 ns  0.52 MB
+seqgaps   M=262144 window mean      3.5 max     11  rmi  35.2 ns  searchsorted 37.1 ns  8.39 MB</code></pre><figcaption>Real output. Every lookup matched np.searchsorted (the assert passed).</figcaption></figure>
+<figure><p><strong>Animation: Mean RMI search window (slots) as leaves grow, NumPy lab</strong></p><ol><li>Uniform keys: 116, 29 and 7 slots. Sixteen times more leaves shrink the window about four times (the square root of 16): random gaps add up like a random walk, so a leaf with n keys strays about the square root of n slots from its line.</li><li>Sequential ids with gaps: 48, 12.6 and 3.5 slots, the easiest set. A 262,144-leaf RMI is 8.4 MB here, 32 bytes per leaf for two doubles and two bounds.</li><li>Log-normal keys with a linear stage 0: 377,815 slots, then 5,430, then 196. The bars dwarf the others, and the worst leaf never drops below 61,316 slots.</li></ol></figure>
+<p>Notice two things in the timings. The vectorized RMI barely beats <code>np.searchsorted</code> even in its best case (sequential keys with 262,144 leaves, 35.2 against 37.1 ns) and loses everywhere else, because every query in a batch runs as many halving steps as the <em>widest</em> window needs, and each step is a pass over million-element arrays; batch NumPy is the wrong tool for timing a pointer-chasing lookup. And the batch <code>np.searchsorted</code> numbers come from a different harness from the C loop below, so do not compare the two directly; this lab measured no hardware counters to explain them.</p>
+<figure><pre><code>from lab import *                             # make() and rng from lab.py
+def cone_segments(x, eps):                    # x: sorted keys as floats
+    segs, i, n = [], 0, len(x)
+    while i &lt; n:
+        k0, lo, hi, j = x[i], -np.inf, np.inf, i + 1
+        while j &lt; n:                          # shrink the slope interval
+            l, h = (j - i - eps) / (x[j] - k0), (j - i + eps) / (x[j] - k0)
+            if l &gt; hi or h &lt; lo: break        # no slope fits: close segment
+            lo, hi, j = max(lo, l), min(hi, h), j + 1
+        segs.append((k0, 0.0 if j == i + 1 else (lo + hi) / 2, i)); i = j
+    return segs
+
+def build_pgm(keys, eps):
+    x, levels = keys.astype(np.float64).tolist(), []
+    while not levels or len(levels[-1]) &gt; 1:
+        levels.append(cone_segments(x, eps))
+        x = [s[0] for s in levels[-1]]        # first keys feed the next level
+    levels.reverse()                          # root first
+    return levels, [np.array([s[0] for s in L]) for L in levels[1:]] + [keys]
+
+def lookup_pgm(pgm, q, eps):
+    j = 0
+    for d, (segs, arr) in enumerate(zip(*pgm)):
+        k0, slope, start = segs[j]
+        end = segs[j + 1][2] if j + 1 &lt; len(segs) else len(arr)
+        p = min(int(start + slope * (float(q) - k0)), end)   # no overshoot
+        lo, hi = max(0, p - eps - 1), min(len(arr), p + eps + 2)
+        if d == len(pgm[0]) - 1: return lo + int(np.searchsorted(arr[lo:hi], q))
+        j = lo + int(np.searchsorted(arr[lo:hi], float(q), &quot;right&quot;)) - 1</code></pre><figcaption>lab_pgm.py, part 1: a recursive PGM-index in plain Python. It uses the shrinking cone from lesson 4 (each segment pinned at its first key) instead of the optimal PLA, so it makes somewhat more segments.</figcaption></figure>
+<figure><pre><code>for dist in [&quot;uniform&quot;, &quot;lognormal&quot;]:
+    keys = make(dist); qi = rng.integers(0, len(keys), 100_000)
+    for eps in [16, 64]:
+        pgm = build_pgm(keys, eps); segs = len(pgm[0][-1])
+        ok = all(lookup_pgm(pgm, keys[i], eps) == i for i in qi)
+        print(f&quot;{dist:9s} eps {eps:2d}  levels {len(pgm[0])}  segments {segs:6d}&quot;
+              f&quot;  {segs * 24 / 1e6:.3f} MB  all correct: {ok}&quot;)
+
+$ python3 lab_pgm.py
+uniform   eps 16  levels 3  segments  14019  0.336 MB  all correct: True
+uniform   eps 64  levels 2  segments    922  0.022 MB  all correct: True
+lognormal eps 16  levels 4  segments  14000  0.336 MB  all correct: True
+lognormal eps 64  levels 3  segments    997  0.024 MB  all correct: True</code></pre><figcaption>Real output (pure-Python lookups, so no timings). The cone needs about 35 to 40% more segments than the optimal PLA in the C harness below (10,109 and 684 on its own uniform draw), as lesson 4 predicts.</figcaption></figure>
+<figure><pre><code>// excerpt of bench.c: clang -O2 -march=native, one thread, 10M keys
+static size_t lb(const K *a, size_t lo, size_t hi, K q) {  // branchless
+  size_t n = hi - lo; if (n == 0) return lo; const K *b = a + lo;
+  while (n &gt; 1) { size_t h = n / 2; b = (b[h] &lt; q) ? b + h : b; n -= h; }
+  return (size_t)(b - a) + (*b &lt; q);
+}
+static size_t rmi_lookup(K q) {
+  long j = (long)floor(root_pos(q) * ML / N);         // stage 0 routes
+  if (j &lt; 0) j = 0; if (j &gt;= (long)ML) j = ML - 1;
+  Leaf *l = &amp;LF[j];                                    // 32 bytes per leaf
+  long p = lround(l-&gt;a * ((double)q - (double)l-&gt;k0) + l-&gt;b);
+  long lo = p + l-&gt;lo, hi = p + l-&gt;hi + 1;             // stored bounds
+  if (lo &lt; 0) lo = 0; if (hi &gt; (long)N) hi = N; if (lo &gt; hi) lo = hi;
+  size_t r = lb(D, lo, hi, q);
+  if ((r == (size_t)lo &amp;&amp; lo &gt; 0 &amp;&amp; D[lo - 1] &gt;= q) ||  // edge: widen
+      (r == (size_t)hi &amp;&amp; hi &lt; (long)N &amp;&amp; D[hi] &lt; q)) r = lb(D, 0, N, q);
+  return r;
+}
+// timing: 2M lookups of stored keys in random order, each result checked
+for (size_t i = 0; i &lt; NQ; i++) { size_t r = fn(Q[i]); bad += (r != QI[i]); }</code></pre><figcaption>The C harness ports the PGM library's optimal PLA for the PGM-index, builds RadixSpline with a greedy spline corridor and an 18-bit radix table, and adds a 256-knot spline as an alternative stage 0.</figcaption></figure>
+<figure><pre><code>$ ./bench uniform 10000000 2000000      # 128-byte cache lines
+binary search          size      0.000 MB  build   0.000 s  lookup    83.7 ns  wrong 0
+B+tree fanout 16       size      5.333 MB  build   0.004 s  lookup   103.5 ns  wrong 0
+RMI linear 16384 leaves size      0.524 MB  build   0.034 s  lookup    30.4 ns  wrong 0
+    avg window 29.2 slots  max window 69
+RMI spline 16384 leaves size      0.528 MB  build   0.077 s  lookup    45.9 ns  wrong 0
+    avg window 29.1 slots  max window 65
+PGM eps 16             size      0.243 MB  build   0.073 s  lookup    58.9 ns  wrong 0
+    levels 3 segments 10109
+PGM eps 64             size      0.016 MB  build   0.053 s  lookup    66.6 ns  wrong 0
+    levels 2 segments 684
+RadixSpline eps 16 r18 size      1.557 MB  build   0.008 s  lookup    39.2 ns  wrong 0
+    knots 31769
+$ ./bench lognormal 10000000 2000000
+binary search          size      0.000 MB  build   0.000 s  lookup    79.2 ns  wrong 0
+RMI linear 16384 leaves size      0.524 MB  build   0.034 s  lookup    95.1 ns  wrong 0
+    avg window 5687.1 slots  max window 49707
+RMI spline 16384 leaves size      0.528 MB  build   0.067 s  lookup    45.2 ns  wrong 0
+    avg window 74.7 slots  max window 13764
+PGM eps 16             size      0.243 MB  build   0.073 s  lookup    65.3 ns  wrong 0
+    levels 3 segments 10114
+RadixSpline eps 16 r18 size      1.403 MB  build   0.008 s  lookup    54.7 ns  wrong 0
+    knots 31819</code></pre><figcaption>Selected real output (full runs also cover normal and sequential keys). No lookup returned a wrong position. Lookups are independent, so the CPU may overlap them: this is throughput, not single-lookup latency.</figcaption></figure>
+<figure><p><strong>Animation: C lookup time (ns), 10M keys, one thread</strong></p><ol><li>Uniform keys: the linear RMI (30.4 ns, 0.52 MB) is 2.8 times faster than prefetching binary search (83.7 ns). This simple B+tree, with a linear scan in each 128-byte node, is the slowest (103.5 ns).</li><li>Log-normal keys: the linear RMI falls to 95.1 ns, worse than binary search. The 256-knot spline root fixes routing (45.2 ns), and RadixSpline (54.7 ns) and PGM (65.3 ns) need no tuning at all.</li><li>Sequential ids with gaps: everything learned is fast, the linear RMI fastest at 25.1 ns. PGM at eps 64 is tiny (178 segments, 4 KB) but pays 64.9 ns for windows of about 2 x 64 + 1 slots.</li></ol></figure>
+<p>The C harness draws its own 10 million keys with its own random generator, so its windows are close to the NumPy lab's but not equal (log-normal keys, 16,384 linear leaves: mean 5,687 and worst 49,707 slots in C, 5,430 and 61,316 in NumPy). Its &quot;prefetching binary search&quot; is the branchless <code>lb</code> above plus a prefetch of both possible next midpoints. What the C run shows: the best learned configuration shown for each dataset beats prefetching binary search by 1.75 to 3.6 times (the full log-normal run also has a log-linear root near 41 ns, about 2 times), but an RMI whose stage 0 does not suit the data can lose to it. A larger epsilon makes the PGM-index and RadixSpline smaller but slower, the size-latency trade-off SOSD plots. Build times differ too: RadixSpline built in about 0.008 s for 10M keys, the linear RMI in about 0.035 s, and the PGM-index in 0.04 to 0.08 s. The B+tree here is deliberately simple, which is lesson 8's warning in action: a tuned tree would do better, so do not quote this run as &quot;learned beats B-trees&quot;.</p>
+<p>Last, the poisoning experiment from lesson 8 at scale, in the NumPy lab (lab_poison.py reuses <code>make</code> and <code>build_rmi</code>). Take the uniform set, find the 16,384-leaf RMI leaf that holds the median key (616 keys, window 22 slots), and insert a run of consecutive integers just after that key, 1%, 5% and 10% of the leaf's size, then retrain. The leaf's window grows from 22 to 26, 40 and 67 slots, while the median leaf stays at 28. One percent hides inside normal variation; ten percent makes that leaf the worst in the index. Try spreading the same number of keys out instead, and compare. To go beyond this lab, the published code is open source: the PGM-index (C++, with the PyGM Python package), ALEX (C++, published by Microsoft), the RMI generator from the SOSD authors (written in Rust, it emits C++) and the SOSD benchmark itself. Mainstream open-source engines such as PostgreSQL, MySQL and RocksDB do not use a learned index by default, so trying one usually means building it into your own system.</p>
+<aside><strong>Warn:</strong> <p>Report what you measured and how: machine, compiler flags, key count, whether lookups were independent (throughput) or dependent (latency), and whether results were verified. The same structures timed in batch NumPy and in a C loop gave rankings that do not transfer between harnesses.</p></aside>
+<section><p><strong>Quiz:</strong> In the lab, the linear-root RMI on log-normal keys has a 61,316-slot worst window at both 16,384 and 262,144 leaves. What is the most effective fix?</p><ol type="A"><li>Use 4 million leaves</li><li>Replace the least-squares stage-0 line with a model that follows the CDF's shape, such as a spline root</li><li>Switch the leaf search from binary to linear</li><li>Store the error bounds as 8-byte integers</li></ol><details><summary>Answer</summary><p><strong>Replace the least-squares stage-0 line with a model that follows the CDF's shape, such as a spline root</strong>. The worst leaf is wide because stage 0 sends a huge, curved slice of keys to it; more leaves do not change that routing. A spline root (here 256 knots) routes by the real CDF: in the C harness the log-normal mean window fell from 5,687 to 75 slots at 16,384 leaves and the lookup from 95.1 to 45.2 ns.</p></details></section>
+<section><p><strong>Quiz:</strong> In the C harness, raising the PGM-index's epsilon from 16 to 64 on uniform keys cut its size from 0.243 MB to 0.016 MB and raised lookup time from 58.9 to 66.6 ns. Which statement explains both?</p><ol type="A"><li>Larger epsilon means fewer, longer segments but a wider window to search at every level</li><li>Larger epsilon makes the model non-monotonic</li><li>Larger epsilon adds levels, which saves memory</li><li>Larger epsilon makes each segment store more parameters</li></ol><details><summary>Answer</summary><p><strong>Larger epsilon means fewer, longer segments but a wider window to search at every level</strong>. Each segment may now be off by up to 64 positions, so it covers more keys: 684 segments instead of 10,109, and 2 levels instead of 3. But each level searches about 2 x 64 + 1 slots instead of about 33, and that extra search outweighs the saved level here.</p></details></section>
+<p><a href="/courses/learned-indexes/8">← Benchmarking honestly: strong baselines, SOSD and adversarial keys</a>  </p>
+</main></div>
+  </body>
+</html>

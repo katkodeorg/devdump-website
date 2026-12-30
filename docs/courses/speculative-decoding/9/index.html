@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Speculation in a serving system: batch size, long context and tuning (Speculative decoding: draft fast, verify in one pass, lose nothing, lesson 9) | DevDump</title>
+    <meta name="description" content="Everything so far assumed one request. A server decodes a batch of requests in every step and refills it as requests finish (continuous batching, lesson 6 of GPU and inference basics; the LLM inference systems and KV-cache memory management course covers the scheduler). Speculation changes what a…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/speculative-decoding/9" />
+    <meta property="og:title" content="Speculation in a serving system: batch size, long context and tuning (Speculative decoding: draft fast, verify in one pass, lose nothing, lesson 9)" />
+    <meta property="og:description" content="Everything so far assumed one request. A server decodes a batch of requests in every step and refills it as requests finish (continuous batching, lesson 6 of GPU and inference basics; the LLM inference systems and KV-cache memory management course covers the scheduler). Speculation changes what a…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/speculative-decoding/9" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/speculative-decoding.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Speculation in a serving system: batch size, long context and tuning","url":"https://devdump.katkode.com/courses/speculative-decoding/9","isPartOf":{"@type":"Course","name":"Speculative decoding: draft fast, verify in one pass, lose nothing","url":"https://devdump.katkode.com/courses/speculative-decoding"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/speculative-decoding.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/speculative-decoding">Speculative decoding: draft fast, verify in one pass, lose nothing</a> · lesson 9 of 9</p><h1>Speculation in a serving system: batch size, long context and tuning</h1>
+<p>Everything so far assumed one request. A server decodes a <strong>batch</strong> of requests in every step and refills it as requests finish (continuous batching, lesson 6 of GPU and inference basics; the <em>LLM inference systems and KV-cache memory management</em> course covers the scheduler). Speculation changes what a step contains: each sequence now brings $\gamma + 1$ positions to verify instead of 1, so a batch of $B$ requests sends $B(\gamma + 1)$ token rows through every weight matrix. Whether that is still nearly free depends on where the step sits on the roofline.</p>
+<p>When does it pay off? The vLLM docs say speculative decoding reduces inter-token latency (the time between consecutive output tokens) for <strong>medium-to-low QPS</strong> (queries per second), <strong>memory-bound</strong> workloads. At high load the batch already keeps the GPU busy with useful arithmetic, so the extra verification work (lesson 4: 1.63x the operations at alpha 0.8, gamma 5) competes with other requests instead of filling idle cycles.</p>
+<figure><pre><code class="language-latex">t_{\text{verify}}(B) \approx \max\left(\frac{2N\,B\,(\gamma+1)}{\text{peak}},\ \frac{2N + B\, n_{\text{ctx}}\, s_{\text{kv}}}{\text{bandwidth}}\right)</code></pre><figcaption>The step model from GPU and inference basics (lesson 6) with B(gamma + 1) token rows instead of B. The memory term does not change: weights and each sequence's KV cache are read once however many positions are verified. Attention FLOPs and overheads ignored.</figcaption></figure>
+<p>Numbers from that course: LLaMA-7B in FP16 on an A100 reads 13.4 GB of weights per step (6.57 ms), and each token row costs 0.043 ms of math at peak. Take $\gamma = 4$, so 5 rows per sequence, and ignore context for now:</p>
+<ul><li>$B = 1$: 5 rows, 0.21 ms of math against 6.57 ms of reads. Verify costs one step.</li><li>$B = 16$: 80 rows, 3.44 ms of math. Still one step.</li><li>$B = 64$: 320 rows, 13.7 ms of math. The verify pass is now compute bound and costs 2.09 plain steps, while plain decoding at $B = 64$ (2.75 ms of math) is still memory bound.</li></ul>
+<p>The crossover is where $B(\gamma + 1)$ reaches the ridge of about 153 rows: $B \approx 31$ for $\gamma = 4$. Plain decoding would stay memory bound until $B \approx 153$, so speculation runs out of free compute five times sooner.</p>
+<section><p><strong>Predict:</strong> Same setup, with alpha = 0.8 (3.36 tokens per round, lesson 4) and a draft costing c = 0.05 per step. Using speedup = tokens per round / (gamma c + T_verify / T_step), estimate the speedup at B = 64 and at B = 128.</p><details><summary>Answer</summary><p>At $B = 64$ the verify pass costs 2.09 steps: $3.36 / (0.2 + 2.09) = 1.47$x, about half of the 2.80x at small batch. At $B = 128$ the pass does 640 rows, 27.5 ms against a 6.57 ms plain step, a ratio of 4.18: $3.36 / (0.2 + 4.18) = 0.77$x. Speculation now makes every user <strong>slower</strong>, although the acceptance rate never changed.</p></details></section>
+<figure><p><strong>Animation: Modelled speedup vs batch size: LLaMA-7B, A100, gamma = 4</strong></p><ol><li>No context: flat at 2.80x until B is about 31, where verifying 5 rows per sequence hits the compute roof. It crosses 1 near B = 97. Simplified: c fixed at 0.05, overheads ignored.</li><li>1,024 tokens of context: each sequence's 512 MiB cache read (0.26 ms) outweighs its 0.21 ms of verify math, so the step stays memory bound at every batch size and the speedup holds.</li><li>Weaker draft, alpha = 0.6, no context: 2.31 tokens per round. The small-batch speedup is lower and the curve falls below 1 sooner, near B = 65.</li><li>The model ignores memory capacity: at 4,096 tokens only about 31 sequences fit on an 80 GB A100 (GPU basics, lesson 5), so the right part of this curve is not reachable there.</li></ol></figure>
+<p>The second scene is the counter-case that <strong>MagicDec</strong> (Sadhukhan et al., 2024) measured. With long sequences the KV cache, not the weights, dominates each step, and every sequence brings its own cache, so the bytes grow with batch size as fast as the FLOPs do. Verify and plain decoding read the same cache, so their ratio stays near 1 even at large batch. In the model above, verification stays memory bound at any batch once $n_{\text{ctx}}\, s_{\text{kv}} / \text{bandwidth} \ge (\gamma + 1)\, 2N / \text{peak}$: about 835 tokens of context for LLaMA-7B with $\gamma = 4$. Grouped-query attention shrinks $s_{\text{kv}}$, which raises this threshold; the paper notes that GQA models need longer sequences for the effect.</p>
+<figure><p><strong>Animation: MagicDec on 8 A100s: LLaMA-2-7B-32K, TinyLlama draft, gamma 2</strong></p><ol><li>Verify time over plain decode time (T_V / T_AR) from the paper's raw table. At 1,024 tokens it rises with batch to 1.35; at 8,000 tokens it stays near 1.1 and even falls.</li><li>Measured speedup. Short sequences: 0.94x to 1.01x, no gain. Long sequences: 1.27x at batch 32 rising to 1.60x at batch 128, because the draft's small fixed KV cache gets relatively cheaper as the target's grows.</li></ol></figure>
+<p>MagicDec's drafts use a small, fixed KV budget instead of the whole context, for example 512 tokens chosen StreamingLLM-style (the first few tokens, which attention leans on as 'sinks', plus a window of the most recent ones), so drafting does not grow with context length. In the bars above (the paper's appendix, measured on 8 A100s) the target is LLaMA-2-7B-32K and the draft is TinyLlama-1.1B, a small open model that shares LLaMA 2's tokenizer. With the target itself as the draft (self-speculation with a sparse KV cache) the paper reports up to 2.51x for LLaMA-3.1-8B on 8 H100s at batch sizes 32 to 256.</p>
+<p>Batching also makes the bookkeeping ragged. In one step, request A may accept 0 drafts, B 2 and C all 4, so their sequences grow by 1, 3 and 5 tokens. Each request keeps its own length, so the engine tracks acceptance per request. Before the step every draft needs a cache slot: in vLLM's KV manager a step's new tokens include the unverified drafts, and extra lookahead slots are reserved for drafters with their own cache, such as EAGLE. After it, rollback is cheap: in vLLM's scheduler it is one subtraction, <code>num_computed_tokens -= num_rejected</code>, so the rejected entries sit past the sequence's end and the next step overwrites them. Prefix caching (reusing stored keys and values when a new request shares a prefix with an earlier one) only stores verified tokens. How blocks and block tables work is the subject of the <em>PagedAttention and prefix caching</em> course.</p>
+<figure><p><strong>Animation: One batched verify step: three requests accept 1, 3 and 5 tokens</strong></p><ol><li>Each request scores 5 positions: its 4 drafts plus the bonus position after them. Its last accepted token and the 4 drafts go in as 5 rows (15 in all, one pass) and write 5 cache entries.</li><li>Verification: A rejects its first draft (1 token: the fix-up), B keeps 2 drafts plus a fix-up (3 tokens), C keeps all 4 plus the bonus (5 tokens).</li><li>Rollback is bookkeeping: each request's length advances by 1, 3 or 5, and the slots past it are free for the next step to overwrite. The fix-up and bonus tokens get their cache entries in the next pass.</li></ol></figure>
+<p>Because the best $\gamma$ falls as the batch grows, engines adjust it online. vLLM's dynamic speculative decoding takes a schedule of concurrency ranges, each with its own number of draft tokens. The docs give the reason in one line: verification turns batch size $B$ into an effective $B \times K$, and past a critical batch size speculation slows decoding (TPOT). Their EAGLE example drafts 3 tokens up to 64 concurrent requests, 1 token from 65 to 128, and none beyond 128.</p>
+<p>In vLLM you enable speculation with a <code>speculative_config</code>. Among the methods the docs list are model-based ones (EAGLE; MTP heads, the multi-token prediction layers that some models such as DeepSeek-V3 are trained with to predict several future tokens; a separate draft model) and model-free ones (n-gram; suffix decoding, which matches the current text against suffix trees built from the prompt and earlier responses). The examples below follow the vLLM docs (SGLang and TensorRT-LLM have similar speculative options); check them for current options and supported model pairs.</p>
+<figure><pre><code>from vllm import LLM, SamplingParams
+
+# EAGLE-3 draft head (example from the vLLM docs)
+llm = LLM(
+    model=&quot;meta-llama/Meta-Llama-3-8B-Instruct&quot;,
+    tensor_parallel_size=2,
+    speculative_config={
+        &quot;model&quot;: &quot;RedHatAI/Llama-3.1-8B-Instruct-speculator.eagle3&quot;,
+        &quot;draft_tensor_parallel_size&quot;: 2,
+        &quot;num_speculative_tokens&quot;: 2,
+        &quot;method&quot;: &quot;eagle3&quot;,
+    },
+)
+
+# Draft-free alternative: prompt lookup (n-gram)
+llm_ngram = LLM(
+    model=&quot;Qwen/Qwen3-8B&quot;,
+    speculative_config={
+        &quot;method&quot;: &quot;ngram&quot;,
+        &quot;num_speculative_tokens&quot;: 5,
+        &quot;prompt_lookup_max&quot;: 4,
+    },
+)
+out = llm.generate([&quot;Summarize: ...&quot;], SamplingParams(temperature=0.8))</code></pre><figcaption>num_speculative_tokens is gamma. The draft head is trained for a specific target model family; the vLLM EAGLE page lists pre-trained heads for common targets. tensor_parallel_size=2 splits each weight matrix across 2 GPUs, which is where lesson 1's all-reduces come from.</figcaption></figure>
+<figure><pre><code># Dynamic speculation length (vLLM dynamic speculative decoding docs)
+vllm serve meta-llama/Llama-3.1-8B-Instruct \
+  --speculative-config '{
+    &quot;method&quot;: &quot;eagle&quot;,
+    &quot;model&quot;: &quot;yuhuili/EAGLE-LLaMA3.1-Instruct-8B&quot;,
+    &quot;num_speculative_tokens&quot;: 3,
+    &quot;num_speculative_tokens_per_batch_size&quot;: [[1, 64, 3], [65, 128, 1], [129, 512, 0]]
+  }'
+
+# What to watch on /metrics (counters, one value per draft position;
+# Prometheus adds a _total suffix to counter names)
+#   vllm:spec_decode_num_accepted_tokens_per_pos
+#   vllm:spec_decode_num_verified_tokens_per_pos
+# per-position acceptance = accepted / verified at that position</code></pre><figcaption>Not run here (needs an NVIDIA GPU). Config from the vLLM dynamic speculative decoding page, metric names from the vLLM metrics page; both change between releases, so check the current docs.</figcaption></figure>
+<p>What to monitor:</p>
+<ul><li><strong>Mean acceptance length</strong>: tokens emitted per verify step including the bonus, $1 + \text{accepted} / \text{steps}$. vLLM can return it per request (<code>--per-request-spec-decode-metrics</code>). It measures the draft, not the speedup.</li><li><strong>Per-position acceptance rate</strong>: accepted over verified at draft position 1, 2, 3 and so on. A steep fall with position says a shorter $\gamma$ would waste less.</li><li><strong>ITL (TPOT) at a fixed request rate, with and without speculation.</strong> This is the number users feel. Acceptance can stay constant while ITL gets worse, because load moved the verify pass across the ridge.</li></ul>
+<aside><strong>Tip:</strong> <p>vLLM documents its rejection sampler as lossless up to hardware numerics, tested with convergence tests (samples match the target distribution) and greedy-equality tests (greedy output is identical with and without speculation), while noting that batch size changes can shift logprobs (the per-token log probabilities a server can return). Its FLy verification mode deliberately relaxes verification and is explicitly not distribution preserving, like Medusa's typical acceptance.</p></aside>
+<aside><strong>Key:</strong> <p>Speculation spends spare compute to save sequential steps. At small batch or long context the verify pass rides on memory reads that happen anyway; once $B(\gamma + 1)$ token rows reach the ridge, every rejected draft costs real time. Shrink $\gamma$ under load, and judge by ITL at fixed load, not by acceptance alone.</p></aside>
+<section><p><strong>Quiz:</strong> A chat service with short prompts runs EAGLE with gamma = 4. After traffic doubled, the mean acceptance length is unchanged but the ITL gain from speculation disappeared. What is the most likely cause?</p><ol type="A"><li>The draft head drifted and now proposes worse tokens</li><li>Larger batches pushed B x (gamma + 1) token rows past the ridge, so each verify pass now costs several plain steps</li><li>The KV cache of rejected tokens is no longer freed</li><li>Acceptance length always falls when traffic rises, so the metric must be broken</li></ol><details><summary>Answer</summary><p><strong>Larger batches pushed B x (gamma + 1) token rows past the ridge, so each verify pass now costs several plain steps</strong>. Acceptance length measures the draft, and it did not change. What changed is the cost of a verify pass: with short contexts the step becomes compute bound once B(gamma + 1) approaches about 153 rows on an A100. Lowering gamma under load (dynamic speculation) or disabling it at high concurrency recovers the loss.</p></details></section>
+<section><p><strong>Quiz:</strong> A service runs a 70B chat model at very high request rate with large batches and the GPUs are compute bound. Would enabling EAGLE likely cut cost per token?</p><ol type="A"><li>Yes, speculation always reduces work per token</li><li>Probably not: the batch already uses the compute, and rejected draft tokens add verification work that competes with other requests</li><li>Yes, because EAGLE heads replace the target's LM head</li><li>No, because EAGLE cannot run with batch sizes above 1</li></ol><details><summary>Answer</summary><p><strong>Probably not: the batch already uses the compute, and rejected draft tokens add verification work that competes with other requests</strong>. Speculation turns idle compute into fewer sequential steps. When the GPU is already compute bound, wasted verification is real cost. vLLM documents the biggest gains at medium-to-low QPS; EAGLE-3 still reports some throughput gain at batch 64 in SGLang, so measure your workload.</p></details></section>
+<section><p><strong>Quiz:</strong> Two deployments of the same 8B model see heavy traffic with large batches. One serves 32K-token document QA, the other 200-token chat turns. Where is speculation more likely to still help, and why?</p><ol type="A"><li>Chat, because short sequences have higher acceptance</li><li>Neither; speculation never helps at large batch</li><li>Both equally, because acceptance rate is all that matters</li><li>Document QA: KV-cache reads dominate each step, so the verify pass stays memory bound and costs about one step even at large batch</li></ol><details><summary>Answer</summary><p><strong>Document QA: KV-cache reads dominate each step, so the verify pass stays memory bound and costs about one step even at large batch</strong>. At long context each sequence's cache read is far larger than the extra verify arithmetic, so the step stays memory bound as the batch grows (MagicDec's measurements show speedup rising with batch at 8K tokens and above). Short chat turns hit the compute roof first.</p></details></section>
+<p><a href="/courses/speculative-decoding/8">← Self-speculation: MTP heads, layer skipping and lookahead</a>  </p>
+</main></div>
+  </body>
+</html>

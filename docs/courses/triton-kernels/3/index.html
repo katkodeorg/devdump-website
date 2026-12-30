@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Fused softmax: one row per program, reductions on chip (Triton kernels: block-level GPU programming, lesson 3) | DevDump</title>
+    <meta name="description" content="Vector add is memory-bound and has nothing to fuse. Softmax is the classic fusion target. Row-wise, numerically stable softmax subtracts the row max, exponentiates, sums, and divides:" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/triton-kernels/3" />
+    <meta property="og:title" content="Fused softmax: one row per program, reductions on chip (Triton kernels: block-level GPU programming, lesson 3)" />
+    <meta property="og:description" content="Vector add is memory-bound and has nothing to fuse. Softmax is the classic fusion target. Row-wise, numerically stable softmax subtracts the row max, exponentiates, sums, and divides:" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/triton-kernels/3" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/triton-kernels.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Fused softmax: one row per program, reductions on chip","url":"https://devdump.katkode.com/courses/triton-kernels/3","isPartOf":{"@type":"Course","name":"Triton kernels: block-level GPU programming","url":"https://devdump.katkode.com/courses/triton-kernels"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/triton-kernels.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/triton-kernels">Triton kernels: block-level GPU programming</a> · lesson 3 of 9</p><h1>Fused softmax: one row per program, reductions on chip</h1>
+<p>Vector add is memory-bound and has nothing to fuse. Softmax is the classic fusion target. Row-wise, numerically stable softmax subtracts the row max, exponentiates, sums, and divides:</p>
+<figure><pre><code class="language-latex">y_j = \frac{e^{x_j - \max_k x_k}}{\sum_i e^{x_i - \max_k x_k}}</code></pre><figcaption>In words: each output is e to the (x_j minus the row max), over the sum of that term across the row. Subtracting the max multiplies top and bottom by e to the minus max, which cancels; every exponent is then at most 0, so exp stays at most 1 and cannot overflow.</figcaption></figure>
+<p>Written as five PyTorch ops on an $M \times N$ matrix ($M$ rows of $N$ values), every op reads its input from DRAM (the GPU's off-chip memory, the HBM of the fusion course) and writes its output back. The Triton tutorial counts each op: the row max reads $MN$ and writes $M$; subtracting it reads $MN + M$ and writes $MN$; exp reads $MN$ and writes $MN$; the row sum reads $MN$ and writes $M$; the divide reads $MN + M$ and writes $MN$.</p>
+<p>In total that is <strong>reads of $5MN + 2M$ elements and writes of $3MN + 2M$</strong>, or $8MN + 4M$ moved. A fused kernel reads each row once and writes it once: $2MN$ elements in total. Since $M$ is tiny next to $MN$, the ratio is about $8MN / 2MN = 4$, a 4x reduction. In fp32 (32-bit floats) each element is 4 bytes.</p>
+<figure><p><strong>Animation: DRAM traffic for softmax, M = 4096, N = 1024 (fp32)</strong></p><ol><li>Naive: 5MN + 2M = 20.98 million elements read, 3MN + 2M = 12.59 million written. In fp32 that is 134.3 MB of traffic.</li><li>Fused: read MN = 4.19 million, write 4.19 million, 33.6 MB in fp32. Ratio 33.57 / 8.39 = 4.0, the tutorial's expected speedup for a bandwidth-bound op.</li></ol></figure>
+<p>The Triton design: give each program a whole row. If <code>BLOCK_SIZE</code> is at least the row length, the row fits in one block, the max and sum are computed on chip, and only the final result is stored. Since <code>tl.arange</code> needs a power of two, the host picks <code>BLOCK_SIZE = triton.next_power_of_2(n_cols)</code> and masks the padding.</p>
+<figure><pre><code>@triton.jit
+def softmax_kernel(out_ptr, in_ptr, in_row_stride, out_row_stride,
+                   n_rows, n_cols, BLOCK_SIZE: tl.constexpr,
+                   num_stages: tl.constexpr):
+    row_start = tl.program_id(0)
+    row_step = tl.num_programs(0)      # persistent: loop over rows
+    for row_idx in tl.range(row_start, n_rows, row_step,
+                            num_stages=num_stages):
+        col = tl.arange(0, BLOCK_SIZE)
+        mask = col &lt; n_cols
+        row = tl.load(in_ptr + row_idx * in_row_stride + col,
+                      mask=mask, other=-float(&quot;inf&quot;))
+        z = row - tl.max(row, axis=0)    # reduction on chip
+        num = tl.exp(z)
+        den = tl.sum(num, axis=0)
+        tl.store(out_ptr + row_idx * out_row_stride + col,
+                 num / den, mask=mask)
+
+# host side
+BLOCK_SIZE = triton.next_power_of_2(n_cols)   # 781 gives 1024</code></pre><figcaption>Condensed from the Triton fused-softmax tutorial. tl.max and tl.sum reduce a block along an axis without touching DRAM.</figcaption></figure>
+<figure><p><strong>Animation: One row of 5 values in a block of 8</strong></p><ol><li>n_cols = 5, so BLOCK_SIZE = next_power_of_2(5) = 8. Lanes 5 to 7 are padding and mask = col &lt; 5 switches them off.</li><li>Load with other=-inf: masked lanes get minus infinity, the neutral value for max. tl.max returns 3.0, the true row max.</li><li>Subtract the max: z = -1.0, -2.0, -2.5, 0.0, -4.0. Padding stays at -inf.</li><li>exp(z): 0.3679, 0.1353, 0.0821, 1.0, 0.0183, and exp(-inf) = 0 in the padding, so the padding adds nothing to the sum 1.6036.</li><li>Divide by 1.6036: 0.2294, 0.0844, 0.0512, 0.6236, 0.0114 (sums to 1). The masked store writes only lanes 0 to 4.</li></ol></figure>
+<section><p><strong>Predict:</strong> Suppose the load used other=0.0 instead of -inf. For the same row [2.0, 1.0, 0.5, 3.0, -1.0], what goes wrong?</p><details><summary>Answer</summary><p>The max is still 3.0 (0 is smaller), but each padding lane now becomes exp(0 - 3) = 0.0498 instead of 0. The denominator grows from 1.6036 to 1.753, so the five real outputs sum to <strong>0.9148</strong> instead of 1. Worse, for an all-negative row the padded zeros become the max, so each padding lane adds exp(0) = 1 to the sum and can swamp the real terms. The neutral element must match the reduction: -inf for max, 0 for sum.</p></details></section>
+<p>Two more ideas from the tutorial. First, <strong>persistent programs</strong>: instead of one program per row, the host launches about <code>NUM_SM x occupancy</code> programs (capped at <code>n_rows</code>), where <code>NUM_SM</code> is the GPU's number of SMs, and each loops over rows <code>pid, pid + num_programs, ...</code>. That is what persistent means: a fixed set of programs that stay on the GPU and work through all the rows, instead of one short-lived program per row.</p>
+<p>Here <strong>occupancy</strong> means how many copies of this program fit on one SM at once. The tutorial computes it from the compiled kernel (the code below shows where each number comes from): registers per SM divided by (registers per thread times 32 threads per warp times <code>num_warps</code>), then lowered if shared memory runs out first. For example, with 65,536 registers per SM, 32 registers per thread and 8 warps, 65,536 / (32 x 32 x 8) = 8 programs per SM.</p>
+<p>Second, <code>tl.range(..., num_stages=...)</code> asks the compiler to <strong>software-pipeline</strong> that loop: start the load for a later iteration before the current one finishes computing, so the next row's load overlaps the current row's math. Lesson 7 works through it.</p>
+<figure><pre><code>from triton.runtime import driver
+
+props = driver.active.utils.get_device_properties(DEVICE.index)
+NUM_SM = props[&quot;multiprocessor_count&quot;]
+NUM_REGS = props[&quot;max_num_regs&quot;]        # registers per block (64K, = per SM on recent GPUs)
+SIZE_SMEM = props[&quot;max_shared_mem&quot;]     # shared memory one block can opt into
+WARP_SIZE = props[&quot;warpSize&quot;]
+
+# compile for these arguments without launching, then load the binary
+kernel = softmax_kernel.warmup(y, x, x.stride(0), y.stride(0), n_rows, n_cols,
+                               BLOCK_SIZE=BLOCK_SIZE, num_stages=num_stages,
+                               num_warps=num_warps, grid=(1,))
+kernel._init_handles()
+n_regs = kernel.n_regs                  # registers per thread chosen by ptxas
+size_smem = kernel.metadata.shared      # shared memory bytes per program
+
+occupancy = NUM_REGS // (n_regs * WARP_SIZE * num_warps)
+occupancy = min(occupancy, SIZE_SMEM // size_smem)
+num_programs = min(NUM_SM * occupancy, n_rows)
+kernel[(num_programs, 1, 1)](y, x, x.stride(0), y.stride(0),
+                             n_rows, n_cols, BLOCK_SIZE, num_stages)</code></pre><figcaption>From the fused-softmax tutorial (NVIDIA branch). warmup compiles without launching; n_regs is the register count per thread that the assembler (ptxas) chose, read when the binary is loaded.</figcaption></figure>
+<p>The tutorial tests on an irregular 1823 x 781 matrix: <code>next_power_of_2(781) = 1024</code>, so 243 lanes per row are masked, and the result matches <code>torch.softmax</code>. It also notes that <code>tl.exp</code> is fast but approximate, like CUDA's <code>__expf</code>, a fast hardware exponential that trades some accuracy for speed.</p>
+<aside><strong>Warn:</strong> <p>This design assumes a whole row fits in one block; the tutorial targets matrices whose rows fit in on-chip memory. For longer rows the program loops over the row in chunks. Lesson 4 builds that loop for layer norm. For softmax the same shape works as three passes (max, then the sum of exponentials, then normalize); the one-pass online softmax is derived in flashattention-3-4.</p></aside>
+<aside><strong>Key:</strong> <p>Fusion in Triton is mostly a matter of keeping a tile in registers between operations. Load once, do every elementwise op and reduction on the block, store once.</p></aside>
+<section><p><strong>Quiz:</strong> A softmax kernel computes the row sum with tl.sum on a block loaded with mask=col &lt; n_cols and no other= argument. What is the most likely symptom?</p><ol type="A"><li>A compile error, because masks require other=</li><li>Correct results, because masked lanes are always zero</li><li>Results that are wrong or NaN only when n_cols is not a power of two</li><li>Results that are wrong for every input</li></ol><details><summary>Answer</summary><p><strong>Results that are wrong or NaN only when n_cols is not a power of two</strong>. Without other= the masked lanes are undefined, and tl.sum adds them in. When n_cols is a power of two, BLOCK_SIZE equals n_cols and there are no masked lanes, so the bug hides in tests that use round sizes.</p></details></section>
+<section><p><strong>Quiz:</strong> Why does the fused softmax kernel move about 4x fewer bytes than the five-op PyTorch version?</p><ol type="A"><li>Triton compresses data before writing it to DRAM</li><li>Intermediates (max, shifted values, exponentials, sums) stay in registers instead of round-tripping through DRAM</li><li>Triton uses fp16 automatically</li><li>The fused kernel skips the max subtraction</li></ol><details><summary>Answer</summary><p><strong>Intermediates (max, shifted values, exponentials, sums) stay in registers instead of round-tripping through DRAM</strong>. Each separate op reads its input from DRAM and writes its output back. Fusing keeps all intermediates on chip, leaving one read and one write of the matrix: 2MN instead of 8MN + 4M elements.</p></details></section>
+<p><a href="/courses/triton-kernels/2">← Your first kernel: program_id, offsets and masks</a>  ·  <a href="/courses/triton-kernels/4">Long rows and backward passes: layer norm in Triton →</a></p>
+</main></div>
+  </body>
+</html>

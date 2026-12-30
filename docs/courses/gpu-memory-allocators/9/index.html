@@ -1,0 +1,306 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Build it: an allocator simulator, a Metal heap and a real snapshot (GPU memory allocators and suballocation, lesson 9) | DevDump</title>
+    <meta name="description" content="Rules stick when you run them. This lab has three parts. Part 1 runs anywhere: a Python simulator of the caching allocator from lessons 2 and 3 (512-byte rounding, small and large pools, 2 and 20 MiB segments, best fit, the split rule, merging, a free set per stream, the OOM retry), checked…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/gpu-memory-allocators/9" />
+    <meta property="og:title" content="Build it: an allocator simulator, a Metal heap and a real snapshot (GPU memory allocators and suballocation, lesson 9)" />
+    <meta property="og:description" content="Rules stick when you run them. This lab has three parts. Part 1 runs anywhere: a Python simulator of the caching allocator from lessons 2 and 3 (512-byte rounding, small and large pools, 2 and 20 MiB segments, best fit, the split rule, merging, a free set per stream, the OOM retry), checked…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/gpu-memory-allocators/9" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/gpu-memory-allocators.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Build it: an allocator simulator, a Metal heap and a real snapshot","url":"https://devdump.katkode.com/courses/gpu-memory-allocators/9","isPartOf":{"@type":"Course","name":"GPU memory allocators and suballocation","url":"https://devdump.katkode.com/courses/gpu-memory-allocators"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/gpu-memory-allocators.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/gpu-memory-allocators">GPU memory allocators and suballocation</a> · lesson 9 of 9</p><h1>Build it: an allocator simulator, a Metal heap and a real snapshot</h1>
+<p>Rules stick when you run them. This lab has three parts. Part 1 runs anywhere: a Python simulator of the caching allocator from lessons 2 and 3 (512-byte rounding, small and large pools, 2 and 20 MiB segments, best fit, the split rule, merging, a free set per stream, the OOM retry), checked against the numbers this course already showed. Part 2 uses Metal, Apple's GPU programming interface, because a Metal heap is a real GPU suballocator you can inspect on a Mac laptop, and it reports the same quantities. Part 3 needs an NVIDIA GPU, for example a hosted notebook: record a real snapshot.</p>
+<p>The simulator is a model, not PyTorch: it keeps one free list instead of sorted sets, ignores events, max_split_size_mb and garbage collection, and treats an expandable segment as a block list that grows at its end (keeping the 1 MiB large-pool split rule there, where PyTorch splits down to 512 bytes).</p>
+<figure><pre><code># cachesim.py: a toy model of PyTorch's CUDA caching allocator
+import math
+MiB = 1024 * 1024
+
+def round_size(n):                      # 512-byte grain
+    return max(512, 512 * math.ceil(n / 512))
+
+def segment_size(r):                    # size asked of cudaMalloc on a miss
+    if r &lt;= MiB:
+        return 2 * MiB
+    if r &lt; 10 * MiB:
+        return 20 * MiB
+    return 2 * MiB * math.ceil(r / (2 * MiB))
+
+class Block:
+    def __init__(self, seg, size):
+        self.seg, self.size = seg, size
+        self.used, self.req = False, 0
+        self.prev = self.next = None
+
+class Segment:
+    def __init__(self, size, small, stream):
+        self.size, self.small, self.stream = size, small, stream
+        self.head = Block(self, size)
+
+    def blocks(self):
+        b = self.head
+        while b:
+            yield b
+            b = b.next
+
+class Allocator:
+    def __init__(self, capacity, expandable=False):
+        self.capacity, self.expandable = capacity, expandable
+        self.segments = []
+
+    def reserved(self):
+        return sum(s.size for s in self.segments)
+
+    def _blocks(self):
+        return [b for s in self.segments for b in s.blocks()]
+
+    def allocated(self):
+        return sum(b.size for b in self._blocks() if b.used)
+
+    def requested(self):
+        return sum(b.req for b in self._blocks() if b.used)
+
+    def free_blocks(self):
+        return [b for b in self._blocks() if not b.used]</code></pre><figcaption>cachesim.py, part 1: sizing rules and the data structures. A Segment is one cudaMalloc result; Blocks form a linked list inside it.</figcaption></figure>
+<figure><pre><code>    # ---- part 2: malloc = best fit, else a new or grown segment ----
+    def malloc(self, n, stream=0):
+        r = round_size(n)
+        small = r &lt;= MiB
+        fits = [b for b in self.free_blocks() if b.size &gt;= r
+                and b.seg.small == small and b.seg.stream == stream]
+        b = min(fits, key=lambda b: b.size) if fits else None
+        if b is None:
+            b = self._grow(r, small, stream) if self.expandable \
+                else self._new_segment(r, small, stream)
+        if b is None and not self.expandable:
+            self._release_unsplit()          # the OOM path's last resort
+            b = self._new_segment(r, small, stream)
+        if b is None:
+            raise MemoryError(f&quot;OOM on {r / MiB:.0f} MiB&quot;)
+        left = b.size - r                    # split rule per pool
+        if left &gt;= 512 if small else left &gt; MiB:
+            rest = Block(b.seg, left)
+            rest.prev, rest.next = b, b.next
+            if b.next:
+                b.next.prev = rest
+            b.next, b.size = rest, r
+        b.used, b.req = True, n
+        return b
+
+    def _new_segment(self, r, small, stream):
+        size = segment_size(r)
+        if self.reserved() + size &gt; self.capacity:
+            return None
+        seg = Segment(size, small, stream)
+        self.segments.append(seg)
+        return seg.head
+
+    def _release_unsplit(self):
+        self.segments = [s for s in self.segments
+                         if s.head.used or s.head.next]</code></pre><figcaption>Part 2, continuing the Allocator class: best fit within the same pool and stream, a new segment on a miss, the release-unsplit retry, and the split rule.</figcaption></figure>
+<figure><pre><code>    # ---- part 3: expandable segments and free with merge ----
+    def _grow(self, r, small, stream):
+        chunk = 2 * MiB if small else 20 * MiB
+        seg = next((s for s in self.segments
+                    if s.small == small and s.stream == stream), None)
+        if seg is None:
+            seg = Segment(0, small, stream)
+            seg.head.used = True             # placeholder, removed below
+            self.segments.append(seg)
+        tail = list(seg.blocks())[-1]
+        have = 0 if tail.used else tail.size
+        need = chunk * math.ceil((r - have) / chunk)
+        if self.reserved() + need &gt; self.capacity:
+            return None
+        if tail.used and tail.size == 0:     # first chunk of a new segment
+            tail.used = False
+        elif tail.used:
+            new = Block(seg, 0)
+            tail.next, new.prev, tail = new, tail, new
+        tail.size += need                    # map chunks at the end
+        seg.size += need
+        return tail
+
+    def free(self, b):
+        b.used, b.req = False, 0
+        if b.next and not b.next.used:       # merge with right neighbour
+            b.size += b.next.size
+            b.next = b.next.next
+            if b.next:
+                b.next.prev = b
+        if b.prev and not b.prev.used:       # merge with left neighbour
+            b.prev.size += b.size
+            b.prev.next = b.next
+            if b.next:
+                b.next.prev = b.prev</code></pre><figcaption>Part 3: expandable mode maps 2 or 20 MiB chunks at the end of one segment per pool and stream; free merges with free neighbours on both sides.</figcaption></figure>
+<figure><p><strong>Animation: Stepping the simulator through steps D and E of lesson 3</strong></p><ol><li>malloc D = 4 MiB. Rounded, it stays 4,194,304 bytes, which is above 1 MiB, so it searches the large pool of stream 0.</li><li>Free blocks at this point: only the 5 MiB tail of segment 1. It is the only candidate, so best fit returns it.</li><li>left = 1 MiB. The large pool splits only when more than 1 MiB would remain, so D keeps the whole 5 MiB block: 1 MiB of internal waste.</li><li>Later, after A and C are freed: malloc E = 7 MiB. The free blocks are 4 and 5 MiB, so fits is empty.</li><li>A miss: _new_segment asks for 20 MiB, because 7 MiB is between 1 and 10 MiB. Reserved goes from 20 to 40 MiB.</li><li>left = 13 MiB, more than 1 MiB, so the block is split: E gets 7 MiB and a 13 MiB free block goes back to the pool.</li></ol></figure>
+<figure><pre><code># replay.py: check the simulator against this course
+from cachesim import Allocator, MiB
+
+def stats(a):
+    free = [b.size for b in a.free_blocks()]
+    frag = 1 - max(free) / sum(free) if free else 0.0
+    return (a.reserved() // MiB, a.allocated() // MiB,
+            a.requested() // MiB, round(frag, 3))
+
+# Lesson 3: the nine-step best-fit trace (sizes in MiB)
+a = Allocator(capacity=80 * 1024 * MiB)
+A = a.malloc(4 * MiB); B = a.malloc(6 * MiB)
+C = a.malloc(5 * MiB); D = a.malloc(4 * MiB)
+a.free(A); a.free(C)
+assert stats(a) == (20, 11, 10, 0.444), stats(a)
+E = a.malloc(7 * MiB)
+assert stats(a) == (40, 18, 17, 0.409), stats(a)
+a.free(B); F = a.malloc(14 * MiB)
+assert stats(a) == (40, 27, 25, 0.0), stats(a)
+print(&quot;best-fit trace:&quot;, stats(a))
+
+# Lesson 6: batch N, then N + 1, on a 120 MiB toy GPU
+for expandable in (False, True):
+    a = Allocator(capacity=120 * MiB, expandable=expandable)
+    xs = [a.malloc(24 * MiB) for _ in range(3)]
+    for x in xs:
+        a.free(x)
+    ms = [a.malloc(22 * MiB) for _ in range(3)]
+    y1 = a.malloc(26 * MiB)
+    try:
+        y2 = a.malloc(26 * MiB)
+        result = &quot;fits&quot;
+    except MemoryError as e:
+        result = str(e)
+    free = sum(b.size for b in a.free_blocks()) // MiB
+    print(f&quot;expandable={expandable}: {result}, reserved&quot;
+          f&quot; {a.reserved() // MiB} MiB, free in segments {free} MiB&quot;)
+
+# Output (Python 3.15):
+# best-fit trace: (40, 27, 25, 0.0)
+# expandable=False: OOM on 26 MiB, reserved 98 MiB, free in segments 6 MiB
+# expandable=True: fits, reserved 120 MiB, free in segments 2 MiB</code></pre><figcaption>replay.py: the assertions are the numbers from lesson 3's bars, and the last two lines reproduce lesson 6's fixed and expandable toys. The output is real.</figcaption></figure>
+<p>Extensions worth doing: add <code>max_split_size_mb</code> (never split blocks at or above it) and rerun lesson 8's workload (allocate 3,000 MiB, then per layer batch x 2 and batch x 3 MiB, 16 layers, free in reverse; batch 40 then 47 on 6,912 MiB); add a second stream and check that a block freed on stream 0 is not reused by stream 1; add a <code>pool</code> field to model graph-private pools and reproduce the 3,072 versus 4,096 MiB of lesson 5.</p>
+<p>Part 2: a real GPU suballocator. In Metal, Apple's GPU programming interface, an <code>MTLHeap</code> is a memory pool from which you suballocate buffers. In an automatic heap Metal places each buffer; <code>usedSize</code> is the size of all resources in the heap, and <code>maxAvailableSize(alignment:)</code> is the largest resource you could allocate now, which Apple's docs say &quot;measures fragmentation within the heap&quot;. The program creates a 16 MiB heap, fills it with four 3 MiB buffers, and releases them out of order.</p>
+<figure><pre><code>// heap.swift (part 1): an automatic Metal heap. Build: swiftc -O heap.swift
+import Metal
+let dev = MTLCreateSystemDefaultDevice()!
+let KiB = 1024, MiB = 1024 * 1024
+let sa = dev.heapBufferSizeAndAlign(length: 3 * MiB, options: .storageModePrivate)
+print(&quot;3 MiB buffer in a heap: size \(sa.size), align \(sa.align)&quot;)
+
+let d = MTLHeapDescriptor()
+d.size = 16 * MiB
+d.storageMode = .private
+d.type = .automatic                         // Metal chooses each offset
+let heap = dev.makeHeap(descriptor: d)!
+func show(_ tag: String) {
+    print(tag.padding(toLength: 22, withPad: &quot; &quot;, startingAt: 0),
+          &quot;used \(heap.usedSize / KiB) KiB, heap \(heap.currentAllocatedSize / KiB) KiB,&quot;,
+          &quot;largest new buffer \(heap.maxAvailableSize(alignment: sa.align) / KiB) KiB&quot;)
+}
+show(&quot;empty&quot;)
+var bufs: [MTLBuffer?] = (0..&lt;4).map { _ in
+    heap.makeBuffer(length: 3 * MiB, options: .storageModePrivate) }
+show(&quot;4 x 3 MiB&quot;)
+bufs[1] = nil; bufs[3] = nil               // release two buffers
+show(&quot;released #1 and #3&quot;)
+bufs[2] = nil
+show(&quot;released #2&quot;)</code></pre><figcaption>A Swift host for Metal; the only GPU work is buffer allocation inside a 16 MiB heap.</figcaption></figure>
+<figure><pre><code>3 MiB buffer in a heap: size 3145728, align 256
+empty                  used 0 KiB, heap 16384 KiB, largest new buffer 16384 KiB
+4 x 3 MiB              used 12288 KiB, heap 16384 KiB, largest new buffer 4096 KiB
+released #1 and #3     used 6144 KiB, heap 16384 KiB, largest new buffer 7168 KiB
+released #2            used 3072 KiB, heap 16384 KiB, largest new buffer 13312 KiB</code></pre><figcaption>Output with Metal on macOS 26.7.1; two runs gave identical numbers.</figcaption></figure>
+<p>Read it as in lesson 3. With buffers #1 and #3 released, 10 MiB is free (16 minus 6 in use), but the largest new buffer is 7 MiB: #3's hole has merged with the 4 MiB tail, while #1's hole is cut off by #2. That is $F = 1 - 7/10 = 0.3$. Releasing #2 joins the holes into one 13 MiB range, so this allocator coalesces neighbours just as the CUDA one does.</p>
+<p>The second program runs lesson 7's plan on a placement heap, where the app picks every offset (in 64 KiB units, so the 104 MiB plan becomes a 6,656 KiB heap). The GPU addresses confirm T4, T2 and T6 share the same bytes, and Metal accepts overlapping placements without complaint: keeping lifetimes disjoint is the app's job. One observation: this placement heap reports <code>usedSize</code> 0.</p>
+<figure><pre><code>// heap.swift (part 2): the static plan from lesson 7 on a placement heap
+let u = 64 * KiB                                 // 1 plan MiB = 64 KiB here
+let plan: [(String, Int, Int)] = [(&quot;T4&quot;, 0, 56), (&quot;T2&quot;, 0, 48), (&quot;T3&quot;, 56, 40),
+    (&quot;T0&quot;, 48, 32), (&quot;T5&quot;, 56, 24), (&quot;T6&quot;, 0, 16), (&quot;T1&quot;, 96, 8)]
+let p = MTLHeapDescriptor()
+p.size = 104 * u
+p.storageMode = .private
+p.type = .placement                              // we choose each offset
+let ph = dev.makeHeap(descriptor: p)!
+var placed: [MTLBuffer] = []
+for (name, off, size) in plan {
+    let b = ph.makeBuffer(length: size * u, options: .storageModePrivate,
+                          offset: off * u)!
+    placed.append(b)
+    print(name, &quot;offset \(off * u / KiB) KiB, gpuAddress - first =&quot;,
+          &quot;\((b.gpuAddress - placed[0].gpuAddress) / UInt64(KiB)) KiB&quot;)
+}
+print(&quot;placement heap: size \(ph.size / KiB) KiB, used \(ph.usedSize / KiB) KiB&quot;)
+
+// Output (Metal, macOS 26.7.1):
+// T4 offset 0 KiB, gpuAddress - first = 0 KiB
+// T2 offset 0 KiB, gpuAddress - first = 0 KiB
+// T3 offset 3584 KiB, gpuAddress - first = 3584 KiB
+// T0 offset 3072 KiB, gpuAddress - first = 3072 KiB
+// T5 offset 3584 KiB, gpuAddress - first = 3584 KiB
+// T6 offset 0 KiB, gpuAddress - first = 0 KiB
+// T1 offset 6144 KiB, gpuAddress - first = 6144 KiB
+// placement heap: size 6656 KiB, used 0 KiB</code></pre><figcaption>The plan's offsets, used as-is. Output from a real run is in the comments.</figcaption></figure>
+<p>Frameworks on Apple silicon keep the same allocated-versus-cached split as PyTorch's CUDA allocator. In MLX, Apple's array framework for machine learning, <code>mx.get_active_memory()</code> is memory in use, <code>mx.get_cache_memory()</code> is memory &quot;not currently used that has not been returned to the system allocator&quot;, and <code>mx.set_cache_limit(0)</code> disables the cache. PyTorch's MPS backend reports <code>torch.mps.current_allocated_memory()</code>, which excludes its allocator's cached pools, against <code>torch.mps.driver_allocated_memory()</code>, which includes them, and offers <code>torch.mps.empty_cache()</code>. The code below follows those docs and was not run.</p>
+<figure><pre><code># Not run (needs MLX, and PyTorch with MPS).
+# The same allocated-versus-cached split on Apple silicon, from the docs.
+import mlx.core as mx
+a = mx.zeros((64, 1024, 1024)); mx.eval(a)       # 256 MiB of float32
+print(mx.get_active_memory(), mx.get_cache_memory())
+del a                                            # freed into MLX's cache
+print(mx.get_active_memory(), mx.get_cache_memory())
+mx.set_cache_limit(0)                            # 0 disables the cache
+mx.clear_cache()                                 # cache memory back to 0
+
+import torch
+x = torch.zeros(64, 1024, 1024, device=&quot;mps&quot;)
+print(torch.mps.current_allocated_memory(),      # tensors only
+      torch.mps.driver_allocated_memory())       # includes cached pools
+del x
+torch.mps.empty_cache()                          # release unoccupied cache</code></pre><figcaption>Not run. API names and meanings from the MLX memory management docs and PyTorch's torch.mps docs.</figcaption></figure>
+<p>Part 3, on an NVIDIA GPU: record the allocator's history while batch sizes drift, dump a snapshot and open it at pytorch.org/memory_viz. In the Allocator State History, select the last event and look for segments where a live block sits next to an inactive one: those are the split segments that <code>inactive_split_bytes</code> counts. Then restart with <code>expandable_segments:True</code> and compare <code>memory_reserved()</code> and <code>inactive_split_bytes</code>. Lesson 8's <code>free_space_report()</code> gives the same answer from inside the process.</p>
+<figure><pre><code># Not run; for a hosted notebook with an NVIDIA GPU.
+import torch
+torch.cuda.memory._record_memory_history(max_entries=100_000)
+for bs in (40, 47, 40, 47):                      # drifting batch sizes
+    x = torch.randn(bs, 4096, 1024, device=&quot;cuda&quot;)
+    loss = model(x).sum(); loss.backward()
+    print(bs, torch.cuda.memory_allocated() &gt;&gt; 20,
+          torch.cuda.memory_reserved() &gt;&gt; 20,
+          torch.cuda.memory_stats()[&quot;inactive_split_bytes.all.current&quot;] &gt;&gt; 20)
+torch.cuda.memory._dump_snapshot(&quot;fixed.pickle&quot;)  # open in pytorch.org/memory_viz
+torch.cuda.memory._record_memory_history(enabled=None)
+# Then restart the kernel with, before importing torch:
+#   os.environ[&quot;PYTORCH_ALLOC_CONF&quot;] = &quot;expandable_segments:True&quot;
+# rerun, and compare memory_reserved and inactive_split_bytes.</code></pre><figcaption>Not run (needs an NVIDIA GPU). model is any small network; the snapshot API is from PyTorch's Understanding CUDA Memory Usage page.</figcaption></figure>
+<aside><strong>Key:</strong> <p>The same three numbers tell the story on every allocator you can inspect: memory in use, memory held, and the largest piece you could get now. A simulator that reproduces them for known traces is the fastest way to test an allocator idea before touching a GPU.</p></aside>
+<section><p><strong>Quiz:</strong> In the Metal run, after releasing #1 and #3, the heap reports 6 MiB used and a 7 MiB largest new buffer in a 16 MiB heap. What would a 9 MiB buffer request do?</p><ol type="A"><li>Succeed, because 10 MiB is free</li><li>Succeed after Metal compacts #2 and #4 toward the start of the heap</li><li>Succeed only on a placement heap</li><li>Fail, because no contiguous 9 MiB range is free even though 10 MiB is free in total</li></ol><details><summary>Answer</summary><p><strong>Fail, because no contiguous 9 MiB range is free even though 10 MiB is free in total</strong>. maxAvailableSize reports the largest resource that can be allocated now: 7 MiB. The 10 MiB of free space is split into a 3 MiB hole and a 7 MiB range. Heaps do not move live buffers, and a placement heap would only let you choose offsets, not create contiguous space.</p></details></section>
+<p><a href="/courses/gpu-memory-allocators/8">← Equal-size blocks, and diagnosing an out-of-memory error</a>  </p>
+</main></div>
+  </body>
+</html>

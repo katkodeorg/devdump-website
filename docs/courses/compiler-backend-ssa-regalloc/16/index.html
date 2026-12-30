@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Linear scan: one pass over live intervals (Compiler back ends: SSA, dataflow, instruction selection, regalloc, lesson 16) | DevDump</title>
+    <meta name="description" content="Building an interference graph costs time and memory: in the worst case it has an edge for every pair of values. For just-in-time compilers, which compile while the program waits, that is too slow. Poletto and Sarkar's Linear Scan Register Allocation (1999) gives up on the graph. Number the…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/compiler-backend-ssa-regalloc/16" />
+    <meta property="og:title" content="Linear scan: one pass over live intervals (Compiler back ends: SSA, dataflow, instruction selection, regalloc, lesson 16)" />
+    <meta property="og:description" content="Building an interference graph costs time and memory: in the worst case it has an edge for every pair of values. For just-in-time compilers, which compile while the program waits, that is too slow. Poletto and Sarkar's Linear Scan Register Allocation (1999) gives up on the graph. Number the…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/compiler-backend-ssa-regalloc/16" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/compiler-backend-ssa-regalloc.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Linear scan: one pass over live intervals","url":"https://devdump.katkode.com/courses/compiler-backend-ssa-regalloc/16","isPartOf":{"@type":"Course","name":"Compiler back ends: SSA, dataflow, instruction selection, regalloc","url":"https://devdump.katkode.com/courses/compiler-backend-ssa-regalloc"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/compiler-backend-ssa-regalloc.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/compiler-backend-ssa-regalloc">Compiler back ends: SSA, dataflow, instruction selection, regalloc</a> · lesson 16 of 18</p><h1>Linear scan: one pass over live intervals</h1>
+<p>Building an interference graph costs time and memory: in the worst case it has an edge for every pair of values. For just-in-time compilers, which compile while the program waits, that is too slow. Poletto and Sarkar's <em>Linear Scan Register Allocation</em> (1999) gives up on the graph.</p>
+<p>Number the instructions in one linear order. Each value gets one <strong>live interval</strong> from its first to its last live point. Two intervals interfere if they overlap. Sort intervals by start point and sweep once, keeping an <strong>active</strong> list of intervals currently in registers, sorted by end point.</p>
+<figure><pre><code>LinearScan(intervals sorted by start, R registers):
+  active = {}                          # sorted by increasing end point
+  for each interval i:
+      ExpireOld(i)                      # free registers of intervals that ended
+      if len(active) == R:
+          SpillAtInterval(i)
+      else:
+          register[i] = a free register; add i to active
+
+ExpireOld(i):
+  for j in active, by increasing end:
+      if end[j] &gt;= start[i]: return
+      remove j from active; free register[j]
+
+SpillAtInterval(i):
+  spill = interval in active with the latest end
+  if end[spill] &gt; end[i]:
+      register[i] = register[spill]     # i takes its register
+      location[spill] = new stack slot; replace spill by i in active
+  else:
+      location[i] = new stack slot</code></pre><figcaption>Poletto and Sarkar's algorithm, transcribed from the paper's pseudocode with comments added.</figcaption></figure>
+<p>The spill rule is the heart of it: when all R registers are busy, spill whichever interval, among the active ones and the new one, <strong>ends last</strong>. That keeps the most registers free for the longest time. It descends from Belady's optimal page replacement policy for virtual memory (evict the page used furthest in the future), which the paper cites as the inspiration for this family of local allocators.</p>
+<p>Example with R = 2 and five intervals on instruction numbers 0 to 10: A [0, 10], B [1, 4], C [2, 6], D [5, 8], E [7, 9]. At most three overlap at any point (points 2 to 8), so at least one interval must live in memory.</p>
+<figure><p><strong>Animation: Linear scan with 2 registers (computed by a script)</strong></p><ol><li>At 0, A starts and takes r0. At 1, B takes r1. Both registers are now busy.</li><li>At 2, C starts and nothing has expired. Of A (ends 10), B (ends 4) and C (ends 6), A ends last: spill A to the stack and give r0 to C.</li><li>At 5, D starts. B ended at 4, so its r1 is free again: D takes r1.</li><li>At 7, C has ended (6), so E takes r0. Result: one spilled interval, the minimum possible here, since three intervals overlap.</li></ol></figure>
+<p>How good is it? Poletto and Sarkar compared against a graph-coloring allocator with iterated register coalescing: linear scan was up to several times faster to run than even a fast coloring allocator without coalescing, and the generated code was within 12% of the coloring allocator's speed on all but two benchmarks. That trade made it popular in JITs and fast compilers; <em>Interpreters and JIT compilers: bytecode, inline caches, tiers, deopt</em> covers why a JIT's compile time is paid by the waiting program.</p>
+<p>Its weakness is the interval itself. Flattening the CFG into a line pretends a value is live over everything between its first and last appearance, including whole branches where it is not used (lesson 13's example needed 5 registers by intervals against MaxLive 3). Refinements track <strong>lifetime holes</strong> inside intervals and split intervals so a value can live in a register in one part and in memory in another; Traub et al.'s second-chance binpacking, which the paper also measures, does this.</p>
+<p>Linear-scan ideas are everywhere:</p>
+<ul><li><strong>Go</strong>'s compiler: the comment at the top of its regalloc.go says it uses &quot;a version of a linear scan register allocator&quot;, treats the function as one long basic block, and spills &quot;the value whose next use is farthest in the future&quot;; merge edges then get fixup moves.</li><li><strong>LLVM's fast allocator</strong> (RegAllocFast.cpp), used for -O0, is even simpler and block-local: no virtual register stays in a register across a block boundary, values live across blocks get a stack slot, and there is no liveness analysis, interference graph or coalescer.</li><li><strong>LLVM</strong> itself used linear scan as its default optimizing allocator from 2004 until LLVM 3.0, when the greedy allocator replaced it (next lesson).</li></ul>
+<section><p><strong>Predict:</strong> Rerun the example with R = 2, but shorten A to [0, 3]. Which interval, if any, gets spilled now?</p><details><summary>Answer</summary><p>C. At 2, C arrives while A [0,3] and B [1,4] hold both registers. The active interval ending last is B (4), which ends before C (6) does, so the rule spills C itself. That is the only spill: at 5, A and B have expired, so D takes a register; at 7, C's slot is in memory anyway and D holds one register, so E takes the other. Shortening A changed <em>which</em> interval is spilled (C instead of A), not how many: three intervals still overlap at point 2 (A, B, C), so one spill is unavoidable with 2 registers.</p></details></section>
+<aside><strong>Warn:</strong> <p>Misconception: &quot;linear scan is only for toy compilers.&quot; It and its descendants run in production JITs and in Go's optimizing compiler, because compile time is part of the user's wait. The trade is predictable speed for somewhat worse code on branchy functions.</p></aside>
+<aside><strong>Key:</strong> <p>Linear scan sorts live intervals by start and sweeps once with an active list; when registers run out it spills the interval that ends last. It skips the interference graph, so it is fast, at the cost of treating values as live across whole intervals.</p></aside>
+<section><p><strong>Quiz:</strong> Linear scan reaches an interval i = [12, 15] with all registers busy; the active intervals end at 14, 20 and 30. What does Poletto and Sarkar's rule do?</p><ol type="A"><li>Spill the interval ending at 14, because it ends soonest</li><li>Wait until 14 and then assign i</li><li>Spill i, because it is the newest</li><li>Spill the interval ending at 30 and give its register to i</li></ol><details><summary>Answer</summary><p><strong>Spill the interval ending at 30 and give its register to i</strong>. Compare the latest-ending active interval (30) with i (15). 30 ends later, so it is spilled and i takes its register; this keeps registers for the intervals that need them soonest. Only if i ended last would i itself be spilled.</p></details></section>
+<p><a href="/courses/compiler-backend-ssa-regalloc/15">← Coalescing copies without causing spills</a>  ·  <a href="/courses/compiler-backend-ssa-regalloc/17">LLVM's greedy allocator: eviction, splitting and calling conventions →</a></p>
+</main></div>
+  </body>
+</html>

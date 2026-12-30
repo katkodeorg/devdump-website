@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Dataflow analysis: liveness as a fixed point (Compiler back ends: SSA, dataflow, instruction selection, regalloc, lesson 6) | DevDump</title>
+    <meta name="description" content="Register allocation needs one fact above all: at each point in the program, which values will still be read later? A variable is live at a point if some path from that point reaches a use of it without passing a new assignment first. If x is dead at a point, its register can be reused there. Tiny…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/compiler-backend-ssa-regalloc/6" />
+    <meta property="og:title" content="Dataflow analysis: liveness as a fixed point (Compiler back ends: SSA, dataflow, instruction selection, regalloc, lesson 6)" />
+    <meta property="og:description" content="Register allocation needs one fact above all: at each point in the program, which values will still be read later? A variable is live at a point if some path from that point reaches a use of it without passing a new assignment first. If x is dead at a point, its register can be reused there. Tiny…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/compiler-backend-ssa-regalloc/6" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/compiler-backend-ssa-regalloc.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Dataflow analysis: liveness as a fixed point","url":"https://devdump.katkode.com/courses/compiler-backend-ssa-regalloc/6","isPartOf":{"@type":"Course","name":"Compiler back ends: SSA, dataflow, instruction selection, regalloc","url":"https://devdump.katkode.com/courses/compiler-backend-ssa-regalloc"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/compiler-backend-ssa-regalloc.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/compiler-backend-ssa-regalloc">Compiler back ends: SSA, dataflow, instruction selection, regalloc</a> · lesson 6 of 18</p><h1>Dataflow analysis: liveness as a fixed point</h1>
+<p>Register allocation needs one fact above all: at each point in the program, which values will still be read later? A variable is <strong>live</strong> at a point if some path from that point reaches a use of it without passing a new assignment first. If x is dead at a point, its register can be reused there.</p>
+<p>Tiny example: in <code>a = 1; b = a + 2; a = 5; return a + b;</code>, the first value of a is live from its assignment until <code>b = a + 2</code>, then dead, because the next thing that happens to a is a new assignment. A register holding the first a is free after line 2.</p>
+<p>Liveness is computed per block from two local facts:</p>
+<ul><li><strong>use[b]</strong>: variables read in b before any assignment in b.</li><li><strong>def[b]</strong>: variables assigned in b.</li></ul>
+<p>Then two equations tie blocks together. What is live leaving b is whatever is live entering any successor. What is live entering b is what b uses, plus what is live leaving b that b does not overwrite. Information flows <em>backward</em>, from uses toward definitions, and merges with <em>union</em>, because live on <em>some</em> path is enough.</p>
+<p>For loop.c (with the if test written as <code>t = i &amp; 1</code>): entry defines s and i; cond uses i and n; body uses i and defines t; then uses s and i and defines s; else uses and defines s; end uses and defines i; exit uses s.</p>
+<figure><pre><code class="language-latex">\mathrm{OUT}[b] = \bigcup_{s \,\in\, \mathrm{succ}(b)} \mathrm{IN}[s], \qquad \mathrm{IN}[b] = \mathrm{use}[b] \,\cup\, \big(\mathrm{OUT}[b] \setminus \mathrm{def}[b]\big)</code></pre><figcaption>The liveness equations. Start every set empty and recompute blocks until no set changes.</figcaption></figure>
+<figure><p><strong>Animation: Liveness of loop.c, visiting blocks in reverse order (exit first)</strong></p><ol><li>All sets start empty: the least possible answer. Each step can only add variables.</li><li>Pass 1 runs exit, end, else, then, body, cond, entry. exit uses s. end's successor cond has not been computed yet, so end only sees its own use of i.</li><li>Still pass 1: then and else see end's IN = {i} and add s from their own uses. body adds nothing new, but carries s and i up.</li><li>End of pass 1: cond adds n from its own use; entry kills s and i (it defines them), leaving only n live on entry.</li><li>Pass 2: now end sees cond's IN = {i, n, s}, and that flows back around the loop. n is live everywhere inside the loop because the test reads it every trip.</li><li>Pass 3 changes nothing: fixed point. Note t never appears: it is defined and used inside body, so it never crosses a block boundary.</li></ol></figure>
+<figure><pre><code>succ = {&quot;entry&quot;: [&quot;cond&quot;], &quot;cond&quot;: [&quot;body&quot;, &quot;exit&quot;], &quot;body&quot;: [&quot;then&quot;, &quot;else&quot;],
+        &quot;then&quot;: [&quot;end&quot;], &quot;else&quot;: [&quot;end&quot;], &quot;end&quot;: [&quot;cond&quot;], &quot;exit&quot;: []}
+use = {&quot;entry&quot;: &quot;&quot;, &quot;cond&quot;: &quot;in&quot;, &quot;body&quot;: &quot;i&quot;, &quot;then&quot;: &quot;si&quot;,
+       &quot;else&quot;: &quot;s&quot;, &quot;end&quot;: &quot;i&quot;, &quot;exit&quot;: &quot;s&quot;}
+defs = {&quot;entry&quot;: &quot;si&quot;, &quot;cond&quot;: &quot;&quot;, &quot;body&quot;: &quot;t&quot;, &quot;then&quot;: &quot;s&quot;,
+        &quot;else&quot;: &quot;s&quot;, &quot;end&quot;: &quot;i&quot;, &quot;exit&quot;: &quot;&quot;}
+order = [&quot;exit&quot;, &quot;end&quot;, &quot;else&quot;, &quot;then&quot;, &quot;body&quot;, &quot;cond&quot;, &quot;entry&quot;]  # reverse
+IN = {b: set() for b in succ}; OUT = {b: set() for b in succ}
+changed, passes = True, 0
+while changed:
+    changed, passes = False, passes + 1
+    for b in order:
+        out = set().union(*(IN[s] for s in succ[b]))
+        inn = set(use[b]) | (out - set(defs[b]))
+        if (inn, out) != (IN[b], OUT[b]):
+            IN[b], OUT[b], changed = inn, out, True
+print(&quot;passes:&quot;, passes)
+for b in reversed(order):
+    print(f&quot;{b:6} in={''.join(sorted(IN[b])):4} out={''.join(sorted(OUT[b]))}&quot;)
+
+# Output:
+# passes: 3
+# entry  in=n    out=ins
+# cond   in=ins  out=ins
+# body   in=ins  out=ins
+# then   in=ins  out=ins
+# else   in=ins  out=ins
+# end    in=ins  out=ins
+# exit   in=s    out=</code></pre><figcaption>Round-robin liveness. Visiting in forward order (entry first) instead needed 5 passes on the same CFG: a backward problem converges fastest when blocks come after their successors, as in this order or in postorder (also 3 passes).</figcaption></figure>
+<p>This is one instance of a general recipe, the <strong>dataflow framework</strong>:</p>
+<ul><li>A set of facts per program point, ordered so that &quot;more&quot; is less precise (here: more live variables).</li><li>A <strong>transfer function</strong> per block that maps facts on one side to facts on the other (here: use plus OUT minus def). It must be <strong>monotone</strong>: more input facts never give fewer output facts.</li><li>A <strong>meet</strong> that combines facts where paths join (union or intersection).</li><li>Iterate from the starting value until nothing changes, the <strong>fixed point</strong>. With finitely many facts and monotone functions each set can only grow (or only shrink) a bounded number of times, so the loop terminates.</li></ul>
+<p>Choose the direction and the meet, and the same loop computes many analyses: <strong>liveness</strong> (backward, union), <strong>reaching definitions</strong>, which definitions may reach a point (forward, union), <strong>available expressions</strong>, which computations are already done on every path (forward, intersection), and lesson 3's dominators (forward, intersection). Real compilers use a <strong>worklist</strong>: only blocks whose inputs changed are recomputed.</p>
+<section><p><strong>Predict:</strong> In SSA form, a value has exactly one definition. Where can an SSA value be live? Can it be live in a block its definition does not dominate?</p><details><summary>Answer</summary><p>It can only be live at points its definition dominates (apart from phi operands). Every use of an SSA value must be dominated by its definition, and a phi operand counts as used at the end of the matching predecessor: LLVM's reference manual says the use of each incoming value is deemed to occur on the edge from that predecessor. So the live range of an SSA value is a connected region hanging below its definition in the dominator tree. Lesson 13 shows why this shape makes register allocation easier.</p></details></section>
+<aside><strong>Warn:</strong> <p>Misconception: &quot;liveness is about whether a variable has a value.&quot; It is about the future: will this value be read again before being overwritten? A variable can hold a perfectly good value and be dead, which is exactly when its register can be reused.</p></aside>
+<aside><strong>Key:</strong> <p>Dataflow analysis = facts + monotone transfer functions + a meet at joins, iterated to a fixed point. Liveness is backward with union: OUT is the union of successors' IN, and IN = use plus (OUT minus def).</p></aside>
+<section><p><strong>Quiz:</strong> Why is n live on entry to entry, even though n is never assigned in the function?</p><ol type="A"><li>It is a mistake; n should be dead in entry</li><li>Because every parameter is always live everywhere</li><li>Because a path from entry reaches cond, which reads n, with no assignment to n in between</li><li>Because n is used in exit</li></ol><details><summary>Answer</summary><p><strong>Because a path from entry reaches cond, which reads n, with no assignment to n in between</strong>. Liveness only asks whether some path reaches a use before a redefinition. entry flows to cond, which reads n, and nothing on that path assigns n. A parameter that is never read would be dead everywhere.</p></details></section>
+<section><p><strong>Quiz:</strong> Available expressions asks: has <code>x + y</code> been computed on every path to this point, with no later change to x or y? Which combination is right?</p><ol type="A"><li>Forward analysis, intersection at joins</li><li>Forward analysis, union at joins</li><li>Backward analysis, intersection at joins</li><li>Backward analysis, union at joins</li></ol><details><summary>Answer</summary><p><strong>Forward analysis, intersection at joins</strong>. Facts flow from earlier computations to later points, so it is forward. &quot;On every path&quot; means a fact survives a join only if it holds on all incoming edges: intersection. Liveness, by contrast, is backward and uses union (&quot;on some path&quot;).</p></details></section>
+<p><a href="/courses/compiler-backend-ssa-regalloc/5">← Renaming values, and building SSA on the fly</a>  ·  <a href="/courses/compiler-backend-ssa-regalloc/7">Constant propagation on SSA: lattices and optimistic SCCP →</a></p>
+</main></div>
+  </body>
+</html>

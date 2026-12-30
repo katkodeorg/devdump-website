@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Shortening the chain, and reranking only when it pays (Latency and cost tradeoffs for LLM reranking, lesson 7) | DevDump</title>
+    <meta name="description" content="Lesson 3 showed that sliding windows form a chain of 9 dependent calls at $k=100$, and that extra model copies on more GPUs cannot shorten it. Two structural levers remain. Change the algorithm so most windows do not depend on each other, and stop running the LLM on queries that do not need it." />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/llm-rerank-cost/7" />
+    <meta property="og:title" content="Shortening the chain, and reranking only when it pays (Latency and cost tradeoffs for LLM reranking, lesson 7)" />
+    <meta property="og:description" content="Lesson 3 showed that sliding windows form a chain of 9 dependent calls at $k=100$, and that extra model copies on more GPUs cannot shorten it. Two structural levers remain. Change the algorithm so most windows do not depend on each other, and stop running the LLM on queries that do not need it." />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/llm-rerank-cost/7" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/llm-rerank-cost.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Shortening the chain, and reranking only when it pays","url":"https://devdump.katkode.com/courses/llm-rerank-cost/7","isPartOf":{"@type":"Course","name":"Latency and cost tradeoffs for LLM reranking","url":"https://devdump.katkode.com/courses/llm-rerank-cost"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/llm-rerank-cost.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/llm-rerank-cost">Latency and cost tradeoffs for LLM reranking</a> · lesson 7 of 8</p><h1>Shortening the chain, and reranking only when it pays</h1>
+<p>Lesson 3 showed that sliding windows form a chain of 9 dependent calls at $k=100$, and that extra model copies on more GPUs cannot shorten it. Two structural levers remain. Change the algorithm so most windows do not depend on each other, and stop running the LLM on queries that do not need it.</p>
+<p><strong>Top-down partitioning</strong> (<a href="https://arxiv.org/abs/2405.14589">Parry, MacAvaney and Ganguly 2024</a>), which the prerequisite course introduced, starts from the top. First it ranks the top $w=20$ candidates in one window. The document now at rank $w/2 = 10$ becomes the <strong>pivot</strong>; the documents above it form a candidate set A and the ones below go to a backfill set B. Every remaining document then goes into a window of the pivot plus $w-1 = 19$ new documents. Each such window depends only on the pivot, not on the others, so they can run at the same time; documents ranked above the pivot join A. A final window reorders A (the paper caps A at a budget, by default $w$). If nothing beats the pivot, the top is already sorted and the final window is skipped.</p>
+<figure><pre><code class="language-latex">C_{\text{TD}} = 1 + \left\lceil \frac{k-w}{w-1} \right\rceil + 1 = 7 \quad\text{calls}, \qquad \text{critical path} = 3 \text{ windows}</code></pre><figcaption>At k = 100, w = 20: one top window, five parallel windows (four of the pivot plus 19, one of the pivot plus 4), one final window. The paper writes the count as 2 + (k - w)/(w - 1), about 6.2, and its early stopping often needs fewer.</figcaption></figure>
+<figure><p><strong>Animation: Sliding windows versus top-down partitioning at k = 100</strong></p><ol><li>Sliding windows with generated permutations: 9 dependent windows of 1.15 s, 10.35 s.</li><li>Top-down partitioning on 5 GPUs: the top window (1.15 s), five pivot windows in parallel, then the final window. 7 calls but only 3 on the critical path: 3.45 s.</li><li>Same algorithm on one GPU: the five pivot windows batch together. Prefill 9,100 tokens / 8,000 = 1.14 s, decode steps shared, 0.885 s. Total 4.32 s, still 2.4 times faster than sliding.</li><li>With FIRST-style single-token windows both get faster: sliding 2.39 s, top-down 0.80 s on 5 GPUs. Our extrapolation: the paper tested generating rerankers such as RankZephyr and LiT5.</li></ol></figure>
+<p>What the paper measured: on average 5.2 to 7.5 calls per query instead of 9.0, about 33% fewer at depth 100, with nDCG@10 matching sliding windows in most in-domain settings (RankZephyr on SPLADE++ candidates, TREC DL19: 0.780 versus 0.777). Two caveats. The paper reports call counts, not wall-clock time (its Table 1 lists, for example, 7.4 calls of which 5.4 can run in parallel, which fits a 3-window critical path), so the timeline above is the course model. And a weak first stage gives a weak pivot: with BM25 candidates, LiT5 on DL19 fell from 0.723 to 0.687. Notice that the latency win (3 links instead of 9) is far larger than the call-count win (7 instead of 9).</p>
+<p><strong>Tournaments</strong> push the same idea further. <a href="https://arxiv.org/abs/2406.11678">TourRank</a> (Chen et al. 2024) splits 100 candidates into groups that run in parallel and keep the best of each group through 5 serial stages: 100 to 50 to 20 to 10 to 5 to 2, 13 calls per tournament. Running $R$ tournaments in parallel and summing points makes it robust to input order. In the course model one tournament has a 2.21 s critical path and reads about 20,060 input tokens, close to sliding's 19,080. With gpt-3.5-turbo on DL19, nDCG@10 was 68.19 for RankGPT, 69.54 with 2 tournaments and 71.63 with 10. Ten tournaments cost 10 times the tokens but add no latency: here quality is bought with money, not time.</p>
+<p><strong>Smaller links.</strong> Every window still pays for its model size. <a href="https://arxiv.org/abs/2312.16098">LiT5</a> (Tamber, Pradeep and Lin 2023) does zero-shot listwise reranking with T5 encoder-decoder models from 220M to 3B parameters and reports results competitive with much larger LLM rerankers. Forward FLOPs per token scale with parameters, so a 3B link costs about 2.3 times less per token than a 7B one, and a 220M link about 30 times less.</p>
+<p><strong>Adaptive reranking.</strong> Some queries do not need the LLM. <a href="https://arxiv.org/abs/2404.18185">Meng et al. 2024</a> studied ranked list truncation, choosing the reranking depth per query, for LLM rerankers: an oracle per-query depth beats every fixed depth, and about 5% of queries with BM25 (about 30% with RepLLaMA, a dense retriever fine-tuned from LLaMA-2) need no reranking at all. But the learned predictors they tested did not clearly beat a well-chosen fixed depth, and they struggled most to predict when no reranking was needed. A simpler gate is the cross-encoder's own confidence: skip the LLM when its top score beats the second by a wide margin.</p>
+<figure><pre><code class="language-latex">\mathbb{E}[\text{cost}] = C_{\text{CE}} + (1-f)\,C_{\text{LLM}} \qquad T_{p95} = \begin{cases} T_{\text{CE}} + T_{\text{LLM}} &amp; f &lt; 0.95 \\ T_{\text{CE}} &amp; f \ge 0.95 \end{cases}</code></pre><figcaption>f is the fraction of queries that skip the LLM stage. Simplified: assumes every reranked query takes the same time and ignores queueing.</figcaption></figure>
+<section><p><strong>Predict:</strong> The cascade from lesson 8 takes 56 ms of cross-encoder time plus a 265 ms FIRST window. A gate lets 60% of queries skip the LLM. What happens to the mean, the p95 and the LLM bill?</p><details><summary>Answer</summary><p>Mean: 56 + 0.4 x 265 = 162 ms, half of 321 ms. LLM bill: 40% of before. p95: still 321 ms, because 40% of queries, far more than 5%, still take the slow path. Skipping lowers the mean and the bill at once but leaves the tail alone until at least 95% of queries skip. If the p95 is the budget, the slow path itself must fit.</p></details></section>
+<figure><pre><code>import json, math, sys
+rows = [json.loads(l) for l in open(sys.argv[1])]
+def ndcg10(ranked, rel):
+    dcg = sum(rel.get(d, 0) / math.log2(i + 2) for i, d in enumerate(ranked[:10]))
+    ideal = sorted(rel.values(), reverse=True)[:10]
+    return dcg / sum(g / math.log2(i + 2) for i, g in enumerate(ideal))
+def p95(xs):
+    xs = sorted(xs); return xs[min(len(xs) - 1, math.ceil(0.95 * len(xs)) - 1)]
+print(&quot;gate (skip if margin &gt;)  skip%  nDCG@10  LLM calls/q  mean s  p95 s&quot;)
+for t in [-1, 0.25, 0.5, 1.0, 2.0, math.inf]:   # -1: always skip, inf: never skip
+    nd, calls, lat = [], 0, []
+    for r in rows:
+        margin = r[&quot;ce&quot;][0] - r[&quot;ce&quot;][1]
+        if margin &gt; t:                            # confident: keep CE order
+            ranked, secs = r[&quot;cand&quot;], r[&quot;ce_s&quot;]
+        else:                                     # rerank CE top 10 by P(yes)
+            top = sorted(range(10), key=lambda i: -r[&quot;llm&quot;][i])
+            ranked = [r[&quot;cand&quot;][i] for i in top] + r[&quot;cand&quot;][10:]
+            secs, calls = r[&quot;ce_s&quot;] + r[&quot;llm_prefill_s&quot;], calls + 10
+        nd.append(ndcg10(ranked, {d: g for d, g in r[&quot;rel&quot;].items()}))
+        lat.append(secs)
+    skip = 100 * (1 - calls / 10 / len(rows))
+    name = &quot;always skip&quot; if t &lt; 0 else &quot;never skip&quot; if t == math.inf else f&quot;{t:.2f}&quot;
+    print(f&quot;{name:&gt;22}  {skip:4.0f}  {sum(nd)/len(nd):7.3f}  {calls/len(rows):11.1f}&quot;
+          f&quot;  {sum(lat)/len(lat):6.2f}  {p95(lat):5.2f}&quot;)</code></pre><figcaption>The gate harness. Each line of rows.jsonl (written by a collection script not shown here: BM25 top 30, the cross-encoder, then 10 Ollama calls per query) holds one query's candidates in cross-encoder order, the CE scores, the LLM's P(yes) for the top 10, the measured times and the relevance labels.</figcaption></figure>
+<p>Output of the harness on 40 SciFact test claims (BM25 top 30, then the MiniLM-L6 cross-encoder, which truncates each pair at 256 tokens, on CPU with 2 threads, then qwen3:8b through Ollama scoring P(yes) for the cross-encoder's top 10 from first-token log probabilities, about 240 prompt tokens per call, each passage cut to its first 120 words):</p>
+<pre><code>gate (skip if margin &gt;)  skip%  nDCG@10  LLM calls/q  mean s  p95 s
+           always skip   100    0.769          0.0    0.36   0.46
+                  0.25    95    0.770          0.5    0.44   2.38
+                  0.50    88    0.767          1.2    0.73   3.58
+                  1.00    70    0.761          3.0    1.23   4.90
+                  2.00    52    0.739          4.8    1.73   5.20
+            never skip     0    0.528         10.0    3.41   5.36</code></pre>
+<figure><p><strong>Animation: Gate sweep on 40 SciFact claims (measured)</strong></p><ol><li>nDCG@10: 0.769, 0.770, 0.767, 0.761, 0.739 and 0.528. Here the zero-shot 8B LLM makes rankings worse, and the gate limits the damage by sending it few queries.</li><li>LLM calls per query: 0, 0.5, 1.2, 3.0, 4.8 and 10. The cost falls in direct proportion to the skip rate.</li><li>Mean seconds per query: 0.36, 0.44, 0.73, 1.23, 1.73 and 3.41. The mean tracks the skip rate.</li><li>p95 seconds: 0.46, 2.38, then 3.58 to 5.36. The 2.38 is not the LLM path: with exactly 5% reranked, the p95 lands on a skipped query whose cross-encoder call took 2.38 s. From 12% reranked on, the p95 is the slow path.</li></ol></figure>
+<p>Latency is cross-encoder wall time plus Ollama's reported prefill time for 10 serial calls, measured while other jobs shared the GPU. Ollama's <code>prompt_eval_duration</code> counts only uncached prompt tokens, and the first five claims report 0.23 to 0.62 s for their 10 calls against 2.1 to 5.2 s for the rest, so some of those prompts were likely already cached; two early cross-encoder calls also took 2.4 and 2.7 s. Treat the timings as rough.</p>
+<p>The surprise: this zero-shot LLM does not pay here. The gate at 1.0 skipped 28 queries where the cross-encoder already scored 0.922, and sent 12 hard ones where the LLM's order (0.385) was slightly worse than the cross-encoder's (0.411). This is a 40-claim sample (the first 40 SciFact test claims by id, bm25s with English stopwords and no stemming, top 30 only), so 0.769 is not comparable to full-set SciFact figures, where this cross-encoder scores about 0.68 over all 300 claims. With 40 queries the differences are noisy; the method, not the numbers, is the point.</p>
+<aside><strong>Warn:</strong> <p>Check quality on the two groups separately: nDCG@10 on queries the gate skipped (where the cheap order must be good) and on queries it sent to the LLM (where the LLM must help). A single average can hide a gate that skips exactly the queries the LLM would have fixed, and a threshold tuned on one dataset rarely transfers.</p></aside>
+<aside><strong>Key:</strong> <p>Draw the Pareto front before choosing: nDCG@10 against cost and against p95 latency for each setting of k, window scheme and skip threshold. Keep only settings no other setting beats on both, then pick by budget.</p></aside>
+<section><p><strong>Quiz:</strong> Your listwise reranker must get faster for single queries, and you can add GPUs. Which change uses the extra GPUs to cut latency?</p><ol type="A"><li>A larger sliding-window step s, which removes windows but keeps them dependent</li><li>A larger window w with the same step ratio</li><li>More tournaments in TourRank</li><li>Top-down partitioning, whose pivot windows run in parallel</li></ol><details><summary>Answer</summary><p><strong>Top-down partitioning, whose pivot windows run in parallel</strong>. Of these options, only pivot partitioning turns dependent windows into independent ones, so more GPUs shorten the critical path to 3 windows. A larger step removes links but they remain a chain on one GPU, and more tournaments add work in parallel without shortening any path.</p></details></section>
+<section><p><strong>Quiz:</strong> A gate skips the LLM stage for 80% of queries. In the course model (fixed slow-path time, no queueing), which number does it NOT improve?</p><ol type="A"><li>The mean latency</li><li>The LLM token bill</li><li>The p95 latency</li><li>GPU hours per 1,000 queries</li></ol><details><summary>Answer</summary><p><strong>The p95 latency</strong>. 20% of queries still take the slow path, more than the 5% the p95 ignores, so the p95 stays at the slow-path time. Real slow-path times vary and queues shrink when fewer queries arrive, so a measured p95 does fall somewhat (5.36 to 3.58 s in this lesson's harness, with 12% reranked), but far less than the mean. The mean, the bill and the GPU hours all fall with the skip rate.</p></details></section>
+<section><p><strong>Quiz:</strong> TourRank with 10 tournaments beats 2 tournaments on DL19 (71.63 versus 69.54 nDCG@10). What does the extra quality cost in the course model?</p><ol type="A"><li>About 5 times the tokens and no extra critical-path latency, since tournaments run in parallel</li><li>5 times the latency, since tournaments run one after another</li><li>Nothing, because the groups are cached</li><li>Twice the latency and the same tokens</li></ol><details><summary>Answer</summary><p><strong>About 5 times the tokens and no extra critical-path latency, since tournaments run in parallel</strong>. Tournaments are independent, so 10 of them read about 5 times the tokens of 2 but share the same 5-stage critical path, given enough parallel capacity.</p></details></section>
+<p><a href="/courses/llm-rerank-cost/6">← Prefix caching, truncation and smaller candidate lists</a>  ·  <a href="/courses/llm-rerank-cost/8">Distilled 7B rerankers versus a cross-encoder: choosing a design →</a></p>
+</main></div>
+  </body>
+</html>

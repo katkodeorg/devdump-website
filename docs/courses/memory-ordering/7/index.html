@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Orderings in real patterns: double-checked init, seqlocks, compilers (Memory ordering (acquire/release, seq_cst) and the C++/Rust model, lesson 7) | DevDump</title>
+    <meta name="description" content="The decision guide in the last lesson is short; real code is where people get it wrong. This lesson works three patterns: lazy initialization with double-checked locking, the seqlock used by the Linux kernel for timekeeping, and what a compiler is allowed to do to atomics. Double-checked locking…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/memory-ordering/7" />
+    <meta property="og:title" content="Orderings in real patterns: double-checked init, seqlocks, compilers (Memory ordering (acquire/release, seq_cst) and the C++/Rust model, lesson 7)" />
+    <meta property="og:description" content="The decision guide in the last lesson is short; real code is where people get it wrong. This lesson works three patterns: lazy initialization with double-checked locking, the seqlock used by the Linux kernel for timekeeping, and what a compiler is allowed to do to atomics. Double-checked locking…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/memory-ordering/7" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/memory-ordering.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Orderings in real patterns: double-checked init, seqlocks, compilers","url":"https://devdump.katkode.com/courses/memory-ordering/7","isPartOf":{"@type":"Course","name":"Memory ordering (acquire/release, seq_cst) and the C++/Rust model","url":"https://devdump.katkode.com/courses/memory-ordering"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/memory-ordering.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/memory-ordering">Memory ordering (acquire/release, seq_cst) and the C++/Rust model</a> · lesson 7 of 8</p><h1>Orderings in real patterns: double-checked init, seqlocks, compilers</h1>
+<p>The decision guide in the last lesson is short; real code is where people get it wrong. This lesson works three patterns: lazy initialization with <strong>double-checked locking</strong>, the <strong>seqlock</strong> used by the Linux kernel for timekeeping, and what a compiler is allowed to do to atomics.</p>
+<p>Double-checked locking (DCLP) avoids taking a lock once a singleton exists: check a pointer without the lock, and only if it is null take the lock, check again, and create the object. Jeff Preshing recounts the history: a group of Java developers signed &quot;Double-Checked Locking Is Broken&quot; in 2000, Scott Meyers and Andrei Alexandrescu showed the same for C++ in 2004, and neither language could express it safely until Java 5's volatile and C++11's atomics.</p>
+<figure><p><strong>Animation: Broken double-checked locking with a plain pointer</strong></p><ol><li>Thread A calls get() first. The unlocked check sees nullptr.</li><li>A takes the lock and checks again, so only one thread will construct.</li><li>A constructs the object (writes value = 42) and stores the pointer. Both are plain writes, so the compiler or CPU may make the pointer visible before the value.</li><li>Thread B arrives. Its unlocked check already sees the pointer, so it skips the lock entirely.</li><li>B returns the pointer and reads value: it can see 0. B never touched the mutex, so the lock gave it nothing, and the unlocked read races with A's write: undefined behavior.</li></ol></figure>
+<figure><pre><code>std::atomic&lt;Singleton*&gt; instance{nullptr};
+std::mutex m;
+
+Singleton* get() {
+    Singleton* p = instance.load(std::memory_order_acquire);
+    if (p == nullptr) {
+        std::lock_guard&lt;std::mutex&gt; g(m);
+        p = instance.load(std::memory_order_relaxed);
+        if (p == nullptr) {
+            p = new Singleton;
+            instance.store(p, std::memory_order_release);
+        }
+    }
+    return p;
+}</code></pre><figcaption>The fixed version from Preshing's article. The Release store publishes the constructor's writes; the unlocked Acquire load that sees the pointer synchronizes with it. The second check can be Relaxed because the mutex already orders it after the previous holder's store.</figcaption></figure>
+<p>You rarely need to write this. C++11 made function-local statics thread-safe: if control enters the declaration while the variable is being initialized, other threads wait, and Preshing shows compilers implement it with exactly this pattern. <code>std::call_once</code> covers other cases. In Rust, <code>std::sync::OnceLock</code> is &quot;a thread-safe OnceCell&quot;: <code>CONFIG.get_or_init(|| load())</code> runs the closure once and every caller gets the same value. Lesson 3's <code>get_data</code> was the lock-free variant, where losers of the race drop their copy instead of waiting.</p>
+<section><p><strong>Quiz:</strong> In the fixed version, someone changes the first, unlocked load to Relaxed (keeping the Release store). Which thread can now misbehave?</p><ol type="A"><li>None: the mutex protects everything</li><li>Only thread A, which constructs the object</li><li>A thread that sees a non-null pointer on the unlocked path, because it no longer synchronizes with the Release store</li><li>A thread that takes the lock, because the second check is also Relaxed</li></ol><details><summary>Answer</summary><p><strong>A thread that sees a non-null pointer on the unlocked path, because it no longer synchronizes with the Release store</strong>. Threads that take the lock are ordered by the mutex. A thread that sees the pointer on the fast path takes no lock, so its only link to the constructor's writes is the Acquire load reading the Release store. With Relaxed there is no synchronizes-with edge, and reading the object is a data race.</p></details></section>
+<p>A <strong>seqlock</strong> (sequence lock) suits data that is read often and written rarely, such as the kernel's system time. The kernel documentation describes it: a writer increments a sequence count at the start and the end of its critical section, so the count is odd while an update is in progress. A reader notes the count, copies the data out, and retries if the count was odd or has changed. Readers never block the writer. The data cannot contain pointers the reader follows, because the writer may invalidate them mid-read.</p>
+<p>The retry hides torn reads from the <em>algorithm</em>, but not from the memory model. A plain read that runs concurrently with the writer's plain write is a data race, which is undefined behavior even if the value is thrown away. So the data itself must be atomic, read and written with Relaxed, and fences provide the ordering.</p>
+<figure><pre><code>std::atomic&lt;unsigned&gt; seq{0};
+std::atomic&lt;long&gt; a{0}, b{0};       // the data: Relaxed atomics
+constexpr auto R = std::memory_order_relaxed;
+
+void write(long v) {                // one writer (else lock first)
+    unsigned s = seq.load(R);
+    seq.store(s + 1, R);            // odd: update in progress
+    std::atomic_thread_fence(std::memory_order_release);
+    a.store(v, R);
+    b.store(v, R);
+    seq.store(s + 2, std::memory_order_release);  // even
+}
+
+std::pair&lt;long, long&gt; read() {
+    unsigned s0, s1; long va, vb;
+    do {
+        s0 = seq.load(std::memory_order_acquire);
+        va = a.load(R);
+        vb = b.load(R);
+        std::atomic_thread_fence(std::memory_order_acquire);
+        s1 = seq.load(R);
+    } while (s0 != s1 || (s0 &amp; 1));
+    return {va, vb};
+}</code></pre><figcaption>Seqlock with the ordering spelled out, the same structure as the reader in N4455 and crossbeam's SeqLock in Rust. Each piece is needed; the text below says why.</figcaption></figure>
+<p>Why each ordering is there:</p>
+<ul><li><strong>Writer Release fence</strong> after the odd store: a data store must not become visible before the count turns odd. Formally, if a reader's data load reads a store that follows this fence, this fence synchronizes-with the reader's Acquire fence, so the odd store happens-before the reader's second count load, which then sees odd or newer and retries.</li><li><strong>Reader Acquire fence</strong> before the second count load: it keeps that load from being satisfied before the data loads. A Relaxed load alone could read the count early and validate data read later.</li><li><strong>Acquire on the first count load</strong> pairs with the writer's Release store of the even count, so the data read is at least as new as that count.</li></ul>
+<p>N4455 shows an equivalent writer with Release on each data store instead of a fence. The reader's final check really wants a &quot;release load&quot;, which does not exist; Hans Boehm's workaround is <code>fetch_add(0, release)</code>, which LLVM can compile to an mfence plus a plain load on x86. Rust's <a href="https://github.com/crossbeam-rs/crossbeam/blob/master/crossbeam-utils/src/atomic/seq_lock.rs">crossbeam SeqLock</a> uses the same fences: <code>fence(Release)</code> after taking the writer side, <code>fence(Acquire)</code> before the Relaxed re-check.</p>
+<figure><p><strong>Animation: Torn reads (a != b) a seqlock validated, on ARM64</strong></p><ol><li>Measured with 2,000,000 writes per run, 3 runs per variant, one writer and one reader thread. With every access Relaxed and no fences, 29,122 of 133,330 validated reads were torn.</li><li>Dropping only the writer's Release fence: 6 torn reads in 1,129,961 validated (1, 0 and 5 per run). A recheck saw 0 to 324 per run, so the rate swings with load; any nonzero count is a bug.</li><li>Dropping only the reader's Acquire fence: 0 torn in 918,276. Both fences: 0 in 572,820. The third bar is still a bug by the model; it just did not show up in these runs.</li></ol></figure>
+<section><p><strong>Predict:</strong> The variant without the reader's Acquire fence produced 0 torn reads in nearly a million validated reads. Ship it?</p><details><summary>Answer</summary><p><strong>No.</strong> Without the fence, the second count load is Relaxed and nothing stops it from being satisfied before the data loads, so the model allows a torn pair to be validated. The ARM architecture allows loads to be reordered with each other, and lesson 6 showed some ARM64 chips that did not exhibit a missing ordering while another did. A run that never fails measures this chip, this compiler and this timing, not correctness.</p></details></section>
+<p>Compilers are the other source of surprises. JF Bastien's paper N4455, &quot;No Sane Compiler Would Optimize Atomics&quot;, answers its title in one word: &quot;False.&quot; Under the as-if rule a compiler may optimize atomics as long as no allowed execution changes:</p>
+<ul><li>Two <code>x += 1</code> on the same atomic can become one <code>x += 2</code>; this only removes executions, it adds none.</li><li>N4455 argues even interleaved Relaxed <code>fetch_add</code>s on x and y may be fused, since nothing orders them (no compiler did so at the time).</li><li>Plain stores near atomics can be dead-store eliminated, and a Release store followed by an Acquire load of the same variable can have the load replaced by the stored value.</li></ul>
+<p>What it may not do is break forward progress. The standard (<a href="https://eel.is/c++draft/atomics.order">atomics.order</a>) asks that atomic stores become visible to atomic loads &quot;within a reasonable amount of time&quot;, so a spin loop on an atomic should keep reloading. N4455 says <code>while (!y.load(acquire));</code> must (and does) stay a loop.</p>
+<figure><pre><code>// spin.cpp, clang++ -std=c++20 -O2 -S (Apple Clang 21, arm64)
+bool plain_ready;               std::atomic&lt;bool&gt; ready;
+void wait_plain()   { while (!plain_ready) {} }
+void wait_relaxed() { while (!ready.load(std::memory_order_relaxed)) {} }
+
+// compiled output, trimmed:
+// wait_plain:
+//     ret                        (the whole loop is gone)
+// wait_relaxed:
+// LBB1_1:
+//     ldrb  w9, [x8, _ready@PAGEOFF]
+//     cmp   w9, #1
+//     b.ne  LBB1_1               (reloads every iteration)
+//     ret</code></pre><figcaption>Real output from Clang. A plain flag in a spin loop is a data race, so the compiler may assume no other thread changes it, and C++ lets it assume a loop with no I/O, volatile or atomic access ends: the loop vanishes. The Relaxed load reloads every time.</figcaption></figure>
+<p>One more observation from the same file: this Clang did not merge two adjacent Relaxed <code>fetch_add(1)</code> calls; two <code>ldadd</code> instructions remain. Allowed is not the same as done, and correct code must survive both.</p>
+<p>Other memory models use the same ideas under different names; these are pointers only. The Linux kernel predates C11 atomics and has its own model: <code>READ_ONCE()</code> and <code>WRITE_ONCE()</code> stop the compiler from removing, merging, splitting or inventing an access (roughly Relaxed), <code>smp_load_acquire()</code> and <code>smp_store_release()</code> are Acquire and Release, and <code>smp_mb()</code> is a full barrier (<code>sync</code> on POWER, per Preshing). In Java, volatile reads and writes are synchronization actions, and the <a href="https://docs.oracle.com/javase/specs/jls/se21/html/jls-17.html">language specification</a> puts all of them in one total order, so Java volatile behaves like SeqCst atomics.</p>
+<aside><strong>Key:</strong> <p>Patterns that look safe because a check is repeated (double-checked init, seqlock retries) still need happens-before for every piece of data they read. Make shared data atomic or protect it, then place one Release and one Acquire per publication.</p></aside>
+<section><p><strong>Quiz:</strong> A seqlock reader copies a 64-byte struct with <code>memcpy</code> (plain reads) and retries if the count changed. On every CPU you tested, it never returned a torn value. What is wrong?</p><ol type="A"><li>Nothing: the retry discards any torn copy</li><li>The plain reads race with the writer's writes, which is undefined behavior even when the copy is discarded</li><li>memcpy is too slow for a seqlock</li><li>Seqlocks only work with one reader</li></ol><details><summary>Answer</summary><p><strong>The plain reads race with the writer's writes, which is undefined behavior even when the copy is discarded</strong>. The retry fixes the algorithm, not the language rules. A plain read concurrent with a plain write is a data race, and the compiler may assume none exist. The portable fix is to read the data with Relaxed atomics (or a byte-wise atomic copy, still a proposal for C++ and Rust) and keep the Acquire fence before the re-check.</p></details></section>
+<section><p><strong>Quiz:</strong> Which transformation may a conforming compiler apply?</p><ol type="A"><li>Turning two adjacent <code>x.fetch_add(1, Relaxed)</code> on the same atomic into one <code>x.fetch_add(2, Relaxed)</code></li><li>Hoisting <code>ready.load(Relaxed)</code> out of a spin loop so it is read once</li><li>Moving a plain store to data from before a Release store to after it</li><li>Deleting a SeqCst store because no load in the same function reads it</li></ol><details><summary>Answer</summary><p><strong>Turning two adjacent <code>x.fetch_add(1, Relaxed)</code> on the same atomic into one <code>x.fetch_add(2, Relaxed)</code></strong>. Merging the increments removes the executions where another thread sees the value in between, which was never guaranteed to happen, and adds none. Hoisting the load would defeat the standard's recommended practice that atomic stores become visible within a reasonable time. Release forbids moving earlier accesses after it, and other threads may read the SeqCst store.</p></details></section>
+<p><a href="/courses/memory-ordering/6">← From orderings to instructions: x86-64, ARM64, and choosing</a>  ·  <a href="/courses/memory-ordering/8">Run it yourself: catch reordering and model-check litmus tests →</a></p>
+</main></div>
+  </body>
+</html>

@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>End-to-end checksums: catching what the disk does not report (File system internals: inodes, journaling and copy-on-write, lesson 13) | DevDump</title>
+    <meta name="description" content="Disks report the errors they detect. The dangerous ones are those they do not: silent data corruption. Lakshmi Bairavasundaram and colleagues studied it in production NetApp systems with 1.53 million disk drives over 41 months (FAST 2008). They found more than 400,000 checksum mismatches. 3,088 of…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/filesystem-internals/13" />
+    <meta property="og:title" content="End-to-end checksums: catching what the disk does not report (File system internals: inodes, journaling and copy-on-write, lesson 13)" />
+    <meta property="og:description" content="Disks report the errors they detect. The dangerous ones are those they do not: silent data corruption. Lakshmi Bairavasundaram and colleagues studied it in production NetApp systems with 1.53 million disk drives over 41 months (FAST 2008). They found more than 400,000 checksum mismatches. 3,088 of…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/filesystem-internals/13" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/filesystem-internals.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"End-to-end checksums: catching what the disk does not report","url":"https://devdump.katkode.com/courses/filesystem-internals/13","isPartOf":{"@type":"Course","name":"File system internals: inodes, journaling and copy-on-write","url":"https://devdump.katkode.com/courses/filesystem-internals"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/filesystem-internals.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/filesystem-internals">File system internals: inodes, journaling and copy-on-write</a> · lesson 13 of 16</p><h1>End-to-end checksums: catching what the disk does not report</h1>
+<p>Disks report the errors they detect. The dangerous ones are those they do not: <strong>silent data corruption</strong>. Lakshmi Bairavasundaram and colleagues studied it in production NetApp systems with 1.53 million disk drives over 41 months (<a href="https://www.usenix.org/legacy/event/fast08/tech/full_papers/bairavasundaram/bairavasundaram.pdf">FAST 2008</a>). They found more than 400,000 checksum mismatches. 3,088 of the 358,000 nearline disks (0.86%) and 767 of the 1.17 million enterprise disks (0.065%) developed at least one, and mismatches on a disk were not independent: they clustered in space and time.</p>
+<p>The <a href="https://pages.cs.wisc.edu/~remzi/OSTEP/file-integrity.pdf">OSTEP data integrity chapter</a> names the failure modes a checksum must face:</p>
+<ul><li><strong>Bit corruption</strong>: the block's contents are wrong.</li><li><strong>Misdirected write</strong>: the right data is written to the wrong address, corrupting another block and leaving the intended one stale.</li><li><strong>Lost write</strong>: the device reports success but never stores the data, so the old contents remain.</li></ul>
+<p>A checksum stored <em>inside</em> the block it protects catches the first kind. It cannot catch a lost write, because the old block is perfectly consistent with its own old checksum. The chapter's answer is ZFS's: store each block's checksum in its parent, the inode or indirect block that points to it. Then a lost data write is caught unless the parent's write was lost too.</p>
+<figure><pre><code>import zlib
+
+def write(disk, addr, data, fault):
+    if fault == 'lost': return            # drive acks, stores nothing
+    if fault == 'misdirected': addr += 1  # lands on the neighbour
+    disk[addr] = data
+
+def seal(data):                            # block carries its own CRC
+    return data + zlib.crc32(data).to_bytes(4, 'little')
+
+def run(scheme, fault):
+    old, new = b'balance=100', b'balance=250'
+    if scheme == 'self':
+        disk = {7: seal(old), 8: seal(b'other')}
+        write(disk, 7, seal(new), fault)
+        raw = disk[7]
+        data, ok = raw[:-4], zlib.crc32(raw[:-4]) == int.from_bytes(raw[-4:], 'little')
+    else:                                  # parent pointer holds the CRC
+        disk = {7: old, 8: b'other'}
+        write(disk, 7, new, fault)
+        parent_crc = zlib.crc32(new)       # lives in the new parent block
+        data = disk[7]
+        ok = zlib.crc32(data) == parent_crc
+    return data.decode(), ok
+
+for fault in ('none', 'lost', 'misdirected'):
+    for scheme in ('self', 'parent'):
+        data, ok = run(scheme, fault)
+        print(f'{fault:12} {scheme:6} read {data!r:14} {&quot;OK&quot; if ok else &quot;MISMATCH&quot;}')</code></pre><figcaption>A small model: a plain CRC stored with the block versus one stored in the parent pointer.</figcaption></figure>
+<figure><pre><code>none         self   read 'balance=250'  OK
+none         parent read 'balance=250'  OK
+lost         self   read 'balance=100'  OK
+lost         parent read 'balance=100'  MISMATCH
+misdirected  self   read 'balance=100'  OK
+misdirected  parent read 'balance=100'  MISMATCH</code></pre><figcaption>Real output. With the checksum in the block, a lost or misdirected write returns stale data that verifies as OK.</figcaption></figure>
+<figure><p><strong>Animation: A checksum tree (Merkle tree): read, detect, repair</strong></p><ol><li>Each block pointer carries the checksum of the block below; the uberblock's own checksum covers the root. Verifying from the top authenticates every block on the path.</li><li>The application reads D. ZFS reads mirror copy 1 and computes its checksum: mismatch. The drive returned no error, so without this check the bad data would reach the application.</li><li>ZFS reads copy 2, which matches the checksum in the parent, and returns it to the application.</li><li>Self-healing: the good data is written back over the bad copy. A scrub does the same for every block in the pool, finding latent damage before it is needed.</li></ol></figure>
+<p>What real systems do:</p>
+<ul><li><strong>ZFS</strong> checksums all data and metadata by default; <code>checksum=on</code> currently means fletcher4 (<a href="https://openzfs.github.io/openzfs-docs/man/master/7/zfsprops.7.html">zfsprops</a>), with sha256 and others selectable. Bad blocks are repaired from mirror or RAID-Z redundancy, or from extra copies set with <code>copies=2</code> or <code>3</code>. <code>zpool scrub</code> reads and verifies everything.</li><li><strong>btrfs</strong> checksums data and metadata by default, crc32c unless chosen otherwise. Metadata blocks carry an inline checksum in the B-tree node header; data checksums are detached, stored in a checksum tree. <code>btrfs scrub</code> repairs from DUP, RAID1, RAID10 or RAID56 copies.</li><li><strong>ext4</strong> has had <code>metadata_csum</code> since 2012: crc32c over metadata, often mixed with the file system UUID and inode number (the extent block checksum covers UUID, inode number, generation and the block). File data is not checksummed.</li></ul>
+<aside><strong>Warn:</strong> <p>RAID alone does not catch silent corruption. A mirror returns whichever copy it reads; parity is checked only during a scrub, and then, with single parity, the RAID layer cannot tell which disk is wrong. The FAST 2008 paper notes that basic RAID may be unable to detect these problems. Detection needs a checksum the file system verifies on every read.</p></aside>
+<section><p><strong>Quiz:</strong> A drive acknowledges a write to block 7 but silently drops it. Block 7 has a crc32c of its own contents stored inside it. What happens on the next read?</p><ol type="A"><li>The checksum mismatches and the error is reported</li><li>The drive returns an I/O error</li><li>The old data is returned and passes the check, because the old block matches its own old checksum</li><li>The file system detects it during the next journal commit</li></ol><details><summary>Answer</summary><p><strong>The old data is returned and passes the check, because the old block matches its own old checksum</strong>. A lost write leaves a self-consistent old block. Only a checksum stored elsewhere and written with the new data (in the parent pointer, as ZFS does) can notice that the block is not the version that should be there.</p></details></section>
+<section><p><strong>Quiz:</strong> A two-disk ZFS mirror reads a block whose first copy fails its checksum and whose second copy passes. What does ZFS do?</p><ol type="A"><li>Returns an I/O error to the application</li><li>Returns the good copy and rewrites the bad copy from it</li><li>Returns the first copy, since the disk reported no error</li><li>Marks the pool read-only</li></ol><details><summary>Answer</summary><p><strong>Returns the good copy and rewrites the bad copy from it</strong>. The checksum in the parent pointer says which copy is right. ZFS serves the matching copy and repairs the other, the self-healing behaviour the OpenZFS checksum docs describe.</p></details></section>
+<p><a href="/courses/filesystem-internals/12">← Snapshots, clones and reflinks: who still needs this block?</a>  ·  <a href="/courses/filesystem-internals/14">RAID-Z and the write hole: parity without read-modify-write →</a></p>
+</main></div>
+  </body>
+</html>

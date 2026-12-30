@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>One attention layer, many kernels: the backend abstraction (vLLM attention backends: selection, batching, KV layout, CUDA graphs, lesson 1) | DevDump</title>
+    <meta name="description" content="vLLM runs on Ampere, Hopper and Blackwell GPUs, on AMD GPUs and on CPUs. It serves models with grouped-query attention (GQA), DeepSeek-style multi-head latent attention (MLA), sliding windows and attention sinks, with KV caches in BF16 or FP8. Each of these changes what an attention kernel has to…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/vllm-attention-backends/1" />
+    <meta property="og:title" content="One attention layer, many kernels: the backend abstraction (vLLM attention backends: selection, batching, KV layout, CUDA graphs, lesson 1)" />
+    <meta property="og:description" content="vLLM runs on Ampere, Hopper and Blackwell GPUs, on AMD GPUs and on CPUs. It serves models with grouped-query attention (GQA), DeepSeek-style multi-head latent attention (MLA), sliding windows and attention sinks, with KV caches in BF16 or FP8. Each of these changes what an attention kernel has to…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/vllm-attention-backends/1" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/vllm-attention-backends.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"One attention layer, many kernels: the backend abstraction","url":"https://devdump.katkode.com/courses/vllm-attention-backends/1","isPartOf":{"@type":"Course","name":"vLLM attention backends: selection, batching, KV layout, CUDA graphs","url":"https://devdump.katkode.com/courses/vllm-attention-backends"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/vllm-attention-backends.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/vllm-attention-backends">vLLM attention backends: selection, batching, KV layout, CUDA graphs</a> · lesson 1 of 8</p><h1>One attention layer, many kernels: the backend abstraction</h1>
+<p>vLLM runs on Ampere, Hopper and Blackwell GPUs, on AMD GPUs and on CPUs. It serves models with grouped-query attention (GQA), DeepSeek-style multi-head latent attention (MLA), sliding windows and attention sinks, with KV caches in BF16 or FP8. Each of these changes what an attention kernel has to do:</p>
+<ul><li>GQA lets a group of query heads share one key-value (KV) head. Llama-3-8B has 32 query heads but only 8 KV heads, so its cache is 4 times smaller than with one KV head per query head.</li><li>MLA, introduced with DeepSeek-V2, caches one compressed latent vector per token instead of per-head keys and values: in DeepSeek-V3, 512 numbers plus a 64-number key part that carries the rotary position embedding. Each head rebuilds its keys and values from that latent.</li></ul>
+<ul><li>A sliding window lets each token attend only to the most recent W tokens instead of the whole context.</li><li>An attention sink, as in gpt-oss, is a learned extra score per head that sits in the softmax denominator, so a head can put its weight on nothing. (Not StreamingLLM's sink tokens, the first few cached tokens that some compression methods keep: this sink is a learned number, not a token.)</li><li>BF16 (brain floating point, named after Google Brain, which designed it) is a 16-bit float with float32's 8 exponent bits but only 7 fraction bits. FP8 stores each number in a single byte instead of two, which halves the cache again.</li></ul>
+<p>No single attention kernel covers that whole space. vLLM wraps each kernel library in a backend named after it: FlashAttention; FlashInfer, a kernel library built for LLM serving; Triton, OpenAI's Python-based language for writing GPU kernels; CUTLASS (CUDA Templates for Linear Algebra Subroutines), NVIDIA's C++ library of matrix-multiply building blocks; and FlashMLA, DeepSeek's open-source kernels for MLA decoding.</p>
+<p>The source is explicit about the limits. The FlashMLA backend accepts only compute capability (NVIDIA's GPU architecture version: 8.x Ampere, 9.x Hopper, 10.x data-center Blackwell) 9.x or 10.x and a kernel block size (tokens per KV cache block) of exactly 64. <code>CUTLASS_MLA</code> accepts only 10.x and blocks of 128. <code>TRITON_ATTN</code> accepts any compute capability, which makes it the usual fallback. So vLLM separates <em>what</em> a layer computes (attention over a paged KV cache) from <em>how</em> (a pluggable <strong>attention backend</strong>).</p>
+<p>You already know the <em>what</em> from the prerequisites. PagedAttention stores KV in fixed-size blocks reached through a per-request block table. FlashAttention-style kernels tile the computation so scores never touch HBM. A backend is the glue that feeds vLLM's block tables into one such kernel.</p>
+<p>A backend in vLLM (<code>vllm/v1/attention/backend.py</code>) has three parts:</p>
+<ol><li><code>AttentionBackend</code>: a class with no per-step state. It names itself (<code>get_name</code>) and declares what it supports: model dtypes, KV cache dtypes, kernel block sizes, head sizes, compute capability, MLA or not, sinks, sliding window. It also returns the other two classes.</li><li><code>AttentionMetadataBuilder</code>: runs once per step for each KV cache group: a set of layers whose caches have the same shape and share one block table, for example all full-attention layers, with sliding-window layers in a second group. It turns the shared batch description into the tensors this kernel wants.</li><li><code>AttentionImpl</code>: one instance per layer. Its <code>forward</code> method takes the layer's query, key and value, the KV cache and the metadata, and writes the result into an <code>output</code> tensor.</li></ol>
+<figure><p><strong>Animation: One decode step through an attention backend</strong></p><ol><li>The scheduler says how many tokens each request runs this step. Nothing backend-specific has happened yet.</li><li>The runner flattens the batch into one token list and fills CommonAttentionMetadata: query_start_loc, seq_lens, block_table_tensor, slot_mapping. Every backend gets this same description.</li><li>The chosen backend's builder turns the shared description into its own metadata once per step, for example FlashAttention scheduler data or FlashInfer plans. This is the only per-step backend-specific setup.</li><li>Every attention layer reuses that one metadata object. Each layer first writes the new K and V into the paged cache at the slots in slot_mapping, then calls the kernel that reads the blocks back through the block table.</li></ol></figure>
+<p>The shared input, <code>CommonAttentionMetadata</code>, carries what any paged kernel needs. Its main fields are:</p>
+<ul><li><code>query_start_loc</code> with shape (batch + 1): where each request's new tokens start in the flattened token list.</li><li><code>seq_lens</code>: the total length of each request after this step (cached context plus new tokens).</li><li><code>num_reqs</code>, <code>num_actual_tokens</code>, <code>max_query_len</code>, <code>max_seq_len</code>.</li><li><code>block_table_tensor</code>: the per-request block tables from PagedAttention.</li><li><code>slot_mapping</code>: for each new token, the flat cache slot its K and V go into.</li></ul>
+<figure><pre><code>import torch
+from dataclasses import dataclass
+from vllm.v1.attention.backend import (AttentionBackend, AttentionCGSupport,
+    AttentionImpl, AttentionMetadata, AttentionMetadataBuilder, MultipleOf)
+from vllm.v1.attention.backends.registry import AttentionBackendEnum, register_backend
+from ref_impl import write_kv, paged_attention   # part 3
+
+@dataclass
+class RefMetadata(AttentionMetadata):
+    qsl: list[int]              # query_start_loc
+    seq_lens: list[int]
+    block_table: torch.Tensor
+
+class RefBuilder(AttentionMetadataBuilder[RefMetadata]):
+    _cudagraph_support = AttentionCGSupport.NEVER  # uses Python lists
+    reorder_batch_threshold = None                 # any order works
+
+    def __init__(self, kv_cache_spec, layer_names, vllm_config, device):
+        super().__init__(kv_cache_spec, layer_names, vllm_config, device)
+
+    def build(self, common_prefix_len, m, fast_build=False):
+        n = m.num_reqs           # common_prefix_len is always 0
+        return RefMetadata(m.query_start_loc_cpu[:n + 1].tolist(),
+                           m.seq_lens[:n].tolist(),
+                           m.block_table_tensor[:n].long())
+
+@register_backend(AttentionBackendEnum.CUSTOM)
+class RefBackend(AttentionBackend):
+    forward_includes_kv_cache_update = False   # cache write is a separate op
+    @staticmethod
+    def get_name(): return &quot;CUSTOM&quot;
+    @staticmethod
+    def get_impl_cls(): return RefImpl
+    @staticmethod
+    def get_builder_cls(): return RefBuilder
+    @staticmethod
+    def get_supported_kernel_block_sizes(kv_cache_spec=None):
+        return [MultipleOf(16)]</code></pre><figcaption>A complete out-of-tree backend, part 1 of 3: declaration and builder, with names and signatures from vLLM main (commit 8d5e012). It has not been run inside vLLM; a CPU test with stub base classes ran parts 1 to 3 on lesson 4's batch and matched dense attention to 3.6e-7.</figcaption></figure>
+<figure><pre><code>class RefImpl(AttentionImpl[RefMetadata]):
+    def __init__(self, num_heads, head_size, scale, num_kv_heads=None,
+                 alibi_slopes=None, sliding_window=None, kv_cache_dtype=&quot;auto&quot;,
+                 logits_soft_cap=None, attn_type=&quot;decoder&quot;,
+                 kv_sharing_target_layer_name=None, **extra):
+        assert sliding_window is None and kv_cache_dtype == &quot;auto&quot;
+        self.num_heads, self.head_size, self.scale = num_heads, head_size, scale
+        self.num_kv_heads = num_kv_heads or num_heads
+        self.kv_cache_dtype = kv_cache_dtype
+
+    def do_kv_cache_update(self, layer, key, value, kv_cache, slot_mapping):
+        write_kv(key, value, kv_cache, slot_mapping.long(), self.head_size)
+
+    def forward(self, layer, query, key, value, kv_cache, attn_metadata,
+                output, output_scale=None, output_block_scale=None):
+        if attn_metadata is None:                  # memory-profiling run
+            return output.fill_(0)
+        m = attn_metadata
+        return paged_attention(query, kv_cache, m.qsl, m.seq_lens,
+                               m.block_table, self.scale, self.head_size, output)</code></pre><figcaption>Part 2: the per-layer impl. The signatures match AttentionImpl in vllm/v1/attention/backend.py. The impl refuses sliding windows and FP8 caches rather than computing them wrongly.</figcaption></figure>
+<figure><pre><code>import torch
+
+def write_kv(key, value, kv_cache, slot_mapping, head_size):
+    # kv_cache: [num_blocks, H_kv, block_size, 2*D]; view as [num_blocks, block_size, H_kv, 2*D]
+    k_cache, v_cache = kv_cache.transpose(1, 2).split(head_size, dim=-1)
+    bs = kv_cache.shape[2]
+    n = slot_mapping.shape[0]
+    keep = slot_mapping &gt;= 0                      # PAD_SLOT_ID = -1 rows are skipped
+    s = slot_mapping[keep]
+    k_cache[s // bs, s % bs] = key[:n][keep]
+    v_cache[s // bs, s % bs] = value[:n][keep]
+
+def paged_attention(query, kv_cache, qsl, seq_lens, block_table, scale, head_size, out):
+    k_cache, v_cache = kv_cache.transpose(1, 2).split(head_size, dim=-1)
+    bs = kv_cache.shape[2]
+    g = query.shape[1] // kv_cache.shape[1]       # query heads per KV head (GQA)
+    for r in range(len(seq_lens)):
+        q0, q1, L = qsl[r], qsl[r + 1], seq_lens[r]
+        if q1 == q0:
+            continue                               # padded request: query length 0
+        pos = torch.arange(L)
+        blk = block_table[r, pos // bs]            # gather this request's pages
+        k = k_cache[blk, pos % bs].repeat_interleave(g, dim=1)   # [L, H, D]
+        v = v_cache[blk, pos % bs].repeat_interleave(g, dim=1)
+        q = query[q0:q1]                           # [n, H, D]
+        s = torch.einsum(&quot;nhd,lhd-&gt;hnl&quot;, q, k) * scale
+        qpos = torch.arange(L - (q1 - q0), L)      # absolute positions of new tokens
+        s = s.masked_fill(pos[None, None, :] &gt; qpos[None, :, None], float(&quot;-inf&quot;))
+        out[q0:q1] = torch.einsum(&quot;hnl,lhd-&gt;nhd&quot;, s.softmax(-1), v)
+    return out</code></pre><figcaption>Part 3, ref_impl.py: the reference math in plain PyTorch. A token's K and V go to slot s, which is offset s mod B of block s // B; rows with slot -1 are padding. Each request then gathers its keys page by page and applies a causal mask. This part runs on a CPU; lesson 4 tests it.</figcaption></figure>
+<p>To use it, package the three parts as a plugin. A function listed under the <code>vllm.general_plugins</code> entry point imports the module, so <code>@register_backend</code> runs before the engine starts (vLLM's plugin system doc describes the entry point). Then start a small model with <code>--attention-backend CUSTOM</code> and compare greedy outputs against <code>FLASH_ATTN</code>.</p>
+<p>Expect the same greedy tokens on most prompts, but exact agreement is not guaranteed: the two kernels add up the same terms in a different order, and one flipped low bit can change a greedy choice later on (floating-point addition is not associative).</p>
+<p>Two details from the source are worth knowing. <code>build()</code> still takes <code>common_prefix_len</code>, but backend.py documents it as deprecated and always 0: there is no shared-prefix feature to implement. And <code>NEVER</code> has a consequence you can see in the startup log, covered in lesson 8.</p>
+<figure><pre><code># needs an NVIDIA GPU
+from vllm import LLM, SamplingParams
+greedy = SamplingParams(temperature=0, max_tokens=32)
+prompts = [&quot;The capital of France is&quot;, &quot;def fib(n):&quot;]
+outs = {}
+for b in [&quot;CUSTOM&quot;, &quot;FLASH_ATTN&quot;]:
+    llm = LLM(model=&quot;Qwen/Qwen3-0.6B&quot;, attention_backend=b)
+    outs[b] = [o.outputs[0].token_ids for o in llm.generate(prompts, greedy)]
+    del llm
+print(outs[&quot;CUSTOM&quot;] == outs[&quot;FLASH_ATTN&quot;])
+# startup log with CUSTOM, from resolve_cudagraph_mode_and_sizes:
+#   CUDAGraphMode.FULL_AND_PIECEWISE is not supported with ... (support:
+#   AttentionCGSupport.NEVER); setting cudagraph_mode=PIECEWISE because
+#   attention is compiled piecewise</code></pre><figcaption>Comparing the reference backend with FLASH_ATTN. Run each LLM in its own process if GPU memory is tight. The warning text is copied from vllm/config/compilation.py.</figcaption></figure>
+<p>Two builder class attributes come back in later lessons. <code>reorder_batch_threshold</code> is the longest query the builder still treats as a decode (the runner already sorts decodes to the front). <code>_cudagraph_support</code> says which batches this backend can run inside a captured CUDA graph.</p>
+<p>The registry is <code>AttentionBackendEnum</code> in <code>vllm/v1/attention/backends/registry.py</code>. Each member's value is a class path, for example <code>FLASH_ATTN</code>, <code>FLASHINFER</code>, <code>TRITON_ATTN</code>, <code>FLEX_ATTENTION</code>, <code>FLASHMLA</code>, <code>CUTLASS_MLA</code>, <code>FLASHINFER_MLA</code>, <code>TRITON_MLA</code>, <code>FLASH_ATTN_MLA</code>, <code>ROCM_ATTN</code>, <code>CPU_ATTN</code> and <code>CPU_MLA</code>. A <code>CUSTOM</code> placeholder lets plugins register their own. <code>ROCM_ATTN</code> runs on ROCm, AMD's GPU software platform, and <code>FLEX_ATTENTION</code> uses PyTorch's FlexAttention, which compiles an attention variant written as a small Python scoring function into a kernel.</p>
+<aside><strong>Key:</strong> <p>A backend is mostly a <em>declaration</em>: what it supports, plus two factories. Selection, batching, KV layout and CUDA graph capture are all driven by those declarations, so a backend never needs to know about the scheduler.</p></aside>
+<section><p><strong>Quiz:</strong> A model has 32 attention layers that all use the same backend and one KV cache group. In one engine step, how many times does that backend's metadata builder run <code>build()</code>?</p><ol type="A"><li>Once, and all 32 layers reuse the result</li><li>32 times, once per layer, because each layer has its own KV cache</li><li>Once per request in the batch</li><li>Zero times on decode steps, because decode metadata is cached</li></ol><details><summary>Answer</summary><p><strong>Once, and all 32 layers reuse the result</strong>. The builder runs once per step per KV cache group, and the layers in that group share the metadata object. Per-layer work happens in <code>AttentionImpl.forward</code>. That is why the Python work inside <code>forward</code> must stay small: it runs once per layer, every step.</p></details></section>
+<section><p><strong>Quiz:</strong> Which piece declares that a backend needs compute capability 8.0 or higher?</p><ol type="A"><li>The <code>AttentionImpl</code> instance, by checking the GPU inside <code>forward</code></li><li>The metadata builder, by raising during <code>build()</code></li><li>The <code>AttentionBackend</code> class, through <code>supports_compute_capability</code>, which selection calls before anything runs</li><li>The scheduler, which skips requests on unsupported GPUs</li></ol><details><summary>Answer</summary><p><strong>The <code>AttentionBackend</code> class, through <code>supports_compute_capability</code>, which selection calls before anything runs</strong>. Capabilities live on the backend class so they can be checked at startup. <code>validate_configuration</code> calls <code>supports_compute_capability</code> along with the head size, dtype, KV dtype and block size checks.</p></details></section>
+<section><p><strong>Quiz:</strong> A backend's <code>forward</code> allocates a new metadata tensor for every layer. Which part should have built that tensor, and how often?</p><ol type="A"><li>The impl, once per layer, which is fine</li><li>The builder, once per step per group</li><li>The backend class, once at startup</li><li>The scheduler, once per request</li></ol><details><summary>Answer</summary><p><strong>The builder, once per step per group</strong>. Metadata that every layer shares belongs in the builder, which runs once per step for each KV cache group, and the layers in that group reuse it. The impl's <code>forward</code> runs once per layer, so building it there repeats the same work for every layer, every step.</p></details></section>
+<p>  <a href="/courses/vllm-attention-backends/2">How vLLM chooses a backend: priority lists and validation →</a></p>
+</main></div>
+  </body>
+</html>

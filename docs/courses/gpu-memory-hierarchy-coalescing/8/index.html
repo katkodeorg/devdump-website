@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>The other paths: constant memory, read-only loads and L2 control (GPU memory hierarchy and coalescing, lesson 8) | DevDump</title>
+    <meta name="description" content="Lessons 1 to 7 used three paths: global loads through L1 and L2, shared memory, and registers. The SM has more read paths, each built for one access pattern, and the L2 can be steered. A tiny example first: a 9-tap blur, where every thread multiplies the same 9 weights by its own 9 neighboring…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/gpu-memory-hierarchy-coalescing/8" />
+    <meta property="og:title" content="The other paths: constant memory, read-only loads and L2 control (GPU memory hierarchy and coalescing, lesson 8)" />
+    <meta property="og:description" content="Lessons 1 to 7 used three paths: global loads through L1 and L2, shared memory, and registers. The SM has more read paths, each built for one access pattern, and the L2 can be steered. A tiny example first: a 9-tap blur, where every thread multiplies the same 9 weights by its own 9 neighboring…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/gpu-memory-hierarchy-coalescing/8" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/gpu-memory-hierarchy-coalescing.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"The other paths: constant memory, read-only loads and L2 control","url":"https://devdump.katkode.com/courses/gpu-memory-hierarchy-coalescing/8","isPartOf":{"@type":"Course","name":"GPU memory hierarchy and coalescing","url":"https://devdump.katkode.com/courses/gpu-memory-hierarchy-coalescing"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/gpu-memory-hierarchy-coalescing.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/gpu-memory-hierarchy-coalescing">GPU memory hierarchy and coalescing</a> · lesson 8 of 8</p><h1>The other paths: constant memory, read-only loads and L2 control</h1>
+<p>Lessons 1 to 7 used three paths: global loads through L1 and L2, shared memory, and registers. The SM has more read paths, each built for one access pattern, and the L2 can be steered.</p>
+<p>A tiny example first: a 9-tap blur, where every thread multiplies the same 9 weights by its own 9 neighboring pixels. The weights are identical across the warp and never change; the pixels differ per thread but are only read. Those two loads suit two different paths.</p>
+<p><strong>Constant memory</strong> is a 64 KB region of device memory (per the Best Practices Guide), declared with <code>__constant__</code>, written by the host with <code>cudaMemcpyToSymbol</code> and read-only in kernels. Each SM has a constant cache in front of it. The guide's rule: accesses to different addresses by threads within a warp are serialized, so the cost scales with the number of unique addresses the warp reads. If every lane reads the same address, constant memory can be as fast as a register.</p>
+<p>Jia et al. measured three levels on the V100: a 2 KiB L1 constant cache per SM with a broadcast latency of about 27 cycles, an L1.5 of at least 64 KiB at about 89, and L2 at about 245. Their measurements show the latency of one warp's constant load rising with the number of distinct addresses.</p>
+<figure><p><strong>Animation: Constant memory: which address each lane reads</strong></p><ol><li>taps[k] inside the loop: every lane reads the same address. One access, broadcast to all 32 lanes. This is what constant memory is for.</li><li>taps[threadIdx.x % 4]: four distinct addresses. The accesses are serialized, so this costs 4 passes instead of 1.</li><li>taps[threadIdx.x]: 32 distinct addresses, 32 serialized passes. Per-thread indexing is the wrong pattern for constant memory; use a global load.</li></ol></figure>
+<figure><pre><code>// constant memory: filter taps, written by the host, read by every thread
+__constant__ float taps[9];
+
+__global__ void blur9(const float* __restrict__ in, float* __restrict__ out, int n)
+{
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i &lt; 4 || i &gt;= n - 4) return;
+    float acc = 0.0f;
+    for (int k = 0; k &lt; 9; ++k)
+        acc += taps[k] * in[i + k - 4];   // taps[k]: same address for the whole warp
+    out[i] = acc;                          // in: const __restrict__, read-only path
+}
+
+void setup(const float* hostTaps)
+{
+    cudaMemcpyToSymbol(taps, hostTaps, 9 * sizeof(float));
+}</code></pre><figcaption>Constant memory for the uniform weights and a const __restrict__ pointer for the per-thread pixels. Syntax-checked with clang against a stub header; not run on an NVIDIA GPU.</figcaption></figure>
+<p><strong>The read-only data path.</strong> <code>__ldg(p)</code> performs a load through the read-only L1/texture cache. You rarely need to write it: the C++ language extensions say accesses through a <code>const</code> pointer marked <code>__restrict__</code> in a <code>__global__</code> function's parameters are compiled as read-only cache loads, <code>ld.global.nc</code> in PTX, like <code>__ldg</code>. The legacy guide adds the condition: the data must be read-only for the entire lifetime of the kernel.</p>
+<p><code>__restrict__</code> is a promise: for the pointer's lifetime, the memory it points to is accessed only through it. The compiler may then keep loaded values in registers, reorder loads past stores and remove repeated loads. The guide also warns that the extra values held in registers raise register pressure, which can lower occupancy.</p>
+<p><strong>When the promise is false.</strong> Call <code>blur9(x, x, n)</code> to blur in place and <code>in</code> and <code>out</code> alias. The compiler, trusting <code>__restrict__</code>, may reorder a load past a store or reuse a value it already loaded, and the read-only path is not required to see writes made during the same kernel. The result is wrong output with no error. An in-place blur is wrong even without <code>__restrict__</code>, because thread i overwrites a pixel that its neighbors still read, a race between threads. For an element-wise kernel that might be called in place, the fix is to leave its pointers unmarked.</p>
+<p><strong>Texture memory</strong> in one paragraph: a read-only path with a cache tuned for 2D locality, hardware interpolation and boundary addressing modes, described in the Best Practices Guide. The current Programming Guide says texture and surface memory give no performance advantage for non-graphics work on any currently supported NVIDIA GPU; filtering and addressing are still useful for images, which the <em>GPU image operators</em> course covers.</p>
+<p><strong>L2 persistence</strong> (compute capability 8.0 and newer). A data region accessed repeatedly is <em>persisting</em>; data touched once is <em>streaming</em>. You can set aside part of the L2 for persisting accesses with <code>cudaDeviceSetLimit(cudaLimitPersistingL2CacheSize, size)</code>, up to the device's <code>persistingL2CacheMaxSize</code>; streaming accesses may use that part only when it is idle. An <strong>access policy window</strong>, set on a stream or a CUDA graph kernel node, names a region (<code>base_ptr</code>, <code>num_bytes</code>) and a <code>hitRatio</code>: that fraction of accesses in the region, chosen at random by the hardware, get <code>hitProp</code> (persisting) and the rest <code>missProp</code> (streaming). The set-aside is disabled when the GPU runs in MIG (Multi-Instance GPU) mode.</p>
+<figure><pre><code>// keep a small, reused buffer resident in L2 (compute capability 8.0+)
+void persist(cudaStream_t stream, void* data1, size_t num_bytes, int device_id)
+{
+    cudaDeviceProp prop;
+    cudaGetDeviceProperties(&amp;prop, device_id);
+    size_t size = min(int(prop.l2CacheSize * 0.75), prop.persistingL2CacheMaxSize);
+    cudaDeviceSetLimit(cudaLimitPersistingL2CacheSize, size);   // set-aside
+
+    cudaStreamAttrValue attr;
+    attr.accessPolicyWindow.base_ptr  = data1;
+    attr.accessPolicyWindow.num_bytes = min((size_t)prop.accessPolicyMaxWindowSize, num_bytes);
+    attr.accessPolicyWindow.hitRatio  = 0.6;                       // hint, not a promise
+    attr.accessPolicyWindow.hitProp   = cudaAccessPropertyPersisting;
+    attr.accessPolicyWindow.missProp  = cudaAccessPropertyStreaming;
+    cudaStreamSetAttribute(stream, cudaStreamAttributeAccessPolicyWindow, &amp;attr);
+
+    // ... launch the kernels that reuse data1 in this stream ...
+
+    attr.accessPolicyWindow.num_bytes = 0;                         // window off
+    cudaStreamSetAttribute(stream, cudaStreamAttributeAccessPolicyWindow, &amp;attr);
+    cudaCtxResetPersistingL2Cache();                               // release the lines
+}</code></pre><figcaption>The Programming Guide's L2 persistence example as a function: set aside up to three quarters of L2, open a window on the reused buffer, then close it and reset the lines. Syntax-checked with clang against a stub header; not run on an NVIDIA GPU.</figcaption></figure>
+<figure><p><strong>Animation: The Best Practices Guide's sliding-window L2 experiment (A100)</strong></p><ol><li>Each thread updates one element of a small, frequently used region and one of a large streaming region. The A100 has 40 MB of L2; 30 MB are set aside.</li><li>Window on the persistent region, hitRatio 1.0: while the region fits in the 30 MB set-aside, the Best Practices Guide reports up to 50% better performance.</li><li>Past 30 MB with hitRatio still 1.0, persisting lines evict each other and performance drops by about 10%. A hint that oversubscribes the set-aside thrashes.</li><li>Fix from the guide: num_bytes = 20 MB and hitRatio = 20 MB / region size, so a random 20 MB stays resident and the rest streams. Good performance at every size.</li></ol></figure>
+<p>Persisting lines can outlive their use and squeeze later kernels. Closing the window (<code>num_bytes = 0</code>) stops new persisting accesses but leaves existing lines persisting; reset them with an access property of <code>cudaAccessPropertyNormal</code> or with <code>cudaCtxResetPersistingL2Cache()</code>. The guide strongly discourages waiting for the automatic reset.</p>
+<p><strong>Asynchronous copies</strong> are a last path, owned by other courses. On compute capability 8.0 and newer, <code>cp.async</code> (LDGSTS) copies 4, 8 or 16 bytes per thread from global to shared memory without passing through registers, and 16-byte copies can bypass L1. On 9.0 the Tensor Memory Accelerator (TMA) copies whole 1D to 5D tiles, and can swizzle them. The <em>CUTLASS and CuTe</em> course builds pipelines on both. Host-device memory (pinned, unified, transfers) belongs to <em>CPU and GPU co-scheduling</em> and <em>GPU memory allocators</em>.</p>
+<p><strong>In Metal.</strong> MSL has a <code>constant</code> address space: read-only buffers passed to a kernel, or program-scope variables that must be initialized where declared, next to the read-write <code>device</code> address space (MSL specification, section 4). The Apple documents opened for this course do not describe how the hardware serves divergent constant reads, so do not assume CUDA's serialization rule there. Put uniform parameters in <code>constant</code> and measure anything else.</p>
+<aside><strong>Warn:</strong> <p><strong>Misconception:</strong> <code>__restrict__</code> is a harmless performance hint you can add everywhere. It is a promise about aliasing. If two pointers can overlap, the compiler is free to produce wrong results, and the read-only path assumes nothing writes the data during the kernel.</p></aside>
+<aside><strong>Key:</strong> <p>Pick the path by the access pattern: one address per warp and small, constant memory; per-thread data that is read-only for the whole kernel, <code>const __restrict__</code>; a buffer reused across kernels, an L2 window; everything else, coalesced global loads and shared memory tiles.</p></aside>
+<section><p><strong>Quiz:</strong> 32 lanes of a warp read <code>coef[threadIdx.x % 4]</code> from a <code>__constant__</code> array. What does the Best Practices Guide's rule predict?</p><ol type="A"><li>Four serialized accesses, one per distinct address</li><li>One access, because constant memory always broadcasts</li><li>32 accesses, one per lane</li><li>A 4-way bank conflict, as in shared memory</li></ol><details><summary>Answer</summary><p><strong>Four serialized accesses, one per distinct address</strong>. Constant memory accesses to different addresses within a warp are serialized, and the cost scales with the number of unique addresses. Four distinct addresses mean four accesses. It is not a bank conflict: there are no banks in the rule, only distinct addresses.</p></details></section>
+<section><p><strong>Quiz:</strong> A kernel declared <code>scale(const float* __restrict__ in, float* __restrict__ out, int n)</code> is called as <code>scale(x, x, n)</code> to work in place. What is the problem?</p><ol type="A"><li>None; const already prevents any aliasing problem</li><li>It only makes the kernel slower because the read-only cache misses</li><li>The call breaks the restrict promise: in and out alias, so reordered or cached loads and the read-only path may give wrong results</li><li>The compiler rejects the call at compile time</li></ol><details><summary>Answer</summary><p><strong>The call breaks the restrict promise: in and out alias, so reordered or cached loads and the read-only path may give wrong results</strong>. __restrict__ promises the memory is accessed only through that pointer, and a const __restrict__ kernel parameter is compiled to read-only cache loads, valid only for data that no one writes during the kernel. Aliased in place, both promises are false, nothing checks them, and the output can be silently wrong.</p></details></section>
+<section><p><strong>Quiz:</strong> The L2 set-aside is 16 KB, an access policy window covers 32 KB, and hitRatio is 0.5. What does the hardware do, per the Programming Guide?</p><ol type="A"><li>Caches the whole 32 KB window, evicting older lines to keep the most recent 16 KB</li><li>Picks at random about 16 KB of the 32 KB to treat as persisting in the set-aside</li><li>Ignores the window because it is larger than the set-aside</li><li>Caches the first 16 KB of the window and streams the second</li></ol><details><summary>Answer</summary><p><strong>Picks at random about 16 KB of the 32 KB to treat as persisting in the set-aside</strong>. hitRatio is the fraction of accesses that receive hitProp, chosen at random. With 0.5, about half of the 32 KB window, 16 KB, persists in the set-aside, which avoids thrashing. With 1.0 the hardware tries to keep the whole window and evicts lines to keep the most recently used 16 KB.</p></details></section>
+<p><a href="/courses/gpu-memory-hierarchy-coalescing/7">← Shared memory for reuse: the tiled matrix multiply</a>  </p>
+</main></div>
+  </body>
+</html>

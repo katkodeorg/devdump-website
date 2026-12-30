@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Worked example: weighted vtime fairness in a few lines of BPF (sched_ext: writing Linux CPU schedulers in eBPF, lesson 5) | DevDump</title>
+    <meta name="description" content="scxsimple gets proportional fairness from one number per task, p-scx.dsqvtime, and one rule: the shared DSQ is ordered by vtime, smallest first. A task that runs gets charged vtime; a task with a higher weight is charged less for the same CPU time, so it comes back to the front sooner. Weights…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/sched-ext/5" />
+    <meta property="og:title" content="Worked example: weighted vtime fairness in a few lines of BPF (sched_ext: writing Linux CPU schedulers in eBPF, lesson 5)" />
+    <meta property="og:description" content="scxsimple gets proportional fairness from one number per task, p-scx.dsqvtime, and one rule: the shared DSQ is ordered by vtime, smallest first. A task that runs gets charged vtime; a task with a higher weight is charged less for the same CPU time, so it comes back to the front sooner. Weights…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/sched-ext/5" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/sched-ext.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Worked example: weighted vtime fairness in a few lines of BPF","url":"https://devdump.katkode.com/courses/sched-ext/5","isPartOf":{"@type":"Course","name":"sched_ext: writing Linux CPU schedulers in eBPF","url":"https://devdump.katkode.com/courses/sched-ext"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/sched-ext.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/sched-ext">sched_ext: writing Linux CPU schedulers in eBPF</a> · lesson 5 of 10</p><h1>Worked example: weighted vtime fairness in a few lines of BPF</h1>
+<p><code>scx_simple</code> gets proportional fairness from one number per task, <code>p-&gt;scx.dsq_vtime</code>, and one rule: the shared DSQ is ordered by vtime, smallest first. A task that runs gets charged vtime; a task with a higher weight is charged less for the same CPU time, so it comes back to the front sooner.</p>
+<p>Weights come from nice values. The fair class maps each nice value to a weight through its <code>sched_prio_to_weight</code> table: nice 0 is 1024, and each nice step multiplies or divides the weight by about 1.25 (nice 1 is 820). So two CPU-bound threads one nice level apart split a CPU about 55 to 45, since 1024 / (1024 + 820) is 55.5 percent. sched_ext hands BPF a different scale, the cgroup one, where the default weight is 100: the core multiplies the table weight by 100, divides by 1024 and rounds to the nearest integer, so nice 0 maps exactly to 100 and <code>p-&gt;scx.weight</code> lies in 1 to 10000.</p>
+<figure><pre><code class="language-latex">w = \mathrm{round}\!\left(\frac{w_{\text{nice}} \times 100}{1024}\right),\qquad \Delta v = \frac{(\text{SCX\_SLICE\_DFL} - \text{slice}_{\text{left}}) \times 100}{w}</code></pre><figcaption>Left: the weight w that BPF sees is the nice-table weight times 100 over 1024, rounded (sched_weight_to_cgroup()). Right: the vtime charge is the slice time used, the default slice minus what is left, times 100 over w (scx_simple's stopping()).</figcaption></figure>
+<p>So a weight-100 task is charged its real run time, and a weight-305 task about a third of it. Computed from the kernel's <code>sched_prio_to_weight</code> table: nice 0 gives $1024 \to 100$, nice -5 gives $3121 \to 305$, nice 5 gives $335 \to 33$, nice -10 gives $9548 \to 932$.</p>
+<p>Now the order of events, which decides the outcome. When a running task's slice ends, the core first calls <code>ops.dispatch(cpu, prev)</code>. Only after dispatch has moved the next task does it call <code>stopping()</code> on prev (the vtime charge) and <code>enqueue()</code> (back into the DSQ). <code>scx_simple</code>'s dispatch ignores <code>prev</code>, so <strong>the task whose slice just ended never competes in that pick</strong>.</p>
+<p>Take the prerequisite course's machine: a build A and a test run B at nice 0 ($w = 100$) and a backup C at nice 5 ($w = 33$), all CPU-bound on one CPU, all starting at vtime 0. A full 20 ms slice costs A or B 20 ms of vtime and costs C $20 \times 100/33 = 60.606$ ms. Ties in the DSQ go to the task queued first.</p>
+<figure><p><strong>Animation: Real scx_simple order on one CPU (v = vtime in ms at pick)</strong></p><ol><li>All three start at vtime 0, so the DSQ serves them in arrival order: A, B, C. Each time a slice ends, dispatch takes the DSQ head before the finished task is charged and queued again.</li><li>C was charged 60.606 for its slice. A and B (20 per slice) alternate: whenever one finishes, the other has the lowest vtime among the tasks that are waiting.</li><li>At 180 ms B has just finished and the waiting tasks are A at 80 and C at 60.606, so C runs. Then the cycle repeats: six slices shared by A and B, one for C.</li><li>After 280 ms (14 slices) A ran 120 ms, B 120 ms and C 40 ms: 3/7, 3/7 and 1/7 per cycle, close to the weight ratio 100 : 100 : 33 (42.9, 42.9 and 14.2 percent).</li></ol></figure>
+<section><p><strong>Predict:</strong> Remove B. Now only A (nice 0, weight 100) and a task D at nice -5 (weight 305) share the CPU. Its weight share would be 75 percent; under real scx_simple, what share does D get?</p><details><summary>Answer</summary><p><strong>50 percent, not 75.3.</strong> With two tasks the DSQ holds exactly one waiting task whenever a slice ends, and dispatch must take it, because the task that just ran is not back in the queue yet. So A and D strictly alternate whatever their weights. In general, on one CPU no task can run two slices in a row while another waits, so none gets more than half. Shares follow the weights only while no task's weight share is above one half.</p></details></section>
+<figure><pre><code># One CPU, CPU-bound tasks, scx_simple vtime mode, in kernel order:
+# dispatch moves the DSQ head, THEN prev is charged and re-enqueued.
+SLICE = 20_000_000                       # SCX_SLICE_DFL, ns
+
+def shares(weights, n=7000):
+    v = dict.fromkeys(weights, 0)
+    dsq = [(0, i, t) for i, t in enumerate(weights)]  # (vtime, seq, task)
+    vnow, seq, runs = 0, len(weights), dict.fromkeys(weights, 0)
+    dsq.sort(); cur = dsq.pop(0)[2]
+    for _ in range(n):
+        runs[cur] += 1
+        prev = cur
+        if dsq:                          # simple_dispatch: head of DSQ
+            dsq.sort(); cur = dsq.pop(0)[2]
+        v[prev] += SLICE * 100 // weights[prev]           # simple_stopping
+        if cur != prev:                                   # simple_enqueue
+            v[prev] = max(v[prev], vnow - SLICE)
+            dsq.append((v[prev], seq, prev)); seq += 1
+        vnow = max(vnow, v[cur])                          # simple_running
+    return {t: round(100 * r / n, 1) for t, r in runs.items()}
+
+print(shares({&quot;A&quot;: 100, &quot;B&quot;: 100, &quot;C&quot;: 33}))  # nice 0, 0, 5
+print(shares({&quot;A&quot;: 100, &quot;B&quot;: 305}))           # nice 0, -5
+print(shares({&quot;A&quot;: 100, &quot;B&quot;: 100, &quot;D&quot;: 305})) # nice 0, 0, -5</code></pre><figcaption>Python 3 model of the callbacks above, run over 7000 slices. Output: {'A': 42.9, 'B': 42.9, 'C': 14.2}, then {'A': 50.0, 'B': 50.0}, then {'A': 25.0, 'B': 25.0, 'D': 50.0}.</figcaption></figure>
+<figure><p><strong>Animation: Weight ratio versus real scx_simple: two nice 0 tasks and one nice -5</strong></p><ol><li>The weight ratio 100 : 100 : 305 would give D 305/505 = 60.4 percent and A and B 19.8 each.</li><li>Real scx_simple (the model above): D is capped at 50 percent because it can never run two slices in a row, and A and B split the rest, 25 percent each.</li></ol></figure>
+<p>Production schedulers close this gap in dispatch. <code>scx_bpfland</code>'s source describes the same trap: the kernel calls <code>ops.dispatch()</code> before it puts prev back, so taking the queue head &quot;hands the CPU over in strict rotation, and a nice 19 task got as much of it as a nice 0 one&quot;. Its fix: charge prev for what it ran and, if prev still wins against the queue head, refill prev's slice with <code>scx_bpf_task_set_slice()</code> and return. When <code>ops.dispatch()</code> returns and prev is still runnable with slice left, the core keeps running prev.</p>
+<figure><pre><code>void BPF_STRUCT_OPS(simple_dispatch, s32 cpu, struct task_struct *prev)
+{
+    if (prev &amp;&amp; (prev-&gt;scx.flags &amp; SCX_TASK_QUEUED)) {   /* still runnable */
+        struct task_struct *head = __COMPAT_scx_bpf_dsq_peek(SHARED_DSQ);
+        u64 used = SCX_SLICE_DFL - prev-&gt;scx.slice;
+        u64 v = prev-&gt;scx.dsq_vtime + scale_by_task_weight_inverse(prev, used);
+
+        if (!head || time_before(v, head-&gt;scx.dsq_vtime)) {
+            scx_bpf_task_set_dsq_vtime(prev, v);   /* charge it here...     */
+            scx_bpf_task_set_slice(prev, SCX_SLICE_DFL);
+            return;                                /* ...the core keeps prev */
+        }
+    }
+    scx_bpf_dsq_move_to_local(SHARED_DSQ, 0);
+}</code></pre><figcaption>Sketch of a prev-aware dispatch for scx_simple (it needs a sched_ext kernel). It charges prev itself because stopping() will not run for a slice that continues. In the Python model this rule gives 24.7/75.3 and 19.8/19.8/60.4: the weight ratios.</figcaption></figure>
+<figure><p><strong>Animation: Weight-ratio share of task B against task A</strong></p><ol><li>What weights promise: B's share is wB / (wA + wB). The fair class and a prev-aware dispatch deliver this; plain scx_simple on one CPU caps any task at 50 percent.</li><li>Raise A's weight to 305 (nice -5): B now needs weight 305 just to get half. Shares depend only on the weight ratio.</li></ol></figure>
+<section><p><strong>Predict:</strong> On a 4-CPU machine, task S slept for 10 s while vtime_now advanced from 0 to 10000 ms. Eight CPU-bound nice-0 tasks sit near vtime 10000. S wakes with dsq_vtime 0 and turns CPU-bound. Without the clamp in enqueue, what happens?</p><details><summary>Answer</summary><p>S has the lowest vtime at every pick it waits for, and keeps it for longer than it slept. It cannot run two slices in a row on one CPU (dispatch picks before S is queued again), but within a few ms another CPU's slice ends and picks it, so S runs about 80 percent of the time while the eight others share the remaining 3.2 CPUs. Their vtimes keep rising too, about 0.4 ms per ms each, so S gains only about 0.4 ms per ms on them: with evenly spaced slice ends, closing the 10000 ms gap takes about 25 s. That is the classic sleeper problem. scx_simple clamps S's vtime to <code>vtime_now - SCX_SLICE_DFL</code> = 9980, so S is at most one slice ahead.</p></details></section>
+<figure><p><strong>Animation: Sleeper credit with and without scx_simple's clamp</strong></p><ol><li>Unclamped: S wakes 10000 ms of vtime behind the CPU-bound tasks and wins almost every pick it waits for, for about 25 s: longer than it slept, since the others' vtimes keep rising while it catches up.</li><li>Clamped in enqueue to vtime_now - 20 ms: S is only 20 ms ahead, gets one slice of priority, then joins the rotation.</li></ol></figure>
+<aside><strong>Key:</strong> <p>Weighted vtime in sched_ext takes a few lines: order a custom DSQ by vtime, charge <code>used x 100 / weight</code> in <code>stopping</code>, and cap how far behind a waking task's vtime may be. Whether the weights actually hold depends on whether prev competes in <code>dispatch</code>; <code>scx_simple</code>'s does not, so on one CPU no task gets more than half.</p></aside>
+<aside><strong>Warn:</strong> <p>scx_simple charges <code>SCX_SLICE_DFL - p-&gt;scx.slice</code>. Its own comment warns that a task that yields has its slice zeroed and so is charged a full slice. Precise schedulers take explicit timestamps in <code>running</code> and <code>stopping</code> instead.</p></aside>
+<section><p><strong>Quiz:</strong> Under real scx_simple on one CPU, two CPU-bound tasks share it: one at nice 0 (weight 100) and one at nice 5 (weight 33). Roughly what share does the nice-5 task get in the long run?</p><ol type="A"><li>About 25 percent, the weight ratio 33 / 133</li><li>About 33 percent</li><li>About 10 percent</li><li>About 50 percent: dispatch always takes the only waiting task, so the two alternate</li></ol><details><summary>Answer</summary><p><strong>About 50 percent: dispatch always takes the only waiting task, so the two alternate</strong>. With two tasks, the task whose slice ended is not yet back in the DSQ when dispatch picks, so the other one always runs next. The weights change vtimes but never the order. With a prev-aware dispatch, or under the fair class, the nice-5 task would get about 25 percent.</p></details></section>
+<section><p><strong>Quiz:</strong> You remove the clamp from scx_simple's enqueue. Which symptom appears first?</p><ol type="A"><li>CPU-bound tasks starve each other in a round-robin cycle</li><li>A task waking from a long sleep wins nearly every pick for even longer than it slept, starving CPU-bound tasks</li><li>The verifier rejects the program because vtime can underflow</li><li>Nice values stop having any effect</li></ol><details><summary>Answer</summary><p><strong>A task waking from a long sleep wins nearly every pick for even longer than it slept, starving CPU-bound tasks</strong>. A sleeper's vtime stays where it was while running tasks keep advancing. Without the cap the waker is far behind and wins every pick it waits for until it catches up, which takes longer than the sleep because the others' vtimes keep rising: on a multi-CPU machine it runs almost continuously, hopping between CPUs, while the CPU-bound tasks share what is left.</p></details></section>
+<p><a href="/courses/sched-ext/4">← The scheduling cycle: select_cpu, enqueue, dispatch, run</a>  ·  <a href="/courses/sched-ext/6">Build, load and run your own scheduler end to end →</a></p>
+</main></div>
+  </body>
+</html>

@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Steering packets to cores: RSS, flow rules and NIC offloads (Kernel bypass: driving NICs and NVMe from user space (DPDK, SPDK), lesson 6) | DevDump</title>
+    <meta name="description" content="Lesson 5's rule, one queue per core, only works if the NIC sends every packet of a connection to the same queue. Take a NIC with 4 receive queues polled by 4 lcores. If packet 1 of a TCP connection lands on queue 0 and packet 2 on queue 3, two cores now share that connection's state (a lock) and…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/kernel-bypass/6" />
+    <meta property="og:title" content="Steering packets to cores: RSS, flow rules and NIC offloads (Kernel bypass: driving NICs and NVMe from user space (DPDK, SPDK), lesson 6)" />
+    <meta property="og:description" content="Lesson 5's rule, one queue per core, only works if the NIC sends every packet of a connection to the same queue. Take a NIC with 4 receive queues polled by 4 lcores. If packet 1 of a TCP connection lands on queue 0 and packet 2 on queue 3, two cores now share that connection's state (a lock) and…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/kernel-bypass/6" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/kernel-bypass.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Steering packets to cores: RSS, flow rules and NIC offloads","url":"https://devdump.katkode.com/courses/kernel-bypass/6","isPartOf":{"@type":"Course","name":"Kernel bypass: driving NICs and NVMe from user space (DPDK, SPDK)","url":"https://devdump.katkode.com/courses/kernel-bypass"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/kernel-bypass.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/kernel-bypass">Kernel bypass: driving NICs and NVMe from user space (DPDK, SPDK)</a> · lesson 6 of 11</p><h1>Steering packets to cores: RSS, flow rules and NIC offloads</h1>
+<p>Lesson 5's rule, one queue per core, only works if the NIC sends every packet of a connection to the same queue. Take a NIC with 4 receive queues polled by 4 lcores. If packet 1 of a TCP connection lands on queue 0 and packet 2 on queue 3, two cores now share that connection's state (a lock) and the packets can be processed out of order.</p>
+<p><strong>Receive side scaling</strong> (RSS) is the NIC feature that prevents this. In the words of the Linux scaling docs, the NIC applies a filter that assigns each packet to one of a small number of flows, typically a hash over the IP addresses and TCP or UDP ports. The low bits of the hash index an <strong>indirection table</strong> (also called the RETA, redirection table) whose entries are queue numbers. Same 4-tuple, same hash, same queue, same core.</p>
+<p>The hash is almost always <strong>Toeplitz</strong> (some NICs also offer a simple XOR hash). It takes a secret 40-byte (320-bit) key and an input made of the header fields in packet order: for IPv4 with TCP, the source address, destination address, source port and destination port, 12 bytes. Walk the input bit by bit from the left. Every time a bit is 1, XOR into the result the 32 bits of the key that start at that bit position.</p>
+<p>So the hash is a XOR of key windows, one per set input bit. That makes it <em>linear over GF(2)</em> (the arithmetic of bits where adding is XOR): the hash of two inputs XORed together is the XOR of their hashes. Linear means cheap in hardware, but also predictable, which is why the key matters.</p>
+<figure><p><strong>Animation: Hashing one TCP flow with Microsoft's verification key</strong></p><ol><li>Flow: 66.9.149.187 port 2794 to 161.142.100.80 port 1766, the first IPv4 test vector of Microsoft's RSS verification page, with its published 40-byte key (6d 5a 56 da ...).</li><li>Bit 0 is 0: nothing happens. Bit 1 is 1: XOR in key bits 1 to 32, the window 0xdab4adb4.</li><li>Bits 2 to 5 are 0. Bit 6 is 1: XOR in the window starting at bit 6, 0x5695b689. After the first byte the result is 0x8c211b3d.</li><li>After all 96 input bits the hash is 0x51ccc178, exactly the value Microsoft publishes for this tuple. A short script reproduces all five IPv4 with TCP test vectors.</li><li>The low 7 bits pick one of 128 RETA entries: 0x51ccc178 &amp; 127 = 120. With the table filled round robin over 4 queues (entry i holds i mod 4), entry 120 says queue 0.</li></ol></figure>
+<figure><pre><code class="language-latex">h = \bigoplus_{i\,:\,\text{bit}_i(\text{input}) = 1} K[i \,..\, i+31], \qquad \text{queue} = \text{RETA}[\,h \bmod 128\,]</code></pre><figcaption>K[i..i+31] is the 32-bit window of the key starting at bit i. A 12-byte input uses key bits 0 to 126, so a 40-byte key also covers the 36-byte IPv6 with TCP input.</figcaption></figure>
+<section><p><strong>Predict:</strong> The server's reply travels the other way: source 161.142.100.80 port 1766, destination 66.9.149.187 port 2794. Same key, same 128-entry table. Which queue does it land on?</p><details><summary>Answer</summary><p>Its hash is 0xfde799b2, low 7 bits 50, so RETA entry 50: <strong>queue 2</strong>, not queue 0. Swapping source and destination changes which input bits are set, and the windows they select are different. For a server that only receives one direction this does not matter. For a box that sees both directions of a connection, such as a NAT, firewall or intrusion detector, the request and the reply now arrive on different cores.</p></details></section>
+<p>Fixes for both-direction boxes are called <strong>symmetric RSS</strong>. DPDK lists two hash functions for it: <code>RTE_ETH_HASH_FUNCTION_SYMMETRIC_TOEPLITZ</code> replaces source and destination with their XOR, and <code>..._SYMMETRIC_TOEPLITZ_SORT</code> sorts addresses and ports before hashing. The Linux docs warn that XOR-ing fields reduces input entropy and could be exploited. A third trick needs no special function: a key whose 16-bit pattern repeats. With the key 6d 5a repeated 20 times, the same script gets 0x9fcc9fcc for both directions of the flow above (table entry 76, queue 0 both ways).</p>
+<p>The key also matters for balance. The Linux docs note that for a random key, the lowest bits of a header field fail to spread flows over all queues with probability 1/2, so drivers should use the kernel's <code>netdev_rss_key_fill()</code>. And the table should be at least 4 times larger than the queue count; 4x gives about 16% imbalance.</p>
+<figure><p><strong>Animation: RSS spreads flows, not packets: four queues, one elephant</strong></p><ol><li>1000 random client flows to port 443, hashed with the Microsoft key into a 128-entry table over 4 queues: 249, 263, 255 and 233 flows, close to 25% each. Computed with the same script.</li><li>Simplified load model: one of queue 0's flows turns into an elephant sending as many packets as the other 999 together. Queue 0 now carries 62.4% of all packets.</li><li>Adding queues cannot help: one flow always hashes to one queue, so one core is the ceiling for that flow. Only splitting the flow itself (or a pipeline stage after receive) spreads its work.</li></ol></figure>
+<p>RSS is a hash, so you cannot choose where a given flow lands. For exact steering DPDK has <strong>rte_flow</strong>, a generic API for NIC flow rules. A rule is attributes (ingress or egress, group, priority), a <strong>pattern</strong> that matches header fields layer by layer (ETH, then IPV4, then TCP, each with a spec and a mask), and a list of <strong>actions</strong>: <code>QUEUE</code> (send to one queue), <code>RSS</code> (hash over a chosen set of queues), <code>DROP</code>, and <code>MARK</code> (attach a 32-bit value the PMD returns in the mbuf), among many others. Call <code>rte_flow_validate()</code> first: the PMD says whether this NIC can do the rule in hardware.</p>
+<p>In <em>isolated mode</em> a port delivers only traffic that matches rules. The bifurcated drivers of lesson 11 use the same idea: rules decide which flows go to the DPDK queues and which stay with the kernel's interface. In testpmd the equivalent of the code below is <code>flow create 0 ingress pattern eth / ipv4 / tcp dst is 443 / end actions queue index 3 / mark id 7 / end</code>.</p>
+<figure><pre><code>#include &lt;stddef.h&gt;
+#include &lt;rte_flow.h&gt;
+
+/* Send TCP packets for port 443 to RX queue 3 and tag them with mark 7. */
+struct rte_flow *steer_https(uint16_t port, struct rte_flow_error *err)
+{
+    struct rte_flow_attr attr = { .ingress = 1 };
+
+    struct rte_flow_item_tcp tcp_spec = { .hdr.dst_port = RTE_BE16(443) };
+    struct rte_flow_item_tcp tcp_mask = { .hdr.dst_port = RTE_BE16(0xffff) };
+    struct rte_flow_item pattern[] = {
+        { .type = RTE_FLOW_ITEM_TYPE_ETH },             /* any Ethernet */
+        { .type = RTE_FLOW_ITEM_TYPE_IPV4 },            /* any IPv4 */
+        { .type = RTE_FLOW_ITEM_TYPE_TCP, .spec = &amp;tcp_spec, .mask = &amp;tcp_mask },
+        { .type = RTE_FLOW_ITEM_TYPE_END },
+    };
+
+    struct rte_flow_action_queue queue = { .index = 3 };
+    struct rte_flow_action_mark mark = { .id = 7 };      /* lands in mbuf hash.fdir.hi */
+    struct rte_flow_action actions[] = {
+        { .type = RTE_FLOW_ACTION_TYPE_QUEUE, .conf = &amp;queue },
+        { .type = RTE_FLOW_ACTION_TYPE_MARK,  .conf = &amp;mark },
+        { .type = RTE_FLOW_ACTION_TYPE_END },
+    };
+
+    if (rte_flow_validate(port, &amp;attr, pattern, actions, err) != 0)
+        return NULL;                                     /* NIC cannot do it */
+    return rte_flow_create(port, &amp;attr, pattern, actions, err);
+}</code></pre><figcaption>Pattern and action layout follow DPDK's flow_filtering example. Field names checked against DPDK's rte_flow.h and rte_tcp.h.</figcaption></figure>
+<p>A bound port also gives up the offloads the kernel driver used to switch on for you. In DPDK every offload is <strong>off unless the application requests it</strong>, per port or per queue, in <code>rte_eth_dev_configure()</code> and the queue setup calls, and only if <code>rte_eth_dev_info_get()</code> lists it as supported.</p>
+<ul><li><strong>RX checksums</strong>: with <code>RTE_ETH_RX_OFFLOAD_CHECKSUM</code> the NIC verifies IP, TCP and UDP checksums and the PMD reports the result in the mbuf's <code>ol_flags</code>, for example <code>RTE_MBUF_F_RX_IP_CKSUM_GOOD</code> or <code>_BAD</code>. The RSS hash can be delivered too (<code>RTE_MBUF_F_RX_RSS_HASH</code>).</li><li><strong>TX checksums</strong>: set <code>RTE_MBUF_F_TX_IPV4 | RTE_MBUF_F_TX_IP_CKSUM | RTE_MBUF_F_TX_TCP_CKSUM</code>, fill <code>l2_len</code> and <code>l3_len</code>, zero the IP checksum and put the pseudo-header sum in the TCP checksum field.</li><li><strong>TSO</strong> (TCP segmentation offload, see the zero-copy-io course): add <code>RTE_MBUF_F_TX_TCP_SEG</code>, <code>l4_len</code> and <code>tso_segsz</code>, and the NIC cuts one large send into MSS-sized segments.</li></ul>
+<figure><p><strong>Animation: A 9000-byte jumbo frame as a chain of mbufs</strong></p><ol><li>DPDK's default mbuf has 2048 bytes of data room (RTE_MBUF_DEFAULT_DATAROOM). A 9000-byte frame needs ceil(9000 / 2048) = 5 buffers.</li><li>The buffers are linked through each mbuf's next pointer. Only the first one holds the packet metadata: pkt_len = 9000, nb_segs = 5, the port and the offload flags.</li><li>Receiving chains needs RTE_ETH_RX_OFFLOAD_SCATTER and sending them RTE_ETH_TX_OFFLOAD_MULTI_SEGS. Code that only reads the first segment sees 2048 of 9000 bytes.</li></ol></figure>
+<aside><strong>Warn:</strong> <p>Misconception: the NIC still does what Linux used to make it do. After binding, nothing is enabled until you ask. Forget the TX checksum flags and packets leave with whatever checksum bytes the buffer held; ixy, which never chains buffers, stops with an error on a multi-segment frame. Its receive code even marks the spot: <em>this would be the place to implement RX offloading</em>.</p></aside>
+<aside><strong>Key:</strong> <p>RSS hashes each flow to a queue: balanced across many flows, fixed for any one flow, and not symmetric by default. Use rte_flow when a flow must go to a specific queue, and request every offload explicitly.</p></aside>
+<section><p><strong>Quiz:</strong> A DPDK NAT keeps per-connection state on the core that polls each queue. Requests are translated fine, but many replies arrive on a core that has no state for them. Why?</p><ol type="A"><li>The NIC drops RSS for reply packets</li><li>Toeplitz is not symmetric: the reply's swapped addresses and ports hash to a different table entry and usually a different queue</li><li>The reply packets are larger, so they use a different queue</li><li>rte_ring reorders the replies between cores</li></ol><details><summary>Answer</summary><p><strong>Toeplitz is not symmetric: the reply's swapped addresses and ports hash to a different table entry and usually a different queue</strong>. Swapping source and destination selects different key windows, so the hash differs (0x51ccc178 versus 0xfde799b2 in the example). Fix it with a symmetric hash function or key, with rte_flow rules, or by handing packets to the owning core.</p></details></section>
+<section><p><strong>Quiz:</strong> One customer's single bulk-transfer TCP connection saturates one core of your 16-queue DPDK appliance while the other cores idle. What helps?</p><ol type="A"><li>More RX queues, so RSS spreads the connection wider</li><li>A different RSS key</li><li>Larger rings on that queue</li><li>Nothing at the RSS level: one flow maps to one queue, so either the per-packet work on that core gets cheaper or the flow's work is split after receive</li></ol><details><summary>Answer</summary><p><strong>Nothing at the RSS level: one flow maps to one queue, so either the per-packet work on that core gets cheaper or the flow's work is split after receive</strong>. RSS keeps a flow on one queue by design, to keep its packets in order and its state on one core. More queues or keys move the flow but never split it. A pipeline stage after receive (lesson 5) can spread the processing.</p></details></section>
+<p><a href="/courses/kernel-bypass/5">← Scaling across cores: one queue per core, rings and mempools</a>  ·  <a href="/courses/kernel-bypass/7">No kernel, no TCP: user-space network stacks and dataplane designs →</a></p>
+</main></div>
+  </body>
+</html>

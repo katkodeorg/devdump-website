@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>SIMD distance kernels: lanes, FMA and the horizontal sum (Vector database internals: SIMD kernels, segments and disk, lesson 2) | DevDump</title>
+    <meta name="description" content="The scalar loop for (i...) s += ai bi handles one dimension per instruction. You already know SIMD registers hold several lanes: a 128-bit SSE or Arm Neon register holds 4 fp32 values, AVX2 (256-bit) holds 8 and AVX-512 holds 16. Distance kernels also lean on FMA (fused multiply-add): one…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/vector-database-internals/2" />
+    <meta property="og:title" content="SIMD distance kernels: lanes, FMA and the horizontal sum (Vector database internals: SIMD kernels, segments and disk, lesson 2)" />
+    <meta property="og:description" content="The scalar loop for (i...) s += ai bi handles one dimension per instruction. You already know SIMD registers hold several lanes: a 128-bit SSE or Arm Neon register holds 4 fp32 values, AVX2 (256-bit) holds 8 and AVX-512 holds 16. Distance kernels also lean on FMA (fused multiply-add): one…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/vector-database-internals/2" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/vector-database-internals.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"SIMD distance kernels: lanes, FMA and the horizontal sum","url":"https://devdump.katkode.com/courses/vector-database-internals/2","isPartOf":{"@type":"Course","name":"Vector database internals: SIMD kernels, segments and disk","url":"https://devdump.katkode.com/courses/vector-database-internals"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/vector-database-internals.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/vector-database-internals">Vector database internals: SIMD kernels, segments and disk</a> · lesson 2 of 9</p><h1>SIMD distance kernels: lanes, FMA and the horizontal sum</h1>
+<p>The scalar loop <code>for (i...) s += a[i] * b[i]</code> handles one dimension per instruction. You already know SIMD registers hold several <strong>lanes</strong>: a 128-bit SSE or Arm Neon register holds 4 fp32 values, AVX2 (256-bit) holds 8 and AVX-512 holds 16.</p>
+<p>Distance kernels also lean on <strong>FMA</strong> (fused multiply-add): one instruction computes $c + a \times b$ in every lane with a single rounding. A dot product is then just a stream of FMAs into an <strong>accumulator</strong> register, followed by one <strong>horizontal sum</strong> that adds the lanes together.</p>
+<figure><p><strong>Animation: A 16-d dot product with 8 AVX2 lanes</strong></p><ol><li>The accumulator starts at zero in all 8 lanes. Each lane will own every 8th dimension: lane 0 gets dimensions 0 and 8, lane 7 gets 7 and 15.</li><li>FMA 1 loads dimensions 0 to 7 of a and b and adds the products lane by lane: acc = (2, 2, 0, 1, 0, 2, 2, 2). One instruction, eight multiply-adds.</li><li>FMA 2 does dimensions 8 to 15 into the same register: acc = (4, 2, 2, 1, 3, 4, 2, 5). The loop is done; the answer is spread across 8 lanes.</li><li>Horizontal sum, step 1: add the upper 4 lanes to the lower 4 (4+3, 2+4, 2+2, 1+5) = (7, 6, 4, 6).</li><li>Step 2: add lanes 2 and 3 onto lanes 0 and 1: (11, 12).</li><li>Step 3: 11 + 12 = 23, which matches the scalar dot product. The reduction takes log2(8) = 3 add steps and runs once per distance, not once per dimension.</li></ol></figure>
+<figure><pre><code>#include &lt;immintrin.h&gt;
+#include &lt;stddef.h&gt;
+
+// Dot product of two fp32 vectors; d must be a multiple of 8 here.
+float dot_avx2(const float *a, const float *b, size_t d) {
+    __m256 acc = _mm256_setzero_ps();
+    for (size_t i = 0; i &lt; d; i += 8) {
+        __m256 va = _mm256_loadu_ps(a + i);
+        __m256 vb = _mm256_loadu_ps(b + i);
+        acc = _mm256_fmadd_ps(va, vb, acc);       // acc += va * vb, 8 lanes
+    }
+    // Horizontal sum: 8 lanes to 4, then 2, then 1.
+    __m128 s = _mm_add_ps(_mm256_castps256_ps128(acc),
+                          _mm256_extractf128_ps(acc, 1));
+    s = _mm_add_ps(s, _mm_movehl_ps(s, s));      // lanes 0,1 += lanes 2,3
+    s = _mm_add_ss(s, _mm_shuffle_ps(s, s, 1));  // lane 0 += lane 1
+    return _mm_cvtss_f32(s);
+}</code></pre><figcaption>A minimal AVX2 + FMA dot product. The final shuffles are the horizontal sum from the figure.</figcaption></figure>
+<figure><p><strong>Animation: Vector instructions for one 768-d distance</strong></p><ol><li>Dot product: 768 / lanes FMA instructions. 192 for 4 lanes, 96 for 8, 48 for 16, plus a few for the horizontal sum.</li><li>Squared L2 needs a subtract and an FMA per group of lanes ($t = x - y$, then acc += $t \times t$), so twice the instructions: 1,536, 384, 192, 96.</li></ol></figure>
+<p>Real libraries differ in how they get there:</p>
+<ul><li><strong>hnswlib</strong> hand-writes intrinsics (C functions that each map to one SIMD instruction). Its AVX-512 inner product does four 16-lane FMAs per loop iteration (64 floats), all into a single accumulator register, so a 768-d vector takes exactly 12 iterations, then calls <code>_mm512_reduce_add_ps</code> for the horizontal sum. At index creation it picks AVX-512, AVX or SSE after checking the CPU.</li><li><strong>FAISS</strong> (Facebook AI Similarity Search, from Meta) writes plain loops and lets the compiler vectorize them. The loops are wrapped in <code>FAISS_PRAGMA_IMPRECISE_FUNCTION_BEGIN</code>, which on GCC enables <code>associative-math</code> and on Clang turns precise floating point off, so the compiler may reorder the sum into lanes. Each kernel is compiled once per SIMD level (AVX2, AVX-512, Arm Neon, SVE and others), and a dynamic-dispatch build picks the highest level the CPU supports at run time.</li><li><strong>Lucene</strong> (the Java search library under Elasticsearch and OpenSearch) uses the Java Vector API with four independent FMA accumulators, then adds them and reduces the lanes.</li></ul>
+<p>Why four accumulators? Each FMA into the same register must wait for the previous one to finish (a dependency chain several cycles long). With four registers, four independent chains are in flight at once, which hides that latency. This matters most when vectors are in cache; when they come from DRAM the loads dominate anyway.</p>
+<p>hnswlib names its kernels by block size. A <strong>SIMD16</strong> kernel consumes the vectors in blocks of 16 floats and needs d to be a multiple of 16; a <strong>SIMD4</strong> kernel uses blocks of 4 and needs a multiple of 4. For any other d it uses a <strong>residual</strong> version: a SIMD body over the largest multiple of 16 (or 4), then a plain scalar loop for the few leftover elements, called the <strong>tail</strong>.</p>
+<figure><p><strong>Animation: hnswlib with d = 770: SIMD body plus a scalar tail</strong></p><ol><li>hnswlib chooses this residual version when d is not a multiple of 16 or of 4 and d is above 16. For d = 770 the body handles 768 elements.</li><li>The SIMD body processes 48 blocks of 16 floats.</li><li>Two elements are left over. They are handled by the plain scalar loop.</li><li>hnswlib returns 1 minus the dot product, so larger similarity means smaller distance. For d = 768 the residual step is skipped: 768 is a multiple of 16, so the pure SIMD16 kernel is used.</li></ol></figure>
+<p>A scalar tail is not the only option. <a href="https://github.com/ashvardanian/NumKong">NumKong</a> (the library formerly called SimSIMD) uses AVX-512 <strong>masked loads</strong>: for the last partial block it builds a lane mask with <code>_bzhi_u32</code> (a bit instruction that clears every bit from position n upward, so exactly n low bits stay set, one per remaining element) and loads with <code>_mm256_maskz_loadu_ps</code>, so missing lanes read as zero and no scalar loop is needed. Its AVX-512 f32 (fp32) dot product also widens to fp64 (64-bit doubles) before accumulating, trading speed for accuracy.</p>
+<section><p><strong>Predict:</strong> Take two random unit vectors in 768-d fp32. Compute their dot product (a) sequentially in fp32, (b) with 8 lane accumulators, (c) with 16 lane accumulators. Will the three answers be identical?</p><details><summary>Answer</summary><p>No. With a fixed random seed the fp64 reference was 0.041216347; sequential fp32 gave 0.041216370, 8 lanes 0.041216351 and 16 lanes 0.041216347. Floating-point addition is not associative, so every summation order rounds differently. The errors here are around $10^{-8}$, harmless for ranking in almost all cases, but two near-tied candidates can swap order between a scalar and a SIMD build. Tests should compare distances with a tolerance.</p></details></section>
+<aside><strong>Warn:</strong> <p>SIMD kernels are not bit-identical to the scalar loop. FAISS explicitly allows reassociation in its distance loops; that is a deliberate choice, not a bug. Do not assert exact equality of distances across CPUs or builds.</p></aside>
+<aside><strong>Tip:</strong> <p>If your embeddings are normalized at insert time, cosine similarity equals the dot product, so the database can run the cheaper dot kernel and skip computing norms per distance.</p></aside>
+<section><p><strong>Quiz:</strong> A colleague's AVX-512 kernel uses one accumulator and runs 768-d distances on vectors that fit in L1. Splitting it into four accumulators makes it faster. Why?</p><ol type="A"><li>Four accumulators halve the number of loads</li><li>Independent accumulators let several FMAs run in parallel instead of waiting on one dependency chain</li><li>AVX-512 cannot use a single register for more than 12 FMAs</li><li>Four accumulators avoid the horizontal sum</li></ol><details><summary>Answer</summary><p><strong>Independent accumulators let several FMAs run in parallel instead of waiting on one dependency chain</strong>. Each FMA into the same register must wait for the previous result. Four independent chains keep the FMA units busy. Loads and the final reduction are unchanged (the reduction even gets slightly longer).</p></details></section>
+<section><p><strong>Quiz:</strong> A kernel consumes 16 floats per step. For d = 100, how many full steps run, and what happens to the rest?</p><ol type="A"><li>7 steps, the last one reading past the end of the vector</li><li>6 steps; the last 4 elements are skipped as rounding noise</li><li>6 steps, then 4 elements in a scalar tail or a masked load</li><li>6.25 steps: the hardware rounds the last partial step itself</li></ol><details><summary>Answer</summary><p><strong>6 steps, then 4 elements in a scalar tail or a masked load</strong>. 6 x 16 = 96, so 6 full steps cover 96 elements and 4 are left. A plain seventh load would read 12 floats past the end of the vector, and skipping the 4 gives a wrong distance. They go to a short scalar loop (the tail) or to a masked load that reads the missing lanes as zero.</p></details></section>
+<p><a href="/courses/vector-database-internals/1">← Why one vector distance is mostly a memory problem</a>  ·  <a href="/courses/vector-database-internals/3">Quantized distance kernels: int8 dot products, bits and lookups →</a></p>
+</main></div>
+  </body>
+</html>

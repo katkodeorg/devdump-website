@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Pinned host memory: the precondition for overlap (CPU and GPU co-scheduling: streams, pinned memory and overlap, lesson 2) | DevDump</title>
+    <meta name="description" content="A normal host allocation from malloc, new or mmap is pageable. The operating system may swap those pages to disk or move them to different physical addresses at any time. The CUDA Programming Guide states it plainly: host allocations made through traditional mechanisms &quot;are not page-locked, which…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/cpu-gpu-coscheduling/2" />
+    <meta property="og:title" content="Pinned host memory: the precondition for overlap (CPU and GPU co-scheduling: streams, pinned memory and overlap, lesson 2)" />
+    <meta property="og:description" content="A normal host allocation from malloc, new or mmap is pageable. The operating system may swap those pages to disk or move them to different physical addresses at any time. The CUDA Programming Guide states it plainly: host allocations made through traditional mechanisms &quot;are not page-locked, which…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/cpu-gpu-coscheduling/2" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/cpu-gpu-coscheduling.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Pinned host memory: the precondition for overlap","url":"https://devdump.katkode.com/courses/cpu-gpu-coscheduling/2","isPartOf":{"@type":"Course","name":"CPU and GPU co-scheduling: streams, pinned memory and overlap","url":"https://devdump.katkode.com/courses/cpu-gpu-coscheduling"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/cpu-gpu-coscheduling.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/cpu-gpu-coscheduling">CPU and GPU co-scheduling: streams, pinned memory and overlap</a> · lesson 2 of 9</p><h1>Pinned host memory: the precondition for overlap</h1>
+<p>A normal host allocation from <code>malloc</code>, <code>new</code> or <code>mmap</code> is <strong>pageable</strong>. The operating system may swap those pages to disk or move them to different physical addresses at any time. The CUDA Programming Guide states it plainly: host allocations made through traditional mechanisms &quot;are not page-locked, which means they may be swapped to disk or physically relocated by the operating system&quot;.</p>
+<p>A DMA copy engine programs physical addresses and runs without the CPU. It cannot tolerate pages moving underneath it. So pageable memory cannot be the source or destination of a real asynchronous transfer.</p>
+<p><strong>Page-locked</strong> (also called <strong>pinned</strong>) memory is host memory the driver has asked the kernel to keep resident at a fixed physical address. The guide's rule: &quot;Page-locked host memory is required for asynchronous copies between the CPU and GPU. Page-locked host memory also improves performance of synchronous copies.&quot;</p>
+<p>What happens if you call <code>cudaMemcpyAsync</code> on a pageable buffer anyway? It does not fail. The guide's note is specific:</p>
+<p>&quot;<code>cudaMemcpyAsync()</code> will function correctly if host memory which is not pinned and page-locked is used, but it will revert to a synchronous behavior which will not overlap with other work.&quot;</p>
+<p>Underneath, the driver stages the data. NVIDIA's transfer-optimization article describes the mechanism: when a transfer from pageable memory is invoked, &quot;the CUDA driver must first allocate a temporary page-locked, or pinned, host array&quot;, copy your data into it with the CPU, and then DMA that array to the device. You pay an extra CPU-side memcpy, and the call behaves synchronously. This is the single most common reason an overlap attempt silently does nothing.</p>
+<p>The CUDA Runtime API's <a href="https://docs.nvidia.com/cuda/cuda-runtime-api/api-sync-behavior.html">synchronization notes</a> spell out what staging means for each call. A plain <code>cudaMemcpy</code> from pageable memory returns once your data has been copied into staging memory, while the DMA to the device may not have completed. For <code>cudaMemcpyAsync</code>, &quot;if pageable memory must first be staged to pinned memory, the driver may synchronize with the stream and stage the copy into pinned memory&quot;.</p>
+<p>How large the driver's staging buffer is, and whether a large transfer passes through it in several pieces, is not documented. This course simplifies staging to one extra CPU memcpy. Either way that CPU copy sits on the critical path of every pageable transfer, which is why pageable bandwidth depends on how fast the host runs memcpy, as the next measurements show.</p>
+<figure><p><strong>Animation: Pageable copy versus pinned copy</strong></p><ol><li>The pageable path. Your data starts in a buffer the OS is free to move, so the driver cannot hand its addresses to a copy engine.</li><li>Step one: the driver copies your bytes into a temporary page-locked staging buffer using the CPU. This copy is extra work that did not exist in your code.</li><li>Step two: the copy engine moves the staging buffer to the device by DMA. Because the host had to participate, cudaMemcpyAsync behaves synchronously and overlaps with nothing.</li><li>Allocate with cudaMallocHost instead and the staging step disappears. One DMA, started by the host and finished by the engine while the host moves on.</li><li>The measured gap on the laptop system in NVIDIA's transfer article: 2.31 GB/s pageable against 5.77 GB/s pinned for a 16 MB host to device transfer.</li></ol></figure>
+<p>How large is the bandwidth difference? It depends entirely on how fast the host can run that staging memcpy. NVIDIA's article reports results from its own small benchmark program, which times copies between host and device with CUDA events, for 16 MB transfers on two systems:</p>
+<ul><li>Laptop (Core i7-2620M, NVS 4200M): host to device 2.308 GB/s pageable, 5.774 GB/s pinned. A factor of 2.50.</li><li>Desktop (Core i7-3930K, GTX 680): host to device 5.369 GB/s pageable, 6.187 GB/s pinned. A factor of 1.15.</li></ul>
+<p>Same software change, very different payoff. On the weak-CPU laptop, 192 MB takes 83.17 ms pageable and 33.25 ms pinned. On the desktop, 35.76 ms against 31.03 ms. These numbers were measured in 2012 on devices of that era, so the absolute values do not transfer, but the shape of the result does: pinning raises bandwidth by an amount set by your host, and it is the only way to get asynchrony at all.</p>
+<figure><p><strong>Animation: Measured host to device bandwidth</strong></p><ol><li>Pageable transfers first. The laptop manages 2.31 GB/s, the desktop 5.37 GB/s. The difference is the CPU doing the staging memcpy, not the link.</li><li>Now the pinned numbers. The laptop gains 2.50x, the desktop only 1.15x: its CPU was already fast enough that staging was not the bottleneck.</li><li>For scale, the best practices guide quotes roughly 12 GB/s for pinned transfers on a PCIe x16 Gen3 card, against a 16 GB/s theoretical link. Simplified: newer links and NVLink are much faster, but the pinned requirement is unchanged.</li></ol></figure>
+<figure><pre><code>// Allocate page-locked host memory for anything you will stream.
+float *h_in, *h_out;
+cudaMallocHost(&amp;h_in,  inBytes);   // page-locked, DMA-able
+cudaMallocHost(&amp;h_out, outBytes);
+
+// Or page-lock a buffer you did not allocate (e.g. from a decoder library):
+// cudaHostRegister(thirdPartyPtr, inBytes, cudaHostRegisterDefault);
+
+cudaMemcpyAsync(d_in, h_in, inBytes, cudaMemcpyHostToDevice, stream);
+// ... host is free here ...
+
+cudaFreeHost(h_in);
+cudaFreeHost(h_out);
+// cudaHostUnregister(thirdPartyPtr);</code></pre><figcaption>cudaMallocHost allocates page-locked memory; cudaHostAlloc does the same with extra flags; cudaHostRegister page-locks an existing range.</figcaption></figure>
+<section><p><strong>Predict:</strong> A tensor is in pageable memory and you want it on the GPU fast. Is <code>t.pin_memory().to('cuda', non_blocking=True)</code> faster or slower than plain <code>t.to('cuda')</code>?</p><details><summary>Answer</summary><p><strong>Slower.</strong> PyTorch's <code>non_blocking</code> and <code>pin_memory</code> guide times a one-million-element tensor (current build; the tutorial reruns on each docs build, so the digits change): <code>pageable_tensor.to('cuda:0')</code> 0.3749 ms, <code>pinned_tensor.to('cuda:0')</code> 0.3134 ms, <code>pageable_tensor.pin_memory()</code> 0.1058 ms alone, and <code>pageable_tensor.pin_memory().to('cuda:0')</code> 0.4281 ms, roughly 1.15x the direct copy (the exact ratio changes from build to build).</p>
+<p>Pinning on the fly costs about what the staging copy cost, because it <em>is</em> a copy into page-locked memory, plus the page-locking itself. The guide warns the pattern &quot;can be up to twice as slow&quot;. Pinning only pays when the buffer is <strong>reused</strong>: allocate it once, fill it many times.</p></details></section>
+<aside><strong>Warn:</strong> <p>Pinned memory is a scarce global resource, not a free optimization. The best practices guide calls it scarce and says overuse can hurt overall system performance; pinning is also more expensive than a plain allocation. PyTorch's CUDA notes add: &quot;If you overuse pinned memory, it can cause serious problems when running low on RAM&quot;, and &quot;pinning is often an expensive operation&quot;. Pin a small number of long-lived staging buffers sized to one chunk, not every tensor in your pipeline, and on a two-socket server allocate them from a thread bound to the socket the GPU is attached to (non-uniform memory access, NUMA; <code>nvidia-smi topo -m</code> shows which).</p></aside>
+<figure><pre><code># PyTorch: pin once in the loader's worker, copy asynchronously in the train loop.
+loader = DataLoader(ds, batch_size=32, num_workers=4, pin_memory=True)
+
+for batch in loader:
+    # non_blocking=True is only truly async because the batch is pinned
+    x = batch.to(&quot;cuda&quot;, non_blocking=True)
+    y = model(x)
+
+# Unsafe in the other direction:
+#   out = y.to(&quot;cpu&quot;, non_blocking=True)
+#   out.mean()            # may read a half-filled buffer
+# torch.cuda.synchronize() (or an event) is required before reading out.</code></pre><figcaption>DataLoader(pin_memory=True) returns batches in pinned memory. PyTorch's guide warns that cuda_tensor.to(&quot;cpu&quot;, non_blocking=True).mean() &quot;will result in erroneous outputs&quot;. That call returns before the bytes arrive, so mean may read a half-filled buffer; synchronize first.</figcaption></figure>
+<section><p><strong>Quiz:</strong> Your profile shows a 16 ms H2D copy that never overlaps with the kernel, even though you call cudaMemcpyAsync on a non-default stream. What is the most likely cause?</p><ol type="A"><li>The stream was created without cudaStreamNonBlocking</li><li>The GPU has only one copy engine</li><li>The host buffer came from malloc, so the copy reverted to synchronous behavior</li><li>The kernel and the copy touch the same device allocation</li></ol><details><summary>Answer</summary><p><strong>The host buffer came from malloc, so the copy reverted to synchronous behavior</strong>. A pageable source makes cudaMemcpyAsync revert to synchronous behavior that &quot;will not overlap with other work&quot;. The stream flag matters only for interaction with the legacy default stream, a single copy engine still overlaps one transfer with kernels, and sharing a device allocation across streams is a correctness problem, not an overlap blocker.</p></details></section>
+<section><p><strong>Quiz:</strong> On which system does switching from pageable to pinned host memory help least, and why?</p><ol type="A"><li>The laptop, because its link is slower so the copy dominates either way</li><li>Neither; the ratio is a property of the PCIe generation, not the host</li><li>The desktop, because a faster GPU hides the staging copy behind the kernel</li><li>The desktop, because its CPU runs the driver's staging memcpy fast enough that staging was not the bottleneck</li></ol><details><summary>Answer</summary><p><strong>The desktop, because its CPU runs the driver's staging memcpy fast enough that staging was not the bottleneck</strong>. Pageable transfers were 5.369 GB/s on the desktop against 2.308 GB/s on the laptop, so the desktop's staging memcpy was already near link speed and pinning only added 1.15x there, against 2.50x on the laptop. The bottleneck being removed is host-side, which is why the benefit is a property of the host.</p></details></section>
+<section><p><strong>Quiz:</strong> Which of these is a sound pinning policy for a server that handles 64 concurrent requests?</p><ol type="A"><li>Call cudaHostRegister on every request buffer as it arrives and unregister on completion</li><li>Pin two staging buffers per worker stream, sized to one chunk, and reuse them for every request</li><li>Pin the whole request arena at startup so no request ever needs staging</li><li>Skip pinning and rely on the driver's staging buffer, which is pinned anyway</li></ol><details><summary>Answer</summary><p><strong>Pin two staging buffers per worker stream, sized to one chunk, and reuse them for every request</strong>. A small set of long-lived, reused staging buffers gets the asynchrony with bounded pinned footprint. Per-request registration pays the pinning cost on the critical path for every request; pinning a whole arena takes RAM away from the OS, which both NVIDIA and PyTorch warn against; and relying on the driver's staging buffer keeps the copy synchronous, which is exactly what we are trying to avoid.</p></details></section>
+<p><a href="/courses/cpu-gpu-coscheduling/1">← The naive loop: four stages, one at a time</a>  ·  <a href="/courses/cpu-gpu-coscheduling/3">Streams, the default stream trap, and events →</a></p>
+</main></div>
+  </body>
+</html>

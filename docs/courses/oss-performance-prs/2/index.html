@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Explain the speedup: profiles, counters and end-to-end impact (Performance PRs: benchmark evidence and regression checks, lesson 2) | DevDump</title>
+    <meta name="description" content="A job takes 10 seconds. You make one function twice as fast. Is the job now 5 seconds? Only if that function was the whole 10 seconds. If it took 1 second of the 10, the job now takes 9.5 seconds, a 5% gain, and the reviewer will want to know which of those two stories your PR is. A reviewer also…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/oss-performance-prs/2" />
+    <meta property="og:title" content="Explain the speedup: profiles, counters and end-to-end impact (Performance PRs: benchmark evidence and regression checks, lesson 2)" />
+    <meta property="og:description" content="A job takes 10 seconds. You make one function twice as fast. Is the job now 5 seconds? Only if that function was the whole 10 seconds. If it took 1 second of the 10, the job now takes 9.5 seconds, a 5% gain, and the reviewer will want to know which of those two stories your PR is. A reviewer also…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/oss-performance-prs/2" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/oss-performance-prs.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Explain the speedup: profiles, counters and end-to-end impact","url":"https://devdump.katkode.com/courses/oss-performance-prs/2","isPartOf":{"@type":"Course","name":"Performance PRs: benchmark evidence and regression checks","url":"https://devdump.katkode.com/courses/oss-performance-prs"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/oss-performance-prs.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/oss-performance-prs">Performance PRs: benchmark evidence and regression checks</a> · lesson 2 of 8</p><h1>Explain the speedup: profiles, counters and end-to-end impact</h1>
+<p>A job takes 10 seconds. You make one function twice as fast. Is the job now 5 seconds? Only if that function was the whole 10 seconds. If it took 1 second of the 10, the job now takes 9.5 seconds, a 5% gain, and the reviewer will want to know which of those two stories your PR is.</p>
+<p>A reviewer also believes a speedup more when the PR explains its <strong>mechanism</strong>: where the time went before, why the change removes it, and evidence that the explanation is right. This lesson builds that evidence for one small change, with every number measured.</p>
+<p>The tool for &quot;where does the time go&quot; is a <strong>sampling profiler</strong>. It interrupts the running program many times a second and records the current call stack; a function that appears in 40% of the samples used about 40% of the CPU time. Common choices: <code>perf record</code> and <code>perf report</code> for native code on Linux, <a href="https://github.com/benfred/py-spy">py-spy</a> for Python (it reads the process from outside, so no code changes; on macOS it must run as root), and Go's built-in <code>pprof</code> (<code>go test -cpuprofile</code> or <code>runtime/pprof</code>, read with <code>go tool pprof</code>).</p>
+<p>A <strong>flame graph</strong> draws those stacks as stacked boxes: width is the share of samples, the y-axis is stack depth, and the top edge is what was on the CPU. Brendan Gregg's page stresses that the x-axis is sorted alphabetically: it is not the passage of time. The perf-flame-graphs course covers recording and reading profiles in depth, and hardware-performance-counters covers the counters used below; here we only need the shares.</p>
+<figure><pre><code>// kv.go (shared): Encode writes each tagged field as name=value.
+func Encode(sb *strings.Builder, v any) {
+	rv := reflect.ValueOf(v)
+	for _, f := range cachedFields(rv.Type()) {
+		// ... write f.name, '=', the field value, '\n'
+	}
+}
+
+// main (before): re-reads struct tags with reflection on every call.
+func cachedFields(t reflect.Type) []field { return fieldsOf(t) }
+
+// branch (after): compute once per type, then reuse.
+var fieldCache sync.Map // reflect.Type to []field
+
+func cachedFields(t reflect.Type) []field {
+	if fs, ok := fieldCache.Load(t); ok {
+		return fs.([]field)
+	}
+	fs, _ := fieldCache.LoadOrStore(t, fieldsOf(t))
+	return fs.([]field)
+}</code></pre><figcaption>The worked example for the rest of the course: a toy Go package written for this lesson that encodes structs as key=value lines. The PR caches the per-type field list instead of rebuilding it with reflection on every call.</figcaption></figure>
+<figure><pre><code># The end-to-end job: encode 10 million records and SHA-256 each one.
+$ GOMAXPROCS=2 ./export-old -n 10000000 -cpuprofile old.prof
+10000000 records in 4.651 s
+$ go tool pprof -top -cum -focus=main.main export-old old.prof
+Showing nodes accounting for 0.76s, 16.78% of 4.53s total
+      flat  flat%   sum%        cum   cum%
+         0     0%     0%      0.76s 16.78%  main.main
+         0     0%     0%      0.65s 14.35%  example.com/kv.Encode
+         0     0%     0%      0.47s 10.38%  example.com/kv.cachedFields (inline)
+     0.03s  0.66%  0.66%      0.47s 10.38%  example.com/kv.fieldsOf
+     0.04s  0.88%  1.55%      0.25s  5.52%  runtime.growslice
+     0.02s  0.44%  2.43%      0.11s  2.43%  reflect.StructTag.Get (inline)
+     0.01s  0.22%  5.08%      0.09s  1.99%  crypto/sha256.Sum256</code></pre><figcaption>Real output (trimmed) on an ARM processor shared with other jobs, Go 1.24. flat is time in the function itself; cum adds everything it calls. Under main.main (0.76 s of samples), Encode has 0.65 s and the reflective field lookup alone 0.47 s.</figcaption></figure>
+<aside><strong>Warn:</strong> <p>Check that the profile is sane before reading it. In this run on macOS, most samples (3.77 s of 4.53 s) fell outside <code>main.main</code>, in runtime frames: 2.64 s in <code>runtime.kevent</code> under the garbage collector's start-the-world step and 0.85 s in <code>runtime.madvise</code>, even though the program was busy computing. We therefore read shares <em>within</em> the <code>main.main</code> subtree (<code>-focus</code>) and cross-check them against a benchmark. A profile whose top frame makes no sense is a measurement problem first.</p></aside>
+<figure><p><strong>Animation: Where main.main's samples went (seconds of samples)</strong></p><ol><li>Before: the reflective field lookup is 0.47 of main.main's 0.76 s of samples (62%). Encode as a whole is 0.65 s (86%). This is the mechanism the PR claims to remove.</li><li>After, same 10 million records: the cached lookup drops to 0.01 s of samples; the rest of Encode (0.21) and SHA-256 (0.08) barely move. The job's total samples under main.main fall from 0.76 to 0.34 s.</li></ol></figure>
+<p>A profile shows <em>where</em> time went; hardware <strong>counters</strong> show <em>what the CPU did</em>. The processor counts events such as instructions retired (completed), cycles, cache misses and branch mispredictions. On Linux <code>perf stat</code> reads them; on macOS, <code>/usr/bin/time -l</code> prints the process's instructions retired and cycles.</p>
+<p>The explanation &quot;we stopped re-reading struct tags on every call&quot; predicts fewer instructions in proportion to the time saved. Measured over 10 runs per side, alternating the two builds: the median count fell from 23.42 billion to 8.54 billion instructions (2.74x fewer) while the run time fell 2.66x. The counter moved the way the explanation predicts. If time had moved but instructions had not, the explanation is wrong: look at cycles and cache-miss counters for a memory effect (lesson 8 shows one), and rule out a layout accident (microbenchmarking-pitfalls) before claiming a win.</p>
+<p>Now the end-to-end question. <strong>Amdahl's law</strong> (Gene Amdahl, AFIPS Spring Joint Computer Conference, 1967) gives the overall speedup when only part of a run gets faster. Let $f$ be the fraction of the original run time spent in the part you changed and $s$ how many times faster that part became. The untouched part still takes $1-f$ of the old time and the changed part now takes $f/s$, so the new time is $(1-f) + f/s$ of the old one and the speedup is its inverse. As $s$ grows without limit the speedup approaches $1/(1-f)$: the part you did not touch sets the ceiling.</p>
+<figure><pre><code class="language-latex">S_{\text{overall}} = \frac{1}{(1-f) + f/s}, \qquad \lim_{s\to\infty} S_{\text{overall}} = \frac{1}{1-f}</code></pre><figcaption>f is the fraction of end-to-end time in the changed code, s its local speedup. Example: f = 0.5 and s = 2 give 1 / (0.5 + 0.25) = 1.33, so the job takes 25% less time.</figcaption></figure>
+<section><p><strong>Predict:</strong> Your microbenchmark shows a function got 2x faster (s = 2). The profile says that function is 5% of the service's request time (f = 0.05). What end-to-end gain should the PR claim?</p><details><summary>Answer</summary><p>About <strong>2.5% less time</strong> per request (speedup 1.026). Even an infinitely fast function would only give $1/(1-0.05) = 1.053$, a 5% gain. Headline the 2x in the microbenchmark section if you like, but the PR should state the end-to-end effect, ideally measured, so the reviewer can weigh it against the added code.</p></details></section>
+<figure><p><strong>Animation: Amdahl's law: overall speedup vs fraction sped up</strong></p><ol><li>s = 2: even at f = 0.9 the job gets only 1.82x faster, and at f = 0.05 it is 1.026x. Small f means small end-to-end gains whatever s is.</li><li>s = 3.78, the kv benchmark's local speedup. At f = 0.855 (Encode's share of main.main) the curve predicts 2.69x; the measured job speedup, the dot, is 2.66x.</li><li>s = 20: the curve hugs the limit 1/(1 - f). Past a point, making the hot function faster buys little; the untouched 1 - f dominates.</li></ol></figure>
+<p>The worked numbers, all measured in the same setup: the microbenchmark (commands in lesson 3, full table in lesson 5) puts Encode at 382.5 ns before and 101.2 ns after (benchstat, 10 interleaved runs each), so $s = 3.78$. The profile puts Encode at $f = 0.65/0.76 = 0.855$ of the job's own samples. Amdahl predicts $1/(0.145 + 0.855/3.78) = 2.69$x. Running the whole job (2 million records) 10 times per side, alternating the builds in the balanced order of lesson 3, gave medians of 0.881 s before and 0.331 s after: 2.66x, within about 1% of the prediction. Part of that closeness is luck: f rests on only 76 samples, and three reruns of the profile gave f from 0.80 to 0.86, predictions of 2.43x to 2.72x.</p>
+<p>That agreement is the evidence a reviewer wants: the profile located the cost, the counters confirmed the mechanism, the microbenchmark measured the local gain, and the end-to-end run confirmed it matters. A large mismatch would mean one of the four is wrong.</p>
+<aside><strong>Key:</strong> <p>Explain, then scale. Show where the time went (profile), why the change removes it (counters move as predicted), and what it is worth end to end (Amdahl's prediction checked against a measured run). A big local speedup in a function with a small f is a small PR.</p></aside>
+<section><p><strong>Quiz:</strong> A function is 20% of a batch job's run time (f = 0.2). Your PR makes that function 4 times faster. Roughly how much shorter does the job get?</p><ol type="A"><li>75% shorter, since the function is 4 times faster</li><li>20% shorter, since the function's share is gone</li><li>About 4 times shorter overall</li><li>About 15% shorter: new time is 0.8 + 0.2 / 4 = 0.85 of the old</li></ol><details><summary>Answer</summary><p><strong>About 15% shorter: new time is 0.8 + 0.2 / 4 = 0.85 of the old</strong>. Amdahl: the untouched 80% still takes 0.8 of the old time and the function takes 0.2 / 4 = 0.05, so the job runs in 0.85 of the old time (speedup 1.18). Even removing the function entirely would only save 20%.</p></details></section>
+<section><p><strong>Quiz:</strong> In a flame graph of your service, the box for <code>parseHeaders</code> sits to the left of <code>writeBody</code> and is three times wider. What does that tell you?</p><ol type="A"><li>parseHeaders appeared in about three times as many samples, so it used roughly three times the CPU time; left-to-right order means nothing about when it ran</li><li>parseHeaders ran first, then writeBody</li><li>parseHeaders is called three times as often as writeBody</li><li>parseHeaders has three times as many lines of code</li></ol><details><summary>Answer</summary><p><strong>parseHeaders appeared in about three times as many samples, so it used roughly three times the CPU time; left-to-right order means nothing about when it ran</strong>. Width is the share of samples containing that frame, a proxy for time on the CPU. The x-axis is sorted alphabetically, not by time, and a sampling profiler counts time, not calls: one slow call and many fast ones can have the same width.</p></details></section>
+<p><a href="/courses/oss-performance-prs/1">← What a reviewer needs before merging a speedup</a>  ·  <a href="/courses/oss-performance-prs/3">Noise and bias: making before and after comparable →</a></p>
+</main></div>
+  </body>
+</html>

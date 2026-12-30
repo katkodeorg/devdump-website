@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Lab: distill, then quantize a tiny CNN (PTQ, CLE, QAT) (Edge AI: quantization, pruning and small models for devices, lesson 10) | DevDump</title>
+    <meta name="description" content="Time to run the course on a real model you can train in a few minutes. The data is synthetic: 24x24 grayscale images of six stroke shapes (horizontal, vertical, two diagonals, a box and a plus) at random sizes, positions and brightness, with Gaussian noise and a random bright blob as a distractor;…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/edge-ai/10" />
+    <meta property="og:title" content="Lab: distill, then quantize a tiny CNN (PTQ, CLE, QAT) (Edge AI: quantization, pruning and small models for devices, lesson 10)" />
+    <meta property="og:description" content="Time to run the course on a real model you can train in a few minutes. The data is synthetic: 24x24 grayscale images of six stroke shapes (horizontal, vertical, two diagonals, a box and a plus) at random sizes, positions and brightness, with Gaussian noise and a random bright blob as a distractor;…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/edge-ai/10" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/edge-ai.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Lab: distill, then quantize a tiny CNN (PTQ, CLE, QAT)","url":"https://devdump.katkode.com/courses/edge-ai/10","isPartOf":{"@type":"Course","name":"Edge AI: quantization, pruning and small models for devices","url":"https://devdump.katkode.com/courses/edge-ai"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/edge-ai.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/edge-ai">Edge AI: quantization, pruning and small models for devices</a> · lesson 10 of 11</p><h1>Lab: distill, then quantize a tiny CNN (PTQ, CLE, QAT)</h1>
+<p>Time to run the course on a real model you can train in a few minutes. The data is synthetic: 24x24 grayscale images of six stroke shapes (horizontal, vertical, two diagonals, a box and a plus) at random sizes, positions and brightness, with Gaussian noise and a random bright blob as a distractor; 8,000 training and 3,000 test images. Everything runs on CPU PyTorch with 2 threads. Every number below is <strong>one run with fixed seeds</strong> on this toy task, so read it for the mechanism, not as a benchmark.</p>
+<figure><pre><code>import numpy as np, torch, torch.nn as nn, torch.nn.functional as F
+torch.set_num_threads(2)
+H, NCLS = 24, 6   # hline, vline, diag, anti-diag, box, plus
+
+def draw(cls, rng):
+    img = np.zeros((H, H), np.float32)
+    L, a = rng.integers(6, 11), rng.uniform(0.35, 1.0)
+    r, c = rng.integers(2, H - L - 1, size=2)
+    if cls == 0: img[r + L // 2, c:c + L] = a
+    elif cls == 1: img[r:r + L, c + L // 2] = a
+    elif cls == 2: img[r + np.arange(L), c + np.arange(L)] = a
+    elif cls == 3: img[r + np.arange(L), c + L - 1 - np.arange(L)] = a
+    elif cls == 4:
+        img[[r, r + L - 1], c:c + L] = a; img[r:r + L, [c, c + L - 1]] = a
+    else: img[r + L // 2, c:c + L] = a; img[r:r + L, c + L // 2] = a
+    br, bc = rng.integers(0, H - 2, size=2)            # distractor blob
+    img[br:br + 2, bc:bc + 2] += rng.uniform(0.2, 0.8)
+    return img + rng.normal(0, 0.25, img.shape).astype(np.float32)
+
+def block(ci, co, k=3, s=1, g=1):
+    return nn.Sequential(nn.Conv2d(ci, co, k, s, k // 2, groups=g, bias=False),
+                         nn.BatchNorm2d(co), nn.ReLU())
+
+class Student(nn.Module):          # conv, then two depthwise separable blocks
+    def __init__(s, a=12, b=24, c=48):
+        super().__init__()
+        s.f = nn.Sequential(block(1, a), block(a, a, s=2, g=a), block(a, b, k=1),
+                            block(b, b, s=2, g=b), block(b, c, k=1))
+        s.fc = nn.Linear(c, NCLS)
+    def forward(s, x):
+        return s.fc(s.f(x).mean((2, 3)))</code></pre><figcaption>The data generator and the MobileNet-style student: a 3x3 conv, then two depthwise plus pointwise pairs, global average pooling and a 6-way classifier. 2,406 parameters.</figcaption></figure>
+<p>The teacher is a plain 4-layer CNN with 32 to 128 channels: 130,662 parameters and about 10.8 million multiply-adds, against the student's 2,406 parameters and 168,768 multiply-adds. Distillation is recalled from its own course in one line: the student matches the teacher's temperature-softened outputs as well as the labels.</p>
+<figure><pre><code>def kd_loss(student_logits, teacher_logits, labels, T=4.0, alpha=0.9):
+    soft = F.kl_div(F.log_softmax(student_logits / T, 1),
+                    F.softmax(teacher_logits / T, 1), reduction=&quot;batchmean&quot;) * T * T
+    return alpha * soft + (1 - alpha) * F.cross_entropy(student_logits, labels)
+
+# 10 epochs of Adam with a one-cycle schedule, batch 64, for teacher and students
+for x, y in batches(xtr, ytr):
+    with torch.no_grad():
+        t = teacher(x)
+    loss = kd_loss(student(x), t, y)
+    opt.zero_grad(); loss.backward(); opt.step(); sched.step()</code></pre><figcaption>The distillation loss used, with T = 4 and alpha = 0.9 (the T squared factor keeps the soft gradients at a comparable scale).</figcaption></figure>
+<figure><p><strong>Animation: Test accuracy: teacher, student, distilled student</strong></p><ol><li>With all 8,000 labels: teacher 92.87%, student 91.00%, distilled student 91.20%. A 54x smaller model loses under 2 points, and the teacher adds only 0.2, too small to tell from seed noise, which was not measured (one seed per model).</li><li>With only 800 labelled images (40 epochs), the soft targets matter: 80.60% without the teacher, 85.23% with it. Distillation helps most when labels are scarce.</li></ol></figure>
+<p>Now quantize the distilled student. Batch norm is folded into the convolutions first (lesson 4 explains why that creates unequal channel ranges), then weights and activations are <strong>fake-quantized</strong>: rounded to the integer grid and immediately dequantized, so the float model sees exactly the rounding error an int8 kernel would. Activation ranges come from min-max calibration.</p>
+<figure><pre><code>def fold(conv, bn):                 # Conv + BatchNorm into one conv with bias
+    g = (bn.weight / torch.sqrt(bn.running_var + bn.eps)).detach()
+    return conv.weight.detach() * g[:, None, None, None], (bn.bias - bn.running_mean * g).detach()
+
+def qw(w, bits, per_channel):          # symmetric weights, codes in [-m, m]
+    m = 2 ** (bits - 1) - 1
+    s = (w.abs().amax(dim=(1, 2, 3), keepdim=True) if per_channel else w.abs().max()) / m
+    return torch.clamp(torch.round(w / s), -m, m) * s
+
+def qa(x, lo, hi):                     # asymmetric int8 activations (lesson 2)
+    lo, hi = min(lo, 0.0), max(hi, 0.0)
+    s = (hi - lo) / 255; z = round(-128 - lo / s)
+    return (torch.clamp(torch.round(x / s) + z, -128, 127) - z) * s
+
+# calibration: run n images through the float model and keep each tensor's min and max;
+# evaluation: qa() on every layer input, qw() on every weight, float math in between</code></pre><figcaption>Simulated quantization, the same math as lessons 2 and 4. After folding, the five conv layers have per-channel weight ranges that differ by 4.5x, 5.3x, 11.0x, 10.0x and 3.2x.</figcaption></figure>
+<figure><p><strong>Animation: Weight bits and scale granularity (activations int8)</strong></p><ol><li>At 8 bits the granularity hardly matters: 91.10% per-tensor and 91.07% per-channel against 91.20% float. The white paper reports the same for W8A8 on ImageNet models.</li><li>At 4 bits it does: per-tensor falls to 81.37%, per-channel keeps 88.73%. A 15-level grid (codes -7 to 7) cannot absorb an 11x range spread.</li></ol></figure>
+<section><p><strong>Predict:</strong> Activation ranges are calibrated by running n training images through the model and keeping each tensor's min and max. Predict what happens to W8 per-channel accuracy as n goes from 1 to 1,024.</p><details><summary>Answer</summary><p>Three random draws per size: with n = 1 the results are 91.53%, 90.27% and 87.73%, so one image can be lucky or can miss the range badly. From n = 16 on, every draw lands between 90.97% and 91.43%. Meanwhile the measured range of the final pooled features keeps widening, from a maximum of 1.24 with one image to 4.36 with 1,024, because more images give min-max more chances to see an extreme value. On this model wider ranges did not hurt, but with a rare outlier they would (lesson 2): that is when percentile or entropy calibration pays. The LiteRT docs suggest roughly 100 to 500 samples, and the white paper says 500 to 1,000 unlabeled images usually suffice for its pipeline.</p></details></section>
+<p>4-bit per-tensor lost 10 points, so apply lesson 5's workflow. The per-layer check (its first figure) blamed the first conv and the first pointwise layer. Then try the repairs, each measured on the same test set: CLE with an iterative pass over all four consecutive conv pairs, empirical bias correction from 256 calibration images, both together, and finally quantization-aware training.</p>
+<figure><p><strong>Animation: Repairing 4-bit per-tensor weights (activations int8)</strong></p><ol><li>Baseline: 81.37%. Equalizing only the two depthwise-pointwise pairs made it worse, 66.97%: the first pointwise layer alone at 4 bits fell from 86.97% to 76.30%.</li><li>Equalizing the whole chain brings every layer's channel spread to 1.5x to 2.1x and accuracy to 86.40%. Bias correction alone scored 2 points lower in this run (79.37%, one calibration set).</li><li>CLE plus bias correction: 89.07%, level with per-channel scales (88.73%); the 0.3-point gap is inside the 0.46-point spread from calibration draws alone. On MobileNetV2 the white paper found CLE ahead. No labels used.</li><li>QAT from the plain 4-bit model, with labels: 87.13%, 89.60% and 89.43% after epochs 1 to 3. It closes most of the gap, at the cost of a training run.</li></ol></figure>
+<figure><pre><code>def ste(x, xq):                     # straight-through estimator (lesson 4)
+    return x + (xq - x).detach()       # forward: quantized value; backward: identity
+
+params = [p for L in layers for p in (L[&quot;w&quot;], L[&quot;b&quot;])] + [fc_w, fc_b]
+for p in params: p.requires_grad_(True)
+opt = torch.optim.Adam(params, lr=5e-4)
+for epoch in range(3):
+    for x, y in batches(xtr, ytr):
+        for i, L in enumerate(layers):
+            x = ste(x, qa(x, *ranges[i]))                      # frozen calibrated ranges
+            w = ste(L[&quot;w&quot;], qw(L[&quot;w&quot;], bits=4, per_channel=False))
+            x = F.relu(F.conv2d(x, w, L[&quot;b&quot;], L[&quot;stride&quot;], L[&quot;pad&quot;], 1, L[&quot;groups&quot;]))
+        x = x.mean((2, 3))
+        x = ste(x, qa(x, *ranges[len(layers)]))
+        loss = F.cross_entropy(F.linear(x, ste(fc_w, qw4_2d(fc_w)), fc_b), y)
+        opt.zero_grad(); loss.backward(); opt.step()</code></pre><figcaption>Quantization-aware training on the folded model: fake quantization in the forward pass, straight-through gradients in the backward pass. Simplified: BN stays folded during QAT; qw4_2d is qw for the 2-D fc weight.</figcaption></figure>
+<aside><strong>Tip:</strong> <p>Reproduce it with 2 CPU threads: the teacher and four students train in about 3 minutes, the quantization runs in under 1. One seed per model was run, so seed noise is unknown; three calibration draws alone moved W8 accuracy by up to 0.46 points from n = 16 on. The 0.2-point distillation gain cannot be told from noise. The 4.6-point gain with 800 labels and the 10-point 4-bit drop are far above 0.46, but 800-image training may vary more by seed; only repeated seeds would confirm them.</p></aside>
+<section><p><strong>Quiz:</strong> In the lab, per-channel weight scales made no difference at 8 bits but were worth 7.4 points at 4 bits. Why?</p><ol type="A"><li>Per-channel scales only work with 4-bit kernels</li><li>Calibration was better in the 4-bit runs</li><li>With 255 levels (codes -127 to 127) even the smallest-range channel keeps enough steps under one shared scale; with 15 levels it is crushed onto a few codes</li><li>The 8-bit result was measured with float activations</li></ol><details><summary>Answer</summary><p><strong>With 255 levels (codes -127 to 127) even the smallest-range channel keeps enough steps under one shared scale; with 15 levels it is crushed onto a few codes</strong>. Channel ranges differed by up to 11x. At 8 bits the smallest channel still gets about 127/11, roughly 11 levels per side, which is enough for this model; at 4 bits it gets about 7/11, less than one level, so its weights round to -1, 0 or 1.</p></details></section>
+<section><p><strong>Quiz:</strong> Equalizing only some conv pairs made 4-bit accuracy drop from 81.4% to 67.0%, while equalizing all pairs raised it to 86.4%. What is the best explanation?</p><ol type="A"><li>Partial equalization moved the range imbalance into the output channels of the first pointwise layer, which no pair equalized</li><li>CLE changed the float function</li><li>CLE always hurts depthwise layers</li><li>The calibration set was too small</li></ol><details><summary>Answer</summary><p><strong>Partial equalization moved the range imbalance into the output channels of the first pointwise layer, which no pair equalized</strong>. The float accuracy after CLE was unchanged (91.20%), so the function is the same. Scaling a layer's input columns changes its output-channel ranges too, so a layer left out of the chain can end up more unequal than before. The white paper equalizes every consecutive pair, iterating until the ranges settle.</p></details></section>
+<p><a href="/courses/edge-ai/9">← Small language models on phones: weight-only 4-bit, choosing a format</a>  ·  <a href="/courses/edge-ai/11">Lab: prune, time on a CPU, and check a microcontroller budget →</a></p>
+</main></div>
+  </body>
+</html>

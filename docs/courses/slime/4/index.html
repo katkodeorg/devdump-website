@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Low-precision rollout: FP8 weights, FP8 KV cache and INT4 (slime: RL post-training with Megatron and SGLang, lesson 4) | DevDump</title>
+    <meta name="description" content="Start with one weight matrix of 256 x 384 values in bf16: 98,304 values at 2 bytes, 196,608 bytes. Cut it into tiles of 128 x 128 (a 2 x 3 grid of 6 tiles), store every value as a 1-byte FP8 number, and keep one 4-byte scale per tile. That is 98,304 + 6 x 4 = 98,328 bytes, almost exactly half.…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/slime/4" />
+    <meta property="og:title" content="Low-precision rollout: FP8 weights, FP8 KV cache and INT4 (slime: RL post-training with Megatron and SGLang, lesson 4)" />
+    <meta property="og:description" content="Start with one weight matrix of 256 x 384 values in bf16: 98,304 values at 2 bytes, 196,608 bytes. Cut it into tiles of 128 x 128 (a 2 x 3 grid of 6 tiles), store every value as a 1-byte FP8 number, and keep one 4-byte scale per tile. That is 98,304 + 6 x 4 = 98,328 bytes, almost exactly half.…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/slime/4" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/slime.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Low-precision rollout: FP8 weights, FP8 KV cache and INT4","url":"https://devdump.katkode.com/courses/slime/4","isPartOf":{"@type":"Course","name":"slime: RL post-training with Megatron and SGLang","url":"https://devdump.katkode.com/courses/slime"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/slime.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/slime">slime: RL post-training with Megatron and SGLang</a> · lesson 4 of 10</p><h1>Low-precision rollout: FP8 weights, FP8 KV cache and INT4</h1>
+<p>Start with one weight matrix of 256 x 384 values in bf16: 98,304 values at 2 bytes, 196,608 bytes. Cut it into tiles of 128 x 128 (a 2 x 3 grid of 6 tiles), store every value as a 1-byte FP8 number, and keep one 4-byte scale per tile. That is 98,304 + 6 x 4 = 98,328 bytes, almost exactly half.</p>
+<p>That halving is why slime's <a href="https://github.com/THUDM/slime/blob/main/docs/en/advanced/low-precision.md">low-precision guide</a> names one setup as the recommended production path for large MoE RL jobs: <strong>BF16 training in Megatron plus FP8 rollout in SGLang</strong>. Training keeps its bf16 checkpoint and numerics; only the copy SGLang samples from is quantized, which frees rollout memory for KV cache.</p>
+<p>Two terms. <strong>E4M3</strong> is the FP8 format used here: 1 sign bit, 4 exponent bits and 3 mantissa bits, with a largest finite value of 448. Because so few values fit, each tile is first divided by a <strong>scale</strong>: slime's converter takes the tile's largest absolute value and divides it by 448, so the biggest entry lands exactly on FP8's maximum. The scale is stored in FP32 next to the weight under the name <code>weight_scale_inv</code>, and the engine multiplies it back in when it uses the tile.</p>
+<p>One scale per tile rather than per matrix means a single large value only coarsens its own tile, as the next run shows. Here we follow what slime does with those tiles.</p>
+<figure><pre><code># 1. once: convert the BF16 HF checkpoint to block-wise FP8
+python tools/convert_hf_to_fp8.py \
+    --model-dir $BF16_MODEL \
+    --save-dir $FP8_MODEL \
+    --strategy block --block-size 128 128 \
+    --max-workers 4
+
+# 2. launch: Megatron still trains from the BF16 torch_dist copy
+--ref-load /path/to/model_torch_dist
+# ...while SGLang serves the FP8 Hugging Face checkpoint
+--hf-checkpoint /path/to/model-fp8-hf</code></pre><figcaption>From slime's low-precision guide. The only launch change is which Hugging Face checkpoint --hf-checkpoint points at.</figcaption></figure>
+<figure><pre><code># Run on CPU with slime's own converter function (commit 79aa41a)
+import importlib.util, torch
+torch.manual_seed(0)
+spec = importlib.util.spec_from_file_location(&quot;conv&quot;, &quot;tools/convert_hf_to_fp8.py&quot;)
+conv = importlib.util.module_from_spec(spec); spec.loader.exec_module(conv)
+w = (torch.randn(256, 384) * 0.02).to(torch.bfloat16)
+w[5, 300] = 1.0                      # one outlier, in tile (0, 2)
+q, s = conv.block_fp8(w.float(), [128, 128])
+print(q.dtype, tuple(q.shape), s.dtype, tuple(s.shape))
+print([[round(v * 1e5, 2) for v in row] for row in s.tolist()])
+print(w.numel() * 2, q.numel() + s.numel() * 4)
+
+# output
+# torch.float8_e4m3fn (256, 384) torch.float32 (2, 3)
+# [[20.38, 19.4, 223.21], [18.42, 18.86, 19.73]]   (scales x 1e5)
+# 196608 98328</code></pre><figcaption>One FP32 scale per 128 x 128 tile: a (2, 3) grid. The outlier's tile gets a scale about 11 times larger (1.0 / 448 = 0.00223); the other five tiles are unaffected, which is the point of block scaling.</figcaption></figure>
+<p>The converter quantizes every tensor whose name contains <code>weight</code> except those it must leave alone: names containing <code>embed</code>, <code>norm</code>, <code>lm_head</code>, <code>router</code> or <code>mlp.gate.</code> (the MoE router) and a few model-specific pieces such as linear-attention state parameters. Those stay bf16 and are listed under <code>modules_to_not_convert</code>.</p>
+<p>It then writes a <code>quantization_config</code> into the new <code>config.json</code>: <code>quant_method: fp8</code>, <code>fmt: e4m3</code>, <code>activation_scheme: dynamic</code> (activations are scaled on the fly at inference) and <code>weight_block_size: [128, 128]</code>. SGLang reads this to know the checkpoint is FP8. So does slime, at every weight update.</p>
+<figure><p><strong>Animation: One FP8 weight update (BF16 trainer, FP8 engines)</strong></p><ol><li>When the actor builds its weight updater, it loads config.json from --hf-checkpoint and keeps its quantization_config. This happens once, at startup.</li><li>Each sync starts as in lesson 3: shards are gathered across TP and EP ranks and converted, bucket by bucket, into full bf16 tensors with Hugging Face names.</li><li>quantize_params re-quantizes each Linear weight with new per-tile scales, since training changed the values. Embeddings, norms, the router and lm_head pass through in bf16.</li><li>The FP8 tensors and their scales travel over the same transport as before (CUDA IPC, NCCL or disk) and replace the engine's FP8 weights. Training itself never left bf16.</li><li>If config.json has no quantization_config, quantize_params returns the bf16 tensors unchanged: nothing in the sync path knows the engine expected FP8 tiles and scales.</li></ol></figure>
+<p>So <code>--hf-checkpoint</code> matters after startup. The actor reads that checkpoint's config when it creates the weight updater and passes <code>quantization_config</code> to it; every sync then quantizes the freshly trained bf16 weights before sending them. The same config is applied by <code>--save-hf</code>, which writes Hugging Face checkpoints &quot;with the same quantization config as <code>--hf-checkpoint</code>&quot;. The guide's one requirement follows: make sure the converted checkpoint's <code>config.json</code> contains the correct <code>quantization_config</code>.</p>
+<p>Now a worked example with a real model shape. Qwen3-30B-A3B's <a href="https://huggingface.co/Qwen/Qwen3-30B-A3B/blob/main/config.json">config.json</a> gives 48 layers, hidden size 2048, 32 query heads and 4 KV heads of dimension 128, and 128 experts of intermediate size 768 per layer (8 used per token). Counting matrices from those numbers gives 30,532,122,624 parameters, 61,064,245,248 bf16 bytes, which matches the <code>total_size</code> in the model's safetensors index exactly.</p>
+<p>Of those, 29.90 billion sit in attention and expert Linear weights that the converter quantizes, and 0.635 billion (embeddings, lm_head, routers, norms) stay bf16. The FP8 checkpoint is therefore about 29.90 GB + 1.27 GB + 7.3 MB of scales = 31.17 GB.</p>
+<figure><pre><code class="language-latex">b_{KV} = L \cdot H_{kv} \cdot d \cdot 2 \cdot s = 48 \cdot 2 \cdot 128 \cdot 2 \cdot 2 = 49{,}152 \text{ bytes per token per GPU}</code></pre><figcaption>KV-cache bytes per token: layers L, KV heads per GPU (4 heads split over a 2-GPU engine), head dimension d, 2 for keys and values, and s bytes per element (2 in bf16, 1 in fp8).</figcaption></figure>
+<section><p><strong>Predict:</strong> One 2-GPU rollout engine on 80 GB GPUs with --sglang-mem-fraction-static 0.7, so 56 GB per GPU for weights plus KV cache (treating each GPU as exactly 80 GB). Switching the weights from bf16 to FP8 halves them. Does the KV cache, and so the number of concurrent 32k-token sequences, double?</p><details><summary>Answer</summary><p>No. The KV pool is what is left after the weights: 56 - 30.53 = 25.47 GB per GPU in bf16, and 56 - 15.59 = 40.41 GB with FP8 weights. That is 1.59 times the space, from 15.8 to 25.1 sequences of 32,768 tokens. Halving the bytes per cached token with an FP8 KV cache is what doubles capacity again, to 50.2.</p></details></section>
+<figure><p><strong>Animation: Qwen3-30B-A3B on one 2-GPU engine (per GPU, 0.7 x 80 GB)</strong></p><ol><li>Weights per GPU in GB: 61.06 / 2 = 30.53 in bf16, 31.17 / 2 = 15.59 in FP8 (simplified: an even split over the 2 GPUs).</li><li>KV pool per GPU in GB: the 56 GB budget minus the weights. FP8 weights free 14.94 GB. An FP8 KV cache does not change the pool, only what fits in it.</li><li>Concurrent 32,768-token sequences: pool / (32,768 x bytes per token). 49,152 bytes per token in bf16 KV, 24,576 in FP8: 15.8, 25.1 and 50.2. Simplified: SGLang also reserves workspace, and real pools come from its startup log.</li></ol></figure>
+<p>On a single GPU the difference is starker: 61.06 GB of bf16 weights exceeds the 56 GB budget, so the bf16 model does not fit at all, while the 31.17 GB FP8 checkpoint leaves about 24.8 GB of KV cache.</p>
+<p>The FP8 KV cache is a pure pass-through flag, <code>--sglang-kv-cache-dtype fp8_e4m3</code>. It is rollout-side only and never changes Megatron's precision, and the guide marks it as requiring support from the model, attention backend and GPU. For hybrid models it covers attention-layer KV only: linear-attention recurrent state has its own <code>--sglang-mamba-ssm-dtype</code>.</p>
+<p>The guide's maturity table, in short:</p>
+<ul><li><strong>BF16 training + FP8 rollout</strong>: stable, the default for large MoE recipes.</li><li><strong>FP8 KV cache</strong>: depends on model, attention backend and GPU.</li><li><strong>INT4 rollout and INT4 QAT</strong> (quantization-aware training: the trainer simulates INT4 rounding in its forward pass so the policy adapts to it): beta. Convert with <code>tools/convert_hf_to_int4_direct.py</code> and turn on fake QAT with the <code>OPEN_TRAINING_INT4_FAKE_QAT_FLAG</code> environment variable and a group size of 128 (32 for Kimi-K2-Thinking).</li><li><strong>FP8 training + FP8 rollout</strong>: experimental (<code>--fp8-format e4m3 --fp8-recipe blockwise</code>). Weights are dequantized to bf16 and requantized at each sync, checkpoints are saved back as bf16 torch_dist, and <code>--fp8-param-gather</code> conflicts with CPU Adam.</li></ul>
+<aside><strong>Warn:</strong> <p>INT4 checkpoints use a <code>compressed-tensors</code> config whose <code>ignore</code> list also steers online quantization. The debug guide's example: if the MoE router <code>mlp.gate.weight</code> is not ignored, slime INT4-quantizes it, SGLang does not expect quantized names for the router and silently skips them, and the router weights end up all zeros. <code>--check-weight-update-equal</code> (lesson 3) catches this.</p></aside>
+<aside><strong>Key:</strong> <p>Low precision in slime is a rollout-side copy: train in bf16, serve FP8 from a converted checkpoint whose <code>quantization_config</code> the trainer reuses at every sync. The price is that SGLang now samples from a rounded policy, a gap between rollout and trainer probabilities that lesson 8 measures and corrects.</p></aside>
+<section><p><strong>Quiz:</strong> In a BF16-train, FP8-rollout run, a teammate says <code>--hf-checkpoint</code> only seeds SGLang at startup, so after the first sync it no longer matters what it points to. What is wrong with that?</p><ol type="A"><li>Nothing: weight sync always ships bf16 and SGLang quantizes on load</li><li>--hf-checkpoint is where Megatron loads its training weights from</li><li>SGLang reloads --hf-checkpoint from disk after every sync</li><li>The trainer reads quantization_config from that checkpoint's config.json and uses it to quantize the trained weights at every sync</li></ol><details><summary>Answer</summary><p><strong>The trainer reads quantization_config from that checkpoint's config.json and uses it to quantize the trained weights at every sync</strong>. The weight updater is created with the quantization_config of --hf-checkpoint, and quantize_params applies it to every bucket. Megatron trains from --ref-load or --load, not from the HF checkpoint, and SGLang receives tensors rather than rereading the file (except in disk transport, which writes a new checkpoint).</p></details></section>
+<section><p><strong>Quiz:</strong> After switching an MoE run to an INT4 rollout checkpoint, rewards collapse right after the first weight update and <code>--check-weight-update-equal</code> reports the router weights as all zeros on the SGLang side. What is the most likely cause?</p><ol type="A"><li>The KV cache is in FP8</li><li>The checkpoint's quantization ignore list does not cover <code>mlp.gate</code>, so the router was quantized and then skipped by SGLang</li><li>--sglang-mem-fraction-static is too high</li><li>Megatron cannot train INT4 models</li></ol><details><summary>Answer</summary><p><strong>The checkpoint's quantization ignore list does not cover <code>mlp.gate</code>, so the router was quantized and then skipped by SGLang</strong>. The debug guide describes exactly this: the router weight is a plain 2D tensor but not a Linear layer. Without an ignore entry such as <code>re:.*mlp\.gate\..*</code> it is quantized online, SGLang does not load quantized router names, and the router stays zero.</p></details></section>
+<p><a href="/courses/slime/3">← Moving weights from Megatron into SGLang</a>  ·  <a href="/courses/slime/5">Generating data: the rollout loop and your own functions →</a></p>
+</main></div>
+  </body>
+</html>

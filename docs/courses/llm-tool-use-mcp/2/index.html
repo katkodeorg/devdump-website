@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Tool calls are tokens: chat templates and parsers (LLM tool use and the Model Context Protocol (MCP), lesson 2) | DevDump</title>
+    <meta name="description" content="Under every chat API sits a plain sequence of tokens. A chat template is the model-specific recipe that turns a list of messages (system, user, assistant, tool) into one string before tokenization. Tool definitions and tool calls have to fit into that string too, and seeing exactly how they fit…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/llm-tool-use-mcp/2" />
+    <meta property="og:title" content="Tool calls are tokens: chat templates and parsers (LLM tool use and the Model Context Protocol (MCP), lesson 2)" />
+    <meta property="og:description" content="Under every chat API sits a plain sequence of tokens. A chat template is the model-specific recipe that turns a list of messages (system, user, assistant, tool) into one string before tokenization. Tool definitions and tool calls have to fit into that string too, and seeing exactly how they fit…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/llm-tool-use-mcp/2" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/llm-tool-use-mcp.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Tool calls are tokens: chat templates and parsers","url":"https://devdump.katkode.com/courses/llm-tool-use-mcp/2","isPartOf":{"@type":"Course","name":"LLM tool use and the Model Context Protocol (MCP)","url":"https://devdump.katkode.com/courses/llm-tool-use-mcp"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/llm-tool-use-mcp.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/llm-tool-use-mcp">LLM tool use and the Model Context Protocol (MCP)</a> · lesson 2 of 15</p><h1>Tool calls are tokens: chat templates and parsers</h1>
+<p>Under every chat API sits a plain sequence of tokens. A <strong>chat template</strong> is the model-specific recipe that turns a list of messages (system, user, assistant, tool) into one string before tokenization. Tool definitions and tool calls have to fit into that string too, and seeing exactly how they fit removes most of the mystery.</p>
+<p>The code below renders a one-tool conversation with the real chat template of Qwen3, an open-weight model family, using the Hugging Face <code>transformers</code> library. Nothing is generated; we only look at what the model would read.</p>
+<figure><pre><code>from transformers import AutoTokenizer
+tok = AutoTokenizer.from_pretrained(&quot;Qwen/Qwen3-1.7B&quot;)
+tools = [{&quot;type&quot;: &quot;function&quot;, &quot;function&quot;: {
+    &quot;name&quot;: &quot;get_weather&quot;,
+    &quot;description&quot;: &quot;Current temperature for a city, in Celsius.&quot;,
+    &quot;parameters&quot;: {&quot;type&quot;: &quot;object&quot;,
+                   &quot;properties&quot;: {&quot;city&quot;: {&quot;type&quot;: &quot;string&quot;}},
+                   &quot;required&quot;: [&quot;city&quot;]}}}]
+msgs = [{&quot;role&quot;: &quot;user&quot;, &quot;content&quot;: &quot;How warm is it in Oslo?&quot;},
+        {&quot;role&quot;: &quot;assistant&quot;, &quot;content&quot;: &quot;&quot;, &quot;tool_calls&quot;: [{&quot;type&quot;: &quot;function&quot;,
+          &quot;function&quot;: {&quot;name&quot;: &quot;get_weather&quot;, &quot;arguments&quot;: {&quot;city&quot;: &quot;Oslo&quot;}}}]},
+        {&quot;role&quot;: &quot;tool&quot;, &quot;content&quot;: &quot;{\&quot;temp_c\&quot;: 4}&quot;}]
+print(tok.apply_chat_template(msgs, tools=tools, tokenize=False,
+                              add_generation_prompt=True))</code></pre><figcaption>Run with transformers 5.27 against the Qwen3-1.7B tokenizer files. The output follows.</figcaption></figure>
+<figure><pre><code>&lt;|im_start|&gt;system
+# Tools
+
+You may call one or more functions to assist with the user query.
+
+You are provided with function signatures within &lt;tools&gt;&lt;/tools&gt; XML tags:
+&lt;tools&gt;
+{&quot;type&quot;: &quot;function&quot;, &quot;function&quot;: {&quot;name&quot;: &quot;get_weather&quot;, ...}}
+&lt;/tools&gt;
+
+For each function call, return a json object with function name and arguments within &lt;tool_call&gt;&lt;/tool_call&gt; XML tags:
+&lt;tool_call&gt;
+{&quot;name&quot;: &lt;function-name&gt;, &quot;arguments&quot;: &lt;args-json-object&gt;}
+&lt;/tool_call&gt;&lt;|im_end|&gt;
+&lt;|im_start|&gt;user
+How warm is it in Oslo?&lt;|im_end|&gt;
+&lt;|im_start|&gt;assistant
+&lt;tool_call&gt;
+{&quot;name&quot;: &quot;get_weather&quot;, &quot;arguments&quot;: {&quot;city&quot;: &quot;Oslo&quot;}}
+&lt;/tool_call&gt;&lt;|im_end|&gt;
+&lt;|im_start|&gt;user
+&lt;tool_response&gt;
+{&quot;temp_c&quot;: 4}
+&lt;/tool_response&gt;&lt;|im_end|&gt;
+&lt;|im_start|&gt;assistant</code></pre><figcaption>Real output (the tool JSON is abridged with ... here only). Tool definitions become system-prompt text; the call is JSON between tags; the result comes back inside a user turn.</figcaption></figure>
+<p>Three things stand out. The tool definitions are just <strong>text in the system prompt</strong>, with instructions on the output format. The model's call is ordinary generated text: JSON wrapped in <code>&lt;tool_call&gt;</code> tags, and in this tokenizer <code>&lt;tool_call&gt;</code> is a single added token (id 151657), never split into pieces. And the tool result is placed in a <strong>user</strong> turn wrapped in <code>&lt;tool_response&gt;</code>, so to the model it is simply more input.</p>
+<p>That last point is worth holding on to. Whatever a tool returns, the model reads it in the same channel as the user's words. Lesson 15 and the course <em>AI and LLM security: prompt injection, agents and model risks</em> build on this.</p>
+<figure><p><strong>Animation: Where the 196 tokens of this conversation go</strong></p><ol><li>The whole conversation is 196 tokens with the Qwen3 tokenizer. Each turn starts with &lt;|im_start|&gt; and a role name.</li><li>One small tool definition plus the format instructions cost 141 tokens of system prompt, sent on every request. The question itself is 12.</li><li>The assistant turn holding the call is 25 tokens, nearly all generated: tags plus JSON. Generated tokens are slower than read tokens, so verbose argument formats cost latency.</li><li>The result returns as a user turn (15 tokens), then the template opens a new assistant turn for the final answer.</li></ol></figure>
+<p>Something has to turn that generated text back into a structured call. In a serving engine this is a <strong>tool parser</strong>. vLLM, for example, enables it with <code>--enable-auto-tool-choice</code> and a <code>--tool-call-parser</code> that matches the model's template; its docs say Qwen2.5's template uses the Hermes style, and Qwen3 keeps that format, so the <code>hermes</code> parser applies. The parser scans the output for the tags, parses the JSON inside, and returns it to the API client as a <code>tool_calls</code> field. A minimal version takes a dozen lines.</p>
+<figure><p><strong>Animation: A minimal Hermes-style tool-call parser</strong></p><ol><li>Text before the tag stays as visible content; the tagged JSON becomes one call.</li><li>Two tagged blocks in one reply are two parallel calls. The model asked for both cities at once.</li><li>A missing closing brace. Free sampling can produce this; the parser must report it rather than crash or guess.</li><li>No tags at all: the model answered from memory instead of calling. Nothing forced it to use the tool.</li></ol></figure>
+<p>The vLLM docs also explain how the stricter modes work. With <code>tool_choice</code> set to a named function, or to <code>required</code>, vLLM constrains generation with its <strong>structured outputs</strong> backend, the constrained decoding from the prerequisite course: a token mask forces a well-formed call. Whether each argument is also pinned to the tool's schema depends on the parser: for parsers built on structural tags, the docs for the vLLM version used here say a tool must set <code>strict: true</code> (which also lets <code>auto</code> mode be constrained). In plain <code>auto</code> mode with no strict tools the model may write text or a call, and the parser takes what it gets, which is how malformed calls like scene 3 reach your code.</p>
+<aside><strong>Tip:</strong> <p>Measure the cost of your tool list. In this template one short tool plus its instructions took 141 tokens; real tools with long descriptions and nested schemas take far more, and every definition is resent on every request unless the provider caches the prompt prefix.</p></aside>
+<section><p><strong>Predict:</strong> Your server gets back a tool call whose JSON does not parse, in <code>auto</code> mode. Should it retry the whole request, send the error to the model, or drop the call?</p><details><summary>Answer</summary><p>Send the error back as a tool result marked as an error, with the parse message, so the model can correct itself on the next turn. That keeps the conversation valid (every call gets an answer) and is cheap. If malformed calls are frequent for a given tool, switch that request to a constrained mode (<code>required</code> or a named tool, or a provider's strict schema option) so the mask prevents them. Silently dropping the call leaves the model believing it ran.</p></details></section>
+<section><p><strong>Quiz:</strong> Why does the template place the tool result inside a <strong>user</strong> turn rather than a separate trusted channel?</p><ol type="A"><li>Because Qwen3 has no special tokens for tools</li><li>Because the system prompt is full</li><li>Because tool results are written by the user</li><li>Because the model reads a single token stream; roles and tags are conventions in that stream, not separate privilege levels</li></ol><details><summary>Answer</summary><p><strong>Because the model reads a single token stream; roles and tags are conventions in that stream, not separate privilege levels</strong>. Chat templates mark roles with tokens, but everything ends up in one sequence the model reads. A tool result carries no more authority than any other text in its context, which is why text returned by a tool can try to give the model orders.</p></details></section>
+<section><p><strong>Quiz:</strong> With vLLM, which setting guarantees that the tool-call arguments parse against the tool's JSON Schema?</p><ol type="A"><li>tool_choice auto with the hermes parser</li><li>tool_choice set to a named function or required, which uses the structured outputs backend (plus strict: true on the tool where the parser needs it)</li><li>Any setting, because the parser validates the schema</li><li>A higher temperature</li></ol><details><summary>Answer</summary><p><strong>tool_choice set to a named function or required, which uses the structured outputs backend (plus strict: true on the tool where the parser needs it)</strong>. In auto mode the parser only extracts what the model wrote. Named and required function calling route generation through structured outputs, so a token mask enforces the call format while sampling; on parsers built on structural tags, the arguments are pinned to the schema when the tool sets strict: true (in the vLLM version used here).</p></details></section>
+<p><a href="/courses/llm-tool-use-mcp/1">← What a tool call is: the model asks, your code acts</a>  ·  <a href="/courses/llm-tool-use-mcp/3">How a model learns when a call helps: Toolformer →</a></p>
+</main></div>
+  </body>
+</html>

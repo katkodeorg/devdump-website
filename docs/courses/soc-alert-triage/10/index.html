@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Cloud key misuse, and what Snowflake customers could see in 2024 (Security operations: alert triage and investigation, lesson 10) | DevDump</title>
+    <meta name="description" content="In the cloud, a stolen access key (a long secret string that lets a program call the provider's API as a particular identity) is as good as a stolen password with no MFA in front of it. AWS (Amazon Web Services) makes the first triage step easy: the access key ID itself says what kind of…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/soc-alert-triage/10" />
+    <meta property="og:title" content="Cloud key misuse, and what Snowflake customers could see in 2024 (Security operations: alert triage and investigation, lesson 10)" />
+    <meta property="og:description" content="In the cloud, a stolen access key (a long secret string that lets a program call the provider's API as a particular identity) is as good as a stolen password with no MFA in front of it. AWS (Amazon Web Services) makes the first triage step easy: the access key ID itself says what kind of…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/soc-alert-triage/10" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/soc-alert-triage.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Cloud key misuse, and what Snowflake customers could see in 2024","url":"https://devdump.katkode.com/courses/soc-alert-triage/10","isPartOf":{"@type":"Course","name":"Security operations: alert triage and investigation","url":"https://devdump.katkode.com/courses/soc-alert-triage"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/soc-alert-triage.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/soc-alert-triage">Security operations: alert triage and investigation</a> · lesson 10 of 16</p><h1>Cloud key misuse, and what Snowflake customers could see in 2024</h1>
+<p>In the cloud, a stolen <strong>access key</strong> (a long secret string that lets a program call the provider's API as a particular identity) is as good as a stolen password with no MFA in front of it. AWS (Amazon Web Services) makes the first triage step easy: the access key ID itself says what kind of credential it is. AWS's GuardDuty documentation explains that keys beginning <strong>AKIA</strong> are &quot;a long term customer-managed credential associated with an IAM user or AWS account root user&quot;, while keys beginning <strong>ASIA</strong> are &quot;a short term temporary credential generated by AWS Security Token Service&quot;. (IAM is Identity and Access Management, AWS's permission system; STS, the Security Token Service, issues temporary credentials, for example to a server or a role.) A leaked AKIA key works until someone deactivates it; an ASIA key expires on its own, but can still do a lot of damage first.</p>
+<p>The evidence is in <strong>CloudTrail</strong>, AWS's log of API calls. One trap to know before an incident: CloudTrail's documentation says &quot;By default, trails and event data stores do not log data events&quot;, which include reads of individual objects (files) in S3, Amazon Simple Storage Service. If nobody turned them on, you may see that a key listed buckets but not which files it read.</p>
+<p><strong>GuardDuty</strong> is AWS's managed threat detection service. One of its findings maps directly onto key theft: <code>UnauthorizedAccess:IAMUser/InstanceCredentialExfiltration.OutsideAWS</code>, default severity High. It fires when temporary credentials created for an EC2 (Elastic Compute Cloud) instance, a virtual server, are used &quot;from an external IP address&quot;, meaning the credentials may have been copied off the server.</p>
+<p>The same page lists the classic benign true positive: networks routed so that traffic leaves through an on-premises gateway rather than AWS's internet gateway (for example over a VPN connection) produce this finding legitimately. The fix there is a narrow suppression rule for that finding type and that gateway's IP range. It also warns that if activity from one remote host continues, GuardDuty's machine-learning model will &quot;identify this as an expected behavior&quot; and stop generating the finding for that host. A slow analyst can let a real intruder become the baseline.</p>
+<p>AWS's remediation guidance for a possibly compromised credential reads like a triage checklist: identify the IAM entity and the API call in the finding; review the entity's permissions; then &quot;contact the user of the credentials&quot; and confirm whether they made that call, at that time, from that IP. If you can confirm it, it is legitimate; &quot;If you can't confirm&quot;, treat it as a possible compromise of the key, the user's sign-in credentials, or the whole account.</p>
+<p>The script below runs the first part of that review over a simplified CloudTrail extract: what kind of key, any calls from unfamiliar networks, any discovery calls, any bulk reads.</p>
+<figure><pre><code>import ipaddress
+
+KNOWN_NETS = [ipaddress.ip_network(n) for n in
+              (&quot;192.0.2.0/24&quot;,)]          # SYNTHETIC office egress range
+RECON = {&quot;ListBuckets&quot;, &quot;GetCallerIdentity&quot;, &quot;ListUsers&quot;,
+         &quot;ListAccessKeys&quot;}
+
+def key_kind(key_id):
+    if key_id.startswith(&quot;AKIA&quot;):
+        return &quot;long-term (IAM user)&quot;
+    if key_id.startswith(&quot;ASIA&quot;):
+        return &quot;temporary (STS)&quot;
+    return &quot;unknown&quot;
+
+def review(events):
+    &quot;&quot;&quot;events: simplified CloudTrail records for ONE access key.&quot;&quot;&quot;
+    notes = []
+    new_ips = {e[&quot;sourceIPAddress&quot;] for e in events
+               if not any(ipaddress.ip_address(e[&quot;sourceIPAddress&quot;]) in n
+                          for n in KNOWN_NETS)}
+    if new_ips:
+        notes.append(f&quot;calls from unfamiliar IPs: {sorted(new_ips)}&quot;)
+    names = [e[&quot;eventName&quot;] for e in events]
+    if RECON &amp; set(names):
+        notes.append(f&quot;discovery calls: {sorted(RECON &amp; set(names))}&quot;)
+    reads = names.count(&quot;GetObject&quot;)
+    if reads &gt; 100:
+        notes.append(f&quot;{reads} object reads: possible bulk collection&quot;)
+    return key_kind(events[0][&quot;accessKeyId&quot;]), notes
+
+# SYNTHETIC: one key, normal use from the office, then a burst elsewhere
+ev = [{&quot;eventName&quot;: &quot;PutObject&quot;, &quot;sourceIPAddress&quot;: &quot;192.0.2.10&quot;,
+       &quot;accessKeyId&quot;: &quot;AKIAEXAMPLEKEY000001&quot;}]
+ev += [{&quot;eventName&quot;: n, &quot;sourceIPAddress&quot;: &quot;203.0.113.77&quot;,
+        &quot;accessKeyId&quot;: &quot;AKIAEXAMPLEKEY000001&quot;}
+       for n in [&quot;GetCallerIdentity&quot;, &quot;ListBuckets&quot;] + [&quot;GetObject&quot;] * 2400]
+print(review(ev))</code></pre><figcaption>cloudkey.py: review one access key's recent CloudTrail activity (field names follow CloudTrail; records simplified and synthetic).</figcaption></figure>
+<figure><pre><code>('long-term (IAM user)', [&quot;calls from unfamiliar IPs: ['203.0.113.77']&quot;, &quot;discovery calls: ['GetCallerIdentity', 'ListBuckets']&quot;, '2400 object reads: possible bulk collection'])</code></pre><figcaption>Output: a long-term key, a new source IP, the standard &quot;who am I and what is here&quot; calls, then 2,400 reads. The reads are only visible because S3 data events were enabled.</figcaption></figure>
+<p><strong>Snowflake, 2024: when the vendor was not breached but its customers were.</strong> Snowflake is a cloud data warehouse. In June 2024 Mandiant reported a campaign by a group it tracks as UNC5537 (UNC is Mandiant's prefix for an uncategorized cluster of activity not yet tied to a named group) against Snowflake customer accounts. Every incident it responded to traced back to stolen customer credentials, mostly from <strong>infostealer</strong> malware (malware that harvests saved passwords from a computer), some stolen as early as November 2020. Three things made it work: the accounts had no MFA, the stolen credentials were still valid (some unrotated for years), and there were no network allow lists limiting where logins could come from. Mandiant and Snowflake notified about 165 potentially exposed organisations.</p>
+<p>The detection story is humbling for SOCs: Mandiant first learned of it through threat intelligence about database records that had come from a victim's Snowflake instance, then notified the victim. The data had already left before most victims saw anything.</p>
+<figure><p><strong>Animation: What a Snowflake customer's logs could show (from Mandiant's report)</strong></p><ol><li>The attacker logs in with a username and password harvested by infostealer malware. No MFA, no network allow list. Mandiant saw mostly VPN exit addresses (Mullvad, Private Internet Access) as sources.</li><li>Reconnaissance: listing tables. Mandiant saw an attacker-named utility it tracks as FROSTBITE, and the database client DBeaver Ultimate, both visible in the login's client application field.</li><li>Staging: create a temporary stage (a storage area for data files), copy whole tables into it compressed with GZIP, then GET the files to the attacker's machine.</li><li>The first outside sign: data offered on criminal forums, picked up by threat intelligence. In April 2024 Mandiant traced records to a victim's instance and notified it.</li><li>The customer's SOC hunts its own login and query history: unfamiliar client application IDs, VPN source IPs, temporary stages, COPY INTO and GET from a user who never did that before.</li><li>Response: rotate credentials, enforce MFA, add network allow lists, and scope what each session read. Snowflake published detection and hardening guidance on May 30, 2024.</li></ol></figure>
+<aside><strong>Key:</strong> <p>Cloud and SaaS triage starts with three questions: what kind of credential is this, where is it being used from compared with normal, and what did it touch. The third question can only be answered if the right logs (S3 data events, the warehouse's query history) were switched on and kept long enough before the incident.</p></aside>
+<section><p><strong>Quiz:</strong> GuardDuty raises InstanceCredentialExfiltration.OutsideAWS for a web server's role credentials. The source IP is the company's own on-premises VPN gateway, and the web team confirms the server routes outbound traffic through it. What is the right outcome?</p><ol type="A"><li>Benign true positive: document it and add a suppression rule scoped to that finding type and the gateway's IP range</li><li>True positive: rotate everything and escalate</li><li>False positive: disable GuardDuty</li><li>Ignore it; GuardDuty will learn the behaviour anyway</li></ol><details><summary>Answer</summary><p><strong>Benign true positive: document it and add a suppression rule scoped to that finding type and the gateway's IP range</strong>. This is the benign case AWS describes, and AWS recommends exactly a two-criteria suppression rule. Letting the model learn it silently is worse: you lose the record of why, and anything later using that same remote address, including a real attacker behind the gateway, would stop producing findings.</p></details></section>
+<section><p><strong>Quiz:</strong> Mandiant's Snowflake investigation found that most stolen credentials had been exposed by infostealers long before use, some since 2020. Which control would have made those old credentials useless regardless of when they leaked?</p><ol type="A"><li>Longer log retention</li><li>Requiring MFA (and network allow lists) on the accounts</li><li>A larger SOC team</li><li>Geolocation-based alerting</li></ol><details><summary>Answer</summary><p><strong>Requiring MFA (and network allow lists) on the accounts</strong>. Mandiant names missing MFA, unrotated credentials and missing network allow lists as the three factors. MFA and allow lists block a leaked password outright; logging and staffing only help you notice afterwards.</p></details></section>
+<p><a href="/courses/soc-alert-triage/9">← Phishing reports and unusual data egress</a>  ·  <a href="/courses/soc-alert-triage/11">Ransomware precursors, and deciding fast: Colonial Pipeline →</a></p>
+</main></div>
+  </body>
+</html>

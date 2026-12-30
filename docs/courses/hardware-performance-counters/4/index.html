@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Counting a region from inside the program: groups, rdpmc, harnesses (Hardware performance counters: measuring why code is slow, lesson 4) | DevDump</title>
+    <meta name="description" content="perf stat counts the whole run, but you usually care about one loop. Tiny example: a program spends 0.9 s parsing input and 0.1 s in the kernel you are tuning. Its whole-run IPC is mostly the parser's, so a change to the kernel barely moves it. Lesson 2 counted one event around a printf. To…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/hardware-performance-counters/4" />
+    <meta property="og:title" content="Counting a region from inside the program: groups, rdpmc, harnesses (Hardware performance counters: measuring why code is slow, lesson 4)" />
+    <meta property="og:description" content="perf stat counts the whole run, but you usually care about one loop. Tiny example: a program spends 0.9 s parsing input and 0.1 s in the kernel you are tuning. Its whole-run IPC is mostly the parser's, so a change to the kernel barely moves it. Lesson 2 counted one event around a printf. To…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/hardware-performance-counters/4" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/hardware-performance-counters.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Counting a region from inside the program: groups, rdpmc, harnesses","url":"https://devdump.katkode.com/courses/hardware-performance-counters/4","isPartOf":{"@type":"Course","name":"Hardware performance counters: measuring why code is slow","url":"https://devdump.katkode.com/courses/hardware-performance-counters"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/hardware-performance-counters.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/hardware-performance-counters">Hardware performance counters: measuring why code is slow</a> · lesson 4 of 9</p><h1>Counting a region from inside the program: groups, rdpmc, harnesses</h1>
+<p><code>perf stat</code> counts the whole run, but you usually care about one loop. Tiny example: a program spends 0.9 s parsing input and 0.1 s in the kernel you are tuning. Its whole-run IPC is mostly the parser's, so a change to the kernel barely moves it.</p>
+<p>Lesson 2 counted one event around a <code>printf</code>. To compute a ratio such as IPC or branch misses per 1000 instructions for a region, you need several counters that started and stopped at the same moments, and you want reading them to cost little next to the region itself.</p>
+<p>The tool is the event group from lesson 3, opened by hand. Open the <strong>leader</strong> (say cycles) with <code>group_fd = -1</code> and <code>disabled = 1</code>, then open each <strong>member</strong> with <code>group_fd</code> set to the leader's file descriptor and <code>disabled = 0</code>. The man page explains that members do not start until the leader is enabled, and the kernel puts the whole group on counters together or not at all.</p>
+<p>Set <code>read_format</code> on the leader to <code>PERF_FORMAT_GROUP</code>, which returns every member's value in one <code>read</code>, plus <code>PERF_FORMAT_TOTAL_TIME_ENABLED</code> and <code>PERF_FORMAT_TOTAL_TIME_RUNNING</code>, so you can tell whether the group was multiplexed. <code>PERF_IOC_FLAG_GROUP</code> in the <code>ioctl</code> argument makes reset, enable and disable act on all members at once.</p>
+<figure><pre><code>struct read_format {          // returned with PERF_FORMAT_GROUP
+    u64 nr;                   // number of events in the group
+    u64 time_enabled;         // if PERF_FORMAT_TOTAL_TIME_ENABLED
+    u64 time_running;         // if PERF_FORMAT_TOTAL_TIME_RUNNING
+    struct {
+        u64 value;            // the event's count
+        u64 id;               // if PERF_FORMAT_ID
+        u64 lost;             // if PERF_FORMAT_LOST
+    } values[nr];
+};</code></pre><figcaption>Layout from perf_event_open(2). Optional fields appear only when their flag is set, so with just the three flags above each value is a single u64.</figcaption></figure>
+<figure><p><strong>Animation: A three-event group around one region</strong></p><ol><li>Describe the leader: cycles, user mode only, created disabled, and a read format that returns the whole group plus its enabled and running times.</li><li>Open the leader with no group (-1). It gets a file descriptor but counts nothing yet.</li><li>Open instructions and branch-misses with group_fd = lead. They are created enabled, but the man page says members wait for the leader.</li><li>Reset and enable the whole group just before the region. All three counters start together, so they see the same instructions.</li><li>Disable the group, then one read returns nr, both times and three values. Divide v[1] by v[0] for the region's IPC. The values depend on the machine.</li></ol></figure>
+<section><p><strong>Quiz:</strong> You open cycles and instructions as two separate events (no group), enable both around a loop, and other events are also open, so the kernel multiplexes. Why can instructions divided by cycles still be wrong?</p><ol type="A"><li>The kernel resets ungrouped counters at every read</li><li>Ungrouped events are rotated on and off counters independently, so each may have counted a different slice of the loop</li><li>Two file descriptors cannot both be enabled at once</li><li>Cycles and instructions always share one counter</li></ol><details><summary>Answer</summary><p><strong>Ungrouped events are rotated on and off counters independently, so each may have counted a different slice of the loop</strong>. Only a group is scheduled as a unit. Two lone events each get their own time slices, so one may have run in the fast part of the loop and the other in the slow part. A group, read with time_enabled and time_running, covers the same instructions even if it is multiplexed, though only for the slices it ran in.</p></details></section>
+<p>Each <code>read</code> is a system call: the program enters the kernel and comes back. Vince Weaver measured perf_event self-monitoring (ISPASS 2015) and notes that reading a counter register can itself take hundreds of cycles, and more when it must go through a system call; they found that default self-monitoring code (such as PAPI's) could cost up to an order of magnitude more than the older perfctr and perfmon2 interfaces: too much to wrap around a short region.</p>
+<p>x86 has an instruction that reads a counter from user space, <code>rdpmc</code> (read performance-monitoring counter). Linux allows it once you <code>mmap</code> the event's file descriptor: the first page is a <code>perf_event_mmap_page</code>, where the kernel publishes <code>index</code> (which hardware counter the event sits on, plus one), <code>offset</code> (the count it has already saved), <code>pmc_width</code> (how many bits the hardware counter has) and <code>cap_user_rdpmc</code> (whether user-space reads are allowed).</p>
+<figure><pre><code>struct perf_event_mmap_page *pc =
+    mmap(NULL, getpagesize(), PROT_READ, MAP_SHARED, fd, 0);
+u32 seq, idx; u64 count;
+do {
+    seq = pc-&gt;lock;             // seqlock: remember the version
+    barrier();
+    idx = pc-&gt;index;            // 0 means not on a counter now
+    count = pc-&gt;offset;         // the part the kernel already saved
+    if (pc-&gt;cap_user_rdpmc &amp;&amp; idx) {
+        s64 pmc = rdpmc(idx - 1);   // read the live counter
+        pmc &lt;&lt;= 64 - pc-&gt;pmc_width; // sign-extend the narrow value
+        pmc &gt;&gt;= 64 - pc-&gt;pmc_width;
+        count += pmc;
+    }
+    barrier();
+} while (pc-&gt;lock != seq);      // kernel changed it meanwhile: retry</code></pre><figcaption>The read loop from perf_event_open(2), with the time fields left out. x86 Linux only.</figcaption></figure>
+<p>Why the retry loop? The kernel can move the event to another counter, take it off for multiplexing, or fold an overflow into <code>offset</code> at any moment. It bumps <code>lock</code> (a <strong>seqlock</strong>: a version number readers check) whenever it changes the page, so if <code>lock</code> changed while you read, you read again. <code>index</code> 0 means the event is not on a counter right now, and the count is just <code>offset</code>.</p>
+<p>Three cautions from the sources. The man page says <code>rdpmc</code> is &quot;not necessarily faster&quot; than other methods, and since Linux 4.0 it works only while an event is enabled in your process. Weaver found the first access to the mapped page takes a page fault that costs thousands of cycles, fixed by touching the page or mapping it with <code>MAP_POPULATE</code>. And the kernel's topdown.txt warns against instrumenting tiny regions such as single basic blocks, because out-of-order overlap makes the result inaccurate.</p>
+<section><p><strong>Predict:</strong> On macOS, <code>proc_pid_rusage</code> returns your process's instructions and cycles with no special permission (the same totals <code>/usr/bin/time -l</code> prints). It is a system call, like <code>read</code>. Read it twice in a row: what will the empty region show?</p><details><summary>Answer</summary><p>Not zero. In one run (clang -O2, other jobs running) the empty region showed <strong>6,623 instructions</strong>, and one read cost about <strong>440 ns</strong> in a loop of 100,000 reads. That is the price of the call itself, most likely the kernel work done to answer it. So make the region much larger than the read, or subtract an empty-region measurement.</p></details></section>
+<figure><pre><code>// region.c: count a region on macOS without special permission
+#include &lt;libproc.h&gt;
+static void counts(uint64_t *ins, uint64_t *cyc) {
+  struct rusage_info_v4 ri;      // this process's running totals
+  proc_pid_rusage(getpid(), RUSAGE_INFO_V4, (rusage_info_t *)&amp;ri);
+  *ins = ri.ri_instructions; *cyc = ri.ri_cycles;
+}
+...
+counts(&amp;i0, &amp;c0);
+for (int r = 0; r &lt; reps; r++) {        // 10,000 sums of 4096 ints
+  long s = 0;
+  for (int i = 0; i &lt; N; i++) s += v[i];
+  sink = s;                              // volatile: the result is used
+}
+counts(&amp;i1, &amp;c1);
+
+$ clang -O2 -fno-vectorize -fno-slp-vectorize -fno-unroll-loops region.c
+$ ./a.out
+empty region      :     6623 instructions    19743 cycles
+sum, result used  :     5.00 instructions/element  IPC 4.87
+sum, result unused:   0.0002 instructions/element
+one counter read  :      436 ns
+$ clang -O2 region.c &amp;&amp; ./a.out           # vectorized build
+sum, result used  :     0.76 instructions/element  IPC 5.15</code></pre><figcaption>Excerpt of region.c, run on an arm64 core under macOS 26.7.1 (clang 21) while other jobs were running. The empty-region cycles vary between runs; the instruction counts repeat to within about 0.5% (6,623 or 6,648 for the empty region in reruns).</figcaption></figure>
+<figure><p><strong>Animation: Instructions per element, same source, three builds</strong></p><ol><li>The scalar loop body is 5 instructions (ldrsw, add, add, cmp, b.ne in the disassembly), and the counter says 5.00 per element. The benchmark measures the work you think it does.</li><li>Let the compiler vectorize and each widening add (saddw) sums 2 ints into 64-bit lanes: 12 instructions per 16 ints, 0.76 per element. Still real work, just less of it.</li><li>Drop the volatile store and the compiler deletes the loop: 0.0002 instructions per element, too small to see. A time from this build would be timing nothing.</li></ol></figure>
+<p>That is how counters <strong>validate a benchmark</strong>. Before trusting a time, compute how many instructions the work must take and compare with the count per iteration. A count far below the minimum means the work was hoisted out of the loop or deleted. The counter is the cheap way to catch it, and using the result (as the volatile store above does) is the usual fix.</p>
+<p>Harnesses do the bookkeeping for you. Google Benchmark takes <code>--benchmark_perf_counters=CYCLES,INSTRUCTIONS</code> (names decoded by the libpfm library, so they are platform specific), collects them at the same boundaries as its timer and reports them as user counters. PAPI's high-level API brackets a region with <code>PAPI_hl_region_begin</code> and <code>PAPI_hl_region_end</code> and takes events from the <code>PAPI_EVENTS</code> environment variable, and LIKWID marks regions with <code>LIKWID_MARKER_START</code> and <code>LIKWID_MARKER_STOP</code>, activated by <code>likwid-perfctr -m</code>.</p>
+<aside><strong>Key:</strong> <p>To count a region: one group (leader disabled, members following), one read with PERF_FORMAT_GROUP and both times, and a region much longer than the read. Then check the instructions per iteration against what the work needs.</p></aside>
+<section><p><strong>Quiz:</strong> A benchmark of a function that needs at least 30 instructions per call reports 2 instructions per iteration and a very fast time. What is the most likely explanation?</p><ol type="A"><li>The CPU fused the 30 instructions into 2 micro-ops</li><li>The counter overflowed and wrapped</li><li>The instructions counter excludes user mode</li><li>The compiler hoisted or deleted the work, so the loop no longer calls the function each iteration</li></ol><details><summary>Answer</summary><p><strong>The compiler hoisted or deleted the work, so the loop no longer calls the function each iteration</strong>. Instructions retired counts architectural instructions, so fusion does not shrink it, and the kernel extends counters to 64 bits. Far fewer instructions than the work needs means the work is not there: the benchmark is measuring an empty loop.</p></details></section>
+<p><a href="/courses/hardware-performance-counters/3">← perf stat: counting, multiplexing and scaled estimates</a>  ·  <a href="/courses/hardware-performance-counters/5">perf record: sampling on overflow, and the skid problem →</a></p>
+</main></div>
+  </body>
+</html>

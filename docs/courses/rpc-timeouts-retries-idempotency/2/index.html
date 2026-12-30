@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>What one gRPC call puts on the wire (RPC in practice: deadlines, retries, hedging and idempotency keys, lesson 2) | DevDump</title>
+    <meta name="description" content="gRPC describes a service in an IDL (interface definition language), by default Protocol Buffers. A code generator turns the .proto file into a client stub and a server base class, as in Birrell and Nelson's design. Here is the payments service used in the rest of this course." />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/rpc-timeouts-retries-idempotency/2" />
+    <meta property="og:title" content="What one gRPC call puts on the wire (RPC in practice: deadlines, retries, hedging and idempotency keys, lesson 2)" />
+    <meta property="og:description" content="gRPC describes a service in an IDL (interface definition language), by default Protocol Buffers. A code generator turns the .proto file into a client stub and a server base class, as in Birrell and Nelson's design. Here is the payments service used in the rest of this course." />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/rpc-timeouts-retries-idempotency/2" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/rpc-timeouts-retries-idempotency.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"What one gRPC call puts on the wire","url":"https://devdump.katkode.com/courses/rpc-timeouts-retries-idempotency/2","isPartOf":{"@type":"Course","name":"RPC in practice: deadlines, retries, hedging and idempotency keys","url":"https://devdump.katkode.com/courses/rpc-timeouts-retries-idempotency"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/rpc-timeouts-retries-idempotency.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/rpc-timeouts-retries-idempotency">RPC in practice: deadlines, retries, hedging and idempotency keys</a> · lesson 2 of 15</p><h1>What one gRPC call puts on the wire</h1>
+<p>gRPC describes a service in an <strong>IDL</strong> (interface definition language), by default Protocol Buffers. A code generator turns the <code>.proto</code> file into a client stub and a server base class, as in Birrell and Nelson's design. Here is the payments service used in the rest of this course.</p>
+<figure><pre><code>syntax = &quot;proto3&quot;;
+package pay;
+service Payments {
+  rpc Charge (ChargeRequest) returns (ChargeReply);
+}
+message ChargeRequest {
+  string account = 1;
+  int64 cents = 2;
+}
+message ChargeReply {
+  string charge_id = 1;
+}</code></pre><figcaption>pay.proto: one method, one request type, one reply type</figcaption></figure>
+<p>On the wire, gRPC runs over <strong>HTTP/2</strong>. HTTP/2 multiplexes many independent <strong>streams</strong> on one TCP connection; each stream has an ID and carries one request and its response as a sequence of frames. The gRPC spec maps <strong>one call to one stream</strong>:</p>
+<ol><li>The client sends a HEADERS frame: <code>:method POST</code>, <code>:path /pay.Payments/Charge</code> (service name, then method), <code>content-type application/grpc+proto</code>, <code>te trailers</code>, an optional <code>grpc-timeout</code>, then any custom <strong>metadata</strong> (key-value pairs such as an auth token).</li><li>DATA frames carry the request message, and the last one has the END_STREAM flag.</li><li>The server answers with HEADERS (<code>:status 200</code>), DATA with the reply message, and finally a second HEADERS frame called <strong>trailers</strong> holding <code>grpc-status</code> and an optional <code>grpc-message</code>.</li></ol>
+<p>The status must be sent in trailers even when it is OK. A call that fails before any reply can use a single <strong>Trailers-Only</strong> HEADERS frame.</p>
+<figure><p><strong>Animation: One unary call, success then an immediate error</strong></p><ol><li>The request: headers name the method, then one DATA frame with the 13-byte framed message ends the client's side of the stream.</li><li>The response: headers with HTTP status 200, the reply message, then trailers carrying the gRPC status. grpc-status 0 means OK.</li><li>A second call that fails at once gets Trailers-Only: one HEADERS frame with :status 200 and grpc-status 14 (UNAVAILABLE). There is no reply message.</li></ol></figure>
+<p>Each message in DATA frames is a <strong>Length-Prefixed-Message</strong>: one byte that says whether the message is compressed, a 4-byte big-endian length, then the message bytes. The prefix matters because HTTP/2 DATA frame boundaries have no relation to message boundaries, the same framing problem the TCP/IP course solved for raw byte streams.</p>
+<p>The script below serializes a <code>ChargeRequest</code> with the generated class and adds the prefix by hand.</p>
+<figure><pre><code>import struct
+import pay_pb2
+
+msg = pay_pb2.ChargeRequest(account=&quot;ana&quot;, cents=500)
+body = msg.SerializeToString()
+frame = struct.pack(&quot;&gt;BI&quot;, 0, len(body)) + body   # flag, 4-byte length, message
+print(&quot;protobuf bytes:&quot;, body.hex(&quot; &quot;))
+print(&quot;gRPC frame    :&quot;, frame.hex(&quot; &quot;))
+print(&quot;sizes:&quot;, len(body), &quot;message,&quot;, len(frame), &quot;framed&quot;)</code></pre><figcaption>wire.py (grpcio-tools 1.86 generated pay_pb2)</figcaption></figure>
+<figure><pre><code>protobuf bytes: 0a 03 61 6e 61 10 f4 03
+gRPC frame    : 00 00 00 00 08 0a 03 61 6e 61 10 f4 03
+sizes: 8 message, 13 framed</code></pre><figcaption>Output</figcaption></figure>
+<figure><pre><code class="language-latex">\text{tag} = (\text{field number} \ll 3) \;|\; \text{wire type} \qquad (1 \ll 3)|2 = 10 = \texttt{0x0a} \qquad (2 \ll 3)|0 = 16 = \texttt{0x10}</code></pre><figcaption>Protobuf encodes each field as a tag, then the value. Wire type 2 is length-delimited (strings); wire type 0 is a varint (integers).</figcaption></figure>
+<figure><p><strong>Animation: Reading the 13 bytes of one framed ChargeRequest</strong></p><ol><li>The whole frame: 5 bytes of gRPC prefix, then 8 bytes of protobuf.</li><li>Byte 0 is the compressed flag: 0 means not compressed.</li><li>Bytes 1 to 4 are the length, big-endian: 00 00 00 08, so 8 bytes of message follow.</li><li>0a is field 1 with wire type 2; 03 is the string length; 61 6e 61 is &quot;ana&quot; in ASCII.</li><li>10 is field 2 as a varint. f4 03 holds 7 bits per byte, low group first: 0x74 + 3 x 128 = 116 + 384 = 500 cents.</li></ol></figure>
+<p>The <code>grpc-timeout</code> header carries the caller's remaining time as a positive integer of at most 8 digits plus a unit: <code>H</code> hours, <code>M</code> minutes, <code>S</code> seconds, <code>m</code> milliseconds, <code>u</code> microseconds, <code>n</code> nanoseconds. A 250 ms timeout can be written <code>250m</code>. The spec says that if the header is omitted, the server should assume an <strong>infinite</strong> timeout; lesson 6 shows why that default is dangerous.</p>
+<aside><strong>Warn:</strong> <p>A failed gRPC call still has HTTP status 200. The outcome lives in the <code>grpc-status</code> trailer. A proxy, load balancer or dashboard that counts only HTTP status codes will report a fleet returning UNAVAILABLE as 100 percent successful.</p></aside>
+<section><p><strong>Quiz:</strong> A server handler aborts with UNAVAILABLE before sending any reply message. What reaches the client?</p><ol type="A"><li>An HTTP 503 response with an empty body</li><li>A Trailers-Only HEADERS frame with :status 200 and grpc-status 14</li><li>An RST_STREAM frame with error code CANCEL</li><li>An empty DATA frame followed by a GOAWAY</li></ol><details><summary>Answer</summary><p><strong>A Trailers-Only HEADERS frame with :status 200 and grpc-status 14</strong>. Errors before any message use Trailers-Only: one HEADERS frame with HTTP status 200 and the gRPC status in it. RST_STREAM is for broken framing or cancellation, and GOAWAY stops new calls on the whole connection.</p></details></section>
+<section><p><strong>Quiz:</strong> An uncompressed protobuf message is 300 bytes long. What are the 5 prefix bytes of its gRPC frame?</p><ol type="A"><li>01 00 00 01 2c</li><li>00 2c 01 00 00</li><li>00 00 00 01 2c</li><li>00 00 00 03 00</li></ol><details><summary>Answer</summary><p><strong>00 00 00 01 2c</strong>. Flag 0 (not compressed), then 300 as a 4-byte big-endian integer: 300 = 0x12c, written as 00 00 01 2c. Little-endian order or a set compression flag would be wrong.</p></details></section>
+<p><a href="/courses/rpc-timeouts-retries-idempotency/1">← A remote call has three outcomes, not two</a>  ·  <a href="/courses/rpc-timeouts-retries-idempotency/3">Channels, connections and the four kinds of call →</a></p>
+</main></div>
+  </body>
+</html>

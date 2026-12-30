@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Waiting for something: condition variables and semaphores (Operating systems basics: the three easy pieces of OSTEP, lesson 6) | DevDump</title>
+    <meta name="description" content="Locks give mutual exclusion, but threads also need to wait for each other. Tiny example: a parent thread creates a child and must not print &quot;parent: end&quot; until the child has run. The obvious fix is a shared flag: the child sets done = 1, and the parent loops while (done == 0) ;. OSTEP calls this…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/study-operating-systems-basics-ostep/6" />
+    <meta property="og:title" content="Waiting for something: condition variables and semaphores (Operating systems basics: the three easy pieces of OSTEP, lesson 6)" />
+    <meta property="og:description" content="Locks give mutual exclusion, but threads also need to wait for each other. Tiny example: a parent thread creates a child and must not print &quot;parent: end&quot; until the child has run. The obvious fix is a shared flag: the child sets done = 1, and the parent loops while (done == 0) ;. OSTEP calls this…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/study-operating-systems-basics-ostep/6" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/study-operating-systems-basics-ostep.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Waiting for something: condition variables and semaphores","url":"https://devdump.katkode.com/courses/study-operating-systems-basics-ostep/6","isPartOf":{"@type":"Course","name":"Operating systems basics: the three easy pieces of OSTEP","url":"https://devdump.katkode.com/courses/study-operating-systems-basics-ostep"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/study-operating-systems-basics-ostep.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/study-operating-systems-basics-ostep">Operating systems basics: the three easy pieces of OSTEP</a> · lesson 6 of 10</p><h1>Waiting for something: condition variables and semaphores</h1>
+<p>Locks give mutual exclusion, but threads also need to <em>wait</em> for each other. Tiny example: a parent thread creates a child and must not print &quot;parent: end&quot; until the child has run. The obvious fix is a shared flag: the child sets <code>done = 1</code>, and the parent loops <code>while (done == 0) ;</code>. OSTEP calls this hugely inefficient: the parent burns CPU spinning, and on one CPU it spins away its whole time slice while the child it waits for cannot run.</p>
+<p>A <strong>condition variable</strong> (CV) is an explicit queue that threads put themselves on when some condition is not yet true (waiting), and that another thread, after changing the state, uses to wake one of them (signaling). The idea goes back to Dijkstra's &quot;private semaphores&quot;; Tony Hoare named it a condition variable in work on monitors (a lock bundled with the data it protects and the code that uses it). In POSIX: <code>pthread_cond_wait(&amp;c, &amp;m)</code> must be called with mutex <code>m</code> held. It releases <code>m</code> and puts the caller to sleep as <strong>one atomic step</strong>, and re-acquires <code>m</code> before returning. <code>pthread_cond_signal(&amp;c)</code> wakes at least one waiting thread, if there is one.</p>
+<figure><pre><code>int done = 0;
+pthread_mutex_t m = PTHREAD_MUTEX_INITIALIZER;
+pthread_cond_t  c = PTHREAD_COND_INITIALIZER;
+
+void *child(void *arg) {
+    printf(&quot;child\n&quot;);
+    pthread_mutex_lock(&amp;m);
+    done = 1;                       // record the state change
+    pthread_cond_signal(&amp;c);        // wake the parent if it sleeps
+    pthread_mutex_unlock(&amp;m);
+    return NULL;
+}
+
+int main(void) {
+    pthread_t p;
+    printf(&quot;parent: begin\n&quot;);
+    pthread_create(&amp;p, NULL, child, NULL);
+    pthread_mutex_lock(&amp;m);
+    while (done == 0)               // re-check after every wakeup
+        pthread_cond_wait(&amp;c, &amp;m);  // releases m while asleep
+    pthread_mutex_unlock(&amp;m);
+    printf(&quot;parent: end\n&quot;);
+    return 0;
+}</code></pre><figcaption>OSTEP's join with a condition variable (Figure 30.3), inlined. It always prints parent: begin, child, parent: end, whichever thread runs first.</figcaption></figure>
+<p>Each piece is needed. Without the state variable <code>done</code>: if the child runs first, its signal finds nobody waiting and is simply dropped, and the parent later waits forever. Without the lock: the parent can see <code>done == 0</code>, be preempted before it calls wait, and miss the child's signal. OSTEP's rules: hold the lock when you call wait or signal, keep the condition in a state variable, and wait inside a <code>while</code> loop.</p>
+<figure><p><strong>Animation: A lost wakeup without the lock, and the fix</strong></p><ol><li>Broken version, no lock. The parent reads done and sees 0, so it decides to sleep. Before it calls wait(), a timer interrupt switches to the child.</li><li>The child sets done = 1 and signals. No thread is waiting yet, so the signal does nothing: a condition variable keeps no memory of past signals.</li><li>The parent resumes where it was and calls wait(). It sleeps forever: the only wakeup it could get has already happened.</li><li>Fixed version. The parent holds the lock m while it checks done and calls wait(). The child must take m before touching done, so it cannot slip in between.</li><li>wait() released m and put the parent to sleep in one atomic step, so the child now gets m, sets done and signals a thread that really is waiting.</li><li>Before wait() returns, the parent re-acquires m. Its while loop re-checks done, sees 1 and carries on.</li></ol></figure>
+<p>A harder case is the <strong>producer/consumer</strong> or <strong>bounded buffer</strong> problem, first posed by Dijkstra. Producers put items into a fixed-size buffer and consumers take them out. A multi-threaded web server works this way, with requests in a work queue. So does the shell pipe <code>grep foo file.txt | wc -l</code>: grep produces lines, wc consumes them, and between them sits a bounded buffer in the kernel. OSTEP starts with a buffer of one slot and a <code>count</code> that is 0 (empty) or 1 (full).</p>
+<figure><p><strong>Animation: Broken bounded buffer: one CV and if (OSTEP Figure 30.9)</strong></p><ol><li>One producer Tp, two consumers Tc1 and Tc2, a one-slot buffer (count is 0 or 1). Tc1 runs first, finds the buffer empty and sleeps at c3, releasing the mutex.</li><li>Tp fills the buffer (p4) and signals (p5). That moves Tc1 from sleeping to ready, but Tc1 has not run yet.</li><li>Tp unlocks (p6), loops, finds the buffer full and sleeps at p3.</li><li>Tc2 sneaks in before Tc1. The buffer is full, so it skips the wait, takes the value (c4) and signals, waking Tp.</li><li>Now Tc1 finally runs. It returns from wait at c3 and, because of the if, goes straight to get() at c4. The buffer is empty: the assertion inside get() fires.</li></ol></figure>
+<p>The bug: a signal only says the state <em>may</em> have changed. Between the wakeup and the moment the woken thread runs, another thread can change it again. This meaning of signal is called <strong>Mesa semantics</strong>, after Mesa, a Xerox PARC programming language whose monitors and condition variables Butler Lampson and David Redell described in 1980, and OSTEP says virtually every system uses it. The stronger <strong>Hoare semantics</strong>, where the woken thread runs immediately, is harder to build. The fix is to replace <code>if</code> with <code>while</code>, so a woken thread re-checks the condition. The loop also covers <em>spurious wakeups</em>, which some thread libraries allow: a thread woken when no signal was meant for it.</p>
+<section><p><strong>Predict:</strong> Change both <code>if</code>s to <code>while</code>, but keep one condition variable. Two consumers go to sleep, then the producer fills the buffer. Can the program still get stuck?</p><details><summary>Answer</summary><p>Yes. The producer wakes Tc1 and then sleeps because the buffer is full. Tc1 takes the item and signals, but its signal may wake <strong>Tc2</strong>, the other consumer, instead of the producer. Tc2 finds the buffer empty and sleeps; Tc1 loops and sleeps too. All three are asleep. The fix is <strong>two</strong> condition variables: producers wait on <code>empty</code> and signal <code>fill</code>, consumers wait on <code>fill</code> and signal <code>empty</code>, so a consumer can never wake only another consumer.</p></details></section>
+<figure><pre><code>void *producer(void *arg) {
+  for (int i = 0; i &lt; loops; i++) {
+    lock(&amp;mutex);
+    while (count == 1)              // re-check after waking
+      cond_wait(&amp;empty, &amp;mutex);    // producers wait on empty
+    put(i);
+    cond_signal(&amp;fill);             // ...and wake consumers
+    unlock(&amp;mutex);
+  }
+}
+void *consumer(void *arg) {
+  for (int i = 0; i &lt; loops; i++) {
+    lock(&amp;mutex);
+    while (count == 0)
+      cond_wait(&amp;fill, &amp;mutex);     // consumers wait on fill
+    int tmp = get();
+    cond_signal(&amp;empty);            // ...and wake producers
+    unlock(&amp;mutex);
+    printf(&quot;%d\n&quot;, tmp);
+  }
+}</code></pre><figcaption>OSTEP's working single-slot version (Figure 30.12): while loops and two condition variables. lock, unlock, cond_wait and cond_signal stand for the pthread calls.</figcaption></figure>
+<figure><pre><code>$ ./pc 0     # one CV, if
+BUG: get from empty buffer
+$ ./pc 1     # one CV, while
+stuck: consumed 21 of 200000, count=0
+$ ./pc 2     # two CVs, while
+all 200000 items consumed</code></pre><figcaption>Real runs of a test program (1 producer, 2 consumers, 200,000 items, a 5 second watchdog). A second run of each gave the same outcome, though the while version got stuck after 2 items that time instead of 21.</figcaption></figure>
+<p>Dijkstra's <strong>semaphore</strong> does both jobs with one object: an integer value plus two operations. <code>sem_wait</code> decrements the value and sleeps if it is now negative; <code>sem_post</code> increments it and wakes one waiter if any. When the value is negative, it equals minus the number of waiting threads. Dijkstra called the operations P and V, and later wrote that P comes from <em>prolaag</em>, a contraction of the Dutch <em>probeer</em> (try) and <em>verlaag</em> (decrease), and V from <em>verhoog</em> (increase).</p>
+<figure><p><strong>Animation: A semaphore initialised to 1 is a lock (OSTEP Figures 31.3 and 31.5)</strong></p><ol><li>The value starts at 1: one thread may enter.</li><li>T0 calls sem_wait: the value drops to 0, which is not negative, so T0 enters the critical section.</li><li>An interrupt switches to T1. Its sem_wait drops the value to -1, which is negative, so T1 sleeps. A negative value counts the waiters.</li><li>T0 finishes and calls sem_post: the value rises to 0 and one waiter, T1, is woken.</li><li>T1 returns from sem_wait, runs its critical section and posts: the value is back to 1.</li></ol></figure>
+<p>The initial value decides the behavior. OSTEP's rule: set it to the number of resources you can hand out right away. A lock has one free slot, so it starts at <strong>1</strong> (a <em>binary semaphore</em>). For ordering, such as a parent waiting for a child, nothing is available yet, so it starts at <strong>0</strong>: the child calls <code>sem_post</code> when done, and the parent's <code>sem_wait</code> returns at once if the child already finished (value 1, back to 0), or sleeps until the post (value -1). Unlike a CV signal, a post is remembered in the value.</p>
+<aside><strong>Key:</strong> <p>Locks are for mutual exclusion; condition variables are for waiting until shared state changes. With a CV, always hold the lock, keep the condition in a state variable, and wait in a while loop. A semaphore can play either role, depending on its initial value.</p></aside>
+<aside><strong>Warn:</strong> <p>A condition variable has no memory: signaling when nobody waits does nothing. That is why the waiting thread must check a state variable before it sleeps, rather than relying on catching the signal.</p></aside>
+<section><p><strong>Quiz:</strong> A bounded buffer has one producer and two consumers, one condition variable, and consumers that check <code>if (count == 0)</code> before waiting. What can go wrong?</p><ol type="A"><li>Nothing: with a lock held, if and while behave the same</li><li>A woken consumer can find the buffer already emptied by the other consumer and call get() on an empty buffer</li><li>The producer can overwrite a full buffer even with one consumer</li><li>The program deadlocks because wait() keeps the mutex</li></ol><details><summary>Answer</summary><p><strong>A woken consumer can find the buffer already emptied by the other consumer and call get() on an empty buffer</strong>. Under Mesa semantics a wakeup is only a hint. Between the producer's signal and Tc1 running, Tc2 can take the item. With if, Tc1 does not re-check and calls get() on an empty buffer. wait() releases the mutex while sleeping, so the last option is wrong.</p></details></section>
+<section><p><strong>Quiz:</strong> A parent creates a child thread and calls <code>sem_wait(&amp;s)</code> to wait until the child calls <code>sem_post(&amp;s)</code> as its last action. What must <code>s</code> be initialised to?</p><ol type="A"><li>1</li><li>-1</li><li>The number of threads</li><li>0</li></ol><details><summary>Answer</summary><p><strong>0</strong>. Nothing is available until the child finishes, so the value starts at 0. If the parent waits first, the value goes to -1 and it sleeps until the post. If the child posts first, the value goes to 1 and the parent's wait returns at once. Starting at 1 would let the parent continue before the child has done anything.</p></details></section>
+<section><p><strong>Quiz:</strong> Why does <code>pthread_cond_wait</code> take the mutex as an argument?</p><ol type="A"><li>So it can release the mutex and put the thread to sleep as one atomic step, then re-acquire it before returning</li><li>So the woken thread is guaranteed to run before any other thread</li><li>Because condition variables are implemented as mutexes</li><li>So it can free the mutex permanently once the condition is true</li></ol><details><summary>Answer</summary><p><strong>So it can release the mutex and put the thread to sleep as one atomic step, then re-acquire it before returning</strong>. If the thread released the mutex itself and then slept, a signal could arrive in the gap and be lost. Doing both atomically closes that window. Waking does not guarantee running first: that would be Hoare semantics, and pthreads uses Mesa semantics.</p></details></section>
+<p><a href="/courses/study-operating-systems-basics-ostep/5">← Concurrency: race conditions and locks</a>  ·  <a href="/courses/study-operating-systems-basics-ostep/7">Concurrency bugs: atomicity, ordering and deadlock →</a></p>
+</main></div>
+  </body>
+</html>

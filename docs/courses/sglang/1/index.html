@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>LM programs: why the runtime should see the whole program (SGLang: RadixAttention, cache-aware scheduling, compressed FSMs, lesson 1) | DevDump</title>
+    <meta name="description" content="Many LLM applications are not one prompt and one answer. An agent plans, calls a tool, and calls the model again; a judge forks a prompt into several parallel evaluations and merges them; a few-shot benchmark sends thousands of prompts that start with the same examples. The SGLang paper (Zheng et…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/sglang/1" />
+    <meta property="og:title" content="LM programs: why the runtime should see the whole program (SGLang: RadixAttention, cache-aware scheduling, compressed FSMs, lesson 1)" />
+    <meta property="og:description" content="Many LLM applications are not one prompt and one answer. An agent plans, calls a tool, and calls the model again; a judge forks a prompt into several parallel evaluations and merges them; a few-shot benchmark sends thousands of prompts that start with the same examples. The SGLang paper (Zheng et…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/sglang/1" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/sglang.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"LM programs: why the runtime should see the whole program","url":"https://devdump.katkode.com/courses/sglang/1","isPartOf":{"@type":"Course","name":"SGLang: RadixAttention, cache-aware scheduling, compressed FSMs","url":"https://devdump.katkode.com/courses/sglang"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/sglang.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/sglang">SGLang: RadixAttention, cache-aware scheduling, compressed FSMs</a> · lesson 1 of 9</p><h1>LM programs: why the runtime should see the whole program</h1>
+<p>Many LLM applications are not one prompt and one answer. An agent plans, calls a tool, and calls the model again; a judge forks a prompt into several parallel evaluations and merges them; a few-shot benchmark sends thousands of prompts that start with the same examples. The SGLang paper (Zheng et al., published at NeurIPS 2024, the Conference on Neural Information Processing Systems) calls these <strong>LM programs</strong>: several generation calls mixed with control flow, with structured inputs and outputs.</p>
+<p>The paper gives two examples of the cost of running LM programs on an engine that sees each request in isolation:</p>
+<ul><li><strong>Redundant prefill.</strong> Calls in one program share long prefixes (the same system prompt, the same chat history, the same few-shot examples), yet engines of the time threw the KV cache away when a request finished, so every call recomputed it.</li><li><strong>Slow structured output.</strong> Constrained decoding (for example, JSON that must match a schema) was done one token per forward pass, even where the format leaves only one possible continuation.</li></ul>
+<p>SGLang answers with two parts that can be used together or separately: a <strong>frontend language</strong> embedded in Python, and a <strong>runtime</strong> (SRT, the SGLang Runtime) with RadixAttention for KV reuse and, in the paper, a compressed finite state machine for faster constrained decoding (lesson 5 shows what replaced it). The frontend primitives are:</p>
+<ul><li><code>gen</code> calls the model and stores the result under a name; it accepts <code>regex</code> to constrain the output.</li><li><code>select</code> picks the most probable option from a list.</li><li><code>+=</code> (extend) appends text to the prompt state; <code>s[&quot;name&quot;]</code> reads a result.</li><li><code>fork</code> makes parallel copies of the prompt state; <code>join</code> merges them.</li><li><code>image</code> and <code>video</code> add multimodal inputs.</li></ul>
+<figure><pre><code>import sglang as sgl
+
+@sgl.function
+def tip_suggestion(s):
+    s += (&quot;Here are two tips for staying healthy: &quot;
+          &quot;1. Balanced Diet. 2. Regular Exercise.\n\n&quot;)
+    forks = s.fork(2)                      # two copies of the prompt state
+    for i, f in enumerate(forks):
+        f += f&quot;Now, expand tip {i + 1} into a paragraph:\n&quot;
+        f += sgl.gen(&quot;detailed_tip&quot;, max_tokens=256, stop=&quot;\n\n&quot;)
+    s += &quot;Tip 1:&quot; + forks[0][&quot;detailed_tip&quot;] + &quot;\n&quot;   # blocks until ready
+    s += &quot;Tip 2:&quot; + forks[1][&quot;detailed_tip&quot;] + &quot;\n&quot;
+    s += &quot;In summary&quot; + sgl.gen(&quot;summary&quot;)
+
+sgl.set_default_backend(sgl.RuntimeEndpoint(&quot;http://localhost:30000&quot;))
+state = tip_suggestion.run()
+print(state[&quot;summary&quot;])</code></pre><figcaption>Adapted from the repo's frontend examples. Each fork shares the first sentence as a prefix; the final summary call shares it too.</figcaption></figure>
+<p>The <strong>interpreter</strong> treats each prompt state as an asynchronous stream. A <code>gen</code> is submitted to the stream and Python keeps running, much like launching a CUDA kernel; only reading a result such as <code>forks[0][&quot;detailed_tip&quot;]</code> blocks. CUDA is NVIDIA's platform for programming GPUs, and launching a kernel (a function that runs on the GPU) only queues the work: the CPU call returns at once and keeps going while the GPU computes. So the loop above submits both branches before either finishes, and the runtime batches them. A program can also be traced into a dataflow graph (compiler mode), which the paper limits to programs without data-dependent control flow.</p>
+<figure><p><strong>Animation: How tip_suggestion reaches the runtime</strong></p><ol><li>The program starts with one prompt state holding the shared instruction text.</li><li>At fork, the interpreter first sends the shared prefix to the runtime as a hint, so it is computed once and inserted into the radix tree before the branches arrive.</li><li>Both branches are submitted without waiting. Each one matches the cached prefix and only prefills its own short instruction.</li><li>Reading the fork results blocks until both are done. The summary prompt still begins with the original prefix, so its KV is reused a third time.</li></ol></figure>
+<section><p><strong>Predict:</strong> A program calls <code>gen</code> three times in sequence on the same state <code>s</code>, each time appending to the previous text. On an engine that frees the KV cache when each request ends, how many times is the original prompt prefilled? And with RadixAttention?</p><details><summary>Answer</summary><p>On the old engine, <strong>three times</strong>: each call is a new request whose prompt starts with the full original text plus everything generated so far, and nothing survives between requests. With RadixAttention the first call's prompt and output stay in the tree, so the second and third calls prefill only the text appended since the previous call. The longer the shared history, the bigger the saving.</p></details></section>
+<p>The runtime does not need the frontend. It serves OpenAI-compatible and native HTTP APIs, and RadixAttention matches prefixes of whatever prompts arrive, from any client. The frontend adds information the runtime cannot guess, such as fork hints and intra-program parallelism. For API-only models (for example OpenAI's), where the runtime is out of reach, SGLang offers <strong>API speculative execution</strong>: the first <code>gen</code> is allowed to run past its stop string, and the interpreter reuses the extra text for later <code>gen</code> calls when it matches the template, saving a call's input-token cost.</p>
+<aside><strong>Key:</strong> <p>SGLang's starting point is <strong>co-design</strong>: the program knows its structure (shared prefixes, forks, output formats), and the runtime turns that structure into skipped prefill and fewer decoding steps. In the paper's ablation (an experiment that switches off one component at a time to measure what each one contributes), turning off frontend parallelism or frontend hints lowered performance even with every runtime optimization on.</p></aside>
+<aside><strong>Warn:</strong> <p>Misconception: &quot;SGLang is a prompt DSL, so I must rewrite my app to use it.&quot; A DSL, or domain-specific language, is a small language built for one kind of job, here writing LM programs. Most of SGLang's speedups live in the runtime and apply to plain HTTP requests. The DSL is an optional layer on top.</p></aside>
+<section><p><strong>Quiz:</strong> In <code>tip_suggestion</code>, what happens when Python executes <code>f += sgl.gen(...)</code> for fork 0?</p><ol type="A"><li>Python blocks until fork 0's paragraph is fully generated, then moves to fork 1</li><li>Both forks are concatenated into a single request with one long prompt</li><li>The call is submitted to fork 0's stream and returns at once, so fork 1 is submitted right away and the runtime can batch them</li><li>The function is compiled into a CUDA graph before any request is sent</li></ol><details><summary>Answer</summary><p><strong>The call is submitted to fork 0's stream and returns at once, so fork 1 is submitted right away and the runtime can batch them</strong>. The interpreter runs each prompt state as an asynchronous stream: <code>gen</code> is non-blocking, like a kernel launch. Only reading a result (<code>forks[0][&quot;detailed_tip&quot;]</code>) waits. That is what gives intra-program parallelism.</p></details></section>
+<section><p><strong>Quiz:</strong> Why does the interpreter send the shared prefix to the runtime before the fork branches?</p><ol type="A"><li>So that the prefix is computed and inserted into the radix tree once; branches arriving together would otherwise each find nothing cached and each prefill it</li><li>Because the runtime cannot accept prompts longer than the prefix</li><li>To let the runtime pick a different model for each branch</li><li>Because RadixAttention only works when requests arrive one at a time</li></ol><details><summary>Answer</summary><p><strong>So that the prefix is computed and inserted into the radix tree once; branches arriving together would otherwise each find nothing cached and each prefill it</strong>. If both branches arrive at the same moment with nothing cached, each matches zero tokens and each computes the shared part. The paper calls the fix a frontend hint: it simplifies runtime matching and is one of the co-design benefits in its ablation.</p></details></section>
+<p>  <a href="/courses/sglang/2">RadixAttention: matching, splitting and evicting prefixes →</a></p>
+</main></div>
+  </body>
+</html>

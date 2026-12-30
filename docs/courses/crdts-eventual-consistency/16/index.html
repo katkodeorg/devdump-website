@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Metadata and garbage collection (CRDTs and eventual consistency, lesson 16) | DevDump</title>
+    <meta name="description" content="Almost every design so far keeps something it would rather drop: OR-Set tombstones, RGA and Fugue tombstones, dots and version vector entries for every replica, Redis keys that were deleted, operation logs for moves and for pure operation-based CRDTs. The survey by Preguiça et al. warns that…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/crdts-eventual-consistency/16" />
+    <meta property="og:title" content="Metadata and garbage collection (CRDTs and eventual consistency, lesson 16)" />
+    <meta property="og:description" content="Almost every design so far keeps something it would rather drop: OR-Set tombstones, RGA and Fugue tombstones, dots and version vector entries for every replica, Redis keys that were deleted, operation logs for moves and for pure operation-based CRDTs. The survey by Preguiça et al. warns that…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/crdts-eventual-consistency/16" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/crdts-eventual-consistency.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Metadata and garbage collection","url":"https://devdump.katkode.com/courses/crdts-eventual-consistency/16","isPartOf":{"@type":"Course","name":"CRDTs and eventual consistency","url":"https://devdump.katkode.com/courses/crdts-eventual-consistency"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/crdts-eventual-consistency.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/crdts-eventual-consistency">CRDTs and eventual consistency</a> · lesson 16 of 19</p><h1>Metadata and garbage collection</h1>
+<p>Almost every design so far keeps something it would rather drop: OR-Set tombstones, RGA and Fugue tombstones, dots and version vector entries for every replica, Redis keys that were deleted, operation logs for moves and for pure operation-based CRDTs. The survey by Preguiça et al. warns that causality metadata often grows linearly with the number of replicas, enough to limit CRDTs beyond a few hundred replicas.</p>
+<p>When is it safe to drop metadata about an update? When no message that could still arrive needs it: nothing will refer to it, and nothing concurrent with it is still on its way.</p>
+<p>Baquero, Almeida and Shoker make this precise. A message with timestamp $\tau$ is <strong>causally stable</strong> at node i when every message delivered at i from then on will have a timestamp greater than $\tau$. That means no message concurrent with $\tau$ can still be delivered at i. It is stronger than classic message stability (&quot;received by all nodes&quot;), and it is judged per node.</p>
+<p>A node can detect it conservatively. Node i keeps, for every node j, the latest vector timestamp it has delivered from j. If every other node has already sent i a message that comes after $\tau$, then, because delivery is causal, anything concurrent with $\tau$ was sent before those messages and has already been delivered at i.</p>
+<figure><p><strong>Animation: A causal stability oracle at node A</strong></p><ol><li>Rows: the latest vector timestamp A has delivered from each node (for A itself, its own delivered vector). Columns: how many messages from A, B and C that vector covers.</li><li>Messages from A: every row has at least 2. Every node has delivered A's messages 1 and 2 and then sent something A has delivered, so they are causally stable. A's message 3 is not: C's latest vector shows only 2.</li><li>Messages from B: the minimum is 4, from C's row. B's message 4 is stable; message 5 may still have concurrent messages on their way.</li><li>Messages from C: B's latest vector shows only 1 message from C, so only C's first message is stable. One slow node holds back stability for everyone's messages.</li></ol></figure>
+<figure><pre><code># Causal stability oracle at node A (Baquero, Almeida and Shoker).
+# L[k] = the latest vector timestamp A has delivered from node k
+# (for A itself: A's own delivered vector). Entries: messages from A, B, C.
+L = {&quot;A&quot;: [4, 5, 6],
+     &quot;B&quot;: [3, 5, 1],
+     &quot;C&quot;: [2, 4, 6]}
+senders = [&quot;A&quot;, &quot;B&quot;, &quot;C&quot;]
+
+low = {j: min(L[k][x] for k in L) for x, j in enumerate(senders)}
+print(&quot;every node has delivered at least:&quot;, low)
+
+def stable(sender, seq):
+    return seq &lt;= low[sender]
+
+for msg in [(&quot;A&quot;, 2), (&quot;A&quot;, 3), (&quot;B&quot;, 4), (&quot;B&quot;, 5), (&quot;C&quot;, 1), (&quot;C&quot;, 2)]:
+    print(msg, &quot;stable&quot; if stable(*msg) else &quot;not yet&quot;)</code></pre><figcaption>Output when run: every node has delivered at least: {'A': 2, 'B': 4, 'C': 1}; then (A, 2) stable, (A, 3) not yet, (B, 4) stable, (B, 5) not yet, (C, 1) stable, (C, 2) not yet. The minimum of each column is the stability threshold for that sender.</figcaption></figure>
+<p>What stability lets you drop, in the designs from this course:</p>
+<ul><li>In pure operation-based CRDTs, a causally stable operation no longer needs its timestamp in the partially ordered log, so the log is compacted.</li><li>In the tree-move algorithm, logged operations up to a stable timestamp can be discarded, as can trashed nodes.</li><li>The stability oracle in Baquero et al.'s paper follows the same strategy as Roh et al.'s tombstone deletion for RGA.</li></ul>
+<p>Systems describe the same rule in their own words. Redis Active-Active keeps a deleted key in memory as a tombstone and removes it only when all instances have observed the delete. Yjs, with garbage collection enabled, discards the content of deleted items and replaces deleted structures with a small object that records only their length.</p>
+<aside><strong>Warn:</strong> <p>Stability needs a newer message from every node in the set. A node that stays silent, crashed or offline, blocks collection of everything that might be concurrent with its old messages, and the oracle in the paper assumes a known, fixed set of nodes. Removing a dead node from that set is a membership change that the CRDT itself cannot decide.</p></aside>
+<section><p><strong>Quiz:</strong> Using the oracle above (A's own row 4, 5, 6; B's latest 3, 5, 1; C's latest 2, 4, 6), is B's message number 5 causally stable at A?</p><ol type="A"><li>Yes, because B's own row says 5</li><li>Yes, because A has delivered it</li><li>No: C's latest vector covers only 4 messages from B, so C may still send something concurrent with B's message 5</li><li>No, because only A's own messages can be stable</li></ol><details><summary>Answer</summary><p><strong>No: C's latest vector covers only 4 messages from B, so C may still send something concurrent with B's message 5</strong>. Stability needs every node's latest delivered vector to cover the message. Column B's minimum is 4, so messages up to 4 are stable and 5 is not until A delivers a message from C sent after C delivered B's message 5.</p></details></section>
+<section><p><strong>Quiz:</strong> A team runs an OR-Set across 50 replicas and finds that tombstones are never collected. Which explanation fits causal stability best?</p><ol type="A"><li>Tombstones can only be collected on the replica that created them</li><li>One replica has been offline for weeks, so nothing newer than its last message can become stable</li><li>Version vectors overflowed</li><li>The set uses add-wins instead of remove-wins semantics</li></ol><details><summary>Answer</summary><p><strong>One replica has been offline for weeks, so nothing newer than its last message can become stable</strong>. Detecting stability requires a newer message from every replica in the set. A single silent replica stops the minimum from advancing, so nothing concurrent with its last messages can be ruled out, and the metadata must be kept.</p></details></section>
+<p><a href="/courses/crdts-eventual-consistency/15">← Trees and the move operation</a>  ·  <a href="/courses/crdts-eventual-consistency/17">What CRDTs cannot do alone: invariants and bounded counters →</a></p>
+</main></div>
+  </body>
+</html>

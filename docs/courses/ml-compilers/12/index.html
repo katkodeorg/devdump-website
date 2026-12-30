@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Inside XLA: HLO passes, fusion and the static-shape bargain (ML compilers: torch.compile, XLA and MLIR, lesson 12) | DevDump</title>
+    <meta name="description" content="XLA's architecture page describes the pipeline after StableHLO arrives: 1. Target-independent passes on the graph, such as CSE (common subexpression elimination: compute a repeated expression once), target-independent fusion, and buffer analysis for allocating run-time memory. Here StableHLO is…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/ml-compilers/12" />
+    <meta property="og:title" content="Inside XLA: HLO passes, fusion and the static-shape bargain (ML compilers: torch.compile, XLA and MLIR, lesson 12)" />
+    <meta property="og:description" content="XLA's architecture page describes the pipeline after StableHLO arrives: 1. Target-independent passes on the graph, such as CSE (common subexpression elimination: compute a repeated expression once), target-independent fusion, and buffer analysis for allocating run-time memory. Here StableHLO is…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/ml-compilers/12" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/ml-compilers.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Inside XLA: HLO passes, fusion and the static-shape bargain","url":"https://devdump.katkode.com/courses/ml-compilers/12","isPartOf":{"@type":"Course","name":"ML compilers: torch.compile, XLA and MLIR","url":"https://devdump.katkode.com/courses/ml-compilers"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/ml-compilers.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/ml-compilers">ML compilers: torch.compile, XLA and MLIR</a> · lesson 12 of 14</p><h1>Inside XLA: HLO passes, fusion and the static-shape bargain</h1>
+<p>XLA's architecture page describes the pipeline after StableHLO arrives:</p>
+<ol><li><strong>Target-independent passes</strong> on the graph, such as CSE (common subexpression elimination: compute a repeated expression once), target-independent fusion, and buffer analysis for allocating run-time memory. Here StableHLO is converted to XLA's internal <strong>HLO</strong> (high level operations).</li><li><strong>Backend passes</strong> with target knowledge: for example, the GPU backend performs fusions suited to the GPU programming model, and may pattern-match ops into optimized library calls.</li><li><strong>Code generation</strong>: the CPU and GPU backends emit LLVM IR and let LLVM produce native code (NVIDIA GPUs through LLVM's NVPTX backend).</li></ol>
+<figure><pre><code># jax.jit(f).lower(x, w, b).compile().as_text() for f = relu(x * w + b), trimmed:
+%fused_computation (param_0.2: f32[8], param_1.4: f32[4,8], param_2.1: f32[8]) -&gt; f32[4,8] {
+  %mul.1 = f32[4,8]{1,0} broadcast(%param_2.1), dimensions={1}
+  %mul.0 = f32[4,8]{1,0} multiply(%param_1.4, %mul.1)
+  %add.1 = f32[4,8]{1,0} broadcast(%param_0.2), dimensions={1}
+  %add.0 = f32[4,8]{1,0} add(%mul.0, %add.1)
+  %constant.2 = f32[] constant(0)
+  %max.5 = f32[4,8]{1,0} broadcast(%constant.2), dimensions={}
+  ROOT %max.4 = f32[4,8]{1,0} maximum(%add.0, %max.5)
+}
+ENTRY %main.2 (x.1: f32[4,8], w.1: f32[8], b.1: f32[8]) -&gt; f32[4,8] {
+  ROOT %broadcast_maximum_fusion = f32[4,8]{1,0}
+      fusion(%b.1, %x.1, %w.1), kind=kLoop, calls=%fused_computation
+}</code></pre><figcaption>Real optimized HLO (XLA CPU). The whole function is one loop fusion; {1,0} is the layout, row major.</figcaption></figure>
+<p>Reading HLO: each line is <code>%name = shape{layout} opcode(operands)</code>. The <code>{1,0}</code> is the <strong>layout</strong>, the order dimensions are laid out in memory, minor to major: <code>{1,0}</code> is row major, <code>{0,1}</code> column major. HLO keeps logical shape and physical layout separate, so a pass can choose layouts.</p>
+<p>The XLA:GPU architecture page names the key HLO passes on GPU:</p>
+<ul><li><strong>SPMD partitioner</strong>: turns HLO with sharding annotations into a per-device program with collectives. The page cites GSPMD; JAX now always uses Shardy, its MLIR-based successor. Splitting models is the Distributed training course's topic.</li><li><strong>Layout assignment</strong>: picks a layout per op (for example NHWC for a convolution on Ampere) and inserts copies where layouts conflict; user transposes can become layout changes.</li><li><strong>Fusion</strong>: &quot;XLA's single most important optimization&quot;. A fusion compiles to exactly one GPU kernel and never materializes its intermediates in HBM (the Kernel fusion course explains why).</li><li><strong>Buffer assignment and scheduling</strong>: with the whole program known, XLA can &quot;look into the future&quot; to minimize intermediate memory.</li></ul>
+<p>For each instruction, XLA:GPU then picks a strategy: call a library (cuBLAS, cuDNN, NCCL; fast, but they &quot;often preclude complex fusion opportunities&quot;), generate LLVM IR directly (reductions, transposes), or, for fusions that include a matmul or softmax, emit <strong>Triton IR</strong> and let Triton generate the kernel with chosen tile sizes.</p>
+<p>Backends really differ. On a CPU backend, <code>jax.nn.softmax</code> on a 4 x 8 input compiled to <strong>four</strong> <code>kLoop</code> fusions: a max reduce, subtract-exp, a sum reduce and a divide. TorchInductor's CPU backend made <strong>one</strong> kernel for the same softmax (lesson 8). Neither result tells you what a GPU backend does; read the optimized HLO or generated code for your target.</p>
+<section><p><strong>Predict:</strong> XLA compiles <code>f(x) = sin(x) * 2.0 + sin(x) * 2.0 + 0.0</code>. What does the optimized HLO compute? And for <code>x = -0.0</code>, eager <code>x + 0.0</code> gives <code>0.0</code>. What does <code>jax.jit(lambda v: v + 0.0)</code> return for <code>-0.0</code>?</p><details><summary>Answer</summary><p>The optimized HLO was a single fusion computing <code>multiply(add(sin, sin), 2)</code>: <strong>CSE</strong> merged the two <code>sin(x)</code>, the algebraic simplifier rewrote <code>A*C + B*C</code> as <code>(A+B)*C</code>, and the <code>+ 0.0</code> vanished. Both rules are in XLA's <code>algebraic_simplifier.cc</code>, as comments <code>A*C + B*C =&gt; (A+B)*C</code> and <code>A + 0 =&gt; A</code>.</p>
+<p>That last rule is not exact in IEEE floats: <code>-0.0 + 0.0</code> is <code>+0.0</code>. The jitted version returned <strong>-0.</strong> while eager returned <strong>0.</strong> Compilers make such trades for speed; tiny differences from reassociation and simplification are normal and are why compiled and eager results are compared with tolerances.</p></details></section>
+<p>Now the bargain behind all of this. XLA's GPU docs describe StableHLO as a set of about 100 <strong>statically shaped</strong> instructions, and XLA's architecture page lists specializing known shapes for aggressive constant propagation as an objective. Every new input shape means a new compile. Programs with variable sizes usually <strong>pad</strong> inputs up to a few fixed <strong>buckets</strong>: fewer compiles, but wasted work on padding.</p>
+<p>For sequence lengths spread evenly from 1 to 512, a script counted both sides:</p>
+<figure><p><strong>Animation: Bucketing lengths 1 to 512 (uniform): compiles vs wasted work</strong></p><ol><li>Number of distinct shapes, so compiles: 512 exact, 10 for powers of two (1, 2, 4, ..., 512), 8 for multiples of 64, 4 for multiples of 128.</li><li>Percent of computed positions that are padding: 0, 24.9, 10.9 and 19.8. Multiples of 64 here give fewer compiles than powers of two and less than half their waste.</li></ol></figure>
+<p>The format can still carry unknown sizes, even though XLA compiles only fixed ones: StableHLO can express dynamic dimensions (its spec allows types like <code>tensor&lt;?x2xf64&gt;</code>), and <code>jax.export</code> can export with symbolic shapes. Exporting <code>sum(tanh(x), axis=1)</code> with shape <code>(b, 8)</code> gave <code>func.func public @main(%arg0: tensor&lt;?x8xf32&gt;)</code>, and the deserialized export ran on 3 and 5 rows. But JAX's shape polymorphism docs are explicit: such functions are still recompiled on demand for each concrete input shape; only tracing and lowering are saved. Contrast TorchInductor (lesson 6), which generates one kernel that loops over a symbolic size.</p>
+<aside><strong>Key:</strong> <p>XLA optimizes HLO with whole-program knowledge: CSE, algebraic simplification, layout assignment, fusion into one kernel per fusion, buffer assignment, then library calls, LLVM or Triton codegen. Its executables are specialized to exact shapes, so variable sizes are handled by padding to buckets.</p></aside>
+<section><p><strong>Quiz:</strong> A JAX service sees request lengths spread evenly over 1 to 512. Which bucketing gives the fewest compiles while wasting under 15 percent of compute, by the numbers above?</p><ol type="A"><li>Exact shapes</li><li>Multiples of 64</li><li>Powers of two</li><li>Multiples of 128</li></ol><details><summary>Answer</summary><p><strong>Multiples of 64</strong>. Multiples of 64 need 8 compiles with 10.9 percent padding. Powers of two need 10 compiles and waste 24.9 percent because the large buckets are far apart; multiples of 128 waste 19.8 percent; exact shapes need 512 compiles.</p></details></section>
+<section><p><strong>Quiz:</strong> Why might XLA:GPU choose to generate a Triton kernel for a matmul followed by elementwise ops instead of calling cuBLAS?</p><ol type="A"><li>cuBLAS cannot multiply matrices of that size</li><li>Triton kernels are always faster than cuBLAS</li><li>cuBLAS does not support bfloat16</li><li>Generating the matmul itself lets the elementwise epilogue be fused into the same kernel, which a library call often precludes</li></ol><details><summary>Answer</summary><p><strong>Generating the matmul itself lets the elementwise epilogue be fused into the same kernel, which a library call often precludes</strong>. XLA's docs note libraries are fast and verified but often preclude complex fusion. Owning the matmul's code lets XLA fuse converts, scaling and other ops around it, as in the docs' example of an int8 convert, dot, multiply and negate in one Triton fusion.</p></details></section>
+<p><a href="/courses/ml-compilers/11">← JAX and XLA: tracing to a jaxpr, lowering to StableHLO</a>  ·  <a href="/courses/ml-compilers/13">MLIR: one infrastructure for many levels of IR →</a></p>
+</main></div>
+  </body>
+</html>

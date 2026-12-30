@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Warp-level primitives: shuffles, votes and the active mask (CUDA and Metal programming model: threads, blocks, warps, lesson 7) | DevDump</title>
+    <meta name="description" content="The last levels of a block reduction are the wasteful part. Once 32 or fewer values remain, only one warp is working, yet every level still pays a shared memory write, a barrier and a read. Inside one warp there is a shortcut: a warp shuffle lets a lane read a register of another lane in the same…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/gpu-programming-model/7" />
+    <meta property="og:title" content="Warp-level primitives: shuffles, votes and the active mask (CUDA and Metal programming model: threads, blocks, warps, lesson 7)" />
+    <meta property="og:description" content="The last levels of a block reduction are the wasteful part. Once 32 or fewer values remain, only one warp is working, yet every level still pays a shared memory write, a barrier and a read. Inside one warp there is a shortcut: a warp shuffle lets a lane read a register of another lane in the same…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/gpu-programming-model/7" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/gpu-programming-model.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Warp-level primitives: shuffles, votes and the active mask","url":"https://devdump.katkode.com/courses/gpu-programming-model/7","isPartOf":{"@type":"Course","name":"CUDA and Metal programming model: threads, blocks, warps","url":"https://devdump.katkode.com/courses/gpu-programming-model"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/gpu-programming-model.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/gpu-programming-model">CUDA and Metal programming model: threads, blocks, warps</a> · lesson 7 of 9</p><h1>Warp-level primitives: shuffles, votes and the active mask</h1>
+<p>The last levels of a block reduction are the wasteful part. Once 32 or fewer values remain, only one warp is working, yet every level still pays a shared memory write, a barrier and a read. Inside one warp there is a shortcut: a <strong>warp shuffle</strong> lets a lane read a register of another lane in the same warp directly, with no shared memory and no barrier. <code>__shfl_down_sync(mask, v, off)</code> returns the value of <code>v</code> held by the lane whose number is the caller's lane plus <code>off</code>.</p>
+<p>NVIDIA's post <em>Using CUDA Warp-Level Primitives</em> sums a warp's 32 values with five shuffles:</p>
+<p><code>for (int off = 16; off &gt; 0; off /= 2) v += __shfl_down_sync(0xffffffff, v, off);</code></p>
+<p>At offset 16, lane 0 adds lane 16's value, lane 1 adds lane 17's, and so on, so 32 values become 16 partial sums in lanes 0 to 15. Offsets 8, 4, 2 and 1 halve the count again, so after $\log_2 32 = 5$ steps lane 0 holds the total. The source lane does not wrap around: a lane whose source would be 32 or above gets its own value back, so the upper lanes end with meaningless numbers and only lane 0's result is the answer.</p>
+<figure><p><strong>Animation: A 32-lane shuffle reduction, step by step (real run)</strong></p><ol><li>Real run on an Apple GPU: 32 integers in one Metal SIMD-group (width 32). Their sum is 122. A CPU simulation of __shfl_down_sync, which has the same no-wrap rule, gives the same numbers at every step.</li><li>Offset 16: lane k adds lane k + 16's value, so lanes 0 to 15 now hold 16 partial sums of two inputs each (lane 0: 1 + 5 = 6). Lanes 16 to 31 have no source and add their own value.</li><li>Offset 8: lanes 0 to 7 hold partial sums of four inputs. The other lanes' numbers are leftovers that nothing will use.</li><li>Offset 4: 4 meaningful partial sums remain, in lanes 0 to 3.</li><li>Offset 2: lane 0 now holds the sum of the 16 even lanes' inputs (59) and lane 1 the sum of the 16 odd lanes' inputs (63). Offset 1 adds the two.</li><li>Offset 1: lane 0 adds lane 1 and holds 122, the full sum, after 5 shuffles and no shared memory. The other lanes hold junk (lane 31 doubled itself five times).</li><li>simd_sum (Metal) does the whole reduction in one call and gives every active lane the result. CUDA's __reduce_add_sync is the integer-only analog on compute capability 8.0 and later.</li></ol></figure>
+<figure><pre><code>__device__ int warpSum(int v)                  // all 32 lanes must call this
+{
+    for (int off = 16; off &gt; 0; off /= 2)
+        v += __shfl_down_sync(0xffffffff, v, off);
+    return v;                                  // only lane 0 holds the full sum
+}
+
+__global__ void blockReduceShfl(const int* x, int* sum, int n)
+{
+    __shared__ int partial[32];                // one slot per warp (up to 1024 threads)
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    int lane = threadIdx.x % 32, warp = threadIdx.x / 32;
+    int v = (i &lt; n) ? x[i] : 0;                // out-of-range lanes add 0 but stay in
+    v = warpSum(v);
+    if (lane == 0) partial[warp] = v;
+    __syncthreads();
+    if (warp == 0) {
+        int nw = (blockDim.x + 31) / 32;
+        v = (lane &lt; nw) ? partial[lane] : 0;
+        v = warpSum(v);
+        if (lane == 0) atomicAdd(sum, v);
+    }
+}</code></pre><figcaption>Each warp reduces itself with shuffles, lane 0 of each warp writes one partial, then warp 0 reduces the partials. Assumes blockDim.x is a multiple of 32 so every lane can join the full mask. Syntax-checked with clang against a stub header; not run on an NVIDIA GPU.</figcaption></figure>
+<p><strong>The mask.</strong> The first argument names the lanes that take part, one bit per lane. The guide's rules: every calling lane must have its bit set, lanes that do not call must have it clear (lanes that have exited are ignored), and every named lane must reach the same call with the same mask; otherwise the behavior is undefined or the warp may hang. A lane may also only read from a lane that is taking part. <code>0xffffffff</code> is right when the whole warp reaches the call, which is why <code>blockReduceShfl</code> keeps out-of-range lanes in the loop with a value of 0 instead of letting them leave.</p>
+<p>Why not simply pass <code>__activemask()</code>? It returns the lanes that happen to be executing together at that instant, and the guide says it cannot be used to determine which lanes execute a given branch. Since compute capability 7.0, independent thread scheduling (lesson 4) lets diverged lanes run separately, so inside <code>if (threadIdx.x &lt; n)</code> the lanes that took the branch need not be converged when <code>__activemask()</code> runs, and NVIDIA's post shows the result: partial sums instead of the total. Compute the mask from the program's logic before the branch instead, for example <code>__ballot_sync(0xffffffff, threadIdx.x &lt; n)</code>. This is also why CUDA 9 deprecated the old mask-free <code>__shfl</code> and <code>__ballot</code>: the <code>_sync</code> versions exist because lockstep is no longer guaranteed.</p>
+<p><strong>Votes.</strong> <code>__ballot_sync(mask, pred)</code> hands every participating lane a 32-bit word whose bit k is set when lane k's predicate is true; <code>__all_sync</code> and <code>__any_sync</code> reduce the same predicate to one yes or no. A ballot turns per-lane decisions into a bitmap the whole warp can count with <code>__popc</code> (population count, the number of set bits).</p>
+<p>That is enough for <strong>stream compaction</strong>, keeping only the elements that pass a test and packing them together. The warp reserves <code>__popc(m)</code> output slots with one atomic, and each kept lane's position inside the warp's slots is the number of kept lanes below it, <code>__popc(m &amp; ((1u &lt;&lt; lane) - 1))</code>.</p>
+<figure><pre><code>// keep x[i] &gt; 50; each warp packs its survivors contiguously
+__global__ void compactWarp(const int* x, int* out, int* count, int n)
+{
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    int lane = threadIdx.x % 32;
+    bool keep = (i &lt; n) &amp;&amp; (x[i] &gt; 50);
+    unsigned m = __ballot_sync(0xffffffff, keep);    // bit k set if lane k keeps
+    int base = 0;
+    if (lane == 0) base = atomicAdd(count, __popc(m));  // reserve popc(m) slots
+    base = __shfl_sync(0xffffffff, base, 0);         // broadcast lane 0's base
+    int rank = __popc(m &amp; ((1u &lt;&lt; lane) - 1));       // survivors in lower lanes
+    if (keep) out[base + rank] = x[i];
+}</code></pre><figcaption>Warp-level stream compaction with one atomic per warp. Order inside a warp is preserved; the order between warps follows atomic arrival. Assumes blockDim.x is a multiple of 32, as the full mask needs. Syntax-checked with clang against a stub header; not run on an NVIDIA GPU.</figcaption></figure>
+<figure><p><strong>Animation: Ballot compaction of 32 values (keep x &gt; 50, real run)</strong></p><ol><li>32 values in one SIMD-group, one per lane. Each lane evaluates x &gt; 50 for its own value.</li><li>simd_ballot(x &gt; 50) gives every lane the same mask, 0xa5b4b4b4: bit k is set when lane k passes. 16 lanes pass (green).</li><li>Each passing lane counts the passing lanes below it: popcount(mask &amp; ((1 &lt;&lt; lane) - 1)). Lane 2 is first (slot 0), lane 31 last (slot 15). No shared memory, no barrier.</li></ol></figure>
+<p><strong>Metal.</strong> The SIMD-group functions are the same ideas without a mask: they act on the active threads. <code>simd_shuffle_down(v, delta)</code> follows the same no-wrap rule (and delta must be the same for every thread), <code>simd_sum(v)</code> returns the sum over all active threads to every one of them, and <code>simd_ballot(expr)</code> returns a <code>simd_vote</code> bitmask of the active threads where expr is true. The spec adds that a thread should only read data from another active thread. Its own reduction example combines <code>simd_shuffle_down</code>, threadgroup memory, <code>threadgroup_barrier</code> and one <code>atomic_fetch_add_explicit</code> per threadgroup: lessons 6 and 7 in one kernel.</p>
+<figure><pre><code>kernel void shuffle_trace(device const int* x [[buffer(0)]], device int* trace [[buffer(1)]],
+                          uint lane [[thread_index_in_simdgroup]], uint w [[threads_per_simdgroup]]) {
+    int v = x[lane];
+    trace[lane] = v;
+    uint step = 1;
+    for (uint off = w / 2; off &gt; 0; off /= 2, ++step) {
+        v += simd_shuffle_down(v, (ushort)off);
+        trace[step * w + lane] = v;
+    }
+    trace[step * w + lane] = simd_sum(x[lane]);   // the one-call version
+}</code></pre><figcaption>The MSL kernel behind the shuffle figure, run on an Apple GPU (threads_per_simdgroup = 32).</figcaption></figure>
+<section><p><strong>Quiz:</strong> What happens with <code>if (threadIdx.x % 32 &lt; 16) { v += __shfl_down_sync(0xffffffff, v, 8); }</code>?</p><ol type="A"><li>It works: lanes 16 to 31 are skipped automatically</li><li>It is correct, only slower, because the warp diverges</li><li>Undefined: the mask names lanes 16 to 31, which are alive but never reach the call, so the warp may hang or return garbage</li><li>It does not compile: shuffles are not allowed inside branches</li></ol><details><summary>Answer</summary><p><strong>Undefined: the mask names lanes 16 to 31, which are alive but never reach the call, so the warp may hang or return garbage</strong>. Every non-exited lane named in the mask must reach the same call. Shuffles in divergent code are fine on Volta and later, but the mask must be 0x0000ffff here. Even then lanes 8 to 15 would read lanes 16 to 23, which are not taking part, so their values are undefined; pass the optional fourth argument, width = 16, so the source stays inside lanes 0 to 15.</p></details></section>
+<section><p><strong>Quiz:</strong> After the five-step <code>__shfl_down_sync</code> loop over a full warp, which lanes hold the warp's total?</p><ol type="A"><li>All 32 lanes, since every lane ran the same loop</li><li>Lanes 0 to 15, the ones that read real values at offset 16</li><li>Lane 31, the last lane added</li><li>Only lane 0; broadcast it with <code>__shfl_sync(0xffffffff, v, 0)</code> if the other lanes need it</li></ol><details><summary>Answer</summary><p><strong>Only lane 0; broadcast it with <code>__shfl_sync(0xffffffff, v, 0)</code> if the other lanes need it</strong>. Each step only makes the lower half meaningful, and lanes without a source keep adding their own value, as the figure's junk in the upper lanes shows. If every lane needs the result, broadcast from lane 0, or use __shfl_xor_sync, where each lane reads lane (its lane XOR off), so every lane ends with the total; the guide notes it is used for tree reduction and broadcast.</p></details></section>
+<p><a href="/courses/gpu-programming-model/6">← Atomics and parallel reduction: combining results across threads</a>  ·  <a href="/courses/gpu-programming-model/8">Occupancy: how many warps fit on an SM at once →</a></p>
+</main></div>
+  </body>
+</html>

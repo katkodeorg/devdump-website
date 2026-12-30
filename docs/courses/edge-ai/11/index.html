@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Lab: prune, time on a CPU, and check a microcontroller budget (Edge AI: quantization, pruning and small models for devices, lesson 11) | DevDump</title>
+    <meta name="description" content="Same distilled student, three more questions: how much can it be pruned, what do size and latency look like on a real CPU, and would it fit a microcontroller? Pruning is applied per layer to every conv and the classifier, followed by a 2-epoch fine-tune with the masks held fixed." />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/edge-ai/11" />
+    <meta property="og:title" content="Lab: prune, time on a CPU, and check a microcontroller budget (Edge AI: quantization, pruning and small models for devices, lesson 11)" />
+    <meta property="og:description" content="Same distilled student, three more questions: how much can it be pruned, what do size and latency look like on a real CPU, and would it fit a microcontroller? Pruning is applied per layer to every conv and the classifier, followed by a 2-epoch fine-tune with the masks held fixed." />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/edge-ai/11" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/edge-ai.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Lab: prune, time on a CPU, and check a microcontroller budget","url":"https://devdump.katkode.com/courses/edge-ai/11","isPartOf":{"@type":"Course","name":"Edge AI: quantization, pruning and small models for devices","url":"https://devdump.katkode.com/courses/edge-ai"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/edge-ai.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/edge-ai">Edge AI: quantization, pruning and small models for devices</a> · lesson 11 of 11</p><h1>Lab: prune, time on a CPU, and check a microcontroller budget</h1>
+<p>Same distilled student, three more questions: how much can it be pruned, what do size and latency look like on a real CPU, and would it fit a microcontroller? Pruning is applied per layer to every conv and the classifier, followed by a 2-epoch fine-tune with the masks held fixed.</p>
+<figure><pre><code>def magnitude_masks(model, p):        # per-layer threshold, every conv and the fc
+    masks = []
+    for m in model.modules():
+        if isinstance(m, (nn.Conv2d, nn.Linear)):
+            w = m.weight.detach().abs()
+            k = int(round(p * w.numel()))
+            thr = w.flatten().kthvalue(k).values if k else -1.0
+            masks.append((w &gt; thr).float())
+    return masks
+
+def prune_channels_l1(conv_weight, keep_frac):     # Li et al.: rank filters by L1 norm
+    score = conv_weight.abs().sum(dim=(1, 2, 3))
+    n = int(round(keep_frac * len(score)))
+    return score.argsort(descending=True)[:n].sort().values   # indices of filters to keep
+
+# fine-tune 2 epochs with Adam (lr 1e-3), re-applying the masks after every step;
+# for channel pruning, copy the kept filters, their BN entries, the matching depthwise
+# channels and the next layer's input columns into a narrower Student(12, b, c)</code></pre><figcaption>Unstructured magnitude masks, and L1-norm filter selection for channel pruning (lesson 7).</figcaption></figure>
+<figure><p><strong>Animation: Accuracy versus unstructured sparsity (2,406-parameter student)</strong></p><ol><li>Without fine-tuning: 91.20% dense, 84.47% at 30% zeros, then 30.70% at 50%. Chance is 16.7% for six classes.</li><li>After a 2-epoch fine-tune (the dense model, fine-tuned the same way, rises to 91.60%): 91.07% at 30%, 88.40% at 50%, 55.27% at 70% and chance level from 90%. Each number is one run.</li></ol></figure>
+<p>This is far from the 9x and 13x of Deep Compression (lesson 7), and the reason is redundancy. AlexNet and VGG-16 have tens of millions of weights, mostly in fully connected layers; this student has 2,406, and its first conv has only 108. A model already sized to the task by distillation has little to give, which is one reason edge pipelines prefer choosing a small architecture over pruning a big one.</p>
+<figure><p><strong>Animation: Channel pruning of the two pointwise layers, then 2-epoch fine-tune</strong></p><ol><li>Removing the lowest-L1 filters before fine-tuning: 50.00%, 47.13% and 19.33%. Structured cuts remove more at once than scattered zeros.</li><li>After fine-tuning (dense: 91.60%): 90.53% with 1,656 parameters, 86.83% with 1,050 and 76.67% with 588. Multiply-adds fall from 168,768 to 138,240, 112,896 and 92,736.</li></ol></figure>
+<p>Size on disk, measured with <code>torch.save</code> and zlib:</p>
+<ul><li>The fp32 student has 2,406 parameters, 9,624 bytes of raw floats, but its <code>torch.save</code> file is 20,227 bytes: the container's metadata outweighs the weights at this size. The teacher's file is 533,013 bytes.</li><li>80% unstructured zeros leave the <code>torch.save</code> file at exactly 20,227 bytes, as LiteRT warns. Compressed with zlib, the conv and fc weights shrink from 8,640 bytes to 8,056 dense and 2,529 pruned: pruned models only compress better.</li><li>The real int8 model (torch.ao eager mode with qnnpack, PyTorch's int8 CPU kernels for mobile, per-tensor) saves to 11,285 bytes and scores 91.23%, against 91.20% in float: one test image apart.</li></ul>
+<figure><pre><code>import time, numpy as np
+torch.set_num_threads(1)
+def latency_us(model, x, n=2000, warm=100):
+    model.eval()
+    with torch.inference_mode():
+        for _ in range(warm):               # warm-up: allocation, caches, kernel selection
+            model(x)
+        ts = []
+        for _ in range(n):
+            t = time.perf_counter_ns(); model(x); ts.append(time.perf_counter_ns() - t)
+    ts = np.array(ts) / 1e3
+    return np.percentile(ts, [50, 90, 99])
+
+# real int8 for comparison: torch.ao eager mode with the qnnpack engine
+import torch.ao.quantization as tq
+torch.backends.quantized.engine = &quot;qnnpack&quot;
+qm = QStudent(student).eval()                 # QuantStub, the same layers, DeQuantStub
+for blk in qm.f: tq.fuse_modules(blk, [&quot;0&quot;, &quot;1&quot;, &quot;2&quot;], inplace=True)   # conv+bn+relu
+qm.qconfig = tq.get_default_qconfig(&quot;qnnpack&quot;)                      # per-tensor
+tq.prepare(qm, inplace=True); qm(xtr[-256:]); tq.convert(qm, inplace=True)</code></pre><figcaption>Batch-1 latency with warm-up and percentiles, and the real int8 conversion. Recent PyTorch prints a deprecation notice for torch.ao eager quantization and points to torchao, which ExecuTorch uses (lesson 8).</figcaption></figure>
+<figure><p><strong>Animation: Median batch-1 latency, 1 thread, one run on a laptop CPU</strong></p><ol><li>One run in PyTorch eager mode, so per-call framework overhead is included: 100 warm-up calls, then 2,000 timed calls. The teacher does 64x the student's multiply-adds but takes only 1.7x as long: 187.3 versus 109.5 microseconds.</li><li>80% unstructured zeros: 109.4 microseconds, no change, because dense kernels multiply the zeros. Removing half the pointwise channels: 91.6.</li><li>Real int8: 102.7 microseconds, 6% below fp32 in this one run, a gap too small to call without repeated runs. p99 stayed within 25 microseconds of the median for every model. At this size per-call framework overhead, not arithmetic, sets the time.</li></ol></figure>
+<p>Two lessons from the timing. First, latency is not proportional to multiply-adds for small models: Python and operator dispatch cost microseconds per layer whatever the layer computes, which is why the 64x larger teacher is only 1.7x slower and int8 barely helps here; on a microcontroller with no framework and an int8 kernel library the picture differs, which is why lesson 8 insists on measuring on the target. Second, each number is a single run: the warm-up and percentiles describe the spread inside that run, but run-to-run variation was never measured, so a gap as small as int8's 6% may be noise. Comparing two configurations properly needs repeated runs and the statistics of microbenchmarking-pitfalls (its lesson 6).</p>
+<figure><p><strong>Animation: MCU budget of the student, int8 (bytes)</strong></p><ol><li>Lesson 1's rule: each operator needs its input plus output alive. The first conv reads 24 x 24 x 1 and writes 24 x 24 x 12 bytes: 7,488.</li><li>The peak is the first depthwise layer, 6,912 bytes in and 1,728 out: 8,640 bytes of SRAM, before the arena's alignment and scratch buffers.</li><li>Flash holds 2,160 bytes of int8 weights plus 504 bytes of int32 biases. The teacher needs 130,080 bytes of weights but a peak of only 27,648 bytes: weights grew 60x, peak SRAM 3.2x.</li></ol></figure>
+<p>Against lesson 1's quiz target, 256 KB of flash and 64 KB of SRAM, both models fit: the student uses about 1% of the flash and 13% of the SRAM, the teacher about half the flash and 42% of the SRAM. Against MCUNet's STM32F746 (320 kB SRAM, 1 MB flash) there is room for a much larger student. The point of computing it is that the two budgets scale differently: widening layers grows weights quadratically in channels, while peak SRAM follows the largest feature map, which is set by resolution and the early layers.</p>
+<figure><pre><code># Shown as the ONNX and ONNX Runtime docs describe it; this step was not
+# executed in the lab, so no file size is reported for it.
+import torch
+torch.onnx.export(student.eval(), (torch.zeros(1, 1, 24, 24),), &quot;student.onnx&quot;, dynamo=False)
+# Static int8 with ONNX Runtime, QDQ format (lesson 8):
+from onnxruntime.quantization import quantize_static, QuantFormat, QuantType
+quantize_static(&quot;student.onnx&quot;, &quot;student.int8.onnx&quot;, calibration_reader,
+                quant_format=QuantFormat.QDQ, per_channel=True,
+                activation_type=QuantType.QInt8, weight_type=QuantType.QInt8)</code></pre><figcaption>Exporting to ONNX and quantizing to QDQ with ONNX Runtime, as the docs describe. This step was not executed in the lab, so no file size or accuracy is reported for it.</figcaption></figure>
+<aside><strong>Key:</strong> <p>Order of operations for edge models: pick an efficient architecture and distill into it, quantize to int8 with per-channel weights, try equalization, bias correction or AdaRound before QAT if accuracy drops, prune channels only when your runtime benefits, and verify accuracy, latency and peak RAM on the actual device.</p></aside>
+<section><p><strong>Quiz:</strong> In the lab, 80% unstructured pruning left latency unchanged while removing 50% of the pointwise channels cut it from 109.5 to 91.6 microseconds. Which change would make the unstructured model faster?</p><ol type="A"><li>Pruning to 95% instead</li><li>Saving it with torch.save compression</li><li>Quantizing it to int8</li><li>Running it on a kernel or accelerator that skips zeros, or converting the sparsity into removed channels</li></ol><details><summary>Answer</summary><p><strong>Running it on a kernel or accelerator that skips zeros, or converting the sparsity into removed channels</strong>. Dense kernels do every multiply whatever the values, so more zeros change nothing. Speed needs a sparse kernel, hardware such as 2:4 Sparse Tensor Cores, or structure that makes the dense layer smaller.</p></details></section>
+<section><p><strong>Quiz:</strong> The teacher has 60x the student's int8 weight bytes but only 3.2x its peak activation bytes. On a chip with ample flash but 16 KB of SRAM, which model runs?</p><ol type="A"><li>Both, since SRAM only stores weights</li><li>Only the student: its 8,640-byte peak fits, while the teacher's 27,648-byte peak does not</li><li>Only the teacher, because more weights mean fewer activations</li><li>Neither, since int8 needs 32 KB of SRAM</li></ol><details><summary>Answer</summary><p><strong>Only the student: its 8,640-byte peak fits, while the teacher's 27,648-byte peak does not</strong>. Weights sit in flash, activations in SRAM. The student's peak of 8,640 bytes fits in 16 KB (with some headroom for the arena's overhead); the teacher's 27,648 bytes does not, no matter how much flash is available.</p></details></section>
+<p><a href="/courses/edge-ai/10">← Lab: distill, then quantize a tiny CNN (PTQ, CLE, QAT)</a>  </p>
+</main></div>
+  </body>
+</html>

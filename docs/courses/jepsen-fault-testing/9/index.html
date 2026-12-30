@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Anatomy of a real Jepsen test and report (Jepsen-style fault testing: nemeses, histories and checkers, lesson 9) | DevDump</title>
+    <meta name="description" content="A Jepsen test is one Clojure map, the test map, and one command that runs it, lein run test (Leiningen is Clojure's build tool). The tutorial's etcd test starts from tests/noop-test, merges in the command-line options, and adds :os (how to prepare each node's operating system), :db (how to install…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/jepsen-fault-testing/9" />
+    <meta property="og:title" content="Anatomy of a real Jepsen test and report (Jepsen-style fault testing: nemeses, histories and checkers, lesson 9)" />
+    <meta property="og:description" content="A Jepsen test is one Clojure map, the test map, and one command that runs it, lein run test (Leiningen is Clojure's build tool). The tutorial's etcd test starts from tests/noop-test, merges in the command-line options, and adds :os (how to prepare each node's operating system), :db (how to install…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/jepsen-fault-testing/9" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/jepsen-fault-testing.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Anatomy of a real Jepsen test and report","url":"https://devdump.katkode.com/courses/jepsen-fault-testing/9","isPartOf":{"@type":"Course","name":"Jepsen-style fault testing: nemeses, histories and checkers","url":"https://devdump.katkode.com/courses/jepsen-fault-testing"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/jepsen-fault-testing.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/jepsen-fault-testing">Jepsen-style fault testing: nemeses, histories and checkers</a> · lesson 9 of 9</p><h1>Anatomy of a real Jepsen test and report</h1>
+<p>A Jepsen test is one Clojure map, the <em>test map</em>, and one command that runs it, <code>lein run test</code> (Leiningen is Clojure's build tool). The tutorial's etcd test starts from <code>tests/noop-test</code>, merges in the command-line options, and adds <code>:os</code> (how to prepare each node's operating system), <code>:db</code> (how to install and run the database), <code>:client</code>, <code>:nemesis</code>, <code>:checker</code> and <code>:generator</code>. Everything in this lesson's code is from the Jepsen tutorial and was not run here: it needs a control node and five Linux database nodes reachable over SSH.</p>
+<figure><pre><code>(defn db
+  &quot;Etcd DB for a particular version.&quot;
+  [version]
+  (reify db/DB
+    (setup! [_ test node]
+      (info node &quot;installing etcd&quot; version)
+      (c/su
+        (let [url (str &quot;https://storage.googleapis.com/etcd/&quot; version
+                       &quot;/etcd-&quot; version &quot;-linux-amd64.tar.gz&quot;)]
+          (cu/install-archive! url dir))
+        (cu/start-daemon!
+          {:logfile logfile :pidfile pidfile :chdir dir}
+          binary
+          :--name                (name node)
+          :--listen-peer-urls    (peer-url node)
+          :--listen-client-urls  (client-url node)
+          ...
+          :--initial-cluster     (initial-cluster test))
+        (Thread/sleep 10000)))
+    (teardown! [_ test node]
+      (info node &quot;tearing down etcd&quot;)
+      (cu/stop-daemon! binary pidfile)
+      (c/su (c/exec :rm :-rf dir)))
+    db/LogFiles
+    (log-files [_ test node]
+      [logfile])))</code></pre><figcaption>The tutorial's etcd db (not run here; some flags elided). setup! downloads and starts the real binary on each node, teardown! stops it and deletes its data, log-files names what to copy back.</figcaption></figure>
+<p>Jepsen runs <code>teardown!</code> at the start of a test, before <code>setup!</code>, so a crashed earlier run cannot leak state into this one, and again at the end; both run concurrently on all nodes. Log files land in <code>store/latest/&lt;node&gt;/</code>. Clients follow a five-step lifecycle: <code>open!</code> binds a copy of the client to one node, <code>setup!</code> creates whatever tables or keys the test needs, <code>invoke!</code> turns operations into completions (lesson 2), <code>teardown!</code> cleans up, and <code>close!</code> drops the connection.</p>
+<figure><pre><code>(merge tests/noop-test
+       opts
+       {:name      (str &quot;etcd q=&quot; quorum)
+        :os        debian/os
+        :db        (db &quot;v3.1.5&quot;)
+        :client    (Client. nil)
+        :nemesis   (nemesis/partition-random-halves)
+        :checker   (checker/compose
+                     {:perf  (checker/perf)
+                      :indep (independent/checker
+                               (checker/compose
+                                 {:linear   (checker/linearizable
+                                              {:model     (model/cas-register)
+                                               :algorithm :linear})
+                                  :timeline (timeline/html)}))})
+        :generator (-&gt;&gt; (independent/concurrent-generator
+                          10 (range)
+                          (fn [k] (-&gt;&gt; (gen/mix [r w cas])
+                                       (gen/stagger (/ (:rate opts)))
+                                       (gen/limit (:ops-per-key opts)))))
+                        (gen/nemesis (-&gt;&gt; [(gen/sleep 5) {:type :info, :f :start}
+                                           (gen/sleep 5) {:type :info, :f :stop}]
+                                          cycle))
+                        (gen/time-limit (:time-limit opts)))})</code></pre><figcaption>The tutorial's test map after its parameters chapter (abridged; not run here): one register per key, 10 processes per key, a bounded number of operations per key, a 5 s partition after every 5 s of healthy running, and three checkers composed.</figcaption></figure>
+<p>The command line supplies the rest. Built-in options include <code>--node</code> or <code>--nodes-file</code>, <code>--concurrency</code> (default <code>1n</code>, one worker per node; <code>3n</code> means three per node), <code>--test-count</code> and <code>--time-limit</code> (default 60 s). Tests add their own: the tutorial adds <code>-q</code>/<code>--quorum</code> for quorum reads, <code>--rate</code> per thread and <code>--ops-per-key</code>. The tutorial warns that checking difficulty grows like n! in the number of concurrent processes, and that a couple of crashed processes can make the difference between seconds and days.</p>
+<figure><pre><code>$ lein run test --time-limit 60 --concurrency 100 -q
+...
+Everything looks good!
+
+$ lein run test --time-limit 60 --concurrency 100
+...
+Analysis invalid!
+
+$ ls store/latest/     # main files, per jepsen.store
+history.edn  history.txt  jepsen.log  results.edn  test.jepsen</code></pre><figcaption>Commands and verdicts from the tutorial's parameters chapter (not run here; the closing emoticons are trimmed): with quorum reads the history checks out; without them the same test finds the stale reads. File names from jepsen.store; every run gets a fresh directory under store/.</figcaption></figure>
+<figure><p><strong>Animation: One run of the tutorial's set test, from its log</strong></p><ol><li>Time 0 is the first add in the tutorial's log. Clients add unique integers while the nemesis partitions and heals the cluster (setup and teardown are not shown).</li><li>At 13.8 s the healing phase heals the network (done at 14.1 s), then Jepsen waits for recovery: the next client operation is the final read, 10 s later.</li><li>The final read returns all 56 elements in under 10 ms. The result, valid with nothing lost, is printed at 36.5 s. Simplified: times rounded from the log excerpt in the tutorial.</li></ol></figure>
+<p>The store directory holds <code>history.txt</code> (the operations), <code>jepsen.log</code> (the console log), <code>results.edn</code> (the checker's verdict), <code>history.edn</code> (the operations as data) and <code>test.jepsen</code> (the whole test, history and results in Jepsen's own binary format; older releases wrote <code>test.fressian</code>), plus <code>timeline.html</code> and latency and rate graphs when those checkers are composed in; <code>lein run serve</code> browses them on port 8080. Every result has <code>:valid?</code>: true, false, or <code>:unknown</code> when the checker could not decide (Knossos returns it when, for example, it runs out of memory).</p>
+<figure><pre><code>{:valid? true,
+ :lost &quot;#{}&quot;,
+ :recovered &quot;#{}&quot;,
+ :ok &quot;#{0..55}&quot;,
+ :recovered-frac 0,
+ :unexpected-frac 0,
+ :unexpected &quot;#{}&quot;,
+ :lost-frac 0,
+ :ok-frac 1}</code></pre><figcaption>The set checker's result from the tutorial (not run here): 56 acknowledged adds (0 to 55), none lost, none unexpected, none recovered.</figcaption></figure>
+<p>Now read a published report the same way. <strong>etcd 3.4.3</strong> (Jepsen, 2020): the docs claimed sequential consistency was the strongest model achievable, claimed serializable isolation, and defined linearizability by a loosely synchronized clock. Jepsen tested five-node Debian clusters with partitions isolating single nodes, majority and minority splits, non-transitive overlapping partitions, process pauses, crashes, clock skew and membership changes. Workloads matched claims: a register checked by Knossos, a set to measure stale reads, list-append transactions checked for dependency cycles (the method Elle automates), locks (checked as a linearizable mutex, and used to guard a set), and watches.</p>
+<figure><p><strong>Animation: etcd 3.4.3: each claim, the test that probed it, and the result</strong></p><ol><li>Key-value operations: Jepsen saw only strict serializable behavior under every fault it tried, and concluded the docs understated etcd's guarantee.</li><li>Locks: with 2 s lease TTLs, five processes and pauses every 5 s, about 18% of acknowledged updates to the lock-guarded set were lost. Short TTLs failed even on healthy clusters.</li><li>Watches deliver every change in order, but asking for revision 0 starts at the current revision plus one; revision 1 yields all changes. Undocumented, and judged unlikely to bite in production.</li></ol></figure>
+<p>Each finding became an issue with a status: watches at revision 0 (11496), locks returning after blocking without re-checking ownership (11456, fixed in master), and locks not documented as unsafe (11457). The recommendation was a <em>fencing token</em>, such as the lock key's revision, checked by the protected resource; replication-quorums covers fencing tokens in depth. The report ends, as all do, by noting that testing proves the presence of bugs, not their absence.</p>
+<p>Other reports reward the same reading. <a href="https://jepsen.io/analyses/mongodb-4.2.6">MongoDB 4.2.6</a>: even at the strongest read and write concerns, transactions failed snapshot isolation with read skew, cyclic information flow, duplicate writes and internal inconsistency; MongoDB later identified a transaction retry bug that it believes caused them (a fix was scheduled for 4.2.8). <a href="https://jepsen.io/analyses/postgresql-12.3">PostgreSQL 12.3</a>: Elle found G2-item under serializable on a single node in normal operation (fixed in 12.4), and confirmed that repeatable read is snapshot isolation. <a href="https://jepsen.io/analyses/redis-raft-1b3fbf6">Redis-Raft</a>: twenty-one issues in development builds, including split-brain with lost updates and total data loss on failover. The full list is at <a href="https://jepsen.io/analyses">jepsen.io/analyses</a>.</p>
+<aside><strong>Key:</strong> <p>Read a report as a test plan: the claims, the workload chosen for each claim, the faults that exposed each bug, and the smallest history that proves it. If you can name all four, you can reproduce the finding, and you can tell what the report did not test.</p></aside>
+<section><p><strong>Quiz:</strong> A run finishes with <code>:valid? :unknown</code> from the linearizability checker. What is the right reading?</p><ol type="A"><li>The history is linearizable but slow</li><li>The checker could not decide, for example because the search ran out of memory; reduce operations per key or concurrency and rerun</li><li>The database crashed during the test</li><li>At least one operation returned info</li></ol><details><summary>Answer</summary><p><strong>The checker could not decide, for example because the search ran out of memory; reduce operations per key or concurrency and rerun</strong>. Unknown means no verdict. Knossos returns it when it cannot finish the search. The usual fix is to bound the work per checked history (more independent keys, fewer operations per key, lower concurrency), not to treat it as a pass.</p></details></section>
+<section><p><strong>Quiz:</strong> A report says: register and set workloads under partitions and pauses found no violations. Which statement does that support?</p><ol type="A"><li>Under that workload, those faults and that run length, Jepsen observed no violations; untested faults like clock skew or power loss are not covered</li><li>The database is linearizable</li><li>The database never loses data</li><li>The database's transactions are serializable</li></ol><details><summary>Answer</summary><p><strong>Under that workload, those faults and that run length, Jepsen observed no violations; untested faults like clock skew or power loss are not covered</strong>. Testing proves the presence of bugs, never their absence, and each conclusion is limited to the claims, workloads and faults actually exercised. Registers say nothing about transactions, and no fault simulated power loss.</p></details></section>
+<section><p><strong>Quiz:</strong> Your service holds an etcd lock and writes to an external file store while holding it. What does the etcd report recommend so a paused former holder cannot corrupt the file?</p><ol type="A"><li>Use a longer lease TTL</li><li>Retry the lock acquisition until it succeeds twice</li><li>Run etcd with quorum reads</li><li>Pass a monotonic fencing token, such as the lock key's revision, with each write and have the store reject older tokens</li></ol><details><summary>Answer</summary><p><strong>Pass a monotonic fencing token, such as the lock key's revision, with each write and have the store reject older tokens</strong>. No TTL makes a lock safe in an asynchronous system, because a holder can be paused past any lease. The store itself must reject writes carrying a token older than the newest it has seen; the revision of the lock key works as that token.</p></details></section>
+<p><a href="/courses/jepsen-fault-testing/8">← Choosing a workload: register, set, bank, queue and list-append</a>  </p>
+</main></div>
+  </body>
+</html>

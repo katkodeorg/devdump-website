@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Lab: synthetic realtime feeds and how accurate the predictions are (Transit feeds: GTFS Schedule and GTFS Realtime, lesson 10) | DevDump</title>
+    <meta name="description" content="The last lab runs the realtime half end to end and asks the question agencies and app makers actually care about: how wrong are the predictions, and how does that grow with the time ahead? To measure error you need the true arrival times, which a real archive only approximates. Here the truth is…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/gtfs-realtime/10" />
+    <meta property="og:title" content="Lab: synthetic realtime feeds and how accurate the predictions are (Transit feeds: GTFS Schedule and GTFS Realtime, lesson 10)" />
+    <meta property="og:description" content="The last lab runs the realtime half end to end and asks the question agencies and app makers actually care about: how wrong are the predictions, and how does that grow with the time ahead? To measure error you need the true arrival times, which a real archive only approximates. Here the truth is…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/gtfs-realtime/10" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/gtfs-realtime.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Lab: synthetic realtime feeds and how accurate the predictions are","url":"https://devdump.katkode.com/courses/gtfs-realtime/10","isPartOf":{"@type":"Course","name":"Transit feeds: GTFS Schedule and GTFS Realtime","url":"https://devdump.katkode.com/courses/gtfs-realtime"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/gtfs-realtime.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/gtfs-realtime">Transit feeds: GTFS Schedule and GTFS Realtime</a> · lesson 10 of 10</p><h1>Lab: synthetic realtime feeds and how accurate the predictions are</h1>
+<p>The last lab runs the realtime half end to end and asks the question agencies and app makers actually care about: <strong>how wrong are the predictions, and how does that grow with the time ahead?</strong> To measure error you need the true arrival times, which a real archive only approximates. Here the truth is known because it is synthetic: a small model generates one service day of route R1 on the lab feed, and a producer turns it into GTFS Realtime messages every 30 s.</p>
+<p>The synthetic truth (a simplified model, not real data): each trip leaves S1 a little late (normal with mean 30 s and standard deviation 40 s, clipped at 0 so never early); each segment takes its scheduled time times a random factor (lognormal, sigma 0.08), 15% slower from 07:30 to 08:30; buses dwell 10 to 40 s at S2 to S4, although the schedule has no dwell. From that, the producer publishes three feeds per poll:</p>
+<ul><li><strong>VehiclePositions</strong>: the true position with 8 m of GPS noise per axis. T0730's clock sticks for 5 minutes (stale timestamps).</li><li><strong>TripUpdates</strong>: the producer snaps its own fix (lesson 6) and sends one StopTimeUpdate, the current delay at the next stop.</li><li><strong>Alerts</strong>: NO_SERVICE for the cancelled trip.</li></ul>
+<p>Schedule-relationship cases are in the stream: T0820 CANCELED, T0840 SKIPPED at S4, a DUPLICATED copy of T0800 starting at 08:05 (TripProperties trip_id T0800-D1), and for 10 minutes a TripUpdate for T0715, a trip_id that is not in the static feed.</p>
+<p>This lab does not use the gtfs-realtime-bindings package, only the protobuf runtime. So the message classes were built from the official gtfs-realtime.proto: <code>protoc --descriptor_set_out=gtfsrt.desc gtfs-realtime.proto</code> compiles the schema to a descriptor set (a binary file describing every message, field and enum), and the module below turns it into the same classes, with the same names, under the same import path. Everything in this lab serializes to real protobuf bytes and parses them back.</p>
+<figure><pre><code># Stand-in for gtfs-realtime-bindings: message classes built at import time from the
+# official gtfs-realtime.proto (compiled by protoc to a descriptor set). Same names and API.
+import os
+from google.protobuf import descriptor_pb2, descriptor_pool, message_factory
+_fds = descriptor_pb2.FileDescriptorSet()
+with open(os.path.join(os.path.dirname(__file__), &quot;gtfsrt.desc&quot;), &quot;rb&quot;) as f:
+    _fds.ParseFromString(f.read())
+_pool = descriptor_pool.DescriptorPool()
+for _f in _fds.file:
+    _pool.Add(_f)
+_file = _pool.FindFileByName(&quot;gtfs-realtime.proto&quot;)
+for _name, _d in _file.message_types_by_name.items():
+    globals()[_name] = message_factory.GetMessageClass(_d)</code></pre><figcaption>A stand-in for google/transit/gtfs_realtime_pb2.py, built from protoc's descriptor set with protobuf's message_factory. With the bindings installed you would not need it.</figcaption></figure>
+<figure><pre><code>import numpy as np
+from datetime import datetime
+from zoneinfo import ZoneInfo
+from google.transit import gtfs_realtime_pb2 as rt  # or the stand-in module above
+import sim, geom                  # sim.py: the truth model above; geom.py: lesson 6's snap code
+from sim import SD, OFF, STARTS   # stop distances (m), scheduled offsets (s), R1 starts
+ORIGIN = int(datetime(2026, 7, 6, 12, tzinfo=ZoneInfo(&quot;America/Chicago&quot;)).timestamp()) - 43200
+def tid(s0): return &quot;T%02d%02d&quot; % (s0 // 3600, s0 % 3600 // 60)       # tid(28800) is &quot;T0800&quot;
+CANCEL, SKIP = 8*3600 + 1200, (8*3600 + 2400, 3)       # T0820 canceled; T0840 skips S4
+rng = np.random.default_rng(2026)
+truth = sim.run_day(rng, [s for s in STARTS if s != CANCEL], skip=SKIP)  # {s0: (arr, dep)}
+hist = [sim.run_day(np.random.default_rng(100 + k)) for k in range(20)]  # 20 past days
+def med(xs): return float(np.median(xs))
+MED = {(i, h): med([a[i+1] - d[i] for day in hist for a, d in day.values()
+                    if int(d[i] // 3600) == h]) for i in range(4) for h in (7, 8, 9)}
+DW = [0] + [med([d[i] - a[i] for day in hist for a, d in day.values()]) for i in (1, 2, 3)] + [0]
+DUP = 8*3600 + 300                                      # the copy of T0800 starting 08:05
+truth[DUP] = sim.run_day(rng, [DUP])[DUP]
+def key(s0): return &quot;T0800-D1&quot; if s0 == DUP else tid(s0)
+def sched(s0, j): return s0 + OFF[j]
+# at 08:00 to 08:59: MED[(2, 8)] = 507 s (S3 to S4), DW[3] = 24 s, MED[(3, 8)] = 589 s</code></pre><figcaption>lab2.py, part 1: setup. sim.py (not shown) implements the truth model described above as run_day(rng, starts, skip); geom.py is lesson 6's snap code, unchanged. The rest of the lab uses only these names.</figcaption></figure>
+<figure><pre><code>STATIC = {tid(s): s for s in STARTS}                  # trip_id -&gt; scheduled start (static feed)
+def consume_tu(blob):
+    &quot;&quot;&quot;Spec rules: time beats delay, delay carries forward, SKIPPED passes it on, NO_DATA stops it.&quot;&quot;&quot;
+    f = rt.FeedMessage(); f.ParseFromString(blob); out, bad = {}, 0
+    SR, SK = rt.TripDescriptor, rt.TripUpdate.StopTimeUpdate
+    for e in f.entity:
+        t = e.trip_update; td = t.trip
+        if td.trip_id not in STATIC: bad += 1; continue
+        if td.schedule_relationship in (SR.CANCELED, SR.DELETED): out[td.trip_id] = &quot;canceled&quot;; continue
+        s0 = STATIC[td.trip_id]; k = td.trip_id
+        if td.schedule_relationship == SR.DUPLICATED:
+            h, m, s = map(int, t.trip_properties.start_time.split(&quot;:&quot;)); s0 = h*3600 + m*60 + s
+            k = t.trip_properties.trip_id
+        upd = {u.stop_sequence: u for u in t.stop_time_update}; delay, pred = None, {}
+        for j in range(5):
+            u = upd.get(j + 1)
+            if u is not None and u.schedule_relationship == SK.NO_DATA: delay = None
+            elif u is not None and u.schedule_relationship == SK.SKIPPED: pred[j] = &quot;skip&quot;; continue
+            elif u is not None and u.arrival.HasField(&quot;time&quot;): delay = u.arrival.time - ORIGIN - (s0 + OFF[j])
+            elif u is not None and u.arrival.HasField(&quot;delay&quot;): delay = u.arrival.delay
+            if delay is not None: pred[j] = s0 + OFF[j] + delay
+        out[k] = pred
+    return out, bad, len(f.entity)</code></pre><figcaption>lab2.py, part 2. It comes after produce(), the producer, which is not shown: about 40 lines that turn truth into the three feeds per poll as described above. The consumer side of TripUpdates: lesson 4's propagation plus lesson 5's trip-level cases.</figcaption></figure>
+<figure><pre><code>exec(open(&quot;lab2.py&quot;).read().split(&quot;BINS = &quot;)[0])
+def hms(s): return &quot;%02d:%02d:%02d&quot; % (s // 3600, s % 3600 // 60, s % 60)
+f = rt.FeedMessage(); f.header.gtfs_realtime_version = &quot;2.0&quot;
+t = f.entity.add(id=&quot;tu-T0800&quot;).trip_update; t.trip.trip_id = &quot;T0800&quot;; t.trip.start_date = &quot;20260706&quot;
+t.stop_time_update.add(stop_sequence=2).arrival.time = ORIGIN + 8*3600 + 6*60 + 150   # explicit time
+t.stop_time_update.add(stop_sequence=3).arrival.delay = 60                           # delay only
+t.stop_time_update.add(stop_sequence=4, schedule_relationship=rt.TripUpdate.StopTimeUpdate.SKIPPED)
+pred = consume_tu(f.SerializeToString())[0][&quot;T0800&quot;]
+print({j + 1: (v if v == &quot;skip&quot; else hms(v)) for j, v in pred.items()})
+# {2: '08:08:30', 3: '08:14:00', 4: 'skip', 5: '08:31:00'}</code></pre><figcaption>Runs lab2.py up to its scoring loop (setup, produce() and both consumers), then feeds consume_tu one hand-made update: a time at seq 2 (implied delay +150 s), a delay at seq 3, SKIPPED at seq 4. Seq 5 inherits seq 3's +60 s across the skip.</figcaption></figure>
+<figure><pre><code>def consume_vp(blob, now):
+    &quot;&quot;&quot;ETA from position: remaining part of the current segment plus later segments, by historical medians.&quot;&quot;&quot;
+    f = rt.FeedMessage(); f.ParseFromString(blob); out, stale = {}, 0
+    for e in f.entity:
+        v = e.vehicle; t = v.timestamp - ORIGIN
+        if now - t &gt; 90: stale += 1; continue            # best-practice age limit
+        dist = geom.snap(v.position.latitude, v.position.longitude)[2]
+        i = next((j for j in range(4) if dist &lt; SD[j+1]), 3)
+        s0 = DUP if v.trip.trip_id == key(DUP) else STATIC[v.trip.trip_id]
+        start = max(t, s0) if dist &lt; 30 else t             # layover: wait for the scheduled departure
+        frac = (SD[i+1] - dist) / (SD[i+1] - SD[i]); eta = start + frac * MED[(i, int(start // 3600))]
+        pred = {i + 1: eta}
+        for j in range(i + 1, 4):
+            eta += DW[j] + MED[(j, int(eta // 3600))]; pred[j + 1] = eta
+        out[v.trip.trip_id] = pred
+    return out, stale, len(f.entity)</code></pre><figcaption>lab2.py, part 3: the VehiclePosition predictor from lesson 6. snap() gives the distance, then the rest of the segment and later segments use the setup's MED and DW medians, with a layover rule and the 90 s staleness limit.</figcaption></figure>
+<p><strong>Scoring.</strong> At every poll (every 30 s from 06:59 to 09:44:30), for every running trip and every stop it has not reached, compare each predictor with the true arrival. The <strong>horizon</strong> is how far ahead the true arrival is; bucket it into 0-2, 2-5, 5-10 and 10-20 minutes. Report the mean absolute error (MAE) and the <strong>bias</strong>, the mean of predicted minus actual: negative means the prediction is too early, so riders arrive and wait. Three predictors compete: the schedule alone, what an app shows from the TripUpdates feed, and the VehiclePosition predictor.</p>
+<figure><pre><code>    for s0, (arr, dep) in truth.items():
+        if not (dep[0] &lt;= now &lt; arr[4]): continue
+        k = key(s0)
+        for j in range(1, 5):
+            if arr[j] &lt;= now or (s0 == SKIP[0] and j == SKIP[1]): continue
+            h = (arr[j] - now) / 60; b = next((b for b in BINS if b[0] &lt;= h &lt; b[1]), None)
+            if b is None: continue
+            err[&quot;schedule&quot;][b].append(sched(s0, j) - arr[j])
+            if k in tp and j in tp[k] and tp[k][j] != &quot;skip&quot;: err[&quot;TripUpdate&quot;][b].append(tp[k][j] - arr[j])
+            if k in vpp and j in vpp[k]: err[&quot;VP+medians&quot;][b].append(vpp[k][j] - arr[j])
+
+# archived 139 KiB of protobuf over 332 polls
+# horizon                      schedule                 TripUpdate                 VP+medians
+#  0-2  min  MAE 189 bias -189 n=204  MAE   6 bias   -4 n=202  MAE   5 bias   -0 n=202
+#  2-5  min  MAE 189 bias -189 n=306  MAE  21 bias  -15 n=306  MAE  17 bias   -2 n=303
+#  5-10 min  MAE 212 bias -212 n=427  MAE  47 bias  -39 n=427  MAE  36 bias   -5 n=424
+# 10-20 min  MAE 242 bias -242 n=629  MAE  99 bias  -96 n=613  MAE  55 bias  -13 n=623
+# unmatched trip_id share 1.59%, stale vehicle share 0.66%, non-monotonic TripUpdates 0</code></pre><figcaption>lab2.py, part 4 (excerpt): inside the loop over polls, tp and vpp are that poll's consume_tu and consume_vp results, BINS the four horizon buckets and err the error lists. Then the full output. Errors in seconds; n counts scored predictions.</figcaption></figure>
+<figure><p><strong>Animation: Mean absolute error by horizon, synthetic day</strong></p><ol><li>Schedule only: about 3 to 4 minutes wrong at every horizon, because every bus in this synthetic day runs late.</li><li>TripUpdates with one propagated delay: excellent close in (6 s), but 99 s off at 10-20 minutes, and the bias there is -96 s: the delay keeps growing after the update.</li><li>VehiclePosition plus historical medians: 55 s at 10-20 minutes with a bias of only -13 s, because the medians already include peak slowdowns and dwells.</li></ol></figure>
+<p>Read the numbers with care. The propagated delay assumes the bus will lose no more time, but here delay grows along the route (dwells that the schedule ignores, plus the peak), so the far-ahead predictions are systematically early. The median-based predictor fixes most of that bias. Its advantage is flattered, though: its 20 history days came from the same generator as the truth, so they describe it perfectly. On real data, history only approximates the future, and the gap is what learned models try to close; that is the Time-series forecasting course's territory.</p>
+<p><strong>Where do actual arrivals come from in a real archive?</strong> You do not get a truth table. One way, used here, is to derive arrivals from archived VehiclePositions: find the first two consecutive fixes that bracket the stop's distance and interpolate. Doing that here and comparing with the synthetic truth:</p>
+<pre><code>40 stop arrivals: mean +13.8 s, MAE 14.2 s, max |err| 36 s</code></pre>
+<p>Derived arrivals are about 14 s late on average: interpolating between a fix before the stop and one taken while the bus dwells there assumes constant speed, so it lands after the true arrival. At S5 they almost never exist, because the snapped distance cannot pass the end of the shape. So on a real archive with 30 s fixes, a 5 s MAE at 0-2 minutes could not be measured: it is below the error of the reference itself. Here it can only be scored because the truth is synthetic.</p>
+<p><strong>Data-quality metrics</strong>, from the same run: 1.59% of TripUpdate entities had a trip_id missing from the static feed (the T0715 bug), 0.66% of VehiclePositions were older than 90 s when fetched (T0730's stuck clock), and no TripUpdate predicted decreasing times. The last is no surprise: a single propagated delay cannot go backwards. Producers that send explicit times for every stop can, and the same check catches them. Compute these per feed version and per hour, and alert on changes rather than on absolute values.</p>
+<aside><strong>Warn:</strong> <p>Score the right trip instances. A cancelled trip has no arrivals to score, and showing it as &quot;no prediction&quot; is a different failure from a wrong prediction. A SKIPPED stop has no arrival at all. A DUPLICATED copy must be matched by its own trip_id, or its errors are charged to the original trip, which left five minutes earlier.</p></aside>
+<aside><strong>Key:</strong> <p>Measure prediction error by horizon, always with bias next to MAE, against arrivals whose own error you know. A constant propagated delay is accurate close in and early far ahead when delays grow along the route.</p></aside>
+<section><p><strong>Quiz:</strong> In this lab the TripUpdate predictor's bias goes from -4 s at 0-2 minutes to -96 s at 10-20 minutes. What causes it?</p><ol type="A"><li>GPS noise, which grows with distance from the vehicle</li><li>Each update carries the current delay forward unchanged, but buses keep losing time to dwells and peak traffic after it</li><li>The 30 s polling interval</li><li>Rounding delays to whole seconds</li></ol><details><summary>Answer</summary><p><strong>Each update carries the current delay forward unchanged, but buses keep losing time to dwells and peak traffic after it</strong>. Propagation assumes zero further delay. When later segments run slower than scheduled, every far-ahead prediction is too early, and the more stops ahead, the more time is lost that the prediction ignores. GPS noise and polling add a few seconds, not a trend.</p></details></section>
+<section><p><strong>Quiz:</strong> Your archive derives actual arrivals from 30 s VehiclePositions, with a mean error of +14 s against truth. A vendor claims their predictions have 4 s MAE at 0-2 minutes on that archive. What do you conclude?</p><ol type="A"><li>The vendor is better than the VehiclePosition predictor, which scored 5 s</li><li>The claim is true but only for the last stop of each trip</li><li>The claim cannot be verified this way: the reference arrivals are less accurate than the claimed error</li><li>MAE is the wrong metric, so the claim is meaningless</li></ol><details><summary>Answer</summary><p><strong>The claim cannot be verified this way: the reference arrivals are less accurate than the claimed error</strong>. An evaluation can only resolve errors larger than the error of its ground truth. With derived actuals biased by about 14 s, differences of a few seconds at short horizons are noise. Short horizons need a sharper reference, such as denser fixes or STOPPED_AT events.</p></details></section>
+<p><a href="/courses/gtfs-realtime/9">← Lab: a synthetic feed in SQLite, service days and validation</a>  </p>
+</main></div>
+  </body>
+</html>

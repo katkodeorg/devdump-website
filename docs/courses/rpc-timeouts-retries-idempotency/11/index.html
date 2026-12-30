@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Retry budgets and gRPC retry throttling (RPC in practice: deadlines, retries, hedging and idempotency keys, lesson 11) | DevDump</title>
+    <meta name="description" content="A per-request limit is not enough. The SRE book's chapter on handling overload works through the worst case: a datacenter rejecting most requests, clients allowed up to three attempts per request. The request rate grows to just below 3X, where X is the rate the clients wanted to send. Its second…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/rpc-timeouts-retries-idempotency/11" />
+    <meta property="og:title" content="Retry budgets and gRPC retry throttling (RPC in practice: deadlines, retries, hedging and idempotency keys, lesson 11)" />
+    <meta property="og:description" content="A per-request limit is not enough. The SRE book's chapter on handling overload works through the worst case: a datacenter rejecting most requests, clients allowed up to three attempts per request. The request rate grows to just below 3X, where X is the rate the clients wanted to send. Its second…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/rpc-timeouts-retries-idempotency/11" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/rpc-timeouts-retries-idempotency.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Retry budgets and gRPC retry throttling","url":"https://devdump.katkode.com/courses/rpc-timeouts-retries-idempotency/11","isPartOf":{"@type":"Course","name":"RPC in practice: deadlines, retries, hedging and idempotency keys","url":"https://devdump.katkode.com/courses/rpc-timeouts-retries-idempotency"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/rpc-timeouts-retries-idempotency.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/rpc-timeouts-retries-idempotency">RPC in practice: deadlines, retries, hedging and idempotency keys</a> · lesson 11 of 15</p><h1>Retry budgets and gRPC retry throttling</h1>
+<p>A per-request limit is not enough. The SRE book's chapter on handling overload works through the worst case: a datacenter rejecting most requests, clients allowed up to three attempts per request. The request rate grows to just below <strong>3X</strong>, where X is the rate the clients wanted to send. Its second mechanism is a <strong>per-client retry budget</strong>: retry only while retries are under 10 percent of requests. Layered on top, that reduces the growth to about <strong>1.1x</strong>.</p>
+<p>A budget caps retries as a fraction of real traffic, so it behaves the same whether failures are rare (every failed request can be retried) or universal (almost nothing is retried).</p>
+<p>gRPC builds a budget into the client as <strong>retry throttling</strong>, configured once per server name:</p>
+<ul><li>Each client keeps a <code>token_count</code> per server name, starting at <code>maxTokens</code> (at most 1000).</li><li>A failure subtracts 1. Only failures with a retryable or non-fatal status, or pushback saying do not retry, count, so a client sending malformed requests does not throttle itself.</li><li>A success adds <code>tokenRatio</code>.</li><li>Retries, and the backup copies called hedges (lesson 12), are allowed only while <code>token_count</code> is <strong>above</strong> <code>maxTokens / 2</code>. Below that, retries do not wait; they are skipped and the failure goes to the application.</li></ul>
+<p>Where does throttling switch on in steady state? Tokens drift down when failures outweigh successes times the ratio.</p>
+<figure><pre><code class="language-latex">(1-f)\,r - f &lt; 0 \iff f &gt; \frac{r}{1+r} \qquad r = 0.1:\; f &gt; 0.0909</code></pre><figcaption>f is the fraction of attempts that fail, r is tokenRatio. With r = 0.1 the client keeps retrying while about 9 percent or less fail, which A6 describes as a ratio of failures to successes above about 10 percent (f / (1 minus f) &gt; r).</figcaption></figure>
+<figure><pre><code>import json, grpc
+from concurrent import futures
+
+CONFIG = json.dumps({
+  &quot;methodConfig&quot;: [{&quot;name&quot;: [{&quot;service&quot;: &quot;demo.Pay&quot;}],
+    &quot;retryPolicy&quot;: {&quot;maxAttempts&quot;: 4, &quot;initialBackoff&quot;: &quot;0.01s&quot;,
+      &quot;maxBackoff&quot;: &quot;0.05s&quot;, &quot;backoffMultiplier&quot;: 2,
+      &quot;retryableStatusCodes&quot;: [&quot;UNAVAILABLE&quot;]}}],
+  &quot;retryThrottling&quot;: {&quot;maxTokens&quot;: 10, &quot;tokenRatio&quot;: 0.1}})
+seen = [0]
+def always_down(req, ctx):
+    seen[0] += 1
+    ctx.abort(grpc.StatusCode.UNAVAILABLE, &quot;down&quot;)
+
+server = grpc.server(futures.ThreadPoolExecutor(2))
+server.add_generic_rpc_handlers([grpc.method_handlers_generic_handler(
+    &quot;demo.Pay&quot;, {&quot;Charge&quot;: grpc.unary_unary_rpc_method_handler(always_down)})])
+port = server.add_insecure_port(&quot;127.0.0.1:0&quot;); server.start()
+call = grpc.insecure_channel(f&quot;127.0.0.1:{port}&quot;,
+    options=[(&quot;grpc.service_config&quot;, CONFIG)]).unary_unary(&quot;/demo.Pay/Charge&quot;)
+
+per_call = []
+for i in range(8):
+    before = seen[0]
+    try: call(b&quot;&quot;, timeout=5)
+    except grpc.RpcError: pass
+    per_call.append(seen[0] - before)
+print(&quot;attempts per call:&quot;, per_call, &quot;total&quot;, sum(per_call))</code></pre><figcaption>throttle.py: a server that always fails, maxTokens 10, tokenRatio 0.1</figcaption></figure>
+<figure><pre><code>attempts per call: [4, 1, 1, 1, 1, 1, 1, 1] total 11</code></pre><figcaption>Output</figcaption></figure>
+<figure><p><strong>Animation: Measured: the token count after each failed attempt</strong></p><ol><li>Start: 10 tokens. The threshold is maxTokens / 2 = 5; retries need more than 5.</li><li>Call 1: four attempts fail, 10 to 9, 8, 7, 6. After each of the first three, tokens are still above 5, so gRPC retried; the fourth stops at maxAttempts.</li><li>Call 2: one failure takes the count to 5, which is not above 5, so no retry. Calls 3 to 8 each fail once: 4, 3, 2, 1, 0, then it stays at 0.</li></ol></figure>
+<p>The run matches the rules if each <strong>failed attempt</strong>, not each failed call, subtracts a token: 4 attempts on the first call and 1 on each of the other seven, 11 in total. A second experiment with the same settings checked recovery: after 15 failing calls drove the count to 0, 60 successful calls followed by a failing one gave 1 attempt, and 61 successes gave 2. Sixty-one successes at 0.1 each lift the count to 6.1, the failure takes it to 5.1, which is above 5, so one retry is allowed.</p>
+<p>So a client that sees a burst of failures stops adding retry load within a few calls, and needs a run of successes before it retries again.</p>
+<p>Other systems use the same idea with different units:</p>
+<ul><li><strong>Finagle</strong> (Twitter's RPC library): a <code>RetryBudget</code> that by default allows about 20 percent of requests to be retried, on top of 10 retries per second so that clients with little traffic can still retry.</li><li><strong>Envoy</strong>: a cluster <code>retry_budget</code> whose <code>budget_percent</code> (default 20 percent) limits concurrent retries as a share of active plus pending requests, with <code>min_retry_concurrency</code> (default 3) as a floor. Envoy's <a href="https://www.envoyproxy.io/docs/envoy/latest/intro/arch_overview/upstream/circuit_breaking">circuit-breaking docs</a> recommend budgets over a fixed maximum number of retries.</li><li><strong>AWS SDKs</strong>: AWS's timeouts article says the SDK has limited retries locally with a token bucket since 2016. The SRE book also suggests a server-wide budget, for example 60 retries per minute per process.</li></ul>
+<figure><p><strong>Animation: Worst-case request rate when the backend rejects almost everything</strong></p><ol><li>Load relative to what clients want to send (X). Four tries per request can quadruple it; the SRE book's three-attempt limit gives just under 3X.</li><li>A 10 percent per-client budget caps it near 1.1X. gRPC throttling with all attempts failing reaches 0 tokens and stops retrying entirely: about 1X, the original requests alone.</li></ol></figure>
+<p>Where do circuit breakers fit? A breaker stops all calls to a dependency after a failure threshold and probes it later; its states are covered in <em>Calling LLM APIs at scale</em>. AWS's article prefers token buckets, warning that breakers add modal behavior that is hard to test and can add time to recovery. Removing individual bad backends from rotation, outlier detection, belongs to the load balancer and is covered in <em>DNS, anycast and load balancing</em>.</p>
+<section><p><strong>Quiz:</strong> A service config sets <code>retryThrottling</code> with <code>tokenRatio: 0.5</code>. Roughly what steady failure rate makes the client stop retrying?</p><ol type="A"><li>5 percent</li><li>10 percent</li><li>33 percent</li><li>50 percent</li></ol><details><summary>Answer</summary><p><strong>33 percent</strong>. Throttling engages when f &gt; r / (1 + r) = 0.5 / 1.5, about 33 percent. 50 percent would be the answer for tokenRatio 1.</p></details></section>
+<section><p><strong>Quiz:</strong> A buggy client sends requests that fail with INVALID_ARGUMENT, and the policy retries only UNAVAILABLE. What happens to its token count?</p><ol type="A"><li>It is unchanged by those failures</li><li>It drops by 1 per failure and soon throttles retries</li><li>It is reset to maxTokens</li><li>It drops by maxTokens / 2 at once</li></ol><details><summary>Answer</summary><p><strong>It is unchanged by those failures</strong>. A6 counts only failures with retryable or non-fatal codes, or pushback saying do not retry, so a malformed request does not look like server trouble.</p></details></section>
+<p><a href="/courses/rpc-timeouts-retries-idempotency/10">← Retry storms: how retries multiply across layers</a>  ·  <a href="/courses/rpc-timeouts-retries-idempotency/12">Hedged requests: paying load for a shorter tail →</a></p>
+</main></div>
+  </body>
+</html>

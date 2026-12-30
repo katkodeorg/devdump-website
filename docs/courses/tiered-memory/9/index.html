@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Lab: watch demotion and promotion on an emulated CXL node (Tiered memory: placing pages across DRAM, CXL and SSD, lesson 9) | DevDump</title>
+    <meta name="description" content="Every knob so far stays abstract until a counter moves. This lab builds a two-node virtual machine whose node 1 has memory but no CPUs, tells the guest through ACPI HMAT that node 1 is slower, and runs a program whose hot pages start on node 1. These steps need an x86 Linux host with KVM, and they…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/tiered-memory/9" />
+    <meta property="og:title" content="Lab: watch demotion and promotion on an emulated CXL node (Tiered memory: placing pages across DRAM, CXL and SSD, lesson 9)" />
+    <meta property="og:description" content="Every knob so far stays abstract until a counter moves. This lab builds a two-node virtual machine whose node 1 has memory but no CPUs, tells the guest through ACPI HMAT that node 1 is slower, and runs a program whose hot pages start on node 1. These steps need an x86 Linux host with KVM, and they…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/tiered-memory/9" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/tiered-memory.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Lab: watch demotion and promotion on an emulated CXL node","url":"https://devdump.katkode.com/courses/tiered-memory/9","isPartOf":{"@type":"Course","name":"Tiered memory: placing pages across DRAM, CXL and SSD","url":"https://devdump.katkode.com/courses/tiered-memory"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/tiered-memory.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/tiered-memory">Tiered memory: placing pages across DRAM, CXL and SSD</a> · lesson 9 of 9</p><h1>Lab: watch demotion and promotion on an emulated CXL node</h1>
+<p>Every knob so far stays abstract until a counter moves. This lab builds a two-node virtual machine whose node 1 has memory but no CPUs, tells the guest through ACPI HMAT that node 1 is slower, and runs a program whose hot pages start on node 1. These steps need an x86 Linux host with KVM, and they were not run for this course. The expected results come from the kernel source, not from a measured run, so check them against your own counters.</p>
+<p>You need an x86-64 Linux host with QEMU, and a guest kernel of Linux 6.10 or later built with <code>CONFIG_ACPI_HMAT</code>, <code>CONFIG_NUMA_BALANCING</code> and <code>CONFIG_MIGRATION</code>. Why 6.10: the commit &quot;memory tier: create CPUless memory tiers after obtaining HMAT info&quot; added <code>memory_tier_late_init()</code>, which places CPU-less nodes present at boot into tiers from HMAT data. Its message notes that before it, emulated memory such as CXL 1.1 type 3 memory was treated as normal DRAM. An older guest will put node 1 in <code>memory_tier4</code>.</p>
+<figure><pre><code># Options as documented in the QEMU manual (-numa, hmat-lb).
+qemu-system-x86_64 -accel kvm -cpu host -nographic \
+  -machine hmat=on -m 6G -smp 2,sockets=2,maxcpus=2 \
+  -object memory-backend-ram,size=2G,id=m0 \
+  -object memory-backend-ram,size=4G,id=m1 \
+  -numa node,nodeid=0,memdev=m0 \
+  -numa node,nodeid=1,memdev=m1,initiator=0 \
+  -numa cpu,node-id=0,socket-id=0 -numa cpu,node-id=0,socket-id=1 \
+  -numa hmat-lb,initiator=0,target=0,hierarchy=memory,data-type=access-latency,latency=100 \
+  -numa hmat-lb,initiator=0,target=0,hierarchy=memory,data-type=access-bandwidth,bandwidth=100G \
+  -numa hmat-lb,initiator=0,target=1,hierarchy=memory,data-type=access-latency,latency=250 \
+  -numa hmat-lb,initiator=0,target=1,hierarchy=memory,data-type=access-bandwidth,bandwidth=32G \
+  -kernel bzImage -append 'console=ttyS0 root=/dev/vda' -drive file=rootfs.img,if=virtio</code></pre><figcaption>Node 0: 2 GiB and both CPUs. Node 1: 4 GiB, no CPUs, initiator 0. The hmat-lb lines are what the guest reads as rated latency and bandwidth.</figcaption></figure>
+<p>Predict the tiers before booting. An HMAT <em>access</em> latency or bandwidth sets both the read and the write value (<code>hmat_update_target_access()</code>), so with lesson 2's formula: $576 \times \frac{250+250}{100+100} = 1440$, then $1440 \times \frac{100+100}{32+32} = 4500$. Node 1 should join <code>memory_tier35</code> (4500 / 128 = 35.2, rounded down) and node 0 <code>memory_tier4</code>. Node 0 is the top tier and demotes to node 1.</p>
+<figure><pre><code># Inside the guest, as root.
+grep . /sys/devices/virtual/memory_tiering/memory_tier*/nodelist
+grep . /sys/devices/system/node/node1/access1/initiators/*_latency
+echo 1 &gt; /sys/kernel/mm/numa/demotion_enabled
+sysctl kernel.numa_balancing=2
+
+# In a second shell: counters every 5 s
+while sleep 5; do grep -E '^(pgdemote_kswapd|pgpromote_candidate|pgpromote_success|numa_hint_faults) ' /proc/vmstat | tr '\n' ' '; echo; done</code></pre><figcaption>If node 1 shows up in memory_tier4, the guest kernel is older than 6.10 or HMAT was not parsed: fix that first.</figcaption></figure>
+<figure><pre><code>// tierlab.c: fill 3 GiB once, then keep the last 10% hot.
+// Build: gcc -O2 tierlab.c -o tierlab -lnuma
+#include &lt;numaif.h&gt;
+#include &lt;stdio.h&gt;
+#include &lt;stdlib.h&gt;
+#include &lt;string.h&gt;
+#include &lt;sys/mman.h&gt;
+#include &lt;time.h&gt;
+
+#define GIB (1UL &lt;&lt; 30)
+
+int main(void) {
+    size_t size = 3 * GIB, pg = 4096;
+    size_t npages = size / 10 / pg, hot_len = npages * pg;
+    size_t hot_off = size - hot_len;      /* the last 10%, page aligned */
+    char *buf = mmap(NULL, size, PROT_READ | PROT_WRITE,
+                     MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (buf == MAP_FAILED) { perror(&quot;mmap&quot;); return 1; }
+    madvise(buf, size, MADV_NOHUGEPAGE);  /* count 4 KiB pages */
+    memset(buf, 1, size);                 /* first touch, in address order */
+
+    void **pages = malloc(npages * sizeof(void *));
+    int *status = malloc(npages * sizeof(int));
+    for (size_t i = 0; i &lt; npages; i++)
+        pages[i] = buf + hot_off + i * pg;
+
+    for (int sec = 0; ; sec++) {
+        time_t end = time(NULL) + 1;
+        while (time(NULL) &lt; end)          /* touch every hot page */
+            for (size_t off = 0; off &lt; hot_len; off += pg)
+                buf[hot_off + off]++;
+        /* nodes == NULL: query only, status[i] = node of page i */
+        if (move_pages(0, npages, pages, NULL, status, 0) != 0) {
+            perror(&quot;move_pages&quot;); return 1;
+        }
+        size_t on0 = 0;
+        for (size_t i = 0; i &lt; npages; i++)
+            on0 += (status[i] == 0);
+        printf(&quot;t=%3ds hot pages on node0: %zu of %zu\n&quot;, sec, on0, npages);
+        fflush(stdout);
+    }
+}</code></pre><figcaption>Run it inside the guest. Fills 3 GiB in address order, then touches the last 10% (78,643 pages, 307.2 MiB) in a loop and, once a second, asks move_pages(2) with nodes = NULL where each hot page lives.</figcaption></figure>
+<p>Why the <em>last</em> 10%: first touch fills node 0 first. Once node 0 drops below its low watermark, later pages either fall back to node 1 at allocation (default Linux, as TPP observed) or push earlier pages down through demotion. Either way the region written last ends up mostly on node 1, so promotion has work to do. THP is turned off for the buffer so the counts are in 4 KiB pages, and the guest's own memory use shifts exactly how much of node 0 is free.</p>
+<figure><p><strong>Animation: Expected shape of the run (phases, not measured times)</strong></p><ol><li>Fill: 3 GiB written in order. Node 0 runs out; later pages land on node 1 or older pages are demoted. pgdemote_kswapd may rise here. The hot region starts mostly on node 1.</li><li>Hot loop: the scanner protects node 1 pages, the hot ones fault within milliseconds, and pgpromote_candidate and numa_hint_faults climb.</li><li>Exchange: node 0 is full, so a promotion fails and wakes kswapd, which demotes the coldest pages (the untouched 90%) up to the promo watermark. Promotions and demotions rise together.</li><li>Steady: the hot region is on node 0, which mode 2 does not scan, so hint faults, promotions and demotions all flatten. Flat counters with the hot set on DRAM are success.</li></ol></figure>
+<p>The exchange phase comes straight from <code>mm/migrate.c</code>: before a promotion, <code>migrate_misplaced_folio_prepare()</code> checks that the DRAM node stays above its high watermark plus the folio's pages. If not, it returns <code>-EAGAIN</code> and, in tiering mode, wakes kswapd, which (lesson 3) demotes until free memory passes the <code>promo</code> watermark. On this 2 GiB node a watermark gap is only about 2 MiB (0.1%), so each kswapd round makes room for roughly 500 promotions, and a hot page whose promotion failed waits for the next scan pass; raising <code>vm.watermark_scale_factor</code> widens the gap. Then knobs to try, one at a time: <code>sysctl kernel.numa_balancing_promote_rate_limit_MBps=10</code>, and the starting hot threshold in <code>/sys/kernel/debug/sched/numa_balancing/hot_threshold_ms</code>.</p>
+<figure><p><strong>Animation: Lower bound on time to promote the 307.2 MiB hot region</strong></p><ol><li>The rate limit alone: 307.2 MiB at 10 MB/s needs at least 30.7 s, at 5 MB/s 61.4 s, at 100 MB/s 3.07 s (the kernel's MB here is 2^20 bytes). At the 65536 default it is no limit at all.</li><li>The scanner is a floor too. scan_period_min (1000 ms) is spread over one pass: 3 GiB resident is 12 steps of 256 MB at no less than 100 ms each, so up to about 1.2 s (ranges already on node 0 use no step budget). Passes can slow toward 60 s.</li></ol></figure>
+<aside><strong>Warn:</strong> <p>Emulated nodes are the same physical DRAM, so this lab shows the <em>mechanism</em>, not the performance. To measure performance the way TPP did, use a two-socket machine, treat the remote socket's memory as the slow tier, and time accesses with the pointer-chasing benchmark from the cache-hierarchy course.</p></aside>
+<section><p><strong>Quiz:</strong> Hypothetical 60 s deltas from three runs. Run 1: pgpromote_success 0, pgdemote_kswapd 0. Run 2: pgpromote_success 70,000 and pgdemote_kswapd 72,000, the same in every later window. Run 3: 78,000 promoted and 80,000 demoted, then near 0 later. Which is which?</p><ol type="A"><li>Run 1 thrashing, run 2 promoting, run 3 idle</li><li>Run 1 promoting, run 2 idle, run 3 thrashing</li><li>Run 1 idle, run 2 thrashing, run 3 promoting then settled</li><li>All three are healthy; only pgdemote_direct matters</li></ol><details><summary>Answer</summary><p><strong>Run 1 idle, run 2 thrashing, run 3 promoting then settled</strong>. Run 1 moves nothing: idle, or the hot set already sits on DRAM. Run 2 moves as many pages down as up, window after window: pages ping-pong, the thrashing pattern from lesson 7. Run 3 exchanges about one hot region's worth (78,643 pages is the lab's 307.2 MiB) once and then goes quiet.</p></details></section>
+<section><p><strong>Quiz:</strong> After boot, memory_tier4 lists nodes 0 and 1, and no other tier exists. What does that tell you?</p><ol type="A"><li>Node 1 is treated as DRAM, so it has no demotion target and nothing will be promoted from it; check the guest kernel version and that HMAT was parsed</li><li>Everything is correct: CPU-less nodes always share the DRAM tier</li><li>Demotion will still work because node 1 has no CPUs</li><li>The hmat-lb latencies were too close to each other to separate the tiers</li></ol><details><summary>Answer</summary><p><strong>Node 1 is treated as DRAM, so it has no demotion target and nothing will be promoted from it; check the guest kernel version and that HMAT was parsed</strong>. With 250 ns and 32G against 100 ns and 100G, the formula gives 4500, tier 35. Seeing node 1 in tier 4 means the default DRAM adistance was used, as kernels before 6.10 did for boot-time CPU-less nodes, or the HMAT data never arrived. With one tier there is no lower tier, so no demotion and no promotion.</p></details></section>
+<p><a href="/courses/tiered-memory/8">← When bandwidth decides: loaded latency and weighted interleave</a>  </p>
+</main></div>
+  </body>
+</html>

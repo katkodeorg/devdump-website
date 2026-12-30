@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Build it: a DeepSeekMoE layer with bias balancing in your GPT (Fine-grained MoE, shared experts, aux-loss-free load balancing, lesson 7) | DevDump</title>
+    <meta name="description" content="Time to turn the equations into tensor code. You will replace the MLP in each block of the GPT you built with a DeepSeek-style MoE layer: 16 small SwiGLU experts, a sigmoid router with top-2 selection and normalized gates (as in V3), one shared expert, and a bias for balancing. The hard part is…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/fine-grained-moe/7" />
+    <meta property="og:title" content="Build it: a DeepSeekMoE layer with bias balancing in your GPT (Fine-grained MoE, shared experts, aux-loss-free load balancing, lesson 7)" />
+    <meta property="og:description" content="Time to turn the equations into tensor code. You will replace the MLP in each block of the GPT you built with a DeepSeek-style MoE layer: 16 small SwiGLU experts, a sigmoid router with top-2 selection and normalized gates (as in V3), one shared expert, and a bias for balancing. The hard part is…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/fine-grained-moe/7" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/fine-grained-moe.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Build it: a DeepSeekMoE layer with bias balancing in your GPT","url":"https://devdump.katkode.com/courses/fine-grained-moe/7","isPartOf":{"@type":"Course","name":"Fine-grained MoE, shared experts, aux-loss-free load balancing","url":"https://devdump.katkode.com/courses/fine-grained-moe"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/fine-grained-moe.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/fine-grained-moe">Fine-grained MoE, shared experts, aux-loss-free load balancing</a> · lesson 7 of 8</p><h1>Build it: a DeepSeekMoE layer with bias balancing in your GPT</h1>
+<p>Time to turn the equations into tensor code. You will replace the MLP in each block of the GPT you built with a DeepSeek-style MoE layer: 16 small SwiGLU experts, a sigmoid router with top-2 selection and normalized gates (as in V3), one shared expert, and a bias for balancing. The hard part is not the math but the bookkeeping. A batch arrives as one tensor of tokens, yet token 0 must visit experts 2 and 0 while token 1 visits experts 1 and 2. Every real implementation solves this with the same four moves: route, sort by expert, run each expert on its slice, scatter the results back.</p>
+<figure><pre><code>import torch, torch.nn as nn
+from torch.nn import functional as F
+
+class SwiGLU(nn.Module):                      # one expert: w2(silu(x w1) * (x w3))
+    def __init__(self, d, h):
+        super().__init__()
+        self.w1 = nn.Linear(d, h, bias=False)
+        self.w3 = nn.Linear(d, h, bias=False)
+        self.w2 = nn.Linear(h, d, bias=False)
+    def forward(self, x):
+        return self.w2(F.silu(self.w1(x)) * self.w3(x))
+
+class MoE(nn.Module):
+    def __init__(self, d, n_exp=16, k=2, h=128, n_shared=1):
+        super().__init__()
+        self.n_exp, self.k = n_exp, k
+        # routed experts as stacked tensors: expert e uses w1[e], w3[e], w2[e]
+        self.w1 = nn.Parameter(torch.randn(n_exp, d, h) * 0.02)
+        self.w3 = nn.Parameter(torch.randn(n_exp, d, h) * 0.02)
+        self.w2 = nn.Parameter(torch.randn(n_exp, h, d) * 0.02)
+        self.centroids = nn.Parameter(torch.randn(n_exp, d) * 0.02)  # e_i
+        self.register_buffer('bias', torch.zeros(n_exp))  # b_i: no gradient
+        self.shared = SwiGLU(d, n_shared * h) if n_shared else None
+        self.counts = torch.zeros(n_exp)    # tokens per expert, last step
+        self.aux = torch.tensor(0.0)        # balance loss, last step
+</code></pre><figcaption>moe.py, part 1: experts stored as stacked weight tensors, the router's centroids, and a bias buffer.</figcaption></figure>
+<p>Storing the routed experts as three stacked tensors (<code>w1[e]</code>, <code>w3[e]</code>, <code>w2[e]</code> for expert <code>e</code>) instead of 16 separate modules keeps all expert weights in a few contiguous blocks, the layout grouped kernels expect. The bias is a <strong>buffer</strong> (<code>register_buffer</code>): it is saved with the model and moves to the GPU with it, but it is not a parameter, so the optimizer never touches it and it receives no gradient. <code>F.silu</code> is PyTorch's name for the Swish function of lesson 3. Each expert has hidden width <code>h</code>; the shared expert is one SwiGLU of width <code>n_shared * h</code>, the same as DeepSeek-V3's <code>MLP(dim, n_shared_experts * moe_inter_dim)</code>.</p>
+<figure><pre><code>    def forward(self, x):
+        B, T, C = x.shape
+        u = x.reshape(-1, C)                            # [N, C] tokens
+        s = torch.sigmoid(u @ self.centroids.T)         # [N, E] affinities
+        idx = torch.topk(s + self.bias, self.k, dim=-1).indices  # select
+        g = s.gather(1, idx)                            # gates: raw scores
+        g = g / g.sum(-1, keepdim=True)                 # normalize
+</code></pre><figcaption>moe.py, part 2: route. Selection uses s + bias; the gates use the raw scores s, then normalize.</figcaption></figure>
+<figure><p><strong>Animation: Dispatch on a toy batch: 4 tokens, top-2, 4 experts</strong></p><ol><li>Top-2 picks: token 0 chose (2, 0), token 1 (1, 2), token 2 (0, 2), token 3 (3, 1). Flattened, row r belongs to token r // 2.</li><li>argsort by expert id (stable) gives order (1, 4, 2, 7, 0, 3, 5, 6). Reordered, the rows for each expert are contiguous, and tok = order // 2 remembers where each came from.</li><li>bincount gives the slice sizes (2, 2, 3, 1): expert 0 runs on rows 0 to 1, expert 1 on 2 to 3, expert 2 on 4 to 6, expert 3 on row 7. Each is one dense matrix multiply.</li><li>Combine: each output row is scaled by its gate and index_add_ sums it into its source token. Token 2 receives rows 1 and 6, from experts 0 and 2.</li></ol></figure>
+<figure><pre><code>        # dispatch: one row per (token, slot), sorted by expert id
+        flat = idx.flatten()                            # [N*k]
+        order = torch.argsort(flat, stable=True)
+        tok = order // self.k                           # source token of row
+        counts = torch.bincount(flat, minlength=self.n_exp)
+        xs = u[tok]                                     # gathered inputs
+        out = torch.empty_like(xs)
+        start = 0
+        for e, n in enumerate(counts.tolist()):         # contiguous slices
+            if n == 0:
+                continue
+            h = xs[start:start + n]
+            out[start:start + n] = (F.silu(h @ self.w1[e]) * (h @ self.w3[e])) @ self.w2[e]
+            start += n
+        # combine: scale by gate, scatter-add back to each source token
+        y = torch.zeros_like(u).index_add_(0, tok, out * g.flatten()[order, None])
+        if self.shared is not None:
+            y = y + self.shared(u)                      # always-on expert
+        # bookkeeping for balancing (aux loss uses normalized scores)
+        self.counts = counts.detach()
+        f = counts.float() * self.n_exp / (self.k * u.shape[0])
+        P = (s / s.sum(-1, keepdim=True)).mean(0)
+        self.aux = (f * P).sum()
+        return y.view(B, T, C)
+</code></pre><figcaption>moe.py, part 3: dispatch with argsort and bincount, run each expert on its slice, combine with index_add_.</figcaption></figure>
+<p>Three details matter. <code>index_add_</code> <em>adds</em> rows that share a destination; with top-2 every token appears twice in <code>tok</code>, so plain indexed assignment would keep only one of its experts. The gates are reordered with the same <code>order</code> as the rows, so each output is scaled by its own token's gate. And the Python loop over experts is the simple version: DeepSeek-V3's released inference code does the same per expert with <code>torch.where(indices == i)</code>, while fast training kernels run all slices in one grouped matrix multiply (lesson 8).</p>
+<figure><pre><code>@torch.no_grad()
+def update_bias(moes, rate=0.001):          # Algorithm 1, after opt.step()
+    vio = []
+    for m in moes:
+        c = m.counts.float()
+        m.bias += rate * torch.sign(c.mean() - c)
+        vio.append(((c.max() - c.mean()) / c.mean()).item())   # MaxVio
+    return vio
+
+# in the training loop (train.py), mode is 'none', 'aux' or 'bias'
+moes = [blk.mlp for blk in model.transformer.h]  # each Block: self.mlp = MoE(cfg.n_embd)
+logits, loss = model(x, y)              # your GPT returns (logits, loss)
+if mode == 'aux':
+    loss = loss + 0.01 * sum(m.aux for m in moes)
+opt.zero_grad(set_to_none=True); loss.backward(); opt.step()
+if mode == 'bias':
+    vio = update_bias(moes, rate=0.001)   # after the step, no gradient
+</code></pre><figcaption>moe.py, part 4, and where it sits in train.py. The bias moves after opt.step(), outside autograd.</figcaption></figure>
+<aside><strong>Key:</strong> <p>Order of operations: forward (selection uses the current bias, counts are recorded), backward and optimizer step (the bias is not involved), then <code>update_bias</code> from those same counts. In V3 terms, the update rate is $\gamma = 0.001$; MaxVio is logged from the same counts. If your loop uses gradient accumulation, sum the counts over all micro-steps before updating, or the bias sees only the last micro-batch (lesson 4's global-batch point).</p></aside>
+<figure><pre><code>import torch
+from moe import MoE, SwiGLU, update_bias
+torch.manual_seed(0)
+d, h = 64, 128
+
+# 1) one routed expert, K = 1, no shared expert: must equal a dense SwiGLU MLP
+moe = MoE(d, n_exp=1, k=1, h=h, n_shared=0)
+mlp = SwiGLU(d, h)
+with torch.no_grad():                       # nn.Linear stores (out, in)
+    mlp.w1.weight.copy_(moe.w1[0].T); mlp.w3.weight.copy_(moe.w3[0].T)
+    mlp.w2.weight.copy_(moe.w2[0].T)
+x = torch.randn(4, 8, d)
+print('max |moe - dense| =', (moe(x) - mlp(x)).abs().max().item())
+
+# 2) total parameters match 17 experts + router; active per token is then 3*d*h*(K+K_s) + router
+moe = MoE(d, n_exp=16, k=2, h=h, n_shared=1)
+total = sum(p.numel() for p in moe.parameters())
+per_expert = 3 * d * h
+active = per_expert * (2 + 1) + moe.centroids.numel()
+print('total', total, '= 17 experts + router:', 17 * per_expert + 16 * d)
+print('active per token', active)
+
+# 3) every token lands in exactly K slots, and the bias moves selection only
+y = moe(x)
+print('slots', moe.counts.sum().item(), '= tokens x K =', 4 * 8 * 2)
+moe.bias[3] = 10.0                          # force expert 3 into every top-2
+y2 = moe(x)
+print('expert 3 load with bias 10:', moe.counts[3].item(), 'of', 4 * 8)
+print('bias after one update:', update_bias([moe])[0], moe.bias[3].item())
+</code></pre><figcaption>test_moe.py: a dense-equivalence test, a parameter count and a bias sanity check.</figcaption></figure>
+<p>Real output of test_moe.py (CPU):</p>
+<pre><code>max |moe - dense| = 0.0
+total 418816 = 17 experts + router: 418816
+active per token 74752
+slots 64 = tokens x K = 64
+expert 3 load with bias 10: 32 of 32
+bias after one update: 7.0 9.99899959564209</code></pre>
+<p>The first line is the key test: with one expert and $K = 1$ the normalized gate is exactly $s/s = 1$, so the layer must equal a dense SwiGLU MLP with the same weights, and it does bit for bit. The active count is $3 \times 64 \times 128 \times (2 + 1) + 16 \times 64 = 74{,}752$, the formula from lesson 3 plus the router.</p>
+<p>The experiment (train.py, run on a laptop CPU): character-level Shakespeare as in the GPT course (about 1.1M characters, 90% for training), a 4-layer model with 128-wide hidden vectors, 4 heads, context 128, batch 32, AdamW at learning rate 0.001, 3000 steps. Each block's MLP is the MoE layer: 16 routed experts of width 128, top-2, plus one shared expert. That is 3.65M parameters in total and about 0.9M active per token. Three balancing modes, each with seeds 0 and 1: <strong>none</strong> (no balancing at all), <strong>aux</strong> (the balance loss of lesson 4 with $\alpha = 0.01$, computed over the whole batch, with each token's sigmoid scores normalized to sum to 1 as V3's sequence-wise loss does) and <strong>bias</strong> (Algorithm 1 with rate 0.001). MaxVio is computed from each training batch's counts and averaged over the 4 layers.</p>
+<section><p><strong>Predict:</strong> Three runs of the same 4-layer, 16-expert model: no balancing at all, an auxiliary loss with alpha = 0.01, and bias balancing with rate 0.001. Predict the MaxVio after 3000 steps for each.</p><details><summary>Answer</summary><p>Measured (mean of 4 layers, 2 seeds, prior 500 steps):</p>
+<ul><li><strong>none</strong>: imbalance appears within the first 500 steps and stays. MaxVio is about 2.6 at steps 500 to 3000: the busiest expert in a layer handles 3 to 4 times its fair share, and in one layer of seed 1 more than 6 times. No full collapse in 3000 steps, but nothing pulls it back.</li><li><strong>aux</strong>: about 0.43 at step 500, falling to 0.23 by step 3000.</li><li><strong>bias</strong>: slower at first (about 1.0 at step 500, because a rate of 0.001 needs hundreds of steps to move the biases far), then the most balanced: 0.23 at step 1000 and 0.13 at step 3000.</li></ul>
+<p>The slow start matches the loss-free paper's finding that small rates converge slowly early on.</p></details></section>
+<figure><p><strong>Animation: MaxVio during training (lower is more balanced)</strong></p><ol><li>Step 0: random router, identical starting point for every mode (the seeds match), MaxVio about 0.66.</li><li>Step 500: without balancing the busiest expert is already about 3.6 times its share (MaxVio 2.63). The aux loss holds 0.43; the bias, moving 0.001 per step, is still catching up at 1.01.</li><li>Step 1000: the biases have moved far enough; bias balancing reaches 0.23, already below the aux loss (0.31). Unbalanced routing stays at 2.75.</li><li>Step 3000: none 2.53, aux 0.23, bias 0.13. Averages over 4 layers, 2 seeds and the preceding 500 steps of training batches, from our runs.</li></ol></figure>
+<figure><p><strong>Animation: Validation loss at step 3000 (nats per character)</strong></p><ol><li>Each value is the mean of 40 random validation batches. Mode means: none 1.539, aux 1.536, bias 1.534. The spread between the two seeds of one mode (up to 0.016) is larger than the gaps between modes.</li></ol></figure>
+<p>How to read this honestly. The balance result is clear and repeated across both seeds: with no balancing the router settles into a lopsided state, and both methods fix it, the bias method ending more balanced without adding any term to the loss. The quality result is not: at this scale the validation losses differ by less than the seed-to-seed noise, so the lab cannot confirm or refute the small perplexity gains the loss-free paper measured at 1B and 3B parameters. What imbalance costs here is invisible, because one CPU runs every expert anyway; it becomes real once experts sit on different GPUs (lesson 8).</p>
+<aside><strong>Warn:</strong> <p>Do not read quality conclusions off a run this small. Character-level Shakespeare with a 3.65M-parameter MoE (0.9M active) trains in under an hour per run on a CPU; differences of a few thousandths in validation loss between configurations are within seed noise. What this lab shows reliably is the mechanism: what the router does without balancing, and how each method changes the expert loads.</p></aside>
+<section><p><strong>Quiz:</strong> A teammate replaces the combine line with <code>y = torch.zeros_like(u); y[tok] = out * g.flatten()[order, None]</code>. Tests with K = 1 pass. What goes wrong with K = 2?</p><ol type="A"><li>Nothing; indexed assignment and index_add_ are the same</li><li>Every token index appears twice in <code>tok</code>, and assignment keeps only one write per index, so each token silently gets only one of its two experts</li><li>The gradients to the gates become zero</li><li>The shapes no longer match, so it raises an error</li></ol><details><summary>Answer</summary><p><strong>Every token index appears twice in <code>tok</code>, and assignment keeps only one write per index, so each token silently gets only one of its two experts</strong>. With top-2, <code>tok</code> lists each token twice. <code>index_add_</code> sums both expert outputs into the token's row; indexed assignment overwrites, so only one survives, with no error. With K = 1 each token appears once, so the bug hides. So pair the dense-equivalence test with a K = 2 check against a slow per-token loop; test_moe.py above lacks one.</p></details></section>
+<section><p><strong>Quiz:</strong> Where must <code>update_bias</code> run relative to the training step?</p><ol type="A"><li>Before the forward pass, using the counts the forward pass will produce</li><li>Inside the loss, so autograd can adjust it</li><li>After <code>opt.step()</code>, under <code>torch.no_grad()</code>, using the counts recorded by this step's forward pass, and before an evaluation pass overwrites them</li><li>Only at the end of training, once</li></ol><details><summary>Answer</summary><p><strong>After <code>opt.step()</code>, under <code>torch.no_grad()</code>, using the counts recorded by this step's forward pass, and before an evaluation pass overwrites them</strong>. Algorithm 1 adjusts the bias from the load just observed, outside the gradient computation. Running it inside autograd would make it a learned parameter (and leak balance into the loss), and running it after an eval forward would balance the wrong batch. Counts from the current step only steer the next step's routing, so no future token leaks.</p></details></section>
+<p><a href="/courses/fine-grained-moe/6">← Putting it together: routing in DeepSeek-V3</a>  ·  <a href="/courses/fine-grained-moe/8">MoE on real hardware: expert parallelism, all-to-all and serving →</a></p>
+</main></div>
+  </body>
+</html>

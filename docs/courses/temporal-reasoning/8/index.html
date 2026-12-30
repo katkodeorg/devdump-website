@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Storing intervals and answering tenure filters at scale (Temporal reasoning: years of experience and current roles, lesson 8) | DevDump</title>
+    <meta name="description" content="The filter currently at Gamma, with at least 3 years there, as of 2026-10-20 is easy for one resume. For millions of profiles per query, the interval engine has to live where the data lives: in a database or a search index, with an index that avoids reading every role. This lesson stores the toy…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/temporal-reasoning/8" />
+    <meta property="og:title" content="Storing intervals and answering tenure filters at scale (Temporal reasoning: years of experience and current roles, lesson 8)" />
+    <meta property="og:description" content="The filter currently at Gamma, with at least 3 years there, as of 2026-10-20 is easy for one resume. For millions of profiles per query, the interval engine has to live where the data lives: in a database or a search index, with an index that avoids reading every role. This lesson stores the toy…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/temporal-reasoning/8" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/temporal-reasoning.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Storing intervals and answering tenure filters at scale","url":"https://devdump.katkode.com/courses/temporal-reasoning/8","isPartOf":{"@type":"Course","name":"Temporal reasoning: years of experience and current roles","url":"https://devdump.katkode.com/courses/temporal-reasoning"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/temporal-reasoning.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/temporal-reasoning">Temporal reasoning: years of experience and current roles</a> · lesson 8 of 8</p><h1>Storing intervals and answering tenure filters at scale</h1>
+<p>The filter <em>currently at Gamma, with at least 3 years there, as of 2026-10-20</em> is easy for one resume. For millions of profiles per query, the interval engine has to live where the data lives: in a database or a search index, with an index that avoids reading every role. This lesson stores the toy in PostgreSQL range types and in an Elasticsearch <code>date_range</code> field, then deals with the number that goes stale fastest, total tenure for someone whose current job is still running.</p>
+<p>PostgreSQL has built-in <strong>range types</strong>. A <code>daterange</code> is a set of dates with a lower and an upper bound, and for discrete types like dates the canonical form is <code>[)</code>: lower bound included, upper excluded, which is lesson 4's half-open interval. Omitting a bound makes the range unbounded on that side, which is how Present is stored; <code>upper_inf</code> tests for it. <code>@&gt;</code> means <em>contains</em> and <code>&amp;&amp;</code> means <em>overlaps</em>. <code>range_agg</code> aggregates ranges into a <strong>multirange</strong>, an ordered list of ranges that neither overlap nor touch: the union, computed by the database. A GiST index on the range column (GiST, the Generalized Search Tree, is a balanced tree that serves as a template for many indexing schemes) accelerates <code>=</code>, <code>&amp;&amp;</code>, <code>&lt;@</code>, <code>@&gt;</code>, <code>&lt;&lt;</code>, <code>&gt;&gt;</code>, <code>-|-</code>, <code>&amp;&lt;</code> and <code>&amp;&gt;</code>.</p>
+<figure><pre><code>CREATE TABLE roles (person int, role text, company text, ml boolean,
+                    during daterange);        -- half-open [start, end)
+INSERT INTO roles VALUES
+ (1, 'A', 'Acme',  false, '[2015-06-01,2018-04-01)'),
+ (1, 'B', 'Univ',  false, '[2017-01-01,2018-01-01)'),
+ (1, 'C', 'Beta',  true,  '[2018-09-01,2022-01-01)'),
+ (1, 'D', 'Gamma', true,  '[2021-09-01,)'),   -- Present: no upper bound
+ (1, 'E', 'Delta', true,  '[2024-03-01,)');
+CREATE INDEX roles_during ON roles USING gist (during);
+
+SELECT role, company, during, upper_inf(during) AS open
+FROM roles WHERE during @&gt; DATE '2026-10-20';
+--  D | Gamma | [2021-09-01,) | t
+--  E | Delta | [2024-03-01,) | t
+
+SELECT range_agg(during) FROM roles WHERE person = 1;
+--  {[2015-06-01,2018-04-01),[2018-09-01,)}</code></pre><figcaption>Run on PostgreSQL 17 with the output shown as comments. Ends are the first day after the last month worked, so A (Jun 2015 to Mar 2018) ends at 2018-04-01.</figcaption></figure>
+<figure><pre><code>-- months as of Oct 2026: cap the open end at 2026-11-01, then sum
+SELECT b, (extract(year FROM upper(b)) * 12 + extract(month FROM upper(b)))
+        - (extract(year FROM lower(b)) * 12 + extract(month FROM lower(b))) AS months
+FROM (SELECT unnest(range_agg(during)
+             * datemultirange(daterange(NULL, '2026-11-01'))) AS b
+      FROM roles WHERE person = 1) t;
+--  [2015-06-01,2018-04-01) |  34
+--  [2018-09-01,2026-11-01) |  98
+
+-- ML months since 2019: the window is one more multirange intersection
+--  (same query with AND ml and daterange('2019-01-01', '2026-11-01'))  94
+
+-- currently at Gamma for at least 3 years, as of 2026-10-20
+SELECT person, role, lower(during) FROM roles
+WHERE company = 'Gamma'
+  AND during @&gt; daterange('2023-10-20', '2026-10-20', '[]');
+--  1 | D | 2021-09-01</code></pre><figcaption>Same database. Intersecting the multirange with a window is lesson 5's clipping, and the totals match lessons 1 and 5: 34 + 98 = 132 months, 94 ML months since 2019.</figcaption></figure>
+<p>The last query uses one containment test for two conditions: the role must contain the whole closed range from 2023-10-20 to 2026-10-20, so it started on or before the first date and has not ended by the second. On a synthetic table of 400,000 roles with a GiST index, PostgreSQL chose a bitmap index scan (find matching rows in the index, then fetch only their pages) for a one-month overlap window (58,490 matching rows) but a parallel sequential scan (several workers read every row) for <em>current as of 2026-10-20</em> (115,611 rows, 29% of the table). An index pays off for selective predicates; a current-role test alone is not one, so combine it with company, title or other filters.</p>
+<p>In <strong>Elasticsearch</strong>, a <code>date_range</code> field stores a role's interval; dates are parsed to milliseconds since the epoch. A query on a range field takes a <code>relation</code>: <code>intersects</code> (default), <code>contains</code> (the stored range contains the query range) or <code>within</code>. Put roles in a <code>nested</code> field: without it, arrays of objects are flattened, and a query could match the company of one role with the dates of another. Two warnings. Indexed values may not contain <code>now</code> date math, so leave out the upper bound for Present, which then takes the type's default, its maximum value. The <em>LLM query parsing</em> course has the parser emit relative math such as <code>now-3y</code> so cached parses stay valid, and covers rounding; keep that, but have the engine replace <code>now</code> with the request's reference date (<code>2026-10-20||-3y</code>) before sending, so a replayed or tested query gives the same answer.</p>
+<figure><pre><code>PUT profiles
+{ &quot;mappings&quot;: { &quot;properties&quot;: {
+    &quot;roles&quot;: { &quot;type&quot;: &quot;nested&quot;, &quot;properties&quot;: {
+      &quot;company&quot;: { &quot;type&quot;: &quot;keyword&quot; },
+      &quot;during&quot;:  { &quot;type&quot;: &quot;date_range&quot;, &quot;format&quot;: &quot;yyyy-MM-dd&quot; } } } } } }
+
+PUT profiles/_doc/1
+{ &quot;roles&quot;: [ { &quot;company&quot;: &quot;Beta&quot;,  &quot;during&quot;: { &quot;gte&quot;: &quot;2018-09-01&quot;, &quot;lt&quot;: &quot;2022-01-01&quot; } },
+             { &quot;company&quot;: &quot;Gamma&quot;, &quot;during&quot;: { &quot;gte&quot;: &quot;2021-09-01&quot; } } ] }
+
+GET profiles/_search
+{ &quot;query&quot;: { &quot;nested&quot;: { &quot;path&quot;: &quot;roles&quot;, &quot;query&quot;: { &quot;bool&quot;: { &quot;filter&quot;: [
+    { &quot;term&quot;:  { &quot;roles.company&quot;: &quot;Gamma&quot; } },
+    { &quot;range&quot;: { &quot;roles.during&quot;: { &quot;gte&quot;: &quot;2026-10-20||-3y&quot;, &quot;lte&quot;: &quot;2026-10-20&quot;,
+                                   &quot;relation&quot;: &quot;contains&quot; } } } ] } } } } }</code></pre><figcaption>This mapping was not run. Field types and parameters follow the Elasticsearch docs; contains with gte and lte is the same two-condition test as the PostgreSQL query.</figcaption></figure>
+<p><strong>Index time or query time?</strong> Totals for profiles with an open-ended role grow every month. Storing <em>years of experience</em> as a number means it is stale from the next month on: the toy indexed in Sep 2026 stores 131 months, one short in October, and a year-old index is 12 months short. Recomputing nightly with a recorded as-of date works. Exact answers at any reference date need only two stored values: the closed part $C$ (months in blocks that have ended, 34 for the toy) and the start $o$ of the open block (Sep 2018).</p>
+<figure><pre><code class="language-latex">\text{total}(\text{ref}) = C + (\text{ref} - o + 1) = (\text{ref} + 1) - v, \qquad v = o - C</code></pre><figcaption>With months as integers, $v$ is a virtual start: when the career would have begun with no gaps. A filter total of at least N months becomes $v \le \text{ref} + 1 - N$, a plain range filter on one stored value.</figcaption></figure>
+<figure><p><strong>Animation: One stored date answers min-years filters at any date</strong></p><ol><li>The toy's merged union (generous), months since Jan 2015: a closed block of 34 months and an open block from Sep 2018 (month 44) to the reference month.</li><li>Slide the closed block right until it touches the open one. Nothing about the total changes, but now the career is one block starting at month 10, Nov 2015: the virtual start v.</li><li>At reference month 141 (Oct 2026) the total is 142 - 10 = 132, matching the sweep. A filter for 11+ years (132 months) is v &lt;= 142 - 132 = 10: match.</li><li>Stored as a plain number in Sep 2026, the total would read 131 and fail that filter in October. The virtual start never changes while the role stays open; only the query's ref moves.</li></ol></figure>
+<p><strong>Without range types</strong>, store integer months with a NULL end for Present and resolve it in the query, as below in SQLite with window functions (aggregates like <code>max</code> or <code>sum</code> computed over a window of related rows for each row, here all earlier rows, without collapsing the rows; this is a gaps-and-islands query: a new island starts whenever a role begins after every earlier role has ended). Watch the date functions too: SQLite's docs note there is no consensus on resolving a month shift that lands past the end of a month. Its default (<code>ceiling</code>) turns 2023-01-31 plus one month into March 3, while <code>floor</code>, like dateutil's relativedelta, gives February 28.</p>
+<figure><pre><code>CREATE TABLE roles(person INT, role TEXT, s INT, e INT);  -- months, e exclusive
+INSERT INTO roles VALUES (1,'A',5,39),(1,'B',24,36),(1,'C',44,84),
+                         (1,'D',80,NULL),(1,'E',110,NULL);       -- NULL = Present
+WITH r AS (SELECT person, s, coalesce(e, 141 + 1) AS e FROM roles), -- ref Oct 2026
+m AS (SELECT *, max(e) OVER (PARTITION BY person ORDER BY s, e
+        ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS prev_end FROM r),
+g AS (SELECT *, sum(CASE WHEN prev_end &gt;= s THEN 0 ELSE 1 END)
+        OVER (PARTITION BY person ORDER BY s, e) AS island FROM m)
+SELECT island, min(s), max(e), max(e) - min(s) AS months FROM g
+GROUP BY person, island;
+-- 1 | 5  | 39  | 34
+-- 2 | 44 | 142 | 98
+SELECT date('2023-01-31', '+1 month'), date('2023-01-31', '+1 month', 'floor');
+-- 2023-03-03 | 2023-02-28</code></pre><figcaption>Run on SQLite 3.51 with the output shown as comments: the same 34 and 98 months as the sweep.</figcaption></figure>
+<p>However the union is computed, <strong>test it against the reference implementation</strong>. Property-based testing generates many random inputs and checks a property that must always hold; the Hypothesis library does this for Python, choosing inputs including edge cases. Here the property is that the database union equals lesson 4's sweep, checked with a plain seeded random loop.</p>
+<figure><pre><code>import random, subprocess
+def merge(roles):                       # lesson 4's sweep on half-open months
+    out = []
+    for s, e in sorted(roles):
+        if out and s &lt;= out[-1][1]: out[-1][1] = max(out[-1][1], e)
+        else: out.append([s, e])
+    return [tuple(b) for b in out]
+rng = random.Random(7)
+cases = {p: [(s, s + rng.randint(1, 60)) for s in
+             (rng.randint(0, 300) for _ in range(rng.randint(1, 6)))]
+         for p in range(1000)}
+# insert every case as daterange rows, run range_agg grouped by person through
+# psql, parse the blocks back to month indices into db[p] ...
+bad = [p for p in cases if merge(cases[p]) != db[p]]
+print(len(cases), 'random role sets,', len(bad), 'mismatches')
+# 1000 random role sets, 0 mismatches   (3,453 roles in total)</code></pre><figcaption>Abridged: the psql round trip is elided. Ranges that merely touch are merged by both, so meets counts as continuous, as in lesson 4. Output from the full script.</figcaption></figure>
+<aside><strong>Key:</strong> <p>Store intervals, not derived numbers: open ends for Present, a range type or range field with an index for containment and overlap, and the union either computed in the query or packed into a virtual start. Every query passes its reference date explicitly.</p></aside>
+<section><p><strong>Quiz:</strong> Which PostgreSQL filter finds people currently at Gamma with at least 3 years there, as of 2026-10-20?</p><ol type="A"><li><code>company = 'Gamma' AND during &amp;&amp; daterange('2023-10-20', '2026-10-20')</code></li><li><code>company = 'Gamma' AND during @&gt; DATE '2026-10-20'</code></li><li><code>company = 'Gamma' AND upper_inf(during) AND lower(during) &lt;= now() - interval '3 years'</code></li><li><code>company = 'Gamma' AND during @&gt; daterange('2023-10-20', '2026-10-20', '[]')</code></li></ol><details><summary>Answer</summary><p><strong><code>company = 'Gamma' AND during @&gt; daterange('2023-10-20', '2026-10-20', '[]')</code></strong>. Containing the whole range means starting by 2023-10-20 and not ending before 2026-10-20. Overlap (&amp;&amp;) accepts a role that ended in 2024. The bare @&gt; drops the 3-year condition. The third reads the database clock instead of the query's reference date and misses current roles that have a known future end date.</p></details></section>
+<section><p><strong>Quiz:</strong> A profile with an open role has closed part C = 50 months and open block start o = month 100 (integer months). What is stored, and does it pass <em>at least 120 months</em> at reference month 170?</p><ol type="A"><li>v = 150; 170 + 1 - 150 = 21 months, no</li><li>v = 50; total is 171 - 50 = 121 months, yes</li><li>v = 100; total is 70 + 50 = 120 months, yes</li><li>Nothing can be stored; the open block must be rescanned per query</li></ol><details><summary>Answer</summary><p><strong>v = 50; total is 171 - 50 = 121 months, yes</strong>. v = o - C = 100 - 50 = 50. Total at ref 170 is (170 + 1) - 50 = 121, which is C plus the 71 open months from 100 to 170 inclusive. The filter is v &lt;= 171 - 120 = 51, and 50 passes.</p></details></section>
+<p><a href="/courses/temporal-reasoning/7">← Let the LLM parse and let code do the date math</a>  </p>
+</main></div>
+  </body>
+</html>

@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Go binaries: the runtime, stack checks and pclntab (Binary reverse engineering: ARM64, compiled languages and firmware, lesson 10) | DevDump</title>
+    <meta name="description" content="Go programs carry their own runtime (scheduler, garbage collector, goroutine stacks), and our build is statically linked, so a tiny program becomes a binary of more than a megabyte. In exchange, Go leaves rich metadata that survives stripping. Intezer, a malware analysis company, reported in Year…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/binary-reverse-engineering/10" />
+    <meta property="og:title" content="Go binaries: the runtime, stack checks and pclntab (Binary reverse engineering: ARM64, compiled languages and firmware, lesson 10)" />
+    <meta property="og:description" content="Go programs carry their own runtime (scheduler, garbage collector, goroutine stacks), and our build is statically linked, so a tiny program becomes a binary of more than a megabyte. In exchange, Go leaves rich metadata that survives stripping. Intezer, a malware analysis company, reported in Year…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/binary-reverse-engineering/10" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/binary-reverse-engineering.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Go binaries: the runtime, stack checks and pclntab","url":"https://devdump.katkode.com/courses/binary-reverse-engineering/10","isPartOf":{"@type":"Course","name":"Binary reverse engineering: ARM64, compiled languages and firmware","url":"https://devdump.katkode.com/courses/binary-reverse-engineering"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/binary-reverse-engineering.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/binary-reverse-engineering">Binary reverse engineering: ARM64, compiled languages and firmware</a> · lesson 10 of 16</p><h1>Go binaries: the runtime, stack checks and pclntab</h1>
+<p>Go programs carry their own runtime (scheduler, garbage collector, goroutine stacks), and our build is statically linked, so a tiny program becomes a binary of more than a megabyte. In exchange, Go leaves rich metadata that survives stripping. Intezer, a malware analysis company, reported in <a href="https://www.intezer.com/blog/research/year-of-the-gopher-2020-go-malware-round-up/">Year of the Gopher</a> (February 2021) an increase of almost 2000% in new malware written in Go over a few years, used by both nation-state and criminal groups, and noted that one Go code base can target several operating systems.</p>
+<p>Tiny example: our 30-line Go program, stripped with <code>-ldflags=&quot;-s -w&quot;</code>, has no symbol table, yet <code>strings</code> on it prints <code>main.checksum</code> and <code>main.greet</code>, and <code>go version -m</code> prints the Go version and build settings.</p>
+<figure><pre><code>package main
+
+import (&quot;fmt&quot;; &quot;os&quot;)
+
+//go:noinline
+func checksum(data []byte) uint32 {
+	var sum uint32
+	for _, b := range data { sum += uint32(b) }
+	return sum
+}
+
+//go:noinline
+func greet(name string, times int) string {
+	out := &quot;&quot;
+	for i := 0; i &lt; times; i++ { out += &quot;hi &quot; + name + &quot;; &quot; }
+	return out
+}
+
+func main() {
+	name := &quot;reverser&quot;
+	if len(os.Args) &gt; 1 { name = os.Args[1] }
+	fmt.Println(checksum([]byte(name)), greet(name, 2))
+}</code></pre><figcaption>main.go (layout compressed), built with Go 1.24.2 for linux/arm64. Run natively, it prints: 878 hi reverser; hi reverser;</figcaption></figure>
+<figure><pre><code>$ GOOS=linux GOARCH=arm64 go build -ldflags=&quot;-s -w&quot; -o greeter_stripped .
+$ ls -l greeter greeter_stripped
+-rwxr-xr-x  2184454 greeter
+-rwxr-xr-x  1441976 greeter_stripped
+$ aarch64-linux-musl-nm greeter_stripped
+aarch64-linux-musl-nm: greeter_stripped: no symbols
+$ strings greeter_stripped | grep -E &quot;^main\.&quot;
+main.checksum
+main.greet
+main.main
+$ go version -m greeter_stripped
+greeter_stripped: go1.24.2
+	path	example.com/greeter
+	build	-ldflags=&quot;-s -w&quot;
+	build	CGO_ENABLED=0
+	build	GOARCH=arm64
+	build	GOOS=linux</code></pre><figcaption>Real output (go version -m trimmed). -s omits the symbol table and debug info; the function names still come from pclntab.</figcaption></figure>
+<p><strong>Why the names survive.</strong> Go's runtime needs to map any program counter back to a function, file and line: for stack traces when a program panics, and for <a href="https://pkg.go.dev/runtime#FuncForPC">runtime.FuncForPC</a>, which returns the function containing a given program counter. That data lives in the <strong>pclntab</strong> (program counter to line number table) section, <code>.gopclntab</code>. The linker's <code>-s</code> flag omits &quot;the symbol table and debug information&quot; (<a href="https://pkg.go.dev/cmd/link">cmd/link</a>) but cannot remove what the running program needs. The runtime's <code>pcHeader</code> (in runtime/symtab.go) starts with the magic 0xFFFFFFF1, the value used since Go 1.20 (older versions used 0xFFFFFFFB for Go 1.2 to 1.15, 0xFFFFFFFA for 1.16 and 1.17, and 0xFFFFFFF0 for 1.18 and 1.19); in our binary its next fields give an instruction size of 4, a pointer size of 8 and <strong>1780 functions</strong>. Ghidra reads this table and names every function, even listing the source file and line.</p>
+<p>The <strong>build info</strong> blob (found by its marker <code>\xff Go buildinf:</code>) records the module path, dependencies with versions, and build flags, which is how <code>go version -m</code> works on a stripped file. For defenders that is an SBOM (software bill of materials) for free: you can list a suspicious Go binary's dependencies without any reversing.</p>
+<figure><pre><code>000000000009fe00 &lt;main.greet&gt;:
+   9fe00:  ldr   x16, [x28, #16]     ; x28 = current goroutine g; +16 = g.stackguard0
+   9fe04:  cmp   sp, x16
+   9fe08:  b.ls  9fe94               ; stack too small: grow it first
+   9fe0c:  str   x30, [sp, #-96]!    ; normal prologue
+   ...
+   9fe94:  stp   x0, x1, [sp, #8]    ; spill the arguments (name.ptr, name.len)
+   9fe98:  str   x2, [sp, #24]       ; and times
+   9fe9c:  mov   x3, x30
+   9fea0:  bl    7bf80 &lt;runtime.morestack_noctxt.abi0&gt;
+   9fea4:  ldp   x0, x1, [sp, #8]    ; reload arguments
+   9fea8:  ldr   x2, [sp, #24]
+   9feac:  b     9fe00 &lt;main.greet&gt;  ; and start the function again</code></pre><figcaption>The stack-growth check that begins almost every Go function, from the unstripped build. Comments are ours.</figcaption></figure>
+<figure><p><strong>Animation: Go's function prologue: check the stack, grow it, retry</strong></p><ol><li>(Listing simplified.) On arm64 Go keeps the current goroutine's g struct in x28. The runtime source says g starts with stack {lo, hi} (16 bytes), so offset 16 is stackguard0, the guard value the stack pointer must stay above.</li><li>Goroutine stacks start small and grow on demand. If sp is above the guard, the function proceeds normally.</li><li>Otherwise it spills its register arguments to the caller's spill area and calls runtime.morestack_noctxt, which allocates a bigger stack and copies the old one.</li><li>Then it reloads the arguments and jumps back to the first instruction. The same function runs again, now with room. Decompilers often show this as a strange loop at the top.</li></ol></figure>
+<p><strong>Go's register ABI.</strong> Since Go 1.17 (amd64) and Go 1.18 (arm64), Go functions pass arguments in registers under the internal register-based ABI, ABIInternal. Older binaries, including much of the Go malware of 2020, pass every argument on the stack. The <a href="https://github.com/golang/go/blob/master/src/cmd/compile/abi-internal.md">ABI document</a> lists, for arm64, integer arguments and results in R0 to R15, R28 as the current goroutine and R26 as the closure context; for amd64, RAX, RBX, RCX, RDI, RSI, R8, R9, R10 and R11. So <code>greet(name string, times int)</code> receives the string as two registers (pointer in x0, length in x1) and <code>times</code> in x2, and returns a string in x0 and x1. A <strong>string</strong> is a two-word struct <code>{ptr, len}</code> and a <strong>slice</strong> is three words <code>{ptr, len, cap}</code>, as the runtime source defines them.</p>
+<p>Inside <code>greet</code>, <code>out += &quot;hi &quot; + name + &quot;; &quot;</code> joins four strings (out, &quot;hi &quot;, name and &quot;; &quot;), so it became a call to <code>runtime.concatstring4</code> with the constants passed as (address, length) pairs: (0xc1acd, 3) for &quot;hi &quot; and (0xc1a93, 2) for &quot;; &quot;. At those addresses the bytes sit in the middle of unrelated text, with no terminator.</p>
+<aside><strong>Warn:</strong> <p>Go binaries leak build paths unless built with <code>-trimpath</code>. Our stripped build contained the full path of the source directory on the build machine (shown here shortened: <code>.../lab/gosrc/main.go</code>); rebuilt with <code>-trimpath</code>, it says <code>example.com/greeter/main.go</code>. In malware, such paths have revealed usernames and project names. For your own releases, <code>go build -trimpath</code> removes them (<a href="https://pkg.go.dev/cmd/go">cmd/go</a>).</p></aside>
+<section><p><strong>Quiz:</strong> A stripped ELF binary has a section named .gopclntab and almost every function begins by loading from [x28, #16] and comparing with sp. What is it, and what should you try first?</p><ol type="A"><li>A Go binary; recover function names and file/line info from pclntab (Ghidra does this) and read the build info with go version -m</li><li>A Rust binary; run c++filt</li><li>A packed binary; compute entropy</li><li>A C++ binary with RTTI</li></ol><details><summary>Answer</summary><p><strong>A Go binary; recover function names and file/line info from pclntab (Ghidra does this) and read the build info with go version -m</strong>. x28 is the goroutine register on arm64 and the load is the stack-guard check. pclntab and buildinfo give names, source files and dependencies even after -s -w.</p></details></section>
+<section><p><strong>Quiz:</strong> Why can't <code>-ldflags=&quot;-s -w&quot;</code> remove function names from a Go binary?</p><ol type="A"><li>It is a linker bug</li><li>Go encrypts names</li><li>The runtime itself reads pclntab while running, for panic stack traces and FuncForPC, so the names in it must stay</li><li>Because Go binaries are dynamically linked</li></ol><details><summary>Answer</summary><p><strong>The runtime itself reads pclntab while running, for panic stack traces and FuncForPC, so the names in it must stay</strong>. -s removes the ELF symbol table and debug info, which only tools use. pclntab is data the program itself reads while running.</p></details></section>
+<p><a href="/courses/binary-reverse-engineering/9">← Rust binaries: mangled paths, slices and panics</a>  ·  <a href="/courses/binary-reverse-engineering/11">Reading decompiler output critically →</a></p>
+</main></div>
+  </body>
+</html>

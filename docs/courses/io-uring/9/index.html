@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Storage with io_uring: fio, real polling and NVMe passthrough (io_uring: asynchronous I/O through shared rings, lesson 9) | DevDump</title>
+    <meta name="description" content="For files, the first question is the one lesson 1 started with: is the data in the page cache? A buffered read of cached data completes inline, inside the submitting iouringenter. Anything else follows the rule the fio documentation states for its iouring engine: &quot;try and issue an sqe as…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/io-uring/9" />
+    <meta property="og:title" content="Storage with io_uring: fio, real polling and NVMe passthrough (io_uring: asynchronous I/O through shared rings, lesson 9)" />
+    <meta property="og:description" content="For files, the first question is the one lesson 1 started with: is the data in the page cache? A buffered read of cached data completes inline, inside the submitting iouringenter. Anything else follows the rule the fio documentation states for its iouring engine: &quot;try and issue an sqe as…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/io-uring/9" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/io-uring.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Storage with io_uring: fio, real polling and NVMe passthrough","url":"https://devdump.katkode.com/courses/io-uring/9","isPartOf":{"@type":"Course","name":"io_uring: asynchronous I/O through shared rings","url":"https://devdump.katkode.com/courses/io-uring"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/io-uring.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/io-uring">io_uring: asynchronous I/O through shared rings</a> · lesson 9 of 9</p><h1>Storage with io_uring: fio, real polling and NVMe passthrough</h1>
+<p>For files, the first question is the one lesson 1 started with: is the data in the page cache? A <strong>buffered</strong> read of cached data completes inline, inside the submitting <code>io_uring_enter</code>. Anything else follows the rule the fio documentation states for its io_uring engine: &quot;try and issue an sqe as non-blocking first, and if that fails, execute it in an async manner&quot;, which for a buffered miss can mean an io-wq worker (lesson 8).</p>
+<p><strong>O_DIRECT</strong> reads skip the cache, so every one goes to the device. It comes with alignment rules: open(2) says the buffer address, length and file offset may have to be aligned, that the rules vary by filesystem and kernel, and that since Linux 6.1 <code>statx</code> with <code>STATX_DIOALIGN</code> reports them. Misaligned direct I/O can fail with <code>EINVAL</code> or quietly fall back to buffered I/O. Storage benchmarks almost always use O_DIRECT, so they measure the device path, not the cache.</p>
+<p>Only O_DIRECT I/O can use the polling mode lesson 6 left for here. <code>IORING_SETUP_IOPOLL</code> busy-polls the device for completions instead of waiting for an interrupt. io_uring_setup(2) says the filesystem and block device must support polling, it is usable only with O_DIRECT reads and writes, most non-polled requests are forbidden on such a ring, and completions do not arrive on their own: the app reaps them by calling <code>io_uring_enter</code>. For NVMe (the protocol fast solid-state drives speak), the driver must have poll queues configured (the <code>poll_queues</code> module parameter; blk-mq is the kernel's multi-queue block layer, which hands requests to the device's hardware queues; the optional nvme-ssd-internals course covers both in depth).</p>
+<p><strong>Measuring with fio.</strong> fio's <code>ioengine=io_uring</code> exposes each feature of this course as an option, per its documentation:</p>
+<ul><li><code>iodepth</code>: requests kept in flight.</li><li><code>fixedbufs</code>: registered buffers, so pages are mapped once instead of per I/O.</li><li><code>registerfiles</code>: registered files.</li><li><code>hipri</code>: polled completions (IOPOLL).</li><li><code>sqthread_poll</code> and <code>sqthread_poll_cpu</code>: SQPOLL and the CPU its thread runs on; fio then reports no submission latency.</li><li><code>force_async=N</code>: every Nth SQE with <code>IOSQE_ASYNC</code>.</li><li><code>ioengine=io_uring_cmd</code> with <code>cmd_type=nvme</code>: the passthrough path at the end of this lesson.</li></ul>
+<p>To reproduce without fast hardware, use <strong>null_blk</strong>, a kernel block device made for benchmarking that completes I/O without touching data. With <code>irqmode=2</code> it waits <code>completion_nsec</code> (default 10,000 ns) before completing each request, a device with a fixed 10 us latency.</p>
+<figure><pre><code># Linux only, needs root; not run here.
+# A test device that completes every I/O after 10 us (null_blk docs):
+#   modprobe null_blk queue_mode=2 irqmode=2 completion_nsec=10000 gb=4
+#
+# qd-sweep.fio
+[global]
+filename=/dev/nullb0
+direct=1              ; O_DIRECT, bypass the page cache
+rw=randread
+bs=4k
+time_based=1
+runtime=15
+ioengine=io_uring
+fixedbufs=1           ; registered buffers (lesson 6)
+registerfiles=1       ; registered files
+; hipri=1             ; IOPOLL, needs a pollable device and driver
+; sqthread_poll=1     ; SQPOLL, costs a CPU
+
+[qd1]
+iodepth=1
+
+[qd16]
+stonewall             ; wait for the previous job to finish
+iodepth=16
+
+[qd128]
+stonewall
+iodepth=128</code></pre><figcaption>A queue-depth sweep on null_blk. To compare APIs, run it again with ioengine=libaio and ioengine=psync in [global] (drop fixedbufs and registerfiles for those). Not run here.</figcaption></figure>
+<p><strong>Reading the output.</strong> For each job fio prints IOPS, bandwidth and latency: <code>slat</code> (submission), <code>clat</code> (completion: from submission to completion) and <code>lat</code> (total), with percentiles such as the 99th and 99.9th for <code>clat</code>. Check the &quot;IO depths&quot; distribution too: the fio docs warn that an engine can fail to reach the requested depth, for example libaio (fio's engine for the Linux AIO of lesson 1) with buffered I/O, since buffered I/O is not async there. If the achieved depth is wrong, the IOPS number answers a different question.</p>
+<section><p><strong>Predict:</strong> On null_blk with a fixed 10 us completion time, what is the most IOPS one fio job can reach at iodepth 1, and at iodepth 16, if the CPU were infinitely fast?</p><details><summary>Answer</summary><p>Little's law: throughput = requests in flight / time each one takes. At depth 1 that is 1 / 10 us = 100,000 IOPS. At depth 16 it is 16 / 10 us = 1.6 million.</p>
+<p>Real runs stop climbing well before the second bound, because the CPU work per I/O (submit, complete, fio's own bookkeeping) caps the job. The plot below combines both limits. Where the curve flattens tells you whether you are measuring the device or the software stack, and the software part is what fixedbufs, registerfiles and polling shrink.</p></details></section>
+<figure><p><strong>Animation: IOPS bound: queue depth versus CPU cost per I/O (model)</strong></p><ol><li>Device-bound part: IOPS = depth / latency. With 10 us latency, depth 1 gives 100K and depth 16 gives 1.6M; the device-only curve is clipped there to fit the plot. Simplified model, not a measurement.</li><li>With an assumed 2 us of CPU per I/O, one core caps at 500K IOPS: beyond depth 5 more depth adds latency, not throughput. Move the cpu slider to your own measured cost.</li><li>Halve the CPU cost (registered buffers and files, polling) and the plateau doubles to 1M. On a slow device the same savings hardly show, because the left part of the curve is unchanged.</li></ol></figure>
+<figure><p><strong>Animation: Peak 4 KiB random-read IOPS (paper, 2019)</strong></p><ol><li>From Axboe's paper: Linux AIO hit a cliff at 608K IOPS on the paper's test box, while io_uring drove about 1.2M without polling, roughly twice as much.</li><li>With IORING_SETUP_IOPOLL (busy-polling the NVMe device instead of waiting for interrupts) io_uring reached about 1.7M. AIO cannot poll, so this part is not like for like. One 2019 machine: read the ratios, not the absolute numbers.</li></ol></figure>
+<p><strong>What polling really buys.</strong> Didona and colleagues (IBM Research and VU Amsterdam, <a href="https://atlarge-research.com/pdfs/2022-systor-apis.pdf">SYSTOR 2022</a>) benchmarked io_uring against libaio and SPDK with fio doing 4 KiB random O_DIRECT reads on Intel P3600 NVMe drives, kernel 5.13. They ran io_uring three ways: plain (<code>iou</code>), with completion polling (<code>iou+p</code>, fio's hipri) and with SQPOLL plus polling (<code>iou+k</code>, sqthread_poll).</p>
+<p>The result that matters for this course is SQPOLL's. On <strong>one core</strong> it collapsed to about 13 KIOPS with an 8 ms median latency: the fio thread and the kernel poller fought over the single CPU. With <strong>two cores</strong>, one for each, it recovered to 260 KIOPS. The full comparison with SPDK (per-core rates for every API and when leaving the kernel pays) is lesson 10 of the optional kernel-bypass course.</p>
+<p>Their scaling runs used one fio job per drive with twice as many cores as drives. Up to 10 drives, SQPOLL stayed 9% to 16% below SPDK and 27% to 45% above plain and polled io_uring. Once 2 cores per drive no longer fit in their 20 cores, pollers had to share CPUs: SQPOLL fell below plain io_uring at 12 drives and at 14 was the slowest of all, 5% below libaio. Their guidance: SQPOLL can approach SPDK while keeping the kernel's file systems and services, but budget a spare core per poller; without spare cores, <code>iou+p</code> is the safer choice. Read the shapes, not the absolute numbers: one drive model and a 5.13 kernel.</p>
+<p><strong>NVMe passthrough.</strong> The normal path turns a read into a block-layer request: split to device limits, possibly merged with neighbours, scheduled, then turned into an NVMe command. Joshi and colleagues (Samsung and Meta, <a href="https://www.usenix.org/conference/fast24/presentation/joshi">FAST 2024</a>) upstreamed another path, <strong>I/O Passthru</strong>. Each NVMe namespace also gets a character device, <code>/dev/ngXnY</code> (ng for NVMe generic) next to the block device <code>/dev/nvmeXnY</code>, and an <code>IORING_OP_URING_CMD</code> SQE carries a raw NVMe command to it.</p>
+<p>The passthrough command structure carried in the SQE is 72 bytes (the paper's &quot;about 80 bytes&quot; is the older ioctl structure) and a normal SQE has 16 spare, so the ring is created with <code>IORING_SETUP_SQE128</code> (128-byte SQEs, the <code>cmd</code> area at the end of the struct in lesson 2), and <code>IORING_SETUP_CQE32</code> for commands that return extra results. The paper stresses that this does not bypass the block layer: passthrough still uses blk-mq queues, tag management and timeouts, but skips splitting, merging and I/O scheduling.</p>
+<figure><p><strong>Animation: Two io_uring paths to the same NVMe drive</strong></p><ol><li>Block path: IORING_OP_READ on /dev/nvme0n1 builds a block request that may be split, merged and scheduled before the driver turns it into an NVMe command.</li><li>Passthrough: IORING_OP_URING_CMD on /dev/ng0n1 carries the NVMe command itself in a 128-byte SQE. It skips split, merge and scheduling but still uses blk-mq tags and timeouts.</li></ol></figure>
+<p>Their numbers: one CPU core running <code>t/io_uring</code> (fio's small io_uring benchmark tool), 512-byte random reads at depth 128 in batches of 32, registered buffers plus polling, on an SSD rated for 5M IOPS. With the default kernel configuration the block path reached 2.9M IOPS and passthrough 3.9M. With the Spectre and Meltdown mitigations (retpolines, page table isolation) turned off, block reached 3.83M and passthrough saturated the drive at 5M. The submission handler took 209 ns on the block path and 144 ns for passthrough. The paper's abstract summarizes fio peak workloads as 16% to 40% higher IOPS than the block path; fio's <code>io_uring_cmd</code> engine (since fio 3.31) runs the same path.</p>
+<figure><p><strong>Animation: Single-core 512 B random-read peak (Joshi et al. 2024)</strong></p><ol><li>Default kernel config, registered buffers plus polling, one core: block path 2.9M IOPS, passthrough 3.9M, about 35% more.</li><li>Same test with CONFIG_RETPOLINE and CONFIG_PAGE_TABLE_ISOLATION off: 3.83M versus 5M, where the SSD itself is the limit. Mitigation settings move these numbers a lot.</li></ol></figure>
+<aside><strong>Key:</strong> <p>Benchmark storage with fio on O_DIRECT and check the achieved depth. Depth hides device latency until the CPU per I/O becomes the cap; registered buffers and files, polling and passthrough all lower that cap. SQPOLL needs a spare core per poller, or it is the slowest option.</p></aside>
+<section><p><strong>Quiz:</strong> A storage node has 8 NVMe drives and 8 cores, all busy with application threads. A benchmark blog shows <code>sqthread_poll=1</code> beating every other io_uring mode. What does the SYSTOR 2022 study suggest for this node?</p><ol type="A"><li>Use plain io_uring or completion polling (hipri): SQPOLL needs a spare core per poller thread, and without one it collapsed below libaio in their tests</li><li>Use SQPOLL everywhere: zero system calls always wins</li><li>Use libaio, since io_uring is slower on NVMe</li><li>Use SQPOLL with registerfiles off</li></ol><details><summary>Answer</summary><p><strong>Use plain io_uring or completion polling (hipri): SQPOLL needs a spare core per poller thread, and without one it collapsed below libaio in their tests</strong>. SQPOLL's advantage came from dedicating cores to kernel pollers: within 9% to 16% of SPDK with 2 cores per drive, but the slowest library once pollers had to share cores. With no spare cores here, polled completions (<code>iou+p</code>) avoid the extra threads and matched SPDK at low and medium load in their runs.</p></details></section>
+<section><p><strong>Quiz:</strong> A fio run on a drive with about 80 us read latency shows 12K IOPS at iodepth=1 and 95K at iodepth=8. A colleague concludes the software stack must be slow at depth 1. What does Little's law say?</p><ol type="A"><li>The colleague is right: depth should not change IOPS</li><li>Depth 1 can never exceed 1 / 80 us = 12,500 IOPS, so 12K is the device latency bound; depth 8 allows up to 100,000, and 95K is near that</li><li>IOPS should grow with the square of the depth</li><li>The difference proves the drive caches reads at higher depth</li></ol><details><summary>Answer</summary><p><strong>Depth 1 can never exceed 1 / 80 us = 12,500 IOPS, so 12K is the device latency bound; depth 8 allows up to 100,000, and 95K is near that</strong>. Throughput is in-flight requests divided by latency: 1 / 80 us is 12,500 per second and 8 / 80 us is 100,000. Both results sit near their bounds, so the device latency, not the software, sets them. Software cost only shows once the curve flattens below depth / latency.</p></details></section>
+<p><a href="/courses/io-uring/8">← Who runs completions: task_work, io-wq and one ring per thread</a>  </p>
+</main></div>
+  </body>
+</html>

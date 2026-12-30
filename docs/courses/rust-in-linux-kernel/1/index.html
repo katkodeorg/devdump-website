@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Bindings, helpers, abstractions: the layers under a Rust driver (Rust in the Linux kernel: safe abstractions over unsafe C, lesson 1) | DevDump</title>
+    <meta name="description" content="The C kernel API is full of rules that only humans enforce: take the lock before touching the data, unlock it exactly once on every exit path, never touch an object after dropping its last reference, check ISERR() (the test for an error code hidden inside a pointer, lesson 3) before dereferencing…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/rust-in-linux-kernel/1" />
+    <meta property="og:title" content="Bindings, helpers, abstractions: the layers under a Rust driver (Rust in the Linux kernel: safe abstractions over unsafe C, lesson 1)" />
+    <meta property="og:description" content="The C kernel API is full of rules that only humans enforce: take the lock before touching the data, unlock it exactly once on every exit path, never touch an object after dropping its last reference, check ISERR() (the test for an error code hidden inside a pointer, lesson 3) before dereferencing…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/rust-in-linux-kernel/1" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/rust-in-linux-kernel.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Bindings, helpers, abstractions: the layers under a Rust driver","url":"https://devdump.katkode.com/courses/rust-in-linux-kernel/1","isPartOf":{"@type":"Course","name":"Rust in the Linux kernel: safe abstractions over unsafe C","url":"https://devdump.katkode.com/courses/rust-in-linux-kernel"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/rust-in-linux-kernel.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/rust-in-linux-kernel">Rust in the Linux kernel: safe abstractions over unsafe C</a> · lesson 1 of 10</p><h1>Bindings, helpers, abstractions: the layers under a Rust driver</h1>
+<p>The C kernel API is full of rules that only humans enforce: take the lock before touching the data, unlock it exactly once on every exit path, never touch an object after dropping its last reference, check <code>IS_ERR()</code> (the test for an error code hidden inside a pointer, lesson 3) before dereferencing a returned pointer. Break one and the code still compiles. The bug shows up later as a crash or a security hole.</p>
+<p>You know from the C and Rust course that safe Rust turns many of these rules into compile errors. Rust for Linux applies that idea to the kernel. Support was merged in <strong>v6.1</strong> (2022) explicitly as an experiment: was Rust worth its technical, procedural and social cost? At the 2025 Maintainers Summit the experiment was declared concluded, and the patch removing the &quot;experimental&quot; wording says it plainly: Rust is here to stay.</p>
+<p>Kernel Rust is <code>#![no_std]</code>: it links only <code>core</code>, not the standard library. <code>core</code> is the part of Rust's library that needs no operating system underneath (basic types, <code>Option</code>, <code>Result</code>, iterators); <code>std</code> adds collections, threads and files that assume one, and inside the kernel there is no operating system below you. There is no <code>std::vec::Vec</code> that aborts on allocation failure and no <code>std::sync::Mutex</code> built on a userspace futex (fast userspace mutex: the Linux system call that user-space locks sleep on).</p>
+<p>The <code>kernel</code> crate provides kernel versions instead: <code>KVec</code> (a vector) and <code>KBox</code> (one heap-owned value, like <code>Box</code>), <code>Arc</code>, <code>Mutex</code>, <code>SpinLock</code> (a lock that spins in a loop instead of sleeping while it waits), and <code>pr_info!</code> (print to the kernel log).</p>
+<p>Every allocating call takes GFP flags and returns a <code>Result</code>. GFP stands for &quot;get free pages&quot;, the kernel's underlying allocation function, and the flags tell the allocator what it may do to find memory: <code>GFP_KERNEL</code> may sleep while memory is reclaimed, <code>GFP_ATOMIC</code> must not sleep. When an allocation fails, the <code>Result</code> carries the error <code>ENOMEM</code> (&quot;error: no memory&quot;), which C code sees as -12.</p>
+<p>The interesting design question is where <code>unsafe</code> lives. The answer is a strict layering, with one shortcut the kernel docs explicitly forbid.</p>
+<figure><p><strong>Animation: Who may call what: the Rust layers in the kernel tree</strong></p><ol><li>Start at the bottom. The C kernel exposes its API through headers in include/. Nothing here knows about Rust.</li><li>At build time bindgen reads the headers listed in rust/bindings/bindings_helper.h and emits Rust declarations for their functions and types: the bindings crate. Every call into it is unsafe.</li><li>bindgen cannot turn C inline functions or non-trivial macros into callable symbols. A tiny C wrapper in rust/helpers/ (for example rust_helper_mutex_lock) fills the gap.</li><li>Subsystem abstractions in rust/kernel/ call the bindings inside unsafe blocks, each with a SAFETY comment (why this call cannot cause undefined behavior), and expose a safe API such as Mutex, Arc, KVec or MiscDevice.</li><li>A driver (a leaf module) uses only the safe API. If the abstractions are sound, nothing the driver writes in safe code can cause undefined behavior.</li><li>The kernel docs mark the shortcut from a driver straight to bindings as forbidden. If an abstraction is missing, the fix is to add it to the subsystem, where it gets reviewed once for everyone.</li></ol></figure>
+<p>Two terms from the kernel docs:</p>
+<ul><li><strong>Bindings</strong> are Rust declarations of C functions and types, generated by <code>bindgen</code> from headers. They are raw: pointers, C integers, no lifetimes. Calling them is <code>unsafe</code>.</li><li><strong>Abstractions</strong> are hand-written Rust in <code>rust/kernel/</code> that wrap bindings into an &quot;as safe as possible&quot; API. The docs give the two standard moves: turn C acquire and release into constructors and destructors (<code>Drop</code>), and turn C integer error codes into <code>Result</code>.</li></ul>
+<p>Why helpers? lockdep is the kernel's lock dependency validator: at runtime it records the order in which locks are taken and warns about any order that could deadlock. With lockdep enabled, <code>include/linux/mutex.h</code> has <code>#define mutex_lock(lock) mutex_lock_nested(lock, 0)</code>. A macro is not a symbol, so <code>bindgen</code> has nothing to bind. <code>rust/helpers/mutex.c</code> defines a real function <code>rust_helper_mutex_lock()</code> that just calls <code>mutex_lock()</code>.</p>
+<aside><strong>Key:</strong> <p>Unsafe code is concentrated in reviewed subsystem abstractions. A driver written only against those abstractions cannot cause undefined behavior, <em>provided the abstractions are sound</em> and every <code>unsafe</code> block honours its contract. That proviso is the whole game; lesson 10 shows what happens when it fails.</p></aside>
+<p>Here is the in-tree minimal module, <code>samples/rust/rust_minimal.rs</code> (module parameters and three extra log lines trimmed; lesson 2 runs the full version). Watch for three kernel-specific details: <code>module!</code> instead of <code>module_init()</code> and <code>module_exit()</code> (the C macros that register a module's load and unload functions), fallible allocation with GFP flags, and <code>Drop</code> as the exit function, which runs when the module is unloaded (for example by the <code>rmmod</code> command).</p>
+<figure><p><strong>Animation: Loading and unloading rust_minimal</strong></p><ol><li>module! generates the module's init and exit glue and its metadata (name, license, authors). On load, the kernel calls into the generated init, which calls RustMinimal::init.</li><li>KVec is the kernel's vector. Every growth takes allocation flags (GFP_KERNEL may sleep) and returns a Result, because a kernel allocation can fail and must not abort the machine.</li><li>Each ? either unwraps Ok and continues or returns the error to the caller. On success all three values are in place.</li><li>Ok(RustMinimal) hands the module state to the kernel. It lives until the module is unloaded.</li><li>Suppose instead the allocation for 200 failed. The third ? returns Err(ENOMEM); the local KVec is dropped (freeing its buffer) and the load fails with -12. No exit code is needed for the half-built state.</li><li>Back on the success path, rmmod drops the module state. Drop is the exit function: it runs exactly once, and the KVec frees its buffer afterwards automatically.</li></ol></figure>
+<p><code>module!</code> is the first place in this course where C calls Rust. When a module is loaded, the kernel calls a C-ABI function (one using the C calling convention) named <code>init_module</code> that the <code>.ko</code> provides, and <code>cleanup_module</code> when it is unloaded. The macro generates both, plus a <code>static</code> slot for the module state.</p>
+<p><code>__init</code> builds <code>RustMinimal</code> <em>in place</em> in that static through pin-init (lesson 6) and turns an <code>Err</code> into a negative errno with <code>to_errno()</code> (lesson 3). <code>__exit</code> drops the value in the slot, which is what runs your <code>Drop</code>. For a module built into the kernel image, the macro instead places a pointer to its init function in an initcall section that the kernel runs at boot.</p>
+<figure><pre><code>// Generated by module! for a loadable module (trimmed).
+static mut __MOD: MaybeUninit&lt;RustMinimal&gt; = MaybeUninit::uninit();
+
+#[no_mangle]
+#[link_section = &quot;.init.text&quot;]
+pub unsafe extern &quot;C&quot; fn init_module() -&gt; c_int {
+    // SAFETY: called exactly once by the C side via its unique name.
+    unsafe { __init() }
+}
+
+#[no_mangle]
+#[link_section = &quot;.exit.text&quot;]
+pub extern &quot;C&quot; fn cleanup_module() {
+    // SAFETY: called once, and only after init_module returned 0.
+    unsafe { __exit() }
+}
+
+unsafe fn __init() -&gt; c_int {
+    let initer = &lt;RustMinimal as InPlaceModule&gt;::init(this_module());
+    match unsafe { pin_init::raw_try_init(__MOD.as_mut_ptr(), initer) } {
+        Ok(_) =&gt; 0,
+        Err(e) =&gt; e.to_errno(),
+    }
+}
+
+unsafe fn __exit() {
+    // Invokes drop() on __MOD: this is where RustMinimal::drop runs.
+    unsafe { __MOD.assume_init_drop() };
+}</code></pre><figcaption>Trimmed from the quote! template in rust/macros/module.rs. The real output wraps these items in two nested private modules so nothing else can call them, which is what the SAFETY comments rely on.</figcaption></figure>
+<aside><strong>Warn:</strong> <p>Misconception: &quot;Rust drivers do not need cleanup code.&quot; They need exactly as much cleanup as C drivers. The difference is that it lives once in a <code>Drop</code> impl (yours or an abstraction's) and runs on every path automatically, including early returns from <code>?</code>.</p></aside>
+<section><p><strong>Quiz:</strong> You are writing a Rust driver and need a C function from a subsystem that has no Rust abstraction yet. What does kernel policy expect?</p><ol type="A"><li>Call it through <code>bindings::</code> inside an <code>unsafe</code> block in the driver, with a SAFETY comment</li><li>Add (or extend) a safe abstraction for it in the subsystem's Rust code, and use that from the driver</li><li>Rewrite the C function in Rust inside the driver so no FFI is needed</li><li>Use <code>extern &quot;C&quot;</code> to declare the function by hand in the driver</li></ol><details><summary>Answer</summary><p><strong>Add (or extend) a safe abstraction for it in the subsystem's Rust code, and use that from the driver</strong>. The general-information doc says leaf modules such as drivers should not use the C bindings directly; subsystems provide as-safe-as-possible abstractions. Declaring the symbol yourself is the same forbidden shortcut with less checking. Duplicating the C logic would create a second implementation to maintain.</p></details></section>
+<section><p><strong>Quiz:</strong> A colleague's build fails: <code>bindings::spin_lock</code> does not exist even though <code>spin_lock()</code> is used all over the C code. Most likely cause?</p><ol type="A"><li>The bindings crate only includes headers listed in <code>rust/helpers/</code></li><li>Rust code may not take spinlocks</li><li><code>spin_lock</code> is a macro or inline function in C, so bindgen emits no callable symbol; a <code>rust/helpers/</code> wrapper is needed</li><li>bindgen only runs when <code>CLIPPY=1</code> is set</li></ol><details><summary>Answer</summary><p><strong><code>spin_lock</code> is a macro or inline function in C, so bindgen emits no callable symbol; a <code>rust/helpers/</code> wrapper is needed</strong>. bindgen generates declarations for real functions and types it finds in the headers included from <code>rust/bindings/bindings_helper.h</code>. For C inline functions and non-trivial macros the docs say to add a small wrapper to <code>rust/helpers/</code>, exactly like <code>rust_helper_mutex_lock</code>.</p></details></section>
+<p>  <a href="/courses/rust-in-linux-kernel/2">Build, load and test a Rust module →</a></p>
+</main></div>
+  </body>
+</html>

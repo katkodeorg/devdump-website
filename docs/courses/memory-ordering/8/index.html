@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Run it yourself: catch reordering and model-check litmus tests (Memory ordering (acquire/release, seq_cst) and the C++/Rust model, lesson 8) | DevDump</title>
+    <meta name="description" content="Every count so far came from enumerating small models. Now observe the real thing. Jeff Preshing's &quot;Memory Reordering Caught in the Act&quot; runs SB on x86: two threads, released together each iteration, store then load, with a short random delay so they overlap, and a counter of iterations ending r1…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/memory-ordering/8" />
+    <meta property="og:title" content="Run it yourself: catch reordering and model-check litmus tests (Memory ordering (acquire/release, seq_cst) and the C++/Rust model, lesson 8)" />
+    <meta property="og:description" content="Every count so far came from enumerating small models. Now observe the real thing. Jeff Preshing's &quot;Memory Reordering Caught in the Act&quot; runs SB on x86: two threads, released together each iteration, store then load, with a short random delay so they overlap, and a counter of iterations ending r1…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/memory-ordering/8" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/memory-ordering.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Run it yourself: catch reordering and model-check litmus tests","url":"https://devdump.katkode.com/courses/memory-ordering/8","isPartOf":{"@type":"Course","name":"Memory ordering (acquire/release, seq_cst) and the C++/Rust model","url":"https://devdump.katkode.com/courses/memory-ordering"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/memory-ordering.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/memory-ordering">Memory ordering (acquire/release, seq_cst) and the C++/Rust model</a> · lesson 8 of 8</p><h1>Run it yourself: catch reordering and model-check litmus tests</h1>
+<p>Every count so far came from enumerating small models. Now observe the real thing. Jeff Preshing's &quot;Memory Reordering Caught in the Act&quot; runs SB on x86: two threads, released together each iteration, store then load, with a short random delay so they overlap, and a counter of iterations ending r1 = r2 = 0. On an Intel Xeon W3520 it caught one about every 6,600 iterations; adding <code>mfence</code> between the store and the load made them disappear.</p>
+<p>On an ARM64 processor the same harness can show weaker behavior than x86 allows. The version below uses C++ <code>std::atomic</code> with explicit orderings and <code>atomic_signal_fence</code>, which only stops the compiler (like Preshing's empty <code>asm volatile</code>), so whatever reorders is the CPU.</p>
+<figure><pre><code>alignas(128) std::atomic&lt;int&gt; x, y;          // separate cache lines
+alignas(128) std::atomic&lt;long&gt; go{0};
+alignas(128) std::atomic&lt;int&gt; done{0};
+int r[2];
+#define PIN std::atomic_signal_fence(std::memory_order_seq_cst)
+
+void body(int t) {          // SB transaction; S, L = orderings under test
+  if (t == 0) { x.store(1, S); PIN; r[0] = y.load(L); }
+  else        { y.store(1, S); PIN; r[1] = x.load(L); }
+}
+// each worker, round i = 1..iters:
+//   while (go.load(acquire) != i) {}           // wait for the start signal
+//   random_delay(); body(t); done.fetch_add(1, release);
+// main, each round:
+//   x = y = 0 (relaxed); done = 0; go.store(i, release);
+//   while (done.load(acquire) != 2) {}
+//   if (r[0] == 0 &amp;&amp; r[1] == 0) detected++;</code></pre><figcaption>Core of the harness (the rest is thread setup and an iteration count), built with clang++ -std=c++20 -O2 -DST=... -DLD=... for each ordering (the macros set S and L). The go and done counters give the harness itself proper happens-before, like Preshing's semaphores.</figcaption></figure>
+<section><p><strong>Predict:</strong> Three builds of SB, 1,000,000 iterations each: all Relaxed; Release stores with Acquire loads; all SeqCst. Which ones will show r1 = r2 = 0 on an ARM64 processor?</p><details><summary>Answer</summary><p>Measured, three runs each:</p>
+<ul><li><strong>Relaxed</strong>: 61,591, 66,062 and 57,725 per million, about 6%.</li><li><strong>Release/Acquire</strong>: 0, 0, 0, and 0 in a further 5,000,000.</li><li><strong>SeqCst</strong>: 0, 0, 0.</li></ul>
+<p>The middle result is the subtle one. C++ allows (0, 0) there (lesson 4), and so does the hardware: this build uses <code>stlr</code> then <code>ldapr</code>, which Arm's model does not order. It simply did not show up in these runs. SeqCst uses <code>ldar</code>, which the architecture does order after <code>stlr</code>.</p></details></section>
+<figure><p><strong>Animation: SB on ARM64: r1 = r2 = 0 per 1,000,000 iterations</strong></p><ol><li>All Relaxed: the store buffer lets each load pass the same thread's store, caught about 62,000 times per million. Rates depend on the machine and the delay loop; Preshing's Xeon showed far fewer.</li><li>Release stores and Acquire loads (stlr, ldapr): 0 in every run. Allowed by C++ and by the Arm architecture, just not observed in these runs.</li><li>SeqCst (stlr, ldar): 0, and here 0 is guaranteed, by both the language and the architecture.</li></ol></figure>
+<figure><pre><code>// orders.cpp, clang++ -std=c++20 -O2 -S, output trimmed
+// SB thread 0: x.store(1, release); return y.load(acquire);
+//   -target x86_64-apple-macos -masm=intel
+    mov   dword ptr [rip + _x], 1
+    mov   eax, dword ptr [rip + _y]
+//   -target arm64-apple-macos
+    stlr  w9, [x8]      // x8 = &amp;x
+    ldapr w0, [x8]      // x8 reloaded with &amp;y (adrp/add trimmed)
+
+// SB thread 0: x.store(1, seq_cst); return y.load(seq_cst);
+//   x86-64
+    mov   eax, 1
+    xchg  dword ptr [rip + _x], eax
+    mov   eax, dword ptr [rip + _y]
+//   arm64
+    stlr  w9, [x8]      // x8 = &amp;x
+    ldar  w0, [x8]      // x8 = &amp;y
+
+// atomic_thread_fence(seq_cst)
+//   x86-64:  lock or dword ptr [rsp - 64], 0
+//   arm64:   dmb ish</code></pre><figcaption>Real compiler output for both targets (the x86 code was compiled, not run). On x86 the Release/Acquire pair is two plain movs, which TSO lets reorder, exactly SB; SeqCst moves the cost into xchg. Current Clang implements the SeqCst fence as a locked no-op on the stack instead of mfence.</figcaption></figure>
+<p>The x86 numbers come from published runs. Published x86 results: Preshing's 1 in about 6,600 on a Xeon W3520 (rarer on a Core 2 Duo), and the <a href="https://diy.inria.fr/doc/litmus.html">litmus7 manual</a>'s sample SB run on x86 reports 40 of 1,000,000 outcomes with both reads 0. Sewell et al. report SB observable and IRIW never observed on x86.</p>
+<p>The same harness ran the other tests on ARM64, 3 runs of 1,000,000 each:</p>
+<ul><li><strong>MP</strong>, all Relaxed: ready 1 with data 0 caught 26, 23 and 23 times. With Release/Acquire: 0, 0, 0.</li><li><strong>LB</strong>, all Relaxed and with Release/Acquire: 0 in all six runs. The Arm architecture allows the Relaxed outcome and Maranget et al. caught it on older ARM chips; these runs did not show it.</li><li><strong>IRIW</strong> (four worker threads), Relaxed, Acquire and SeqCst loads: 0 in all nine runs. Acquire and SeqCst are forbidden on ARMv8 by multi-copy atomicity; Relaxed is allowed by local load reordering but needs a four-way overlap this simple harness rarely produces.</li></ul>
+<aside><strong>Warn:</strong> <p>A count of 0 means &quot;not observed under this harness&quot;, never &quot;impossible&quot;. Whether 0 is a guarantee comes from the model: Release/Acquire SB showed 0 in 8 million runs and is still allowed. Treat hardware runs as a way to see bugs, and models as the way to rule them out.</p></aside>
+<p>To ask what the <em>language</em> allows, use a tool that enumerates executions of the C/C++ model instead of sampling a CPU:</p>
+<ul><li><strong>cppmem</strong>, the Cambridge <a href="http://svr-pes20-cppmem.cl.cam.ac.uk/cppmem/">web tool</a> built on Batty et al.'s formal model, computes all candidate executions of a small C11 program and shows which are consistent and race-free. Threads are written in parallel braces <code>{{{ ... ||| ... }}}</code> and a read can be constrained with <code>.readsvalue(1)</code>.</li><li><strong>GenMC</strong> (Michalis Kokologiannakis, MPI-SWS) is a stateless model checker for real C and C++ programs (Rust support is experimental): it works on LLVM IR and systematically explores the program's possible executions instead of sampling them on hardware.</li></ul>
+<p>Neither is run in this lesson: cppmem runs interactively in a browser, and GenMC needs to be built against LLVM. For application code, loom (a Rust library that explores thread interleavings of a test) and ThreadSanitizer are the usual tools; the concurrency-testing course covers both.</p>
+<figure><pre><code>// cppmem input for MP (paste into the web tool to run it)
+int main() {
+  atomic_int data = 0; atomic_int ready = 0;
+  {{{ { data.store(123, memory_order_relaxed);
+        ready.store(1, memory_order_release); }
+  ||| { r1 = ready.load(memory_order_acquire).readsvalue(1);
+        r2 = data.load(memory_order_relaxed); } }}}
+  return 0;
+}</code></pre><figcaption>Constrained to executions where the reader sees ready = 1. By the rules of lesson 3, release and acquire as shown leave only r2 = 123; with both relaxed, an execution with r2 = 0 is consistent, matching the MP figures in lessons 2 and 3.</figcaption></figure>
+<p>To ask what a <em>processor</em> allows, use <strong>herd7</strong> from herdtools7 (Jade Alglave and Luc Maranget), a simulator that runs litmus tests against axiomatic models written in its cat language. The distribution ships models such as <code>x86tso.cat</code> and <code>aarch64.cat</code> (Arm's own formal ARMv8 model), and those are the defaults for X86 and AArch64 tests. Its siblings are <strong>litmus7</strong>, which runs the same test files on real hardware millions of times, and <strong>diy7</strong>, which generates litmus tests from short specifications.</p>
+<p>herdtools7 is built with OCaml's opam, and the test below is shown without a run. The expected verdicts come from the published models: x86-TSO allows SB and forbids SB with an MFENCE on each thread. The herd7 manual shows the output shape: running SB on its SC model lists 3 final states, none with both registers 0, and reports <code>Observation SB Never 0 3</code>.</p>
+<figure><pre><code>X86 SB+mfences
+{ x=0; y=0; }
+ P0          | P1          ;
+ MOV [x],$1  | MOV [y],$1  ;
+ MFENCE      | MFENCE      ;
+ MOV EAX,[y] | MOV EAX,[x] ;
+exists (0:EAX=0 /\ 1:EAX=0)
+
+# herd7 SB.litmus           (plain SB: x86tso.cat allows the outcome)
+# herd7 SB+mfences.litmus   (forbidden: MFENCE drains the store buffer)
+# litmus7 SB.litmus         (runs it on a real x86 machine)</code></pre><figcaption>A litmus file in herdtools7 format: the initial state, one column per thread, and the question as an exists clause. The SB test without the MFENCE lines is the litmus7 manual's own example. Commands shown, not run.</figcaption></figure>
+<section><p><strong>Quiz:</strong> You want to know whether a 30-line C++ function using Relaxed and Acquire atomics can ever return a wrong value under the C++ memory model. Which tool answers that question?</p><ol type="A"><li>Running it a billion times on an ARM64 laptop</li><li>herd7 with aarch64.cat</li><li>GenMC, a model checker that systematically explores the program's possible executions</li><li>litmus7 on an x86 server</li></ol><details><summary>Answer</summary><p><strong>GenMC, a model checker that systematically explores the program's possible executions</strong>. Hardware runs only sample what one CPU does, and x86 or a particular ARM64 core may never show an outcome the language allows. herd7 and litmus7 answer questions about processors and assembly-level tests. A model checker for C/C++ code such as GenMC (or cppmem for tiny tests) answers questions about the language model.</p></details></section>
+<section><p><strong>Quiz:</strong> On an ARM64 processor, SB with Release stores and Acquire loads showed r1 = r2 = 0 zero times in 8,000,000 iterations. Which statement is true?</p><ol type="A"><li>The outcome is impossible on ARM64, because ARM64 orders stlr before any later load</li><li>The harness is broken, since Relaxed showed 6%</li><li>Release/Acquire forbids SB in C++, and this confirms it</li><li>The outcome is allowed by C++ and by the Arm architecture (stlr then ldapr), and this processor simply did not produce it</li></ol><details><summary>Answer</summary><p><strong>The outcome is allowed by C++ and by the Arm architecture (stlr then ldapr), and this processor simply did not produce it</strong>. Lesson 4's handshake showed Release/Acquire does not forbid SB in C++. With RCpc the compiler emits ldapr, which Arm's model does not order after an earlier stlr. Zero observations is a fact about one processor and harness, not a guarantee; only SeqCst (ldar) is guaranteed.</p></details></section>
+<p><a href="/courses/memory-ordering/7">← Orderings in real patterns: double-checked init, seqlocks, compilers</a>  </p>
+</main></div>
+  </body>
+</html>

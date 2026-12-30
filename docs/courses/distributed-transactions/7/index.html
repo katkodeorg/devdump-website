@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Percolator's data model: locks stored next to the data (Distributed transactions: 2PC, Percolator and Spanner, lesson 7) | DevDump</title>
+    <meta name="description" content="Google built Percolator (Daniel Peng and Frank Dabek, OSDI 2010) to update the web search index incrementally instead of rerunning huge batch jobs; the paper reports it cut the average age of documents in search results by 50%. Its storage is Bigtable, which offers atomic transactions on a single…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/distributed-transactions/7" />
+    <meta property="og:title" content="Percolator's data model: locks stored next to the data (Distributed transactions: 2PC, Percolator and Spanner, lesson 7)" />
+    <meta property="og:description" content="Google built Percolator (Daniel Peng and Frank Dabek, OSDI 2010) to update the web search index incrementally instead of rerunning huge batch jobs; the paper reports it cut the average age of documents in search results by 50%. Its storage is Bigtable, which offers atomic transactions on a single…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/distributed-transactions/7" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/distributed-transactions.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Percolator's data model: locks stored next to the data","url":"https://devdump.katkode.com/courses/distributed-transactions/7","isPartOf":{"@type":"Course","name":"Distributed transactions: 2PC, Percolator and Spanner","url":"https://devdump.katkode.com/courses/distributed-transactions"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/distributed-transactions.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/distributed-transactions">Distributed transactions: 2PC, Percolator and Spanner</a> · lesson 7 of 14</p><h1>Percolator's data model: locks stored next to the data</h1>
+<p>Google built <strong>Percolator</strong> (Daniel Peng and Frank Dabek, OSDI 2010) to update the web search index incrementally instead of rerunning huge batch jobs; the paper reports it cut the average age of documents in search results by 50%. Its storage is <strong>Bigtable</strong>, which offers atomic transactions on a <strong>single row</strong> only. Percolator adds cross-row, cross-table ACID transactions with <strong>snapshot isolation</strong>.</p>
+<p>The unusual part: Percolator is a client library. There is no database server that sees every request, so there is no natural place to keep a lock table. Locks must survive machine failures, too, or two conflicting transactions could both commit. So Percolator stores its locks <strong>in Bigtable itself</strong>, in extra columns next to the data.</p>
+<p>Each Percolator column <code>c</code> is stored as several Bigtable columns, all versioned by Bigtable's timestamp dimension:</p>
+<ul><li><code>c:data</code> holds the values, at the writing transaction's <em>start</em> timestamp;</li><li><code>c:lock</code> is non-empty while an uncommitted transaction is writing the cell, and holds the location of that transaction's <strong>primary</strong> lock;</li><li><code>c:write</code> marks committed data: a record at the <em>commit</em> timestamp that points to the start timestamp where the data lives.</li></ul>
+<p>(Two more, <code>c:notify</code> and <code>c:ack_O</code>, drive Percolator's observers, the incremental-processing triggers; this course skips them.) A row transaction in Bigtable can read and modify all of a row's columns atomically, which is all the protocol needs.</p>
+<p>Timestamps come from the <strong>timestamp oracle</strong>, a server that hands out strictly increasing numbers. A transaction gets a <strong>start timestamp</strong> when it begins; it reads the snapshot as of that time. When it commits it gets a later <strong>commit timestamp</strong>, at which its writes become visible. As in the MVCC course's snapshot isolation, two concurrent transactions that write the same cell cannot both commit, and write skew is still possible: Percolator's paper says plainly that it does not provide serializability.</p>
+<figure><p><strong>Animation: Bob and Joe in Percolator's columns (paper Figure 4, step 1)</strong></p><ol><li>Each column of this grid is one key at one Bigtable timestamp. Bob's balance 10 and Joe's 2 were written at timestamp 5 and committed at 6: the write records at 6 point to data at 5.</li><li>A reader with start timestamp 6 reading Bob: no lock at or below 6, latest write record at or below 6 is at 6 and points to 5, so it reads data at 5: 10.</li><li>A reader with start timestamp 5 sees no write record at or below 5, so to it Bob has no balance yet. Data at 5 exists but was not committed until 6.</li></ol></figure>
+<p>Reading a cell, <code>Get(row, c)</code> at start timestamp $T_s$, follows the paper's pseudocode:</p>
+<ol><li>In one Bigtable row transaction, look for a lock in $[0, T_s]$. If there is one, some transaction is writing a version this snapshot might include, so back off (and maybe clean it up, lesson 9) and retry.</li><li>Otherwise find the latest <code>c:write</code> record in $[0, T_s]$; if there is none, the cell has no data in this snapshot.</li><li>Read <code>c:data</code> at the start timestamp that write record points to.</li></ol>
+<p>Locks above $T_s$ are ignored: they belong to transactions that will commit after this snapshot.</p>
+<section><p><strong>Predict:</strong> A transaction with start timestamp 9 reads Bob's balance and finds a lock at timestamp 7. Why can't it just ignore the lock and read the latest committed version at or below 9?</p><details><summary>Answer</summary><p>The lock belongs to a transaction that started at 7 and has not finished committing. If it commits, its commit timestamp will be some number above 7, possibly 8, which is below 9. Then its write belongs in this reader's snapshot. Ignoring the lock could return the old value now and the new value to a later read at the same snapshot. So the reader waits until the lock resolves, one way or the other.</p></details></section>
+<aside><strong>Key:</strong> <p>Percolator never needs a lock server: a lock is just a cell in the same row as the data, so a Bigtable row transaction can check for conflicts and write data, lock and commit marker atomically.</p></aside>
+<section><p><strong>Quiz:</strong> Why does a <code>c:write</code> record store a start timestamp instead of the value itself?</p><ol type="A"><li>To save space, because values are large</li><li>Data is written at the start timestamp during prewrite; the write record, added at commit, just points readers to that already-written version</li><li>Because Bigtable cannot store values at commit timestamps</li><li>So that readers can find the transaction's primary lock</li></ol><details><summary>Answer</summary><p><strong>Data is written at the start timestamp during prewrite; the write record, added at commit, just points readers to that already-written version</strong>. Prewrite stores the value at the start timestamp while the cell is locked. Committing then only needs a small write record at the commit timestamp that says where the committed data is.</p></details></section>
+<section><p><strong>Quiz:</strong> Which anomaly can still happen under Percolator's transactions?</p><ol type="A"><li>Dirty reads of uncommitted data</li><li>Two concurrent transactions both overwriting the same cell</li><li>Write skew</li><li>Reading half of another transaction's writes</li></ol><details><summary>Answer</summary><p><strong>Write skew</strong>. Percolator implements snapshot isolation, which prevents write-write conflicts and partial reads but allows write skew; its paper says it does not provide serializability.</p></details></section>
+<p><a href="/courses/distributed-transactions/6">← Atomic is not isolated: locks, deadlocks and wound-wait</a>  ·  <a href="/courses/distributed-transactions/8">Percolator's commit: prewrite, the primary lock and the commit point →</a></p>
+</main></div>
+  </body>
+</html>

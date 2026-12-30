@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>SPI flash, SMM and the write lock LoJax walked through (Firmware and boot security: UEFI, Secure Boot and bootkits, lesson 3) | DevDump</title>
+    <meta name="description" content="Plain idea: the firmware lives in a flash chip the OS can talk to, because firmware must be updatable. So the platform needs a lock that lets the real update path write the chip and stops everything else. On many Intel PCs that lock relied on SMM. SMM (System Management Mode) is a special x86 CPU…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/firmware-boot-security/3" />
+    <meta property="og:title" content="SPI flash, SMM and the write lock LoJax walked through (Firmware and boot security: UEFI, Secure Boot and bootkits, lesson 3)" />
+    <meta property="og:description" content="Plain idea: the firmware lives in a flash chip the OS can talk to, because firmware must be updatable. So the platform needs a lock that lets the real update path write the chip and stops everything else. On many Intel PCs that lock relied on SMM. SMM (System Management Mode) is a special x86 CPU…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/firmware-boot-security/3" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/firmware-boot-security.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"SPI flash, SMM and the write lock LoJax walked through","url":"https://devdump.katkode.com/courses/firmware-boot-security/3","isPartOf":{"@type":"Course","name":"Firmware and boot security: UEFI, Secure Boot and bootkits","url":"https://devdump.katkode.com/courses/firmware-boot-security"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/firmware-boot-security.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/firmware-boot-security">Firmware and boot security: UEFI, Secure Boot and bootkits</a> · lesson 3 of 17</p><h1>SPI flash, SMM and the write lock LoJax walked through</h1>
+<p>Plain idea: the firmware lives in a flash chip the OS can talk to, because firmware must be updatable. So the platform needs a lock that lets the <em>real</em> update path write the chip and stops everything else. On many Intel PCs that lock relied on <strong>SMM</strong>.</p>
+<p><strong>SMM</strong> (System Management Mode) is a special x86 CPU mode, more privileged in practice than the kernel. The CPU enters it on an <strong>SMI</strong> (System Management Interrupt) and runs firmware handlers from <strong>SMRAM</strong>, memory the OS cannot read or write. The PI spec generalises this as <strong>MM</strong> (Management Mode): an isolated execution environment, implemented by SMM on x86 and by TrustZone (Arm's hardware-isolated secure world) on Arm, whose handlers stay resident while the OS runs (<a href="https://uefi.org/specs/PI/1.8/V4_Overview.html">PI spec, MM overview</a>). Because SMM code outlives boot and is reachable from the OS through SMIs, a bug in an SMI handler, such as calling code outside SMRAM (an SMM callout), is a firmware-level bug at runtime.</p>
+<p>On Intel chipsets of that era, three bits in the <strong>BIOS_CNTL</strong> register controlled writes to the BIOS region of the flash (<a href="https://www.welivesecurity.com/wp-content/uploads/2018/09/ESET-LoJax.pdf">ESET LoJax white paper</a>):</p>
+<ul><li><strong>BIOSWE</strong> (BIOS Write Enable): must be 1 to write the BIOS region.</li><li><strong>BLE</strong> (BIOS Lock Enable): when set, any attempt to set BIOSWE to 1 raises an SMI, and the firmware's SMI handler is supposed to put BIOSWE back to 0 if the write is not authorised.</li><li><strong>SMM_BWP</strong> (SMM BIOS Write Protect): when set, the BIOS region is writable only if all cores are in SMM <em>and</em> BIOSWE is 1.</li></ul>
+<p>The flaw: with BLE, the bit really does become 1 first, and only then does the SMI handler clear it. CERT/CC (note VU#766164, credited to Corey Kallenberg and Rafal Wojtczuk) describes the race: writes can land between the moment BIOSWE is set and the moment the SMI clears it (<a href="https://kb.cert.org/vuls/id/766164">VU#766164</a>). And if a firmware never implemented the handler, BLE did nothing at all.</p>
+<figure><pre><code># Toy model of the BIOS_CNTL write lock. Nothing here touches hardware.
+# W = a flash write landed in that tick, . = it was refused.
+SMI_DELAY = 2   # ticks until the SMI handler clears BIOSWE (real: microseconds)
+
+def run(ble, smm_bwp, keep_setting, ticks=8):
+    bioswe, smi_due, out = 0, None, &quot;&quot;
+    for t in range(ticks):
+        if keep_setting or t == 0:
+            bioswe = 1                       # OS asks for write enable
+            if ble and smi_due is None:
+                smi_due = t + SMI_DELAY      # BLE: an SMI is raised
+        in_smm = False                       # OS code never runs in SMM
+        ok = bioswe and (not smm_bwp or in_smm)
+        out += &quot;W&quot; if ok else &quot;.&quot;
+        if smi_due == t:
+            bioswe, smi_due = 0, None        # handler clears the bit
+    return out
+
+print(&quot;no BLE, one request    :&quot;, run(0, 0, False))
+print(&quot;BLE, one request       :&quot;, run(1, 0, False))
+print(&quot;BLE, request every tick:&quot;, run(1, 0, True))
+print(&quot;BLE + SMM_BWP, racing  :&quot;, run(1, 1, True))</code></pre><figcaption>Toy model, runnable anywhere: no register is read or written. A tick stands for a short time step; on real hardware the window is tiny, which is why the attack used two threads racing in a loop.</figcaption></figure>
+<figure><pre><code>no BLE, one request    : WWWWWWWW
+BLE, one request       : WWW.....
+BLE, request every tick: WWWWWWWW
+BLE + SMM_BWP, racing  : ........</code></pre><figcaption>Real output. With BLE alone, one request still leaves a window (the W's before the handler runs), and a requester that keeps setting the bit keeps the window open. SMM_BWP closes it because OS code is never in SMM.</figcaption></figure>
+<figure><p><strong>Animation: BLE alone vs BLE plus SMM_BWP (toy model)</strong></p><ol><li>Before anything happens: BIOSWE is 0 and no write lands.</li><li>BLE, one request at tick 0: BIOSWE goes to 1 at once, the SMI handler clears it at tick 2. Writes in ticks 0 to 2 land: the race window.</li><li>BLE, a thread re-sets BIOSWE every tick: the handler keeps losing the race and every write lands. This is the bypass in VU#766164.</li><li>BLE plus SMM_BWP: BIOSWE can still be set, but the chipset refuses writes unless every core is in SMM. OS code never is, so nothing lands.</li></ol></figure>
+<p><strong>How LoJax used this.</strong> ESET found three tools next to the LoJax agent, all driving <strong>RwDrv.sys</strong>, the kernel driver of the free RWEverything utility, which is validly signed because it belongs to legitimate software. One tool dumped platform information, one read the SPI flash to a file, one added a malicious DXE driver to that image and wrote it back. The writer only succeeded where the firmware left these locks weak: no BLE, or BLE without SMM_BWP (where it used the race). On a platform with SMM_BWP set it failed. ESET concluded the victim's firmware either did not configure these protections or the chipset predated Intel's PCH (Platform Controller Hub) family, introduced around 2008 according to ESET, which added SMM_BWP.</p>
+<p>Intel's mitigation guidance quoted by CERT/CC: set SMM_BWP together with BLE and clear BIOSWE. ESET also lists <strong>PRx</strong> (Protected Range registers) among the SPI flash defences, another protection the firmware has to set.</p>
+<aside><strong>Key:</strong> <p>A lock is only real if the firmware turns it on and locks it before running anything untrusted. The lock bits (BLE, SMM_BWP and the protected ranges) default to off; the firmware must set and lock them on every boot.</p></aside>
+<p><strong>Defender view.</strong></p>
+<ul><li><em>Prevent</em>: keep firmware updated; buy platforms whose firmware sets SMM_BWP, BLE and the protected ranges; prefer a hardware root of trust that verifies the firmware at every boot (lesson 12).</li><li><em>Detect</em>: tools read these bits without writing anything. <strong>fwupd</strong> (the Linux firmware update daemon) has a Host Security ID report whose checks include <code>org.fwupd.hsi.Spi.Bioswe</code>, <code>Spi.Ble</code> and <code>Spi.SmmBwp</code>; a failure on any of them means the firmware can be written from user space by root (<a href="https://fwupd.github.io/libfwupdplugin/hsi.html">fwupd HSI spec</a>). Intel's open-source <strong>CHIPSEC</strong> framework, which ESET recommends, performs similar checks. On the OS side, the load of a known flash-access driver such as RwDrv.sys is itself a signal.</li><li><em>Respond</em>: compare a dump of the flash (read, for example, with flashrom or CHIPSEC) with the vendor's image; recovery means reflashing a known-good image or replacing the board.</li></ul>
+<section><p><strong>Quiz:</strong> A platform sets BLE but not SMM_BWP, and its SMI handler correctly clears BIOSWE. Why is the BIOS region still at risk?</p><ol type="A"><li>BLE only applies after the OS boots</li><li>SMI handlers cannot run on multi-core CPUs</li><li>BLE makes the flash read-only, so no risk</li><li>BIOSWE becomes 1 before the handler clears it, so a racing writer can land writes in that window</li></ol><details><summary>Answer</summary><p><strong>BIOSWE becomes 1 before the handler clears it, so a racing writer can land writes in that window</strong>. BLE reacts after the fact: setting BIOSWE takes effect, an SMI fires, and the handler resets it. A second thread writing in a loop can win the race. SMM_BWP removes the window by requiring SMM for every write.</p></details></section>
+<section><p><strong>Quiz:</strong> Why was RwDrv.sys useful to the LoJax operators?</p><ol type="A"><li>It is a validly signed driver that gives low-level hardware access, so Windows loads it</li><li>It exploited a Windows kernel bug</li><li>It disables Secure Boot</li><li>It encrypts the SPI flash</li></ol><details><summary>Answer</summary><p><strong>It is a validly signed driver that gives low-level hardware access, so Windows loads it</strong>. The driver belongs to a legitimate utility and carries a valid signature, so the kernel loads it. Its job is to read and write hardware registers, which is exactly the access a flash writer needs.</p></details></section>
+<p><a href="/courses/firmware-boot-security/2">← From power-on to the OS loader: UEFI phases, variables and the ESP</a>  ·  <a href="/courses/firmware-boot-security/4">Secure Boot keys: PK, KEK, db and dbx →</a></p>
+</main></div>
+  </body>
+</html>

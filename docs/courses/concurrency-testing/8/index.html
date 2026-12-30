@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Lab: find, replay and fix an ordering bug end to end (Concurrency testing with loom, shuttle, Miri and ThreadSanitizer, lesson 8) | DevDump</title>
+    <meta name="description" content="This lesson is one debugging session from a green test to a fixed bug, with every output taken from real runs on an Arm processor. The patient is the one-shot channel from the Miri lesson: a sender writes a u64 into an UnsafeCell and sets an AtomicBool; the receiver checks the flag with Acquire…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/concurrency-testing/8" />
+    <meta property="og:title" content="Lab: find, replay and fix an ordering bug end to end (Concurrency testing with loom, shuttle, Miri and ThreadSanitizer, lesson 8)" />
+    <meta property="og:description" content="This lesson is one debugging session from a green test to a fixed bug, with every output taken from real runs on an Arm processor. The patient is the one-shot channel from the Miri lesson: a sender writes a u64 into an UnsafeCell and sets an AtomicBool; the receiver checks the flag with Acquire…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/concurrency-testing/8" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/concurrency-testing.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Lab: find, replay and fix an ordering bug end to end","url":"https://devdump.katkode.com/courses/concurrency-testing/8","isPartOf":{"@type":"Course","name":"Concurrency testing with loom, shuttle, Miri and ThreadSanitizer","url":"https://devdump.katkode.com/courses/concurrency-testing"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/concurrency-testing.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/concurrency-testing">Concurrency testing with loom, shuttle, Miri and ThreadSanitizer</a> · lesson 8 of 8</p><h1>Lab: find, replay and fix an ordering bug end to end</h1>
+<p>This lesson is one debugging session from a green test to a fixed bug, with every output taken from real runs on an Arm processor. The patient is the one-shot channel from the Miri lesson: a sender writes a <code>u64</code> into an <code>UnsafeCell</code> and sets an <code>AtomicBool</code>; the receiver checks the flag with Acquire and then reads the value. The sender sets the flag with Relaxed. A crate-private switch picks loom's <code>UnsafeCell</code> and <code>AtomicBool</code> under <code>--cfg loom</code> and a tiny <code>std</code> wrapper with the same <code>with</code> and <code>with_mut</code> methods otherwise, the pattern from the loom lesson.</p>
+<figure><pre><code>#[cfg(loom)]
+use loom::{cell::UnsafeCell, sync::atomic::AtomicBool};
+#[cfg(not(loom))]
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
+
+#[cfg(not(loom))]
+pub struct UnsafeCell&lt;T&gt;(std::cell::UnsafeCell&lt;T&gt;);
+#[cfg(not(loom))]
+impl&lt;T&gt; UnsafeCell&lt;T&gt; {
+    pub fn new(v: T) -&gt; Self { Self(std::cell::UnsafeCell::new(v)) }
+    pub fn with&lt;R&gt;(&amp;self, f: impl FnOnce(*const T) -&gt; R) -&gt; R { f(self.0.get()) }
+    pub fn with_mut&lt;R&gt;(&amp;self, f: impl FnOnce(*mut T) -&gt; R) -&gt; R { f(self.0.get()) }
+}
+
+pub struct OneShot { data: UnsafeCell&lt;u64&gt;, ready: AtomicBool }
+unsafe impl Sync for OneShot {}
+
+impl OneShot {
+    pub fn new() -&gt; Self { Self { data: UnsafeCell::new(0), ready: AtomicBool::new(false) } }
+    pub fn send(&amp;self, v: u64) {
+        self.data.with_mut(|p| unsafe { *p = v });
+        #[cfg(not(feature = &quot;fixed&quot;))]
+        self.ready.store(true, Relaxed); // BUG: nothing orders the data write before this
+        #[cfg(feature = &quot;fixed&quot;)]
+        self.ready.store(true, Release);
+    }
+    pub fn try_recv(&amp;self) -&gt; Option&lt;u64&gt; {
+        if !self.ready.load(Acquire) { return None; }
+        Some(self.data.with(|p| unsafe { *p }))
+    }
+}</code></pre><figcaption>src/lib.rs as run, minus its header comment and blank lines, with a cargo feature named fixed that switches to the Release store. In the file, line 24 is the UnsafeCell::new in new(), 27 the data write, 36 the data read.</figcaption></figure>
+<p><strong>Step 1: the green test.</strong> A plain test spawns a sender for 42, calls <code>try_recv</code> once, and counts any <code>Some</code> value that is not 42. Looped 20,000 times in release mode, it reported 0 wrong values. Arm hardware is allowed to make the two stores visible out of order, and the compiler may reorder them too, yet the test cannot see it: the window is tiny and each run is a fresh thread spawn. This is the first lesson's 1 - (1 - p) to the N problem in practice.</p>
+<section><p><strong>Predict:</strong> Now the same scenario under <code>loom::model</code>: spawn a loom thread that sends 42; on the main thread, if <code>try_recv</code> returns Some(v), assert v == 42. What does loom report, and does the failing schedule need a clever interleaving?</p><details><summary>Answer</summary><p>loom fails on its <strong>third</strong> execution with <code>Causality violation: Concurrent read and write accesses</code>. The trace of that execution shows the sender running to completion <strong>before</strong> the receiver even loads the flag. In time, the data write came first; in happens-before, nothing connects it to the read, because a Relaxed store releases nothing. loom checks the ordering rules, not the clock on the wall, so even this tame schedule is a bug.</p></details></section>
+<figure><pre><code>$ RUSTFLAGS=&quot;--cfg loom&quot; cargo test --release --test loom_oneshot
+thread 'send_then_recv' panicked at .../loom-0.7.3/src/rt/location.rs:115:9:
+Causality violation: Concurrent read and write accesses.
+
+# add LOOM_LOCATION=1 to learn which cell and which accesses
+$ LOOM_LOCATION=1 RUSTFLAGS=&quot;--cfg loom&quot; cargo test --release --test loom_oneshot
+Causality violation: Concurrent read and write accesses.
+    created: src/lib.rs:24:41
+       read: thread #0 @ src/lib.rs:36:24
+      write: thread #1 @ src/lib.rs:27:19</code></pre><figcaption>Run here with loom 0.7.3. The location report names the cell's creation, the read in try_recv on the main thread (#0) and the write in send on the spawned thread (#1).</figcaption></figure>
+<p><strong>Step 2: isolate the failing execution.</strong> loom is deterministic, so one execution can be saved and rerun alone. Build with loom's <code>checkpoint</code> cargo feature and set <code>LOOM_CHECKPOINT_FILE</code>; loom writes its exploration state to that file every <code>LOOM_CHECKPOINT_INTERVAL</code> executions (20,000 by default in the source) and resumes from it when the file exists. Here the failure came at execution 3, before the first default checkpoint, and indeed no file was written. With an interval of 1 the file holds the failing execution, and a rerun with that file fails on its first execution. Then add <code>LOOM_LOG</code> for a line per operation and thread switch and <code>LOOM_LOCATION</code> for source locations; the loom docs warn that location tracking is very expensive, which is why you isolate first.</p>
+<figure><pre><code># Cargo.toml
+# [target.'cfg(loom)'.dependencies]
+# loom = { version = &quot;0.7&quot;, features = [&quot;checkpoint&quot;] }
+
+export RUSTFLAGS=&quot;--cfg loom&quot;
+# 1. record: write the state before every execution
+LOOM_CHECKPOINT_INTERVAL=1 LOOM_CHECKPOINT_FILE=oneshot.json \
+    cargo test --release --test loom_oneshot
+# 2. replay only the failing execution, with a trace and locations
+LOOM_LOG=trace LOOM_LOCATION=1 LOOM_CHECKPOINT_INTERVAL=1 \
+    LOOM_CHECKPOINT_FILE=oneshot.json cargo test --release --test loom_oneshot
+
+# trace excerpt (run here, simplified)
+ ================== Iteration 1 ==================
+spawn thread=Id(1)
+~~~~~~~~ THREAD 1 ~~~~~~~~
+Atomic::store ordering=Relaxed
+thread_done: drop locals thread=Id(1)
+~~~~~~~~ THREAD 0 ~~~~~~~~
+Atomic::load ordering=Acquire
+Causality violation: Concurrent read and write accesses.</code></pre><figcaption>The command shape follows the loom docs' debugging section. The replay reports Iteration 1 because it resumes at the saved execution.</figcaption></figure>
+<figure><p><strong>Animation: The failing execution, step by step (from the loom trace)</strong></p><ol><li>Main (thread 0) spawns the sender, then loom switches to thread 1, which writes 42 into the cell. loom records the write with thread 1's causality clock.</li><li>Thread 1 stores true with Relaxed. A Relaxed store carries no release, so thread 1's clock is not attached to ready.</li><li>Thread 1 finishes, but nobody joins it yet. Main loads ready with Acquire and sees true. Acquiring a value that was never released gives main nothing new.</li><li>Main reads the cell. loom checks the read against the last write: not ordered by happens-before, so it panics with a causality violation, even though the write finished first in time.</li></ol></figure>
+<p><strong>Step 3: fix and re-verify.</strong> Change the flag store to Release. The Acquire load that reads true now synchronizes with it, so the data write happens before the data read. Rerun loom: it completes in 6 executions with no bound, and also in 6 with <code>LOOM_MAX_PREEMPTIONS=2</code> (the loom docs say a bound of 2 or 3 catches most bugs in practice). For a model this small, run unbounded; keep the bound for tests that would otherwise run for hours.</p>
+<figure><p><strong>Animation: Which tool caught the Relaxed flag (all run here)</strong></p><ol><li>Share of attempts that reported the bug. The stress loop never did. loom found it on execution 3 of its search and stopped, so its bar is a yes, not a rate.</li><li>Miri and TSan behave alike: test A rarely performs the racing read, so 0 of 32 seeds and no TSan report; test B reports on 16 of 16 seeds and 5 of 5 TSan runs.</li><li>Make the payload an AtomicU64 written and read with Relaxed: loom's assertion fails (it read 0), but TSan is silent on 3 of 3 runs. TSan caught the original only because the data access was non-atomic.</li></ol></figure>
+<figure><pre><code># Miri, one seed at a time (each seed is one sampled execution)
+for s in $(seq 0 15); do
+    MIRIFLAGS=&quot;-Zmiri-seed=$s&quot; cargo +nightly miri test -q --test spin
+done
+
+# TSan for Rust: nightly, and std rebuilt with the sanitizer
+export RUSTFLAGS=-Zsanitizer=thread RUSTDOCFLAGS=-Zsanitizer=thread
+cargo +nightly test -Zbuild-std --target &quot;$(rustc -vV | sed -n 's/^host: //p')&quot; --test spin
+# WARNING: ThreadSanitizer: data race (pid=20698)
+#   Read of size 8 at 0x00010bc012f0 by thread T1 (mutexes: write M0):
+#     ... OneShot::try_recv ... spin.rs:11
+#   Previous write of size 8 at 0x00010bc012f0 by thread T2:
+#     ... OneShot::send ... spin.rs:9</code></pre><figcaption>Run here. The many-seeds flag runs seeds in parallel but stops at the first failure unless you add -Zmiri-many-seeds-keep-going; the runs shown used one seed at a time to keep CPU use low. TSan's Rust frames print as mangled symbols; the lines shown are trimmed.</figcaption></figure>
+<p><strong>Step 4: the C++ counterpart.</strong> TSan's daily use is mostly reading reports, so here is a broken double-checked initialization: a plain <code>Config *cfg</code> pointer is tested outside the lock, and set inside it. Which orderings a correct version needs is covered in the memory ordering course; here the point is the report.</p>
+<figure><pre><code>Config *cfg = nullptr;          // BUG: plain pointer read outside the lock
+std::mutex mu;
+Config *get() {
+    if (cfg == nullptr) {               // line 10: unlocked read
+        std::lock_guard&lt;std::mutex&gt; g(mu);
+        if (cfg == nullptr)
+            cfg = new Config{8080};     // line 13: write under the lock
+    }
+    return cfg;
+}
+
+WARNING: ThreadSanitizer: data race          &lt;- two unordered accesses, one a write
+  Read of size 8 at 0x000102bd4040 by thread T2:      &lt;- the current access
+    #0 get() dcl.cc:10                       &lt;- the unlocked check
+  Previous write of size 8 ... by thread T1 (mutexes: write M0):
+    #0 get() dcl.cc:13                       &lt;- T1 held M0; T2 held nothing
+  Location is global 'cfg' at 0x000102bd4040 &lt;- which variable
+  Mutex M0 (0x000102bd4000) created at:      &lt;- identifies M0 as mu
+  Thread T2 (tid=8621064, running) created by main thread at:
+    #4 main dcl.cc:20
+SUMMARY: ThreadSanitizer: data race dcl.cc:10 in get()
+# second report in the same run: T2 reads cfg-&gt;port (heap block of size 4),
+# written by T1 inside new Config{8080}</code></pre><figcaption>Built with Clang; reports on 10 of 10 runs. In some runs the roles swap: the write at line 13 is the current access. The trailing notes are added annotations. The mutex list on the previous access is the clue: only one side took the lock.</figcaption></figure>
+<p>The fix is to make <code>cfg</code> a <code>std::atomic&lt;Config*&gt;</code>: load with Acquire outside the lock, store with Release inside it (or use <code>std::call_once</code>, or a function-local static, which C++11 initializes thread-safely). With the atomic version, TSan reported nothing on 10 of 10 runs.</p>
+<figure><pre><code># .github/workflows/concurrency.yml (sketch; jobs run in parallel)
+jobs:
+  loom:
+    steps:
+      - run: cargo test --release --test loom_oneshot
+        env: { RUSTFLAGS: &quot;--cfg loom&quot;, LOOM_MAX_PREEMPTIONS: &quot;3&quot; }
+  shuttle:        # plain tests; check_pct and check_random inside
+    steps:
+      - run: cargo test --release --test shuttle_counter
+  miri:
+    steps:
+      - run: rustup toolchain install nightly --component miri
+      - run: cargo +nightly miri test
+        env: { MIRIFLAGS: &quot;-Zmiri-many-seeds=0..16&quot; }
+  tsan:
+    steps:
+      - run: rustup toolchain install nightly --component rust-src
+      - run: cargo +nightly test -Zbuild-std --target x86_64-unknown-linux-gnu
+        env: { RUSTFLAGS: &quot;-Zsanitizer=thread&quot;, RUSTDOCFLAGS: &quot;-Zsanitizer=thread&quot; }</code></pre><figcaption>Not run here: a sketch built from the commands above. It assumes the fixed code (in this lab, add --features fixed) and shuttle tests that should pass, not the broken counter. Pick the loom bound to fit the job's time budget, and keep the shipped binary a normal build.</figcaption></figure>
+<aside><strong>Tip:</strong> <p>Where to go next. Rerunning a fix until you trust it, and git bisect to find the commit that broke ordering: oss-reproducing-bugs. Quarantining and triaging a flaky CI job: oss-ci-and-tests. Checking a recorded history of a concurrent queue for linearizability: lock-free-stacks-queues. Whole distributed systems under a seeded simulator: deterministic-simulation-testing.</p></aside>
+<aside><strong>Key:</strong> <p>The debugging loop: make the bug fail deterministically (loom, shuttle replay or a Miri seed), shrink it to one recorded execution, read which two accesses lack a happens-before edge, fix the ordering, and rerun the same tools to completion. Tests must actually perform the racing accesses, or no detector can see them.</p></aside>
+<section><p><strong>Quiz:</strong> Your loom test fails at execution 3, but <code>LOOM_CHECKPOINT_FILE=state.json</code> produced no file. Why?</p><ol type="A"><li>The checkpoint feature writes only on success</li><li>The file is written every LOOM_CHECKPOINT_INTERVAL executions, 20,000 by default, so it was never reached; set the interval to 1</li><li>loom only checkpoints when LOOM_LOG is set</li><li>The test must be run in debug mode</li></ol><details><summary>Answer</summary><p><strong>The file is written every LOOM_CHECKPOINT_INTERVAL executions, 20,000 by default, so it was never reached; set the interval to 1</strong>. loom writes the checkpoint at every multiple of the interval. A failure at execution 3 comes before the first default write. With LOOM_CHECKPOINT_INTERVAL=1 every execution is saved, so the file holds the failing one; it also requires loom's checkpoint cargo feature.</p></details></section>
+<section><p><strong>Quiz:</strong> After the fix, which combination best guards the one-shot channel in CI?</p><ol type="A"><li>A 20,000-iteration stress test on Arm and x86</li><li>TSan alone, since it caught the original bug</li><li>shuttle with check_pct, since it scales to more threads</li><li>A loom model of send and recv, plus TSan and Miri runs of a test that actually performs the read</li></ol><details><summary>Answer</summary><p><strong>A loom model of send and recv, plus TSan and Miri runs of a test that actually performs the read</strong>. loom checks every execution of the small model, including weak-memory outcomes that TSan misses when the payload is atomic. TSan and Miri cover the real code paths. The stress test never failed, and shuttle runs atomics as SeqCst, so it cannot see this class of bug.</p></details></section>
+<p><a href="/courses/concurrency-testing/7">← Choosing among loom, shuttle, Miri and ThreadSanitizer in a project</a>  </p>
+</main></div>
+  </body>
+</html>

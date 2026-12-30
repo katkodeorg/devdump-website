@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Symbol versions and dlopen: evolving libraries, loading plugins (Linkers and loaders: ELF, relocations, symbols and dynamic linking, lesson 14) | DevDump</title>
+    <meta name="description" content="A soname bump (lesson 9) is a big hammer: every program must be rebuilt to use the new library. Symbol versioning lets one library file carry several versions of one function. GNU ld's version scripts use the format of Sun's Solaris 2.5 linker; GNU added .symver and several versions of one name.…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/linkers-loaders-elf/14" />
+    <meta property="og:title" content="Symbol versions and dlopen: evolving libraries, loading plugins (Linkers and loaders: ELF, relocations, symbols and dynamic linking, lesson 14)" />
+    <meta property="og:description" content="A soname bump (lesson 9) is a big hammer: every program must be rebuilt to use the new library. Symbol versioning lets one library file carry several versions of one function. GNU ld's version scripts use the format of Sun's Solaris 2.5 linker; GNU added .symver and several versions of one name.…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/linkers-loaders-elf/14" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/linkers-loaders-elf.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Symbol versions and dlopen: evolving libraries, loading plugins","url":"https://devdump.katkode.com/courses/linkers-loaders-elf/14","isPartOf":{"@type":"Course","name":"Linkers and loaders: ELF, relocations, symbols and dynamic linking","url":"https://devdump.katkode.com/courses/linkers-loaders-elf"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/linkers-loaders-elf.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/linkers-loaders-elf">Linkers and loaders: ELF, relocations, symbols and dynamic linking</a> · lesson 14 of 16</p><h1>Symbol versions and dlopen: evolving libraries, loading plugins</h1>
+<p>A soname bump (lesson 9) is a big hammer: every program must be rebuilt to use the new library. <strong>Symbol versioning</strong> lets one library file carry several versions of one function. GNU ld's version scripts use the format of Sun's Solaris 2.5 linker; GNU added <code>.symver</code> and several versions of one name. glibc's loader implements all of it, but musl's loader only picks each symbol's default version, so what follows describes glibc. Programs linked long ago keep binding to the old behavior; newly linked programs get the new one.</p>
+<p>Tiny example: <code>area</code> should start treating negative sides as zero. Old callers must keep the old behavior. We keep both implementations and label them with <code>.symver</code>, then declare the version nodes in a <strong>version script</strong>.</p>
+<figure><pre><code>/* geo.c */
+int area_v1(int w, int h) { return w * h; }
+int area_v2(int w, int h) { return (w &lt; 0 ? 0 : w) * (h &lt; 0 ? 0 : h); }
+__asm__(&quot;.symver area_v1, area@GEO_1.0&quot;);
+__asm__(&quot;.symver area_v2, area@@GEO_2.0&quot;);   /* @@ = default for new links */
+int internal_helper(void) { return 0; }
+
+/* geo.map */
+GEO_1.0 { global: area; local: *; };
+GEO_2.0 { global: area; } GEO_1.0;
+
+$ gcc -O1 -fPIC -shared -Wl,--version-script=geo.map -Wl,-soname,libgeo.so.1 geo.c -o libgeo.so.1
+$ readelf --dyn-syms libgeo.so.1 | grep -E 'area|helper'
+     6: 068b  24 FUNC  GLOBAL DEFAULT  11 area@@GEO_2.0
+     7: 0685   6 FUNC  GLOBAL DEFAULT  11 area@GEO_1.0
+$ gcc -O1 use.c -L. -lgeo -o use &amp;&amp; readelf --dyn-syms use | grep area
+     1: 0000   0 FUNC  GLOBAL DEFAULT UND area@GEO_2.0 (2)</code></pre><figcaption>local: * hides everything not listed: internal_helper is not exported at all. A program linked now records area@GEO_2.0; one linked against the old library recorded area@GEO_1.0 and still gets area_v1.</figcaption></figure>
+<p>The pieces, per the GNU ld manual's VERSION section: <code>.gnu.version_d</code> lists the versions a library <em>defines</em>; <code>.gnu.version_r</code> lists the versions a program <em>needs</em> from each library; <code>.gnu.version</code> tags each <code>.dynsym</code> entry with its version. At start-up ld.so checks that every needed version exists, and during lookup it compares version names along with symbol names (step 2.f in Drepper's lookup algorithm).</p>
+<p>glibc versions nearly everything, which is the source of a famous portability problem. We built the same <code>hello.c</code> with Zig's cross toolchain twice, once targeting glibc 2.39 and once glibc 2.17:</p>
+<figure><pre><code>$ zig cc -target x86_64-linux-gnu.2.39 -O1 hello.c -o hello_gnu
+$ readelf --dyn-syms hello_gnu
+     1: 0  0 FUNC GLOBAL DEFAULT UND __libc_start_main@GLIBC_2.34 (2)
+     2: 0  0 FUNC GLOBAL DEFAULT UND strcpy@GLIBC_2.2.5 (3)
+     3: 0  0 FUNC GLOBAL DEFAULT UND strlen@GLIBC_2.2.5 (3)
+     4: 0  0 FUNC GLOBAL DEFAULT UND printf@GLIBC_2.2.5 (3)
+$ readelf -V hello_gnu | sed -n '/version_r/,$p'
+  000000: Version: 1  File: libc.so.6  Cnt: 2
+  0x0010:   Name: GLIBC_2.2.5  Flags: none  Version: 3
+  0x0020:   Name: GLIBC_2.34  Flags: none  Version: 2
+$ zig cc -target x86_64-linux-gnu.2.17 -O1 hello.c -o hello_gnu217
+$ readelf --dyn-syms hello_gnu217 | grep start_main
+     1: 0  0 FUNC GLOBAL DEFAULT UND __libc_start_main@GLIBC_2.2.5 (2)</code></pre><figcaption>GLIBC_2.2.5 is the oldest version on x86-64. Building against glibc 2.34 or newer pulls in __libc_start_main@GLIBC_2.34, so that binary needs glibc 2.34 or newer to start.</figcaption></figure>
+<figure><p><strong>Animation: One library file, two versions of area</strong></p><ol><li>libgeo.so.1 exports two definitions named area: area@GEO_1.0 (the old code) and area@@GEO_2.0 (the default, the new code).</li><li>old_app was linked against the first release, so its .gnu.version_r asks for GEO_1.0 and its area reference is tagged GEO_1.0. ld.so binds it to area_v1.</li><li>new_app was linked now; the linker picked the default version, GEO_2.0, and ld.so binds it to area_v2. Both programs run against the same file.</li><li>Run new_app on a machine with the older libgeo.so.1, which never defined GEO_2.0: ld.so refuses to start it with a version not found error, before main, rather than calling the wrong code.</li></ol></figure>
+<p><strong>dlopen: loading at run time.</strong> Plugins, language extensions and optional features are loaded after start-up with <code>dlopen</code>, which runs the same machinery as start-up (map, load dependencies, relocate, run initializers) for one more object and returns a handle; <code>dlsym</code> looks a name up; <code>dlclose</code> drops a reference. The <a href="https://man7.org/linux/man-pages/man3/dlopen.3.html">dlopen(3)</a> flags map onto earlier lessons:</p>
+<ul><li><code>RTLD_LAZY</code> or <code>RTLD_NOW</code>: bind function references at first call, or before <code>dlopen</code> returns (failing if any cannot be resolved). Variables are always bound immediately.</li><li><code>RTLD_LOCAL</code> (the default) or <code>RTLD_GLOBAL</code>: whether the object's symbols become available to resolve references in objects loaded later. Drepper describes a local scope searched after the global one for each dlopened object and its dependencies.</li></ul>
+<figure><pre><code>#include &lt;dlfcn.h&gt;
+#include &lt;stdio.h&gt;
+int main(int argc, char **argv) {
+    const char *path = argc &gt; 1 ? argv[1] : &quot;./plugin.so&quot;;
+    void *h = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+    if (!h) { printf(&quot;dlopen failed: %s\n&quot;, dlerror()); return 1; }
+    int (*area)(int, int) = (int (*)(int, int))dlsym(h, &quot;plugin_area&quot;);
+    int (*ver)(void) = (int (*)(void))dlsym(h, &quot;plugin_version&quot;);
+    if (!area || !ver) { printf(&quot;dlsym failed: %s\n&quot;, dlerror()); return 1; }
+    void *missing = dlsym(h, &quot;plugin_volume&quot;);
+    printf(&quot;version %d, area(2,5) = %d\n&quot;, ver(), area(2, 5));
+    printf(&quot;plugin_volume: %s\n&quot;, missing ? &quot;found&quot; : dlerror());
+    dlclose(h);
+    return 0;
+}
+/* Output (run on macOS, whose dlopen follows the same POSIX API;
+   glibc's dlerror wording differs):
+version 2, area(2,5) = 10
+plugin_volume: dlsym(0x75480a40, plugin_volume): symbol not found */</code></pre><figcaption>Always check dlopen and dlsym for NULL and read dlerror(): a missing file, a missing dependency and a missing symbol all surface here, at run time.</figcaption></figure>
+<section><p><strong>Predict:</strong> You build <code>prog</code> on a laptop with glibc 2.39 and copy it to a server running glibc 2.17. It starts with an error before main. What does the error say, and what are the fixes?</p><details><summary>Answer</summary><p>glibc's loader reports a missing version of the form <code>version 'GLIBC_2.34' not found (required by ./prog)</code>: the binary needs <code>__libc_start_main@GLIBC_2.34</code>, which glibc 2.17 never defined. Fixes: build against the <strong>oldest</strong> glibc you must support (an old distribution container or sysroot, or a cross toolchain that targets a glibc version, as <code>zig cc -target x86_64-linux-gnu.2.17</code> did above), or link statically against a libc such as musl.</p></details></section>
+<aside><strong>Key:</strong> <p>Symbol versions let one library keep old behaviors for old binaries: each reference records name plus version, and ld.so matches both. The flip side: binaries built against a new glibc need that glibc. dlopen applies the start-up machinery to one more object at run time.</p></aside>
+<section><p><strong>Quiz:</strong> Plugin A is dlopened with RTLD_LOCAL and defines <code>codec_init</code>. Plugin B, dlopened later, calls <code>codec_init</code> but does not list A in its NEEDED entries. With RTLD_NOW, what happens when B is loaded?</p><ol type="A"><li>It works: all loaded objects are searched</li><li>dlopen of B fails: A's symbols were not made available to later objects, so codec_init cannot be resolved</li><li>B gets its own copy of codec_init</li><li>B loads, and the call crashes later</li></ol><details><summary>Answer</summary><p><strong>dlopen of B fails: A's symbols were not made available to later objects, so codec_init cannot be resolved</strong>. RTLD_LOCAL (the default) keeps A's symbols out of the scope used for later objects. B should list A as a dependency (then A is in B's local scope), or A must be opened with RTLD_GLOBAL.</p></details></section>
+<section><p><strong>Quiz:</strong> In the version script, what does <code>local: *;</code> inside GEO_1.0 do?</p><ol type="A"><li>Makes area a local symbol</li><li>Forces all symbols to be resolved locally with -Bsymbolic</li><li>Marks GEO_1.0 as the default version</li><li>Hides every symbol not explicitly listed as global, so internal functions are not exported</li></ol><details><summary>Answer</summary><p><strong>Hides every symbol not explicitly listed as global, so internal functions are not exported</strong>. The wildcard applies to everything not named in a global: clause. internal_helper vanished from .dynsym, which is the version-script way to get the effect of hidden visibility.</p></details></section>
+<p><a href="/courses/linkers-loaders-elf/13">← Making start-up fast: GNU hash tables and packed relocations</a>  ·  <a href="/courses/linkers-loaders-elf/15">Thread-local variables: four access models and linker relaxation →</a></p>
+</main></div>
+  </body>
+</html>

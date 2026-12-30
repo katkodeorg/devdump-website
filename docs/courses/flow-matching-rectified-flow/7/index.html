@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Build it: train a 2D flow and measure quality per step (Flow matching and rectified flow, lesson 7) | DevDump</title>
+    <meta name="description" content="Time to train a real network instead of using the exact field. The target is a 2D toy, 8 Gaussians: eight blobs of standard deviation 0.3 on a circle of radius 3, each picked with equal probability. The source is a 2D standard Gaussian. The toy is small enough to train on a laptop CPU in seconds…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/flow-matching-rectified-flow/7" />
+    <meta property="og:title" content="Build it: train a 2D flow and measure quality per step (Flow matching and rectified flow, lesson 7)" />
+    <meta property="og:description" content="Time to train a real network instead of using the exact field. The target is a 2D toy, 8 Gaussians: eight blobs of standard deviation 0.3 on a circle of radius 3, each picked with equal probability. The source is a 2D standard Gaussian. The toy is small enough to train on a laptop CPU in seconds…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/flow-matching-rectified-flow/7" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/flow-matching-rectified-flow.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Build it: train a 2D flow and measure quality per step","url":"https://devdump.katkode.com/courses/flow-matching-rectified-flow/7","isPartOf":{"@type":"Course","name":"Flow matching and rectified flow","url":"https://devdump.katkode.com/courses/flow-matching-rectified-flow"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/flow-matching-rectified-flow.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/flow-matching-rectified-flow">Flow matching and rectified flow</a> · lesson 7 of 12</p><h1>Build it: train a 2D flow and measure quality per step</h1>
+<p>Time to train a real network instead of using the exact field. The target is a 2D toy, <em>8 Gaussians</em>: eight blobs of standard deviation 0.3 on a circle of radius 3, each picked with equal probability. The source is a 2D standard Gaussian. The toy is small enough to train on a laptop CPU in seconds and hard enough to show curved paths: every noise point must decide which of eight blobs it heads for.</p>
+<figure><pre><code>import math, numpy as np, torch, torch.nn as nn
+torch.set_num_threads(2)
+
+def eight_gaussians(n, rng):          # 8 blobs on a circle of radius 3
+    k = rng.integers(0, 8, n); a = 2 * np.pi * k / 8
+    c = 3.0 * np.stack([np.cos(a), np.sin(a)], 1)
+    return (c + 0.3 * rng.standard_normal((n, 2))).astype(np.float32)
+
+class Net(nn.Module):                 # MLP on (x, sin/cos features of t)
+    def __init__(s, h=256):
+        super().__init__()
+        s.freqs = torch.arange(1, 9).float() * math.pi
+        s.f = nn.Sequential(nn.Linear(18, h), nn.SiLU(), nn.Linear(h, h),
+                            nn.SiLU(), nn.Linear(h, h), nn.SiLU(), nn.Linear(h, 2))
+    def forward(s, x, t):
+        te = torch.cat([torch.sin(t * s.freqs), torch.cos(t * s.freqs)], 1)
+        return s.f(torch.cat([x, te], 1))
+
+rng = np.random.default_rng(0); torch.manual_seed(0)
+net = Net(); opt = torch.optim.Adam(net.parameters(), lr=1e-3)
+sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, 10000)
+for it in range(10000):
+    x1 = torch.from_numpy(eight_gaussians(512, rng))
+    x0 = torch.randn(512, 2)
+    t = torch.rand(512, 1)
+    xt = (1 - t) * x0 + t * x1
+    loss = ((net(xt, t) - (x1 - x0)) ** 2).mean()
+    opt.zero_grad(); loss.backward(); opt.step(); sched.step()</code></pre><figcaption>The full training run, the lesson 2 recipe with a time embedding: t enters through sin and cos features so the MLP can vary its output smoothly in t. 10,000 steps of batch 512 took 11.5 s on 2 CPU threads (one run).</figcaption></figure>
+<p>To turn &quot;looks right&quot; into a number we need a distance between two clouds of 2D points. The <em>sliced Wasserstein-2 distance</em> (SW2) projects both clouds onto many random directions. On each line, the 1D Wasserstein-2 distance is easy: sort both projected samples and compare them in order, the same quantile matching as lesson 3. SW2 is the root mean square of those gaps over directions. Zero means the clouds match; generated samples are compared with 5,000 held-out data points.</p>
+<figure><pre><code>def sw2(a, b, nproj=256, seed=123):
+    # sliced Wasserstein-2 between two equal-size 2D samples
+    g = np.random.default_rng(seed)
+    th = g.uniform(0, np.pi, nproj)
+    d = np.stack([np.cos(th), np.sin(th)], 1)      # random unit directions
+    pa = np.sort(a @ d.T, 0); pb = np.sort(b @ d.T, 0)  # 1D projections, sorted
+    return float(np.sqrt(np.mean((pa - pb) ** 2)))   # 1D W2 = matched quantiles
+
+@torch.no_grad()
+def solve(net, z, n, method):
+    h = 1.0 / n
+    v = lambda x, t: net(x, torch.full((x.shape[0], 1), t))
+    for i in range(n):
+        t = i * h
+        if method == 'euler':
+            z = z + h * v(z, t)
+        elif method == 'midpoint':
+            z = z + h * v(z + 0.5 * h * v(z, t), t + 0.5 * h)
+        elif method == 'heun':
+            d = v(z, t); z = z + 0.5 * h * (d + v(z + h * d, t + h))
+    return z
+
+test = eight_gaussians(5000, np.random.default_rng(999))   # held-out data
+torch.manual_seed(7); z0 = torch.randn(5000, 2)
+for nfe in [1, 2, 4, 8, 16, 32, 64]:
+    print(nfe, sw2(solve(net, z0, nfe, 'euler').numpy(), test))</code></pre><figcaption>SW2 from scratch, and the three solvers from lesson 5 applied to the trained network. All runs below use the same 5,000 noise points (seed 7) and the same 256 directions.</figcaption></figure>
+<section><p><strong>Predict:</strong> Two independent sets of 5,000 real samples from the toy are not identical, so their SW2 is not zero. Before looking at the model: why does that number matter for reading the results?</p><details><summary>Answer</summary><p>It is the <strong>noise floor</strong> of the metric: 0.0544 for two held-out sets here. A model cannot be judged better than that, and a gap of 0.01 near the floor is mostly sampling noise. The trained model levels off at about 0.078 with many steps: that remaining gap is the network's own error, which no solver can remove.</p></details></section>
+<figure><p><strong>Animation: SW2 to held-out data versus NFE (I-CFM, 8 Gaussians)</strong></p><ol><li>Euler. One step gives SW2 2.10: every sample lands near the centre, as in lesson 4. Two steps 0.61, four 0.23, then a slow approach to 0.078 at 64. One seed on toy data.</li><li>Heun at equal NFE (NFE 1 is not possible). At NFE 2 it is worse than Euler (1.67 against 0.61), at NFE 4 better (0.171 against 0.227), and from NFE 8 or 16 Heun sits near the network's error floor (Euler is still at 0.092 at NFE 16). One seed on toy data.</li><li>Midpoint at equal NFE: 0.119 at NFE 4, clearly the best of the three there, and 0.082 at NFE 8, level with Heun's 0.087. One seed on toy data.</li></ol></figure>
+<p>Three lessons from one run (one seed on toy data, so read the shape, not the third decimal):</p>
+<ul><li>Quality saturates. Midpoint and Heun reach SW2 near 0.078 by 16 NFE and Euler by 32 (0.081); that level is set by the network, while the metric's floor is 0.054.</li><li>Second-order solvers win in the middle range (4 to 8 NFE) and lose at 2 NFE, as the exact-field toy of lesson 5 predicted.</li><li>The trained flow is curved. Liu et al.'s straightness (lesson 6) measured along 200 fine Euler steps is 2.10, against a mean squared displacement $\mathbb{E}\|Z_1 - Z_0\|^2$ of 3.29: the paths are far from straight lines.</li></ul>
+<aside><strong>Warn:</strong> <p>A sample metric needs a floor and a ceiling to be read. Report the SW2 (or FID) of real data against real data, and the many-step value of the model, next to every few-step number; otherwise a small difference can be noise or a limit of the network, not of the sampler. The ceiling here: untouched noise scores about 1.22 and a collapse to the centre about 2.1, so a value near those is not a sample.</p></aside>
+<section><p><strong>Quiz:</strong> In this lab, going from 32 to 64 Euler steps changes SW2 from 0.0808 to 0.0783. What is the best next step to improve sample quality?</p><ol type="A"><li>Switch to RK4 with 64 steps</li><li>Use 256 Euler steps</li><li>Improve the network or its training, since the solver error is already below the model error</li><li>Lower the SW2 projection count</li></ol><details><summary>Answer</summary><p><strong>Improve the network or its training, since the solver error is already below the model error</strong>. The curve has flattened: the solver is accurate and what remains (about 0.078 against a data floor of 0.054) is the learned field's own error. More or better solver steps cannot fix the field.</p></details></section>
+<p><a href="/courses/flow-matching-rectified-flow/6">← Reflow and OT couplings: making the paths straight</a>  ·  <a href="/courses/flow-matching-rectified-flow/8">Build it: straighten the 2D flow with OT pairs and reflow →</a></p>
+</main></div>
+  </body>
+</html>

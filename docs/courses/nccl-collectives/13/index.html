@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Hiding communication behind the backward pass (Multi-GPU communication: NCCL, all-reduce and NVLink, lesson 13) | DevDump</title>
+    <meta name="description" content="The backward pass computes gradients from the last layer to the first. The last layer's gradient is ready long before the first layer's, so its all-reduce could start while the rest of the backward pass is still running. Done well, most communication disappears behind compute. PyTorch's…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/nccl-collectives/13" />
+    <meta property="og:title" content="Hiding communication behind the backward pass (Multi-GPU communication: NCCL, all-reduce and NVLink, lesson 13)" />
+    <meta property="og:description" content="The backward pass computes gradients from the last layer to the first. The last layer's gradient is ready long before the first layer's, so its all-reduce could start while the rest of the backward pass is still running. Done well, most communication disappears behind compute. PyTorch's…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/nccl-collectives/13" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/nccl-collectives.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Hiding communication behind the backward pass","url":"https://devdump.katkode.com/courses/nccl-collectives/13","isPartOf":{"@type":"Course","name":"Multi-GPU communication: NCCL, all-reduce and NVLink","url":"https://devdump.katkode.com/courses/nccl-collectives"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/nccl-collectives.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/nccl-collectives">Multi-GPU communication: NCCL, all-reduce and NVLink</a> · lesson 13 of 15</p><h1>Hiding communication behind the backward pass</h1>
+<p>The backward pass computes gradients from the last layer to the first. The last layer's gradient is ready long before the first layer's, so its all-reduce could start while the rest of the backward pass is still running. Done well, most communication disappears behind compute.</p>
+<p>PyTorch's DistributedDataParallel (DDP) is built on this idea. Li et al.'s 2020 paper on it starts from a measurement: all-reducing 60M parameters takes much less total time in a few large calls than in many small ones (on two NVLink-connected GPUs, NCCL showed &quot;no clear saturation signal&quot; even at 20M parameters per call). That is lesson 3's $\alpha$ at work: every call pays the fixed cost.</p>
+<p>So DDP groups gradients into <strong>buckets</strong> (default 25 MB, <code>bucket_cap_mb</code>), filled in the reverse order of <code>model.parameters()</code>, and launches an asynchronous all-reduce on each bucket as soon as all its gradients are ready. The course <em>Distributed training: data, tensor and pipeline parallelism, ZeRO and FSDP</em> teaches how DDP does this (hooks, bucket order, <code>no_sync</code>). Here we look only at the communication side: one giant bucket would wait for the whole backward pass, so &quot;no communication can start before the computation is over&quot;, and every rank must launch the buckets in the same order, because a collective pairs up whatever each rank passes in.</p>
+<figure><p><strong>Animation: Backward pass and gradient all-reduce, 1 bucket versus 4 (toy model)</strong></p><ol><li>One bucket: the backward pass (12 ms) must finish before the single all-reduce (8 ms of bandwidth time plus 0.3 ms fixed cost) starts. The step's tail ends at 20.3 ms.</li><li>Four buckets: each 2.3 ms all-reduce starts as soon as its 3 ms of backward is done, and runs while the next bucket is computed. Only the last one sticks out: 14.3 ms.</li></ol></figure>
+<p>More buckets is not always better. Each collective pays a fixed cost (launch plus latency), and once the per-bucket all-reduce takes longer than the per-bucket compute, communication becomes the critical path and the fixed costs pile up. The toy model below makes this concrete with 12 ms of backward compute, 8 ms of all-reduce bandwidth time and an assumed 0.3 ms fixed cost per collective.</p>
+<figure><pre><code># Toy model: backward takes C ms and produces gradients at a steady rate.
+# Gradients are cut into k equal buckets; bucket i is ready at i*C/k.
+# All-reducing every gradient costs W ms of bandwidth time, plus a0 ms
+# fixed cost per collective. Collectives run one at a time on one stream.
+C, W, a0 = 12.0, 8.0, 0.3
+
+def step_time(k):
+    done = 0.0
+    for i in range(1, k + 1):
+        ready = i * C / k
+        done = max(done, ready) + W / k + a0
+    return done
+
+for k in (1, 2, 4, 8, 12, 16, 32):
+    print(f&quot;k={k:2d} buckets: backward+comm ends at {step_time(k):6.2f} ms&quot;)
+print(f&quot;no overlap at all: {C + W + a0:.2f} ms&quot;)</code></pre><figcaption>Python 3. A toy model, not DDP's code: buckets become ready at a steady rate and their all-reduces run one at a time.</figcaption></figure>
+<figure><pre><code>k= 1 buckets: backward+comm ends at  20.30 ms
+k= 2 buckets: backward+comm ends at  16.30 ms
+k= 4 buckets: backward+comm ends at  14.30 ms
+k= 8 buckets: backward+comm ends at  13.30 ms
+k=12 buckets: backward+comm ends at  12.97 ms
+k=16 buckets: backward+comm ends at  13.55 ms
+k=32 buckets: backward+comm ends at  17.98 ms
+no overlap at all: 20.30 ms</code></pre><figcaption>Output of the run.</figcaption></figure>
+<figure><p><strong>Animation: Step tail versus number of buckets (same toy model)</strong></p><ol><li>With these numbers the best is about 13 buckets (12.92 ms; 12 buckets give 12.97 ms). Left of it the last bucket's all-reduce sticks out; right of it fixed costs per collective dominate.</li><li>Make the fixed cost tiny (0.05 ms) and many small buckets become cheap: the optimum moves right and the tail approaches the 12 ms of compute.</li><li>If communication takes longer than compute (W = 16 ms), no bucketing can hide it all: the tail can never fall below about W.</li></ol></figure>
+<p>Two practical limits on overlap. First, communication and compute share the GPU: NCCL's kernels occupy SMs (one block per channel), so overlapping kernels compete for them. The course <em>CPU and GPU co-scheduling: streams, pinned memory and overlap</em> covers streams, priorities and why a second kernel only runs where SMs are free. Second, overlap needs independent work: the optimizer step needs every gradient, so the last bucket's all-reduce is always exposed.</p>
+<p>How sharded data parallelism (FSDP, ZeRO) extends this pattern to weights, with all-gathers before each layer and reduce-scatters after, is taught in <em>Distributed training: data, tensor and pipeline parallelism, ZeRO and FSDP</em>.</p>
+<section><p><strong>Quiz:</strong> A custom training loop builds buckets in the order parameters are registered on each rank, and one rank registers modules in a different order. What goes wrong?</p><ol type="A"><li>Nothing; NCCL matches buckets by name</li><li>Ranks all-reduce different buckets against each other, so gradients are mixed up or the job hangs on mismatched sizes</li><li>Only that rank trains more slowly</li><li>The model trains correctly but uses more memory</li></ol><details><summary>Answer</summary><p><strong>Ranks all-reduce different buckets against each other, so gradients are mixed up or the job hangs on mismatched sizes</strong>. A collective pairs up whatever each rank passes in, position by position. Li et al. stress that all processes must use the same bucketing order. Different orders sum unrelated gradients, or hang if the bucket sizes differ.</p></details></section>
+<section><p><strong>Quiz:</strong> In the toy model, why does going from 12 to 32 buckets make the step slower?</p><ol type="A"><li>Smaller buckets use more GPU memory</li><li>NCCL cannot run more than 16 collectives per step</li><li>Each all-reduce pays a fixed cost, and once a bucket's all-reduce takes longer than its compute, the fixed costs add up on the critical path</li><li>The backward pass itself slows down with more buckets</li></ol><details><summary>Answer</summary><p><strong>Each all-reduce pays a fixed cost, and once a bucket's all-reduce takes longer than its compute, the fixed costs add up on the critical path</strong>. With 32 buckets each all-reduce takes 8/32 + 0.3 = 0.55 ms but each bucket's compute is only 0.375 ms, so communication becomes the bottleneck and the 32 fixed costs (9.6 ms) are paid in series.</p></details></section>
+<p><a href="/courses/nccl-collectives/12">← Calling collectives: streams, groups and torch.distributed</a>  ·  <a href="/courses/nccl-collectives/14">Which collectives real models run, and what they cost →</a></p>
+</main></div>
+  </body>
+</html>

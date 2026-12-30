@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>How a stale CAS corrupts a lock-free stack (The ABA problem and tagged pointers, lesson 1) | DevDump</title>
+    <meta name="description" content="Recall the Treiber stack from the previous course: one shared word, Top, points at the first node, and every operation is a retry loop around compare-and-swap (CAS). CAS takes an address, an expected value and a new value. It writes the new value only if the location still holds the expected…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/aba-problem/1" />
+    <meta property="og:title" content="How a stale CAS corrupts a lock-free stack (The ABA problem and tagged pointers, lesson 1)" />
+    <meta property="og:description" content="Recall the Treiber stack from the previous course: one shared word, Top, points at the first node, and every operation is a retry loop around compare-and-swap (CAS). CAS takes an address, an expected value and a new value. It writes the new value only if the location still holds the expected…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/aba-problem/1" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/aba-problem.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"How a stale CAS corrupts a lock-free stack","url":"https://devdump.katkode.com/courses/aba-problem/1","isPartOf":{"@type":"Course","name":"The ABA problem and tagged pointers","url":"https://devdump.katkode.com/courses/aba-problem"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/aba-problem.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/aba-problem">The ABA problem and tagged pointers</a> · lesson 1 of 7</p><h1>How a stale CAS corrupts a lock-free stack</h1>
+<p>Recall the Treiber stack from the previous course: one shared word, <code>Top</code>, points at the first node, and every operation is a retry loop around <strong>compare-and-swap</strong> (CAS). CAS takes an address, an expected value and a new value. It writes the new value only if the location still holds the expected value, and reports whether it did.</p>
+<p>Pop reads <code>Top</code> into a local <code>t</code>, reads <code>n = t-&gt;next</code>, then tries <code>CAS(&amp;Top, t, n)</code>. If another thread changed <code>Top</code> in between, the CAS fails and the loop retries.</p>
+<figure><pre><code>struct Node { int value; std::atomic&lt;Node*&gt; next; };
+std::atomic&lt;Node*&gt; top{nullptr};
+
+Node* pop() {
+  Node* t = top.load();
+  while (t != nullptr) {
+    Node* n = t-&gt;next.load();          // read the successor
+    if (top.compare_exchange_weak(t, n))
+      return t;                        // we removed t
+    // on failure, t now holds the current top; retry
+  }
+  return nullptr;
+}</code></pre><figcaption>The naive pop. It looks correct, and under most interleavings it is.</figcaption></figure>
+<p>The hidden assumption is in the CAS. It answers &quot;does <code>Top</code> hold the same <em>value</em> I read?&quot;, not &quot;has nobody touched <code>Top</code> since I read it?&quot;. Those questions differ when a value can leave and come back.</p>
+<p>That is the <strong>ABA problem</strong> from the previous course, in the words of Maged Michael and Michael Scott's 1996 paper on their lock-free queue: a thread reads value A from a shared location, other threads change it to B and then back to A, and the first thread's CAS succeeds when it should not. With pointers, &quot;back to A&quot; happens whenever a node's memory is reused at the same address: pushed again from a free list (a list of popped nodes kept for reuse instead of being freed), or handed out again by the allocator after a free.</p>
+<section><p><strong>Predict:</strong> The previous course freed B in this trace; here T2 keeps it. Stack: Top, A, B, C. T1 reads t = A and n = B, then stalls. T2 pops A, pops B, and pushes A back (reusing node A). T1 wakes up and runs CAS(&amp;Top, A, B). Does it succeed, and what does the stack look like afterwards?</p><details><summary>Answer</summary><p>It <strong>succeeds</strong>, because <code>Top</code> holds A again. T1 installs B as the new top and returns node A. Getting A is harmless by itself: T1 simply takes the item T2 just pushed. The damage is B. T2 popped it and still owns it, yet it is back on the stack, so the stack reads Top, B, C and B will be handed out a second time. Nothing crashed; the structure is silently wrong. Keeping B removes the previous course's use-after-free and leaves the pure logic bug, which is what the lab in lesson 5 reproduces.</p></details></section>
+<figure><p><strong>Animation: The A to B to A interleaving on a Treiber stack</strong></p><ol><li>Initial stack Top, A, B, C. T1 has read t = A and n = B and is about to CAS, but it gets descheduled.</li><li>T2 pops A: its CAS moves Top from A to B. Node A now belongs to T2 (row below = off the stack).</li><li>T2 pops B as well. Top now points at C. Both A and B are off the stack.</li><li>T2 pushes node A again (same address, new contents), so A.next = C and Top = A. The value in Top is back to A.</li><li>T1 resumes. CAS(&amp;Top, A, B) compares only the value, sees A, and succeeds. T1 returns A, but Top now points at B, which T2 still owns, so B will be popped twice.</li></ol></figure>
+<p>Notice what the bug needs: T1 must stall in a window of a few instructions, between reading <code>t-&gt;next</code> and its CAS, while other threads pop at least twice and recycle the very address T1 holds. That is why ABA is rare in tests and real in production, where threads get preempted at arbitrary instructions.</p>
+<p>Also notice which operation is at risk. Michael's hazard pointer paper points out that in this stack only <strong>pop's</strong> CAS is ABA-prone. Push writes <code>node-&gt;next</code> into a node the pushing thread owns, so a stale <code>Top</code> just makes its CAS fail or link correctly.</p>
+<aside><strong>Key:</strong> <p>CAS checks <em>equality of value</em>, not <em>absence of change</em>. Any algorithm that reads a pointer, computes from what it points to, and then CASes on that pointer is wrong if the pointed-to node can be recycled in between.</p></aside>
+<section><p><strong>Quiz:</strong> In the naive pop, which step makes the algorithm ABA-prone?</p><ol type="A"><li>Reading Top with an atomic load instead of a lock</li><li>Using the successor n, read from t before the CAS, as the new value of a CAS that only compares t</li><li>Calling compare_exchange_weak, which can fail spuriously</li><li>Returning t to the caller after the CAS</li></ol><details><summary>Answer</summary><p><strong>Using the successor n, read from t before the CAS, as the new value of a CAS that only compares t</strong>. The CAS validates only that Top still equals t. The value n was computed from t's contents earlier and may be stale if t was popped and pushed back. Spurious failures of the weak form just cause a retry; they never cause a wrong success.</p></details></section>
+<section><p><strong>Quiz:</strong> Suppose your stack never frees or reuses a popped node (it just leaks them). Can the interleaving above still corrupt it?</p><ol type="A"><li>Yes, because CAS always compares values</li><li>Yes, because Top can wrap around</li><li>No, because Top can hold address A again only if node A is pushed again, which never happens</li></ol><details><summary>Answer</summary><p><strong>No, because Top can hold address A again only if node A is pushed again, which never happens</strong>. After A is popped, the only way Top can equal A again is to push the node at address A. With no reuse, a stale CAS expecting A always fails. This is the observation behind safe memory reclamation in the last lesson. Leaking is not a real solution, but it shows that reuse is the trigger.</p></details></section>
+<p>  <a href="/courses/aba-problem/2">ABA beyond the stack, and designs that rule it out →</a></p>
+</main></div>
+  </body>
+</html>

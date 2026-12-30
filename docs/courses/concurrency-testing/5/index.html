@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>ThreadSanitizer: catching races with vector clocks at runtime (Concurrency testing with loom, shuttle, Miri and ThreadSanitizer, lesson 5) | DevDump</title>
+    <meta name="description" content="ThreadSanitizer takes the opposite approach to loom. It does not choose schedules; it watches one real run of your whole program and reports the data races it can see in it. A data race, as the TSan manual defines it, is two threads accessing the same variable concurrently with at least one write.…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/concurrency-testing/5" />
+    <meta property="og:title" content="ThreadSanitizer: catching races with vector clocks at runtime (Concurrency testing with loom, shuttle, Miri and ThreadSanitizer, lesson 5)" />
+    <meta property="og:description" content="ThreadSanitizer takes the opposite approach to loom. It does not choose schedules; it watches one real run of your whole program and reports the data races it can see in it. A data race, as the TSan manual defines it, is two threads accessing the same variable concurrently with at least one write.…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/concurrency-testing/5" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/concurrency-testing.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"ThreadSanitizer: catching races with vector clocks at runtime","url":"https://devdump.katkode.com/courses/concurrency-testing/5","isPartOf":{"@type":"Course","name":"Concurrency testing with loom, shuttle, Miri and ThreadSanitizer","url":"https://devdump.katkode.com/courses/concurrency-testing"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/concurrency-testing.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/concurrency-testing">Concurrency testing with loom, shuttle, Miri and ThreadSanitizer</a> · lesson 5 of 8</p><h1>ThreadSanitizer: catching races with vector clocks at runtime</h1>
+<p>ThreadSanitizer takes the opposite approach to loom. It does not choose schedules; it watches <strong>one real run</strong> of your whole program and reports the <em>data races</em> it can see in it. A data race, as the TSan manual defines it, is two threads accessing the same variable concurrently with at least one write. C++11 makes data races undefined behavior, and so does Rust for its unsafe code.</p>
+<p>TSan has two parts: a compiler pass and a runtime library. The compiler pass prepends every memory access that might race with a call such as <code>__tsan_read4(addr)</code> or <code>__tsan_write4(addr)</code> (the 4 is the access size in bytes), skipping accesses it can prove are race-free (like reads of constant globals or locals that never escape). Atomic operations go through <code>__tsan_atomic</code> callbacks, and the runtime intercepts the POSIX threads (pthread) calls <code>pthread_mutex_lock</code>, <code>pthread_create</code> and friends, so it sees every synchronization event.</p>
+<figure><pre><code>// What you write
+void set_flag(int *p) { *p = 1; }
+
+// Roughly what -fsanitize=thread compiles it to (simplified)
+void set_flag(int *p) {
+    __tsan_func_entry(caller_pc);
+    __tsan_write4(p);        // check and record this 4-byte write
+    *p = 1;
+    __tsan_func_exit();
+}
+// atomics go through __tsan_atomic* callbacks instead,
+// and pthread_mutex_lock etc. are intercepted in the runtime</code></pre><figcaption>Based on the TSan algorithm page. You never write these calls; the compiler inserts them.</figcaption></figure>
+<p>&quot;Concurrently&quot; does not mean &quot;at the same instant&quot;. TSan uses the <strong>happens-before</strong> relation you met in the memory ordering course: A happens before B if they are in one thread in program order, if A is a release-type event (unlock, Release store, thread create) and B the matching acquire-type event that takes it (the next lock, an Acquire load that reads that store, join), or through any chain of these steps. Two conflicting accesses race if <strong>neither happens before the other</strong>, no matter how far apart in time they actually ran.</p>
+<p>To decide happens-before quickly, the runtime keeps a <strong>vector clock</strong> per thread: one counter per thread, recording how far this thread knows each other thread has progressed. Each sync object (a mutex, an atomic) keeps a vector clock too. On a release, the object's clock takes the thread's clock; on an acquire, the thread's clock becomes the element-wise maximum of both. Write $VC_t$ for thread $t
+  </body>
+</html>
+s vector clock and $VC_t[u]$ for its entry for thread $u$. An earlier access by thread $u$ at time $c$ happens before the current access by thread $t$ exactly when $c \le VC_t[u]$. The reason: $t
+  </body>
+</html>
+s entry for $u$ only grows when $t$ acquires a clock that, directly or through other threads, came from a release $u$ made at or after that access, so if $t$ already knows $u$ reached time $c$, a chain of program order and release then acquire links leads from that access to $t$.</p>
+<figure><p><strong>Animation: Vector clocks with a mutex (simplified model, computed by script)</strong></p><ol><li>Start. Each thread's own entry is 1 and it knows nothing about the other: T0 = [1,0], T1 = [0,1]. Columns are the entries for T0 and T1.</li><li>T0 (holding m) writes x. TSan records who wrote and when: T0 at time 1. Then T0's own counter ticks to 2.</li><li>T0 unlocks m, a release: the mutex copies T0's clock, m = [2,0]. T0 ticks to 3.</li><li>T1 locks m, an acquire: T1 = max([0,1],[2,0]) = [2,1]. T1 now knows about everything T0 did up to time 2.</li><li>T1 writes x. Check the old access T0@1: is 1 &lt;= T1[T0] = 2? Yes, so it happens before. No race, and T1@1 is recorded.</li><li>Remove the lock and unlock and replay: T1 still has [0,1] when it writes x. Is 1 &lt;= T1[T0] = 0? No, so the two writes are unordered and TSan reports a data race, even if T1 ran a full second later.</li></ol></figure>
+<p>Where are those <code>T0@1</code> records kept? In <strong>shadow memory</strong>: a region whose address is computed from the application address by a fixed formula, where each 8-byte word of your memory has its own shadow cell, so finding it needs no lookup table. In the current source of LLVM (the compiler project Clang is built on) a shadow cell holds 4 values of 32 bits each. Each value packs an 8-bit mask of which bytes were touched, an 8-bit thread slot, a 14-bit epoch (that thread's own clock value at the access, the $c$ in the rule above), and read and atomic flags. 4 values of 4 bytes per 8 bytes of memory makes shadow 2 times the size of the memory it covers.</p>
+<figure><p><strong>Animation: One shadow cell per 8 bytes of application memory</strong></p><ol><li>Two 4-byte ints x and y share one 8-byte word, so they share one shadow cell with 4 slots for recent accesses.</li><li>T1 writes x: one slot records a write of bytes 0 to 3 by T1. T2 then writes y (bytes 4 to 7). The byte masks do not overlap, so this is no race.</li><li>T2 reads x. Masks overlap with the T1 write, one is a write, different threads: TSan checks happens-before. If unordered, it reports the race.</li><li>Only 4 slots: once they fill, a new access replaces an old one. An access evicted before its racing partner arrives is forgotten, one reason TSan can miss races.</li></ol></figure>
+<figure><pre><code>$ clang -fsanitize=thread -g -O1 tiny_race.c &amp;&amp; ./a.out
+WARNING: ThreadSanitizer: data race (pid=19219)
+  Write of size 4 at 0x7fcf47b21bc0 by thread T1:
+    #0 Thread1 tiny_race.c:4 (exe+0x00000000a360)
+  Previous write of size 4 at 0x7fcf47b21bc0 by main thread:
+    #0 main tiny_race.c:10 (exe+0x00000000a3b4)
+  Thread T1 (running) created at:
+    #0 pthread_create tsan_interceptors.cc:705 (exe+0x00000000c790)
+    #1 main tiny_race.c:9 (exe+0x00000000a3a4)</code></pre><figcaption>The race report from the Clang docs: the current access, the previous conflicting access, and where the threads were created. Build with -g to get file and line.</figcaption></figure>
+<aside><strong>Key:</strong> <p>TSan reports races that <strong>did not cause a failure</strong> in this run. It needs only that both conflicting accesses execute and that nothing orders them by happens-before. That is its big advantage over stress testing.</p></aside>
+<aside><strong>Warn:</strong> <p>TSan only sees code paths that actually run (the manual: it cannot find races in code paths that are not executed). And if, in this particular run, the two threads happened to pass through some unrelated lock in between, that lock creates a happens-before edge and hides the race. Coverage and varied workloads still matter. Current Clang docs also describe an opt-in <em>adaptive delay</em> mode (<code>enable_adaptive_delay=1</code>) that perturbs the schedule at sync points to expose such races.</p></aside>
+<p>Why happens-before, and not the older <strong>lockset</strong> idea? The Eraser algorithm, as the Valgrind DRD manual summarizes it, checks that all shared memory accesses follow a consistent locking strategy: track the set of locks held at every access to a variable, intersect them, and report when the intersection becomes empty. That catches a race even when this run happened to order the accesses, but it flags every correct program that synchronizes without locks (a flag, a condition variable, a lock-free queue). The DRD manual notes that happens-before detectors do not report any false positives, at the cost of being sensitive to scheduling. The 2009 ThreadSanitizer paper had both modes and shows the tradeoff: in a flag-under-lock example its hybrid mode always reports, while its pure happens-before mode reports only if the timing exposes the race. Today's TSan (version 2 onward) is described purely in terms of happens-before, which is exactly why incidental ordering can hide a race, as the callout above says.</p>
+<section><p><strong>Quiz:</strong> Thread A writes a global at t = 0 ms. Thread B reads it at t = 500 ms. Nothing synchronizes them, and B reads the correct value. What does TSan report?</p><ol type="A"><li>A data race, because neither access happens before the other</li><li>Nothing, because the accesses were 500 ms apart and never overlapped</li><li>A data race only if halt_on_error is set</li><li>Nothing, because the read returned the correct value</li></ol><details><summary>Answer</summary><p><strong>A data race, because neither access happens before the other</strong>. TSan checks the happens-before relation, not wall-clock overlap. With no release and acquire linking A to B, A's write is not visible in B's vector clock, so the pair is reported.</p></details></section>
+<section><p><strong>Quiz:</strong> Two threads each increment a different field of one struct, <code>a</code> at offset 0 and <code>b</code> at offset 4, with no locks. Does TSan report a race?</p><ol type="A"><li>Yes, they share an 8-byte shadow cell</li><li>Yes, any unsynchronized access to the same struct is a race</li><li>No, their byte masks do not overlap, so they are different memory locations</li><li>Only if the struct is heap-allocated</li></ol><details><summary>Answer</summary><p><strong>No, their byte masks do not overlap, so they are different memory locations</strong>. A data race needs the same memory location. TSan records which bytes each access touched and only compares accesses whose byte ranges overlap. (They may still suffer false sharing, a performance issue, not a correctness one.)</p></details></section>
+<section><p><strong>Quiz:</strong> A program publishes data by setting a plain <code>int ready</code> flag under a mutex, while the payload itself is written outside any lock. One test run happens to take the mutex on both sides in the right order. Which detector reports the payload accesses?</p><ol type="A"><li>Only a lockset (Eraser-style) detector: the payload was never consistently protected by one lock</li><li>Only TSan: happens-before sees every unprotected access</li><li>Both, always</li><li>Neither: the mutex makes the program correct</li></ol><details><summary>Answer</summary><p><strong>Only a lockset (Eraser-style) detector: the payload was never consistently protected by one lock</strong>. A lockset detector sees payload accesses with an empty common lock set and reports, whatever the timing; if the reader touches the payload only after seeing the flag set, that is a false positive. TSan sees the unlock then lock chain in this run, which orders the accesses, so it stays silent: right here, but it would be equally silent on a buggy variant whose timing happened to order them.</p></details></section>
+<p><a href="/courses/concurrency-testing/4">← Randomized schedulers with guarantees: PCT and shuttle</a>  ·  <a href="/courses/concurrency-testing/6">When the code defeats the detector: Miri, fences and annotations →</a></p>
+</main></div>
+  </body>
+</html>

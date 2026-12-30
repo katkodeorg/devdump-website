@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Constant-time comparison in C, measured on a real machine (Side channels and hardware security, lesson 3) | DevDump</title>
+    <meta name="description" content="Plain idea: compare two secrets so that the time taken is the same whatever they contain. C's memcmp and a hand-written loop with return inside both stop at the first difference, exactly like Python's == in lesson 1. The fix is a loop that always runs to the end and makes its one decision…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/hardware-side-channels/3" />
+    <meta property="og:title" content="Constant-time comparison in C, measured on a real machine (Side channels and hardware security, lesson 3)" />
+    <meta property="og:description" content="Plain idea: compare two secrets so that the time taken is the same whatever they contain. C's memcmp and a hand-written loop with return inside both stop at the first difference, exactly like Python's == in lesson 1. The fix is a loop that always runs to the end and makes its one decision…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/hardware-side-channels/3" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/hardware-side-channels.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Constant-time comparison in C, measured on a real machine","url":"https://devdump.katkode.com/courses/hardware-side-channels/3","isPartOf":{"@type":"Course","name":"Side channels and hardware security","url":"https://devdump.katkode.com/courses/hardware-side-channels"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/hardware-side-channels.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/hardware-side-channels">Side channels and hardware security</a> · lesson 3 of 15</p><h1>Constant-time comparison in C, measured on a real machine</h1>
+<p>Plain idea: compare two secrets so that the time taken is the same whatever they contain. C's <code>memcmp</code> and a hand-written loop with <code>return</code> inside both stop at the first difference, exactly like Python's <code>==</code> in lesson 1. The fix is a loop that always runs to the end and makes its one decision afterwards.</p>
+<p><strong>Constant-time</strong> here means &quot;running time independent of secret data&quot;, not &quot;the same number of nanoseconds every time&quot;. Public facts (the length of a tag, the number of AES rounds) may still affect timing. BearSSL's author, Thomas Pornin, puts it as making sure that variations in execution time are <a href="https://www.bearssl.org/constanttime.html">not correlated with secret elements</a>.</p>
+<figure><pre><code>#include &lt;stdint.h&gt;
+#include &lt;stddef.h&gt;
+
+/* VULNERABLE: returns at the first byte that differs, so the
+   running time reveals how many leading bytes were right. */
+int leaky_equal(const uint8_t *a, const uint8_t *b, size_t n) {
+    for (size_t i = 0; i &lt; n; i++)
+        if (a[i] != b[i]) return 0;
+    return 1;
+}
+
+/* FIXED: reads every byte and never branches on the data.
+   The single decision is made once, on the combined difference. */
+int ct_equal(const uint8_t *a, const uint8_t *b, size_t n) {
+    uint8_t diff = 0;
+    for (size_t i = 0; i &lt; n; i++)
+        diff |= a[i] ^ b[i];      /* stays 0 only if every byte matches */
+    return diff == 0;
+}</code></pre><figcaption>Vulnerable and fixed side by side. ct_equal leaks only the final yes or no, which the caller learns anyway.</figcaption></figure>
+<p>Why the fix works, step by step: <code>a[i] ^ b[i]</code> is 0 when two bytes match and non-zero otherwise. OR-ing every result into <code>diff</code> means a single mismatch anywhere leaves <code>diff</code> non-zero, but the loop does not <em>react</em> to it: it executes the same loads, the same XORs and the same loop branch (which depends only on the public length <code>n</code>) for every input. Only the final <code>diff == 0</code> looks at the data, once, after all the work is done.</p>
+<p>To see the difference rather than take it on trust, the harness below times both functions on a 4096-byte secret while moving the first wrong byte from position 0 to &quot;no difference at all&quot;.</p>
+<figure><pre><code>/* Harness (excerpt from cmp_timing.c): N = 4096 bytes. Each function
+   runs 20001 times per case; the median time is reported. */
+static uint64_t now_ns(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC_RAW, &amp;t);
+    return (uint64_t)t.tv_sec * 1000000000u + t.tv_nsec;
+}
+
+for (int prefix = 0; prefix &lt;= N; prefix += 1024) {
+    memcpy(guess, secret, N);
+    if (prefix &lt; N) guess[prefix] ^= 0xFF;   /* first difference here */
+    printf(&quot;%15d  %11llu  %8llu\n&quot;, prefix,
+           (unsigned long long)median_ns(leaky_equal, secret, guess),
+           (unsigned long long)median_ns(ct_equal, secret, guess));
+}</code></pre><figcaption>The timing harness, excerpted (the full file adds main, a qsort median and 20001-sample arrays). It times only its own code: a benign experiment.</figcaption></figure>
+<figure><pre><code>$ cc -O2 -o cmp_timing cmp_timing.c &amp;&amp; ./cmp_timing
+matching prefix  leaky_equal  ct_equal  (median ns)
+              0            0        42
+           1024          250        42
+           2048          500        42
+           3072          750        42
+           4096         1000        42</code></pre><figcaption>Real output, Apple clang 21 at -O2 on arm64. The full file marks both functions noinline; when inlined, clang vectorised even the early-exit loop and leaky_equal fell to about 84 ns at 4096, still position-dependent. The clock steps by about 41 ns, so small values read 0 or 42.</figcaption></figure>
+<figure><p><strong>Animation: Median time to reject a 4096-byte guess</strong></p><ol><li>leaky_equal: time grows by about 250 ns per 1024 matching bytes. The stopwatch reads off how much of the guess was right.</li><li>ct_equal: one clock step (42 ns) in every case. The compiler vectorised the loop, so it is also fast; what matters is that it is flat.</li></ol></figure>
+<section><p><strong>Predict:</strong> The per-byte difference in leaky_equal is about 0.25 ns, far below the 41 ns clock step in this run. Does that make a 16-byte tag comparison safe from timing attacks?</p><details><summary>Answer</summary><p>No. A single measurement cannot see 0.25 ns, but the attacker repeats and averages: lesson 2 showed samples grow with the square of the noise, so a tiny signal costs more queries, not infinity. Brumley and Boneh pulled a far subtler signal across three routers. Use a constant-time compare regardless of length.</p></details></section>
+<aside><strong>Warn:</strong> <p>The compiler may undo your intent. C is defined by the result of a computation, not its timing, so an optimiser is free to add an early exit to a loop or turn a mask back into a branch. Check the generated assembly for critical code, or call a vetted primitive: OpenBSD's <a href="https://man.openbsd.org/timingsafe_bcmp.3">timingsafe_bcmp</a> (its running time is independent of the byte sequences compared), Python's <code>hmac.compare_digest</code>, or your crypto library's equivalent: Go's <code>crypto/subtle.ConstantTimeCompare</code>, the Rust <code>subtle</code> crate's <code>ConstantTimeEq</code>, Java's <code>MessageDigest.isEqual</code>, Node's <code>crypto.timingSafeEqual</code>, OpenSSL's <code>CRYPTO_memcmp</code> or libsodium's <code>sodium_memcmp</code>. To turn &quot;check the assembly&quot; into a repeatable test, run dudect (a statistical timing test on the compiled code) or a Valgrind-based check such as ctgrind or TIMECOP, which flags branches and memory addresses that depend on secret bytes.</p></aside>
+<p><strong>Case: Intel AMT, CVE-2017-5689.</strong> Intel AMT (Active Management Technology) is remote management firmware that runs in the Management Engine, a separate processor inside the chipset, below the operating system. Its web login used HTTP digest authentication. Carlos Perez of Tenable, reconstructing the bug, found that the check compared the client's response hash only for the <a href="https://www.tenable.com/blog/rediscovering-the-intel-amt-vulnerability">length the client sent</a>, in the style of <code>memcmp(attacker_value, correct_value, attacker_length)</code>. An empty response compared zero bytes and matched, giving admin access with any password. Researchers at Embedi reported it; Intel's advisory is <a href="https://www.intel.com/content/www/us/en/security-center/advisory/intel-sa-00075.html">INTEL-SA-00075</a> (May 2017).</p>
+<p>This is not a timing leak, but it is the same function in the wrong hands: who controls the length? Rule: secrets have a fixed, public length; check lengths first, then compare all bytes in constant time.</p>
+<section><p><strong>Quiz:</strong> Which change turns leaky_equal into a constant-time function without other changes?</p><ol type="A"><li>Compile with -O3 so the loop runs faster</li><li>Replace the loop body with diff |= a[i] ^ b[i] and return diff == 0 after the loop</li><li>Add a random usleep() before returning</li><li>Compare from the last byte to the first instead</li></ol><details><summary>Answer</summary><p><strong>Replace the loop body with diff |= a[i] ^ b[i] and return diff == 0 after the loop</strong>. Accumulating differences and deciding once after the loop removes the data-dependent early exit. Speed, reversed order and random sleeps all keep the dependency.</p></details></section>
+<section><p><strong>Quiz:</strong> In the AMT bug, the server compared the received digest using the length the client supplied. What does a correct implementation do first?</p><ol type="A"><li>Reject any response whose length is not exactly the expected digest length, then compare all bytes in constant time</li><li>Hash the client's response again before comparing</li><li>Compare using strcmp so a NUL byte stops the comparison</li><li>Time-limit the comparison to 1 ms</li></ol><details><summary>Answer</summary><p><strong>Reject any response whose length is not exactly the expected digest length, then compare all bytes in constant time</strong>. The expected length is public and fixed. Enforce it, then compare every byte. strcmp would stop early and also leak timing.</p></details></section>
+<p><a href="/courses/hardware-side-channels/2">← Timing attacks on RSA: Kocher 1996 and remote timing in 2003</a>  ·  <a href="/courses/hardware-side-channels/4">Branchless selection and secret-independent memory access →</a></p>
+</main></div>
+  </body>
+</html>

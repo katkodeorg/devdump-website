@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Hunting across a fleet: osquery tables and detection logic (macOS security for defenders, lesson 13) | DevDump</title>
+    <meta name="description" content="One Mac you can inspect by hand. Five thousand you query. osquery, an open source project that describes itself as &quot;a SQL powered operating system instrumentation, monitoring, and analytics framework&quot;, turns OS state into tables you query with SQL. Its macOS tables map neatly onto this course; the…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/macos-security/13" />
+    <meta property="og:title" content="Hunting across a fleet: osquery tables and detection logic (macOS security for defenders, lesson 13)" />
+    <meta property="og:description" content="One Mac you can inspect by hand. Five thousand you query. osquery, an open source project that describes itself as &quot;a SQL powered operating system instrumentation, monitoring, and analytics framework&quot;, turns OS state into tables you query with SQL. Its macOS tables map neatly onto this course; the…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/macos-security/13" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/macos-security.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Hunting across a fleet: osquery tables and detection logic","url":"https://devdump.katkode.com/courses/macos-security/13","isPartOf":{"@type":"Course","name":"macOS security for defenders","url":"https://devdump.katkode.com/courses/macos-security"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/macos-security.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/macos-security">macOS security for defenders</a> · lesson 13 of 18</p><h1>Hunting across a fleet: osquery tables and detection logic</h1>
+<p>One Mac you can inspect by hand. Five thousand you query. <strong>osquery</strong>, an open source project that describes itself as &quot;a SQL powered operating system instrumentation, monitoring, and analytics framework&quot;, turns OS state into tables you query with SQL. Its macOS tables map neatly onto this course; the column lists below come from the table definitions in <a href="https://github.com/osquery/osquery/tree/master/specs/darwin">osquery's source</a>:</p>
+<ul><li><code>launchd</code>: every LaunchAgent and LaunchDaemon plist in the default paths, not agents registered from inside an app bundle (<code>label</code>, <code>program</code>, <code>program_arguments</code>, <code>run_at_load</code>, <code>keep_alive</code>);</li><li><code>signature</code>: code signing status for a path (<code>signed</code>, <code>identifier</code>, <code>team_identifier</code>, <code>authority</code>, <code>entitlements</code>);</li><li><code>es_process_events</code>: process executions from Endpoint Security (<code>path</code>, <code>cmdline</code>, <code>parent</code>, <code>signing_id</code>, ...);</li><li><code>sip_config</code>, <code>gatekeeper</code>, <code>xprotect_entries</code>: control state;</li><li><code>unified_log</code>: the unified log, filtered with a <code>predicate</code>.</li></ul>
+<p>Two detections from earlier lessons, written as SQL and run in <code>sqlite3</code> against stand-in tables with the same column names and toy rows (paths and names invented, patterned on Microsoft's 2026 report). In osquery the same queries run against live data.</p>
+<p>The first finds persistence whose program has no Developer ID identity. The second finds a password check (<code>dscl . -authonly</code>, which Microsoft observed stealers using to validate a stolen password) and shows who launched it.</p>
+<figure><pre><code>-- 1. launchd jobs whose program is unsigned or has no Team ID
+SELECT l.label, s.signed, s.team_identifier AS team
+FROM launchd l
+JOIN signature s ON s.path = COALESCE(NULLIF(l.program,''),
+     substr(l.program_arguments, 1, instr(l.program_arguments || ' ', ' ') - 1))
+WHERE l.path NOT LIKE '/System/%' AND l.path NOT LIKE '/Library/Apple/%'
+  AND (s.signed = 0 OR s.team_identifier = '');
+
+label                      signed  team
+-------------------------  ------  ----
+com.google.keystone.agent  1
+com.finder.helper          0
+
+-- 2. dscl -authonly with parent and grandparent
+SELECT c.pid, p.path AS parent, g.path AS grandparent, c.cmdline
+FROM es_process_events c
+LEFT JOIN es_process_events p ON p.pid = c.parent
+LEFT JOIN es_process_events g ON g.pid = p.parent
+WHERE c.path = '/usr/bin/dscl' AND c.cmdline LIKE '%-authonly%';
+
+pid  parent   grandparent         cmdline
+---  -------  ------------------  -------------------------
+510  /bin/sh  /usr/bin/osascript  dscl . -authonly ana ****</code></pre><figcaption>Real sqlite3 output on toy rows. Apple's own jobs are filtered out by path, because Apple platform binaries have no Team ID either. The real Google updater is signed with Google's Team ID; a keystone label with an empty Team ID is the masquerade from lesson 10.</figcaption></figure>
+<figure><p><strong>Animation: Which data source sees which technique (simplified)</strong></p><ol><li>1 means the source records that step directly. Simplified model: real coverage depends on configuration, and exec only shows a command line, not intent.</li><li>Process execution events (with full command lines and parents) cover the most steps of a stealer: curl, osascript, dscl, security, zip.</li><li>Persistence shows up three ways: the exec that wrote it, the BTM event when it registers, and osquery's launchd table on the next scan.</li><li>Some steps have exactly one witness: a TCC permission change only appears as tcc_modify. Lose that event source and the step is invisible.</li></ol></figure>
+<p><strong>Detection ideas that come straight from public reports</strong> (each one is a starting point to tune against your own baseline, not a finished rule):</p>
+<ul><li>Terminal or a shell whose ancestry starts at a browser or chat app, followed within seconds by <code>curl</code> and <code>osascript</code> or <code>bash</code> (Microsoft's ClickFix guidance: &quot;flag unusual sequences of macOS utilities (curl, Base64, Gunzip, osascript, and dscl)&quot;).</li><li><code>dscl . -authonly</code> run by anything other than your admin tooling.</li><li>New <code>launchd</code> jobs or BTM items whose program has no Team ID, or a <code>com.apple.*</code> label on a non-Apple binary.</li><li>A nested <code>.app</code> whose Team ID differs from its parent bundle (XCSSET, lesson 8).</li><li>Any <code>gatekeeper_user_override</code> or <code>tcc_modify</code> granting Full Disk Access, Accessibility or Screen Recording.</li><li>A Team ID from a vendor advisory (3CX's was <code>33CF4654HL</code>, lesson 17) appearing in <code>signature</code>.</li></ul>
+<aside><strong>Warn:</strong> <p>Mac fleets are full of developers who run curl, shells and unsigned tools all day. Rules that fire on &quot;osascript ran&quot; drown a SOC. Anchor detections on combinations and ancestry (browser to Terminal to curl to osascript to dscl) and on things legitimate tools rarely do (validating a user's password from a script).</p></aside>
+<section><p><strong>Quiz:</strong> Your EDR shows <code>/usr/bin/dscl . -authonly ana</code> whose grandparent is <code>osascript</code>, launched from Terminal two seconds after a paste. What is the best reading?</p><ol type="A"><li>Routine directory lookup</li><li>Likely a script validating a password the user just typed into a fake prompt: escalate</li><li>A macOS update</li><li>Harmless because dscl is Apple-signed</li></ol><details><summary>Answer</summary><p><strong>Likely a script validating a password the user just typed into a fake prompt: escalate</strong>. Microsoft observed stealers validating captured passwords with dscl -authonly. Apple-signed tools used in an attacker's sequence are living-off-the-land (abusing tools already on the system); the ancestry is what makes it suspicious.</p></details></section>
+<section><p><strong>Quiz:</strong> Which osquery table would you join to <code>launchd</code> to find persistence items without a Developer ID?</p><ol type="A"><li>sip_config</li><li>unified_log</li><li>gatekeeper</li><li>signature</li></ol><details><summary>Answer</summary><p><strong>signature</strong>. signature returns signed, identifier, team_identifier and authority for a path, so joining on the job's program shows who, if anyone, signed it.</p></details></section>
+<p><a href="/courses/macos-security/12">← Endpoint Security: the API every Mac EDR is built on</a>  ·  <a href="/courses/macos-security/14">Managing a Mac fleet: MDM, profiles and declarative management →</a></p>
+</main></div>
+  </body>
+</html>

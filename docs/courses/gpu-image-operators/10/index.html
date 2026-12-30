@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Build it: NumPy references, OpenCV checks and Metal kernels (GPU image operators: resize, warp, color convert and convolution, lesson 10) | DevDump</title>
+    <meta name="description" content="A GPU image kernel is only as right as the thing it is tested against. This lab builds that thing first: small NumPy reference implementations of the operators in this course, checked against OpenCV, and then GPU kernels checked against the references. Everything below was run with Metal, Apple's…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/gpu-image-operators/10" />
+    <meta property="og:title" content="Build it: NumPy references, OpenCV checks and Metal kernels (GPU image operators: resize, warp, color convert and convolution, lesson 10)" />
+    <meta property="og:description" content="A GPU image kernel is only as right as the thing it is tested against. This lab builds that thing first: small NumPy reference implementations of the operators in this course, checked against OpenCV, and then GPU kernels checked against the references. Everything below was run with Metal, Apple's…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/gpu-image-operators/10" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/gpu-image-operators.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Build it: NumPy references, OpenCV checks and Metal kernels","url":"https://devdump.katkode.com/courses/gpu-image-operators/10","isPartOf":{"@type":"Course","name":"GPU image operators: resize, warp, color convert and convolution","url":"https://devdump.katkode.com/courses/gpu-image-operators"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/gpu-image-operators.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/gpu-image-operators">GPU image operators: resize, warp, color convert and convolution</a> · lesson 10 of 10</p><h1>Build it: NumPy references, OpenCV checks and Metal kernels</h1>
+<p>A GPU image kernel is only as right as the thing it is tested against. This lab builds that thing first: small NumPy reference implementations of the operators in this course, checked against OpenCV, and then GPU kernels checked against the references. Everything below was run with Metal, Apple's GPU programming interface, so CUDA code appears only for reference, labelled not run.</p>
+<p>The tools: NumPy for references, the OpenCV Python package (<code>cv2.__version__</code> reports 5.0.0) as the comparison library, and a Swift program that compiles Metal Shading Language source at run time for the GPU part. Pillow and torchvision were not installed, so Pillow's resampler is reproduced from its <code>Resample.c</code> as in lesson 3.</p>
+<figure><pre><code>def bilinear(src, ow, oh):                       # half-pixel centers, clamp at edges
+    def ax(n, m):
+        f = (np.arange(m) + 0.5) * n / m - 0.5
+        i = np.clip(np.floor(f), 0, n - 1).astype(int)
+        w = np.clip(f - i, 0, 1) * (f &gt;= 0) * (i &lt; n - 1)
+        return i, np.minimum(i + 1, n - 1), w
+    x0, x1, wx = ax(src.shape[1], ow); y0, y1, wy = ax(src.shape[0], oh)
+    s = src.astype(float); wx = wx[None]; wy = wy[:, None]
+    top = s[y0][:, x0] * (1 - wx) + s[y0][:, x1] * wx
+    bot = s[y1][:, x0] * (1 - wx) + s[y1][:, x1] * wx
+    return top * (1 - wy) + bot * wy
+
+def warp_affine(src, M, mode):                   # M maps dst to src (inverse map)
+    H, W = src.shape; yd, xd = np.mgrid[0:H, 0:W].astype(float)
+    xs = M[0, 0] * xd + M[0, 1] * yd + M[0, 2]; ys = M[1, 0] * xd + M[1, 1] * yd + M[1, 2]
+    x0 = np.floor(xs).astype(int); y0 = np.floor(ys).astype(int); ax = xs - x0; ay = ys - y0
+    def fold(i, n):
+        if mode == 'replicate': return np.clip(i, 0, n - 1)
+        i = np.abs(i); return np.where(i &gt; n - 1, 2 * (n - 1) - i, i)   # reflect101
+    g = lambda yy, xx: src[fold(yy, H), fold(xx, W)].astype(float)
+    return ((g(y0, x0) * (1 - ax) + g(y0, x0 + 1) * ax) * (1 - ay)
+            + (g(y0 + 1, x0) * (1 - ax) + g(y0 + 1, x0 + 1) * ax) * ay)</code></pre><figcaption>Part 1: lesson 2's resize and lesson 4's inverse-mapped warp in NumPy. The reflect101 fold handles overhangs shorter than the image, enough for this test. warpPerspective adds a divide by the third row.</figcaption></figure>
+<figure><pre><code>def box_integral(src, k):                        # box blur, any k, 4 lookups per pixel
+    r = k // 2; p = np.pad(src.astype(np.int64), r, mode='reflect')     # reflect = REFLECT101
+    S = np.zeros((p.shape[0] + 1, p.shape[1] + 1), np.int64); S[1:, 1:] = p.cumsum(0).cumsum(1)
+    H, W = src.shape
+    return (S[k:k + H, k:k + W] - S[:H, k:k + W] - S[k:k + H, :W] + S[:H, :W]) / (k * k)
+
+rng = np.random.default_rng(0); img = rng.integers(0, 256, (270, 480), dtype=np.uint8)
+d = lambda a, b: int(np.abs(np.rint(a) - b.astype(float)).max())
+print('bilinear 480x270 to 224x126 vs cv2.INTER_LINEAR: max', d(bilinear(img, 224, 126), cv2.resize(img, (224, 126))))
+M = cv2.getRotationMatrix2D((240, 135), 30, 1.0); Minv = cv2.invertAffineTransform(M)
+for mode, flag in [('replicate', cv2.BORDER_REPLICATE), ('reflect101', cv2.BORDER_REFLECT_101)]:
+    ref = cv2.warpAffine(img, M, (480, 270), flags=cv2.INTER_LINEAR, borderMode=flag)
+    print(f'warpAffine 30 deg, {mode}: max', d(warp_affine(img, Minv, mode), ref))
+for k in (5, 31):
+    print(f'box {k}x{k} via integral image vs cv2.blur: max', d(box_integral(img, k), cv2.blur(img, (k, k))))</code></pre><figcaption>Output: bilinear max 1; warpAffine replicate max 1, reflect101 max 1; box 5x5 max 0; box 31x31 max 0. The integral-image box is lesson 8's constant-cost blur.</figcaption></figure>
+<p>Read the differences before trusting them. A maximum of 1 level on the interpolating operators is expected, not a bug: OpenCV's <code>resize.cpp</code> stores 8-bit bilinear weights as integers with <code>INTER_RESIZE_COEF_BITS=11</code>, so its weights are multiples of 1/2048 where the reference uses float64, and about 18 percent of the 224x126 outputs land on the other side of a rounding boundary. The box filter sums integers, so the integral image matches exactly. A second script did the same for lesson 6 and 7's color conversion and lesson 8's Gaussian: a 5x5 Gaussian computed directly and as two separable passes agreed to 1e-13, both within 1 level of <code>cv2.GaussianBlur</code>; and an NV12 frame converted with the BT.601 limited-range inverse matched <code>cv2.COLOR_YUV2RGB_NV12</code> within 1.</p>
+<figure><p><strong>Animation: Largest difference from OpenCV, 8-bit levels</strong></p><ol><li>References that implement the same convention as OpenCV: every operator within 1 level, the residue of OpenCV's fixed-point weights. The last two bars are filled in the next scene.</li><li>The same NV12 frame decoded with the wrong standard differs by up to 52 levels, and with the wrong range by up to 20. A tolerance of 1 or 2 levels separates fixed-point noise from a convention bug.</li></ol></figure>
+<p>The reference also reproduces lesson 3's disagreement on demand. Shrinking the same random image from 480x270 to 224x126, Pillow's support-scaled bilinear and the 2-tap bilinear above differ by up to 131.7 levels. Enlarging it to 700x400, they agree to the last bit, because the tent is not stretched (support 1) when $s &lt; 1$. A test suite that only checks upscales would never see the difference.</p>
+<p>Part 3 moves to the GPU. The Metal kernel below is lesson 2's resize with one change from lesson 9: the grid's third dimension is the image index, so one dispatch resizes a whole batch. The host is a short Swift program that calls <code>makeLibrary(source:)</code> to compile the shader text at run time, fill shared buffers, dispatch and read the results back for the NumPy comparison.</p>
+<figure><pre><code>// Metal Shading Language, compiled at run time by the Swift host. Run on an Apple GPU.
+struct P { uint sw, sh, dw, dh; float sx, sy; };
+kernel void resize_manual(device const float* src [[buffer(0)]], device float* dst [[buffer(1)]],
+                          constant P&amp; p [[buffer(2)]], uint3 g [[thread_position_in_grid]]) {
+    if (g.x &gt;= p.dw || g.y &gt;= p.dh) return;
+    device const float* s = src + g.z * p.sw * p.sh;          // z = image index
+    float fx = (g.x + 0.5f) * p.sx - 0.5f, fy = (g.y + 0.5f) * p.sy - 0.5f;
+    int x0 = int(floor(fx)), y0 = int(floor(fy)); float ax = fx - x0, ay = fy - y0;
+    if (x0 &lt; 0) { x0 = 0; ax = 0; } if (x0 &gt;= int(p.sw) - 1) { x0 = p.sw - 1; ax = 0; }
+    if (y0 &lt; 0) { y0 = 0; ay = 0; } if (y0 &gt;= int(p.sh) - 1) { y0 = p.sh - 1; ay = 0; }
+    int x1 = min(x0 + 1, int(p.sw) - 1), y1 = min(y0 + 1, int(p.sh) - 1);
+    float top = s[y0 * p.sw + x0] * (1 - ax) + s[y0 * p.sw + x1] * ax;
+    float bot = s[y1 * p.sw + x0] * (1 - ax) + s[y1 * p.sw + x1] * ax;
+    dst[(g.z * p.dh + g.y) * p.dw + g.x] = top * (1 - ay) + bot * ay;
+}
+// host: encoder.dispatchThreads(MTLSize(width: 224, height: 224, depth: 32),
+//                               threadsPerThreadgroup: MTLSize(width: 16, height: 16, depth: 1))</code></pre><figcaption>32 float images, 256x256 to 224x224. Against the NumPy reference the largest difference was 0.30 on values from 0 to 10000, float32 rounding. The texture-sampler variant of lesson 5 is the one that differed by 20.67.</figcaption></figure>
+<p>Then the batching experiment of lesson 9, with Metal's units of submission. Metal does not launch kernels one at a time from the CPU: work is encoded into a command buffer, committed, and the CPU may wait for it. Three ways to resize the same 32 images, 25 repetitions, median of the last 20, timed on the CPU around commit and wait:</p>
+<ol><li>One command buffer per image, each committed and waited for, the per-image synchronization of lesson 9.</li><li>32 dispatches encoded into one command buffer, one wait.</li><li>One dispatch whose grid depth is 32, one wait.</li></ol>
+<figure><p><strong>Animation: Resize 32 images 256 to 224 with Metal (wall time, us)</strong></p><ol><li>First run: 5379 us with a wait per image, 335 us with all dispatches in one command buffer, 239 us as a single 3-D dispatch. GPU time of the 3-D buffer was 67.6 us; one per-image buffer took 7.2 us of GPU time.</li><li>A second run of the same program: 5966, 377 and 252 us (68.9 us of GPU time). Reruns gave 5709/392/276, 6531/352/268 and 6281/460/299 us: variation reaches about a third, and the gaps stay 14 to 24x.</li></ol></figure>
+<p>The shape matches lesson 9, and the numbers are a Metal GPU's, not the V100's. Waiting for each image costs about 170 to 200 us of round trip (5379 / 32 = 168 us in the first run, up to 204 us in reruns), far more than the 6.7 us per synchronized kernel in NVIDIA's CUDA Graphs post, because a Metal command buffer commit and completion wait is a heavier operation than a CUDA kernel launch: do not compare the two APIs from these numbers. Encoding all 32 dispatches into one buffer recovers most of the loss, and folding the batch into the grid saves the rest. Even the best case spends 239 to 299 us of wall time on 68 to 98 us of GPU work across runs, the fixed cost of one commit and wait, which is the overhead that pipelining several batches hides.</p>
+<p>The same experiment on an NVIDIA GPU would use CV-CUDA's var-shape resize, NPP, or OpenCV's CUDA module; the next block shows the OpenCV call.</p>
+<figure><pre><code>// OpenCV CUDA module (opencv_contrib cudawarping), signature from cudawarping.hpp. Not run.
+// &quot;INTER_NEAREST , INTER_LINEAR , INTER_CUBIC , and INTER_AREA are supported.&quot;
+void cv::cuda::resize(InputArray src, OutputArray dst, Size dsize, double fx = 0, double fy = 0,
+                      int interpolation = INTER_LINEAR, Stream&amp; stream = Stream::Null());
+
+cv::cuda::GpuMat d_src(frame), d_dst;
+cv::cuda::Stream s;
+cv::cuda::resize(d_src, d_dst, cv::Size(224, 224), 0, 0, cv::INTER_AREA, s);  // area for shrinking
+s.waitForCompletion();                                                         // one wait per batch, not per image</code></pre><figcaption>Test it exactly like the Metal kernel: download d_dst, compare with the NumPy reference within a stated tolerance, and time per-image waits against one wait per batch.</figcaption></figure>
+<aside><strong>Tip:</strong> <p>A test plan that catches the bugs in this course: compare against a float reference with a tolerance tied to the library's fixed point (1 or 2 levels for 8-bit); include odd sizes, s = 1, exactly 2x, an upscale and a large shrink; test every border mode on a rotation large enough to reach past the edge; and decode a frame whose standard and range you know.</p></aside>
+<section><p><strong>Quiz:</strong> Your new GPU bilinear resize differs from cv2.resize by exactly 1 level on about 18 percent of 8-bit output pixels and never by more. What should you conclude?</p><ol type="A"><li>Nothing is wrong: OpenCV rounds its 8-bit weights to 1/2048, so outputs near a rounding boundary land on either side</li><li>The half-pixel offset is missing, because the error is systematic</li><li>The kernel is reading the row padding</li><li>The border mode differs, because errors of 1 level only occur at the edges</li></ol><details><summary>Answer</summary><p><strong>Nothing is wrong: OpenCV rounds its 8-bit weights to 1/2048, so outputs near a rounding boundary land on either side</strong>. The reference in this lab shows the same pattern against OpenCV: max 1, on about 18 percent of the 224x126 outputs, from INTER_RESIZE_COEF_BITS = 11 fixed-point weights. A missing half-pixel offset shifts the image and produces errors of many levels at every edge in the content; reading padding shears whole rows.</p></details></section>
+<section><p><strong>Quiz:</strong> In one run (reruns varied by up to a third), one command buffer per image with a wait took about 5400 us for 32 images, and one 3-D dispatch took about 240 us, of which about 68 us was GPU time. What does the remaining 170 us or so of the 3-D case represent?</p><ol type="A"><li>The kernel running slower because of the extra grid dimension</li><li>The fixed cost of committing one command buffer and waiting for it to complete, paid once instead of 32 times</li><li>Copying the 32 images to the GPU</li><li>Compiling the Metal shader</li></ol><details><summary>Answer</summary><p><strong>The fixed cost of committing one command buffer and waiting for it to complete, paid once instead of 32 times</strong>. The GPU time of the batched buffer is about 68 us; the rest is submission and completion overhead, about the same as one per-image round trip (5379 / 32 = 168 us). The buffers use shared memory, so there is no copy, and the shader was compiled once before timing started.</p></details></section>
+<p><a href="/courses/gpu-image-operators/9">← Batching: why 32 launches lose to one</a>  </p>
+</main></div>
+  </body>
+</html>

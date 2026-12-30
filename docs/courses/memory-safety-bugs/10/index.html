@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Uninitialized memory and type confusion (Memory safety bugs: overflows, use-after-free and friends, lesson 10) | DevDump</title>
+    <meta name="description" content="Uninitialized memory is memory read before anything was written to it (CWE-457, Use of Uninitialized Variable; CWE-908 for resources in general). In C, a local variable without an initializer holds whatever bytes were already on the stack, and malloc returns a block with whatever bytes were…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/memory-safety-bugs/10" />
+    <meta property="og:title" content="Uninitialized memory and type confusion (Memory safety bugs: overflows, use-after-free and friends, lesson 10)" />
+    <meta property="og:description" content="Uninitialized memory is memory read before anything was written to it (CWE-457, Use of Uninitialized Variable; CWE-908 for resources in general). In C, a local variable without an initializer holds whatever bytes were already on the stack, and malloc returns a block with whatever bytes were…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/memory-safety-bugs/10" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/memory-safety-bugs.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Uninitialized memory and type confusion","url":"https://devdump.katkode.com/courses/memory-safety-bugs/10","isPartOf":{"@type":"Course","name":"Memory safety bugs: overflows, use-after-free and friends","url":"https://devdump.katkode.com/courses/memory-safety-bugs"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/memory-safety-bugs.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/memory-safety-bugs">Memory safety bugs: overflows, use-after-free and friends</a> · lesson 10 of 13</p><h1>Uninitialized memory and type confusion</h1>
+<p><strong>Uninitialized memory</strong> is memory read before anything was written to it (CWE-457, <em>Use of Uninitialized Variable</em>; CWE-908 for resources in general). In C, a local variable without an initializer holds whatever bytes were already on the stack, and <code>malloc</code> returns a block with whatever bytes were already there. Those leftover bytes are not random noise: they are the remains of earlier work, such as an earlier function's secret.</p>
+<p>The Google paper calls this <em>initialization safety</em> and notes it leads to information disclosure.</p>
+<figure><pre><code>#include &lt;stdio.h&gt;
+#include &lt;string.h&gt;
+
+void check_password(void) {
+    char secret[16];
+    strcpy(secret, &quot;hunter2&quot;);       /* left on the stack when we return */
+    (void)secret;
+}
+
+void build_reply(void) {
+    char reply[16];                  /* never initialised */
+    printf(&quot;reply: %.15s\n&quot;, reply); /* sends whatever was there */
+}
+
+int main(void) {
+    check_password();
+    build_reply();                   /* reuses the same stack bytes */
+    return 0;
+}
+
+/* output of one run, clang -O0:
+reply: hunter2 */</code></pre><figcaption>Vulnerable: reply is never initialized, and it occupies the same stack bytes that secret used a moment earlier.</figcaption></figure>
+<figure><p><strong>Animation: Stack bytes outlive the function that wrote them</strong></p><ol><li>check_password runs. Its frame includes secret[16] at these stack addresses.</li><li>strcpy writes &quot;hunter2&quot; and a terminator into secret.</li><li>check_password returns. The frame is abandoned, but returning does not erase it: the bytes stay.</li><li>build_reply is called next and its frame lands on the same addresses. reply[16] starts out holding hunter2.</li><li>Fixed version: char reply[16] = {0} zeroes all 16 bytes first, so the old secret is gone before anything reads it.</li></ol></figure>
+<figure><pre><code>#include &lt;stdio.h&gt;
+#include &lt;string.h&gt;
+
+void check_password(void) {
+    char secret[16];
+    strcpy(secret, &quot;hunter2&quot;);
+    (void)secret;
+}
+
+void build_reply(void) {
+    char reply[16] = {0};            /* every byte starts at zero */
+    snprintf(reply, sizeof reply, &quot;ok&quot;);
+    printf(&quot;reply: %s\n&quot;, reply);
+}
+
+int main(void) {
+    check_password();
+    build_reply();
+    return 0;
+}</code></pre><figcaption>Fixed: reply is initialized when declared, then filled with a bounded write.</figcaption></figure>
+<p>Tools help here, unevenly. Clang warns about simple cases: for an <code>int ok;</code> set only on one branch it reports <em>variable 'ok' is used uninitialized whenever 'if' condition is false</em> (<code>-Wsometimes-uninitialized</code>, enabled by <code>-Wall</code>). It did <em>not</em> warn about the <code>reply</code> array above. MemorySanitizer (MSan), a Clang tool that tracks which bytes were ever written, reports uses of uninitialized memory at run time, but runs only on Linux, NetBSD and FreeBSD (not macOS) and makes programs about 3x slower. Clang's <code>-ftrivial-auto-var-init=zero</code> option fills every local variable with zeros automatically; with it, the vulnerable program above printed an empty reply.</p>
+<p><strong>Type confusion</strong> (CWE-843, <em>Access of Resource Using Incompatible Type</em>) is the type-safety family: memory that holds one type is used as another. A common C shape is a <em>tagged union</em>, a struct with a <code>kind</code> field that says which member of a union is valid. If code forgets to check the tag, a number can be used as a pointer:</p>
+<figure><pre><code>#include &lt;stdio.h&gt;
+#include &lt;stdlib.h&gt;
+
+enum kind { NUM, STR };
+struct value { enum kind kind; union { long num; const char *str; } u; };
+
+void show(const struct value *v) {
+    printf(&quot;%s\n&quot;, v-&gt;u.str);        /* assumes STR, never checks kind */
+}
+
+int main(int argc, char **argv) {
+    struct value a = { STR, { .str = &quot;ana&quot; } };
+    struct value b = { NUM, { .num = 1234 } };
+    show(&amp;a);
+    if (argc &gt; 1) b.u.num = strtol(argv[1], NULL, 0);  /* attacker picks the number */
+    show(&amp;b);                        /* 1234 is used as an address */
+    return 0;
+}</code></pre><figcaption>Vulnerable: show() always reads the union as a string pointer. For b, the 8 bytes hold the number 1234.</figcaption></figure>
+<figure><p><strong>Animation: show() reads a number as a pointer</strong></p><ol><li>show(&amp;a): a really holds a string, so reading u.str happens to be right.</li><li>show(&amp;b): b.kind is NUM and the union holds the number 1234.</li><li>show() ignores kind and reads the same 8 bytes as a char pointer: address 0x4d2. printf tries to read a string there and the program crashes.</li></ol></figure>
+<figure><p><strong>Animation: The same 8 bytes, read as two types</strong></p><ol><li>struct value b in memory: kind = NUM (0), 4 bytes of padding, then the 8-byte union holding 1234 = 0x4d2 (little-endian).</li><li>Correct reading: kind says NUM, so the union holds a long. Value 1234.</li><li>show() skips the tag and reads the same bytes as a char pointer: address 0x4d2. AddressSanitizer reported SEGV on unknown address 0x4d2.</li><li>If an attacker can choose the number, they choose the address the program reads from. That is why type confusion is a serious bug class, not just a crash.</li></ol></figure>
+<figure><pre><code>#include &lt;stdio.h&gt;
+#include &lt;stdlib.h&gt;
+
+enum kind { NUM, STR };
+struct value { enum kind kind; union { long num; const char *str; } u; };
+
+void show(const struct value *v) {
+    switch (v-&gt;kind) {               /* read the tag before the payload */
+    case STR: printf(&quot;%s\n&quot;, v-&gt;u.str); break;
+    case NUM: printf(&quot;%ld\n&quot;, v-&gt;u.num); break;
+    default:  fprintf(stderr, &quot;bad kind\n&quot;); abort();
+    }
+}
+
+int main(int argc, char **argv) {
+    struct value a = { STR, { .str = &quot;ana&quot; } };
+    struct value b = { NUM, { .num = 1234 } };
+    show(&amp;a);
+    if (argc &gt; 1) b.u.num = strtol(argv[1], NULL, 0);
+    show(&amp;b);
+    return 0;
+}</code></pre><figcaption>Fixed: the tag is checked before the payload is interpreted, and an unknown tag stops the program instead of guessing.</figcaption></figure>
+<p>Why the fix works: the code reads the union only as the type the tag says it holds. In C++, the same bug appears as casting a base-class pointer to the wrong derived class. Type confusion is common in browser JavaScript engines, where an optimizing compiler wrongly assumes an object's type. Project Zero's list of in-the-wild zero-day root cause analyses includes, for example, Firefox CVE-2019-17026 (type confusion in IonMonkey, Firefox's optimizing JavaScript compiler) and Chrome CVE-2021-30551 (type confusion in V8, Chrome's JavaScript engine).</p>
+<aside><strong>Key:</strong> <p>Uninitialized reads leak what came before; type confusion reinterprets what is there. Both are fixed the same way in spirit: never let code read bytes whose meaning it has not established, by initializing first and checking tags before use.</p></aside>
+<section><p><strong>Quiz:</strong> Why did build_reply print hunter2 although it never touched check_password's variable?</p><ol type="A"><li>printf prints its previous output again when a buffer is empty</li><li>The compiler merged the two arrays on purpose</li><li>check_password returned the secret in a register that printf read</li><li>Both functions' frames used the same stack addresses, and returning from check_password left its bytes in place</li></ol><details><summary>Answer</summary><p><strong>Both functions' frames used the same stack addresses, and returning from check_password left its bytes in place</strong>. Frames are reused, not wiped. The uninitialized reply started with the bytes check_password left behind.</p></details></section>
+<section><p><strong>Quiz:</strong> Which is the best fix for show() in the tagged-union example?</p><ol type="A"><li>Cast <code>v-&gt;u.num</code> to a pointer explicitly</li><li>Switch on <code>v-&gt;kind</code> and read only the member the tag names; reject unknown tags</li><li>Make the union bigger</li><li>Catch the crash with a signal handler</li></ol><details><summary>Answer</summary><p><strong>Switch on <code>v-&gt;kind</code> and read only the member the tag names; reject unknown tags</strong>. The bug is reading a member the tag does not vouch for. Checking the tag first removes the confusion; casting just hides it, and catching the crash leaves a chosen-address read possible.</p></details></section>
+<p><a href="/courses/memory-safety-bugs/9">← Use-after-free and double free: dangling pointers</a>  ·  <a href="/courses/memory-safety-bugs/11">Format string bugs: when user text becomes instructions →</a></p>
+</main></div>
+  </body>
+</html>

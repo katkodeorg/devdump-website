@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Why a concurrent test can pass a million times and still be wrong (Concurrency testing with loom, shuttle, Miri and ThreadSanitizer, lesson 1) | DevDump</title>
+    <meta name="description" content="From the memory ordering course you know that atomics come with orderings like Acquire and Release, and from the locking course you know how a mutex turns a critical section into one indivisible step. This course is about the other half of the job: proving to yourself that the code is actually…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/concurrency-testing/1" />
+    <meta property="og:title" content="Why a concurrent test can pass a million times and still be wrong (Concurrency testing with loom, shuttle, Miri and ThreadSanitizer, lesson 1)" />
+    <meta property="og:description" content="From the memory ordering course you know that atomics come with orderings like Acquire and Release, and from the locking course you know how a mutex turns a critical section into one indivisible step. This course is about the other half of the job: proving to yourself that the code is actually…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/concurrency-testing/1" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/concurrency-testing.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Why a concurrent test can pass a million times and still be wrong","url":"https://devdump.katkode.com/courses/concurrency-testing/1","isPartOf":{"@type":"Course","name":"Concurrency testing with loom, shuttle, Miri and ThreadSanitizer","url":"https://devdump.katkode.com/courses/concurrency-testing"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/concurrency-testing.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/concurrency-testing">Concurrency testing with loom, shuttle, Miri and ThreadSanitizer</a> · lesson 1 of 8</p><h1>Why a concurrent test can pass a million times and still be wrong</h1>
+<p>From the memory ordering course you know that atomics come with orderings like <code>Acquire</code> and <code>Release</code>, and from the locking course you know how a mutex turns a critical section into one indivisible step. This course is about the other half of the job: <strong>proving to yourself that the code is actually right</strong>, using two main tools. <em>loom</em> is a Rust library that runs a test under every relevant thread schedule. <em>ThreadSanitizer</em> (TSan) is a compiler plus runtime that watches a real run and reports data races. Later lessons add the middle ground between them (shuttle's randomized schedulers and the Miri interpreter) and end with a full debugging session.</p>
+<p>Start with a bug that every atomic beginner writes. Two threads each read a shared counter, then write back the value plus one. Every single access is atomic, so there is no data race in the language sense. Yet the read and the write are two separate steps, and another thread can sneak in between them.</p>
+<figure><pre><code>use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering::{Acquire, Release}};
+use std::thread;
+
+#[test]
+fn two_increments() {
+    let num = Arc::new(AtomicUsize::new(0));
+    let ths: Vec&lt;_&gt; = (0..2).map(|_| {
+        let num = num.clone();
+        thread::spawn(move || {
+            let curr = num.load(Acquire);   // step L: read
+            num.store(curr + 1, Release);   // step S: write back
+        })
+    }).collect();
+    for th in ths { th.join().unwrap(); }
+    assert_eq!(2, num.load(Acquire));
+}</code></pre><figcaption>The README example of loom, written here against <code>std</code>, Rust's standard library. Each thread does a load (L) then a store (S).</figcaption></figure>
+<section><p><strong>Predict:</strong> You run this test 10,000 times on your laptop. Each run, the two threads do 2 steps each, so there are 6 possible orders of the 4 steps. In how many of those 6 orders does the assertion fail, and how often do you expect to see it fail in practice?</p><details><summary>Answer</summary><p>Enumerating all 6 orders with a script: <strong>4 of 6 fail</strong>. Only the two fully serial orders (L1 S1 L2 S2 and L2 S2 L1 S1) end at 2; any order where both loads happen before both stores ends at 1. Yet in practice the test usually passes, because spawning a thread takes far longer than two atomic instructions, so the first thread usually finishes before the second even starts. Failing orders are common in the space of schedules but rare in the schedules a real machine actually picks.</p></details></section>
+<figure><p><strong>Animation: Same code, two schedules, two answers</strong></p><ol><li>Serial schedule L1 S1 L2 S2: thread 1 reads 0 and writes 1, then thread 2 reads 1 and writes 2. The assertion holds. This is what the OS usually gives you.</li><li>Schedule L1 L2 S1 S2: both threads read 0 before either writes, so both write 1. One increment is lost and the assertion fails. Every single access was atomic.</li><li>The window that matters is the gap between L1 and S1. A failing run needs thread 2's load to land inside it. On real hardware that gap is a few instructions wide, so most runs miss it.</li></ol></figure>
+<aside><strong>Warn:</strong> <p>An atomic load followed by an atomic store is <strong>not</strong> an atomic read-modify-write. The fix here is <code>num.fetch_add(1, AcqRel)</code>, which makes L and S one indivisible step. Atomics remove data races; they do not remove race conditions in your logic.</p></aside>
+<p>Why not just run the test in a loop? Model it. Suppose a given run hits the bad window with probability $p$, independently each time. After $N$ runs, the chance you have seen the bug at least once is one minus ($1-p$ raised to the power $N$). Here is where that comes from: each run misses the bug with probability $1-p$, and because runs are independent, missing it in all $N$ runs means multiplying that miss chance $N$ times, giving $1-p$ raised to the power $N$. Seeing it at least once is everything else, so subtract that from one. With $p = 10^{-6}$ a script gives about 1% after 10,000 runs, 63% after a million runs, and you need about 3 million runs to reach 95%. The 63% is no accident: when $N = 1/p$, $1-p$ raised to the power $N$ is close to $1/e$, about 0.37.</p>
+<figure><pre><code class="language-latex">\Pr[\text{bug seen in } N \text{ runs}] = 1-(1-p)^N</code></pre><figcaption>A simplified model: real runs are not independent, and p depends on the machine, the load and the compiler, which is exactly why you cannot rely on it.</figcaption></figure>
+<figure><p><strong>Animation: How many stress runs until the bug shows up?</strong></p><ol><li>With p = 1e-6, 10,000 runs see the bug only about 1% of the time. A green CI run tells you almost nothing.</li><li>Make the bug ten times rarer (p = 1e-7) and the curve slides a decade to the right. A tiny change in timing, like a faster CPU, can do this.</li><li>Rarer still (p = 1e-8) and even 100 million runs only reach about 63%. Worse, some bugs have p = 0 on your hardware: a weak-ordering bug that needs Arm reordering never appears on x86, however many runs.</li></ol></figure>
+<p>The loom documentation spells out the last point: when orderings weaker than <code>SeqCst</code> are involved, a bug may only occur on hardware with particular memory characteristics, so <strong>no</strong> amount of iteration on other hardware will show it. That is the motivation for the two main tools in this course:</p>
+<ul><li><strong>loom</strong> stops relying on luck. It takes control of the scheduler and the memory model and systematically walks through the possible executions of a small test.</li><li><strong>ThreadSanitizer</strong> stops relying on the bug <em>crashing</em>. It watches one ordinary run and flags any two conflicting accesses that are not ordered by synchronization, even if this run happened to produce the right answer.</li></ul>
+<aside><strong>Key:</strong> <p>A concurrent test that passes tells you only that the schedules your machine happened to pick were fine. To learn anything about the others you must either enumerate schedules (loom) or check the ordering rules on the schedule you got (TSan).</p></aside>
+<section><p><strong>Quiz:</strong> Your lock-free queue test passed 50,000 times on an x86 laptop. A teammate says it is now safe to ship to Arm servers. What is the strongest objection?</p><ol type="A"><li>50,000 runs is too few; 5 million runs would be enough</li><li>x86 hardware keeps more orderings than Arm, so a missing Release or Acquire may simply be invisible there and still break on Arm</li><li>The test should have been run in debug mode instead of release mode</li><li>Lock-free code cannot be tested at all, only proven</li></ol><details><summary>Answer</summary><p><strong>x86 hardware keeps more orderings than Arm, so a missing Release or Acquire may simply be invisible there and still break on Arm</strong>. Running more often only samples more schedules of the same hardware memory model. Weak-ordering bugs that x86's stronger hardware ordering hides have probability zero there, so no count of x86 runs covers them. A tool that models the language memory model, like loom, can explore those executions.</p></details></section>
+<section><p><strong>Quiz:</strong> In the two-thread load-then-store counter, which change makes every schedule end at 2?</p><ol type="A"><li>Use <code>SeqCst</code> for both the load and the store</li><li>Add a <code>thread::sleep</code> between the load and the store</li><li>Replace the load and store with a single <code>fetch_add(1, AcqRel)</code></li><li>Spawn the second thread only after the first has been spawned</li></ol><details><summary>Answer</summary><p><strong>Replace the load and store with a single <code>fetch_add(1, AcqRel)</code></strong>. The bug is that read and write are two steps. Stronger orderings still let another thread run between them, and sleeping only makes that more likely. <code>fetch_add</code> is one atomic read-modify-write, so no thread can observe or write between the read and the write.</p></details></section>
+<p>  <a href="/courses/concurrency-testing/2">How loom takes over the scheduler and walks every schedule →</a></p>
+</main></div>
+  </body>
+</html>

@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Ordering, fences, timeouts and recovering from errors (RDMA: kernel-bypass networking with verbs, lesson 8) | DevDump</title>
+    <meta name="description" content="App A writes a 4 KB record into B's memory with RDMA WRITE and then wants B to process it. B gets no completion for a WRITE (lesson 6), so A follows it with a small SEND. Could B see the SEND and still read a stale record? On a Reliable Connection, no. The NVIDIA manual says RC packets are…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/rdma/8" />
+    <meta property="og:title" content="Ordering, fences, timeouts and recovering from errors (RDMA: kernel-bypass networking with verbs, lesson 8)" />
+    <meta property="og:description" content="App A writes a 4 KB record into B's memory with RDMA WRITE and then wants B to process it. B gets no completion for a WRITE (lesson 6), so A follows it with a small SEND. Could B see the SEND and still read a stale record? On a Reliable Connection, no. The NVIDIA manual says RC packets are…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/rdma/8" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/rdma.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Ordering, fences, timeouts and recovering from errors","url":"https://devdump.katkode.com/courses/rdma/8","isPartOf":{"@type":"Course","name":"RDMA: kernel-bypass networking with verbs","url":"https://devdump.katkode.com/courses/rdma"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/rdma.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/rdma">RDMA: kernel-bypass networking with verbs</a> · lesson 8 of 14</p><h1>Ordering, fences, timeouts and recovering from errors</h1>
+<p>App A writes a 4 KB record into B's memory with RDMA WRITE and then wants B to process it. B gets no completion for a WRITE (lesson 6), so A follows it with a small SEND. Could B see the SEND and still read a stale record?</p>
+<p>On a Reliable Connection, no. The NVIDIA manual says RC packets are delivered in order, and a send queue executes its WRs in order, so the SEND's data cannot be placed before the WRITE's. The <code>ibv_reg_mr</code> man page adds the visibility half: a completion ensures that all data is visible, <em>including data from prior transfers</em>. So when B polls the receive CQE for the SEND, the record is already in memory. This &quot;data, then notify&quot; pattern underlies most RDMA protocols. A WRITE completion at the requester means the responder acknowledged the data, not that it is durable: for persistent memory the InfiniBand specification (release 1.5) added RDMA FLUSH and ATOMIC WRITE (rdma-core <code>ibv_wr_flush</code> and <code>ibv_wr_atomic_write</code>), and the older workaround is a READ after the WRITE.</p>
+<figure><pre><code>void data_then_notify(void) {
+    struct ibv_send_wr note = { .wr_id = 2, .sg_list = &amp;note_sge, .num_sge = 1,
+        .opcode = IBV_WR_SEND, .send_flags = IBV_SEND_SIGNALED };
+    struct ibv_send_wr data = { .wr_id = 1, .next = &amp;note, .sg_list = &amp;data_sge,
+        .num_sge = 1, .opcode = IBV_WR_RDMA_WRITE };      /* unsignaled */
+    data.wr.rdma.remote_addr = remote_buf; data.wr.rdma.rkey = remote_rkey;
+    struct ibv_send_wr *bad;
+    ibv_post_send(qp, &amp;data, &amp;bad);   /* WRITE then SEND, one doorbell */
+}</code></pre><figcaption>Data then notify: an unsignaled WRITE chained to a signaled SEND in one ibv_post_send call (syntax-checked against stub headers; not run on RDMA hardware).</figcaption></figure>
+<p>Ordering has one important gap: <strong>RDMA READ</strong> (and atomics, which return data the same way). A READ's data comes back in its response, and the NIC may start the next WR on the send queue before that response has fully arrived. The Linux kernel's RDS (Reliable Datagram Sockets, a socket protocol that runs over RDMA) code carries the comment <em>sometimes you want to put a fence between an RDMA READ and the following SEND</em>, and its patch discussion cites the InfiniBand specification's warning that a SEND can interfere with a preceding READ of the same memory.</p>
+<p>The tool is <code>IBV_SEND_FENCE</code>, valid only on RC QPs. The <code>ibv_wr_post</code> man page defines it in one line: <em>do not start this work request until prior work has completed</em> (<code>ibv_wr_post</code> belongs to the extended <code>ibv_qp_ex</code> posting API, the one where newer operations are added; <code>ibv_post_send</code> takes the same flag). Fence the SEND that depends on a READ, for example one whose payload is the READ's destination buffer, or one that tells the peer it may now overwrite the bytes being read.</p>
+<figure><p><strong>Animation: READ then SEND, without and with a fence (schematic)</strong></p><ol><li>Schematic. A posts READ (fetch a record into buf) then SEND (send buf to a third party). The READ request goes out at once; its response takes a while to come back.</li><li>Without a fence the NIC may start the SEND while the response is still landing, so the SEND can gather buf before it holds the record. Nothing reports an error: the data is just wrong.</li><li>With IBV_SEND_FENCE on the SEND, it waits until the READ has completed. Cost: the pipeline stalls for one response, so fence only the WRs that truly depend on a READ.</li></ol></figure>
+<figure><pre><code>void read_then_release(void) {
+    struct ibv_send_wr rel = { .wr_id = 4, .sg_list = &amp;note_sge, .num_sge = 1,
+        .opcode = IBV_WR_SEND,
+        .send_flags = IBV_SEND_SIGNALED | IBV_SEND_FENCE }; /* wait for the READ */
+    struct ibv_send_wr rd = { .wr_id = 3, .next = &amp;rel, .sg_list = &amp;rd_sge,
+        .num_sge = 1, .opcode = IBV_WR_RDMA_READ };
+    rd.wr.rdma.remote_addr = remote_buf; rd.wr.rdma.rkey = remote_rkey;
+    struct ibv_send_wr *bad;
+    ibv_post_send(qp, &amp;rd, &amp;bad);     /* READ a record, then SEND &quot;slot free&quot; */
+}</code></pre><figcaption>READ a record, then SEND a release message that must not overtake it (syntax-checked against stub headers; not run on RDMA hardware).</figcaption></figure>
+<section><p><strong>Quiz:</strong> A client posts, in one list on an RC QP: RDMA READ of a 64 KB remote record into <code>buf</code>, then a SEND whose payload is <code>buf</code>, with no flags except signaled. The receiver sometimes gets old bytes. What is the fix?</p><ol type="A"><li>Make the READ signaled</li><li>Use a UC QP</li><li>Set IBV_SEND_FENCE on the SEND so it does not start until the READ has completed</li><li>Post the READ with IBV_SEND_INLINE</li></ol><details><summary>Answer</summary><p><strong>Set IBV_SEND_FENCE on the SEND so it does not start until the READ has completed</strong>. The SEND does not wait for the READ's response unless it is fenced, so it may gather buf before the data arrives. Signaling the READ only produces a CQE; the WR order is unchanged. UC has no READ, and inline applies only to SEND and WRITE payloads.</p></details></section>
+<p>Unsignaled WRs (lesson 2) rely on ordering too: the CQE of a signaled WR also proves that every earlier WR on that send queue is done, which is how the application frees their slots. That is why lesson 2's rule from HERD (at most S - 1 consecutive unsignaled WRs on a queue of size S) exists. If none is ever signaled, no CQE ever arrives, the application cannot know that any slot is free, and once S WRs are outstanding the queue is full for good. Receive queues cannot be selectively signaled at all: every receive produces a CQE.</p>
+<figure><p><strong>Animation: An unsignaled send queue that can never drain</strong></p><ol><li>A 4-slot send queue. The program posts WRs 1 to 4, none signaled. The NIC executes them all, but writes no CQE.</li><li>The NIC is done, yet nothing tells the application. Its view: 4 outstanding, 0 free. Posting WR 5 fails because the queue is full, forever.</li><li>The rule: signal at least one WR in every S. With WR 4 signaled, its CQE proves WRs 1 to 4 complete, and all four slots and buffers are reclaimed.</li></ol></figure>
+<p><strong>Timeouts and failure.</strong> On an RC QP, the <code>timeout</code> attribute set at RTS is an exponent: the InfiniBand specification defines the ACK timeout as $4.096 \cdot 2^{\text{timeout}}$ µs. The 4.096 µs base unit is 4096 nanoseconds, and each step of the exponent doubles the wait: 4.096 µs times 2 to the 14th, 16,384, is 67.1 ms. NVIDIA's manual recommends <code>timeout = 14</code>, <code>retry_cnt = 7</code> and <code>rnr_retry = 7</code>. NCCL's documentation counts the total wait before an error as timeout times retry_cnt, so 14 and 7 give about 470 ms, and counting the first try as well, 8 timeouts or about 537 ms. If the peer never acknowledges and the retries run out, the WR completes with <code>IBV_WC_RETRY_EXC_ERR</code>, and the QP moves to the error state; the manual's recovery path is to modify it back to RESET or destroy and recreate it. FaRM puts it simply: network failures are exposed as a terminated connection.</p>
+<figure><p><strong>Animation: Local ACK timeout: 4.096 µs times 2 to the power timeout</strong></p><ol><li>Each step doubles the timeout. timeout = 14 gives 67.1 ms; timeout = 8 gives about 1.05 ms. The value 0 is special: it means wait forever, not 4 µs.</li><li>Total wait before the error, counted as NCCL's documentation does: timeout times retry_cnt, about 470 ms at timeout 14 and retry_cnt 7 (3.8 s at timeout 17). Simplified: real hardware timing varies.</li></ol></figure>
+<aside><strong>Warn:</strong> <p>A short timeout detects dead peers fast but turns a transient congestion spike into a fatal QP error; a long one can stall an application for seconds. Pick it from your fabric's real round-trip and queueing delays, not from habit.</p></aside>
+<p><strong>Recovering after an error.</strong> Once a WR completes with an error status the QP is in the error state, and the NVIDIA manual warns that the remaining completions will all be bad too. Every WR still queued completes with <code>IBV_WC_WR_FLUSH_ERR</code>: it never ran, or its result is unknown. The same flush happens when <code>rdma_disconnect</code> moves a QP to the error state.</p>
+<p>The recovery sequence: (1) treat the first error CQE as the cause; (2) poll until every outstanding WR has come back, flushed or not, and release its buffers; (3) know when you are done, which the Linux kernel's <code>ib_drain_qp</code> does by moving the QP to the error state, posting a marker WR on each queue and waiting for its completion, since a marker is flushed last; (4) destroy the QP or modify it to RESET; (5) reconnect, exchange keys again, and resend whatever the protocol cannot prove was applied.</p>
+<figure><p><strong>Animation: A dead peer, flushed WRs and a reconnect</strong></p><ol><li>Three WRs are queued. WR 1 goes out and no ACK comes back; the NIC retries after each ACK timeout.</li><li>Retries exhausted: WR 1 completes with IBV_WC_RETRY_EXC_ERR and the QP enters the error state.</li><li>WR 2 and WR 3 never ran. They come back as IBV_WC_WR_FLUSH_ERR, followed by the drain marker, so the app knows it has every WR back.</li><li>The app destroys the QP, builds a new one, reconnects (for example with rdma_cm once B is back) and resends WRs 1 to 3.</li></ol></figure>
+<figure><pre><code>void on_error(struct ibv_qp *qp, struct ibv_cq *cq) {
+    struct ibv_qp_attr a = { .qp_state = IBV_QPS_ERR };
+    ibv_modify_qp(qp, &amp;a, IBV_QP_STATE);       /* flush everything still queued */
+    struct ibv_send_wr marker = { .wr_id = 0xD0E, .opcode = IBV_WR_RDMA_WRITE,
+        .send_flags = IBV_SEND_SIGNALED }, *bad;
+    ibv_post_send(qp, &amp;marker, &amp;bad);          /* completes last, as a flush */
+    struct ibv_wc wc;
+    for (;;) {
+        if (ibv_poll_cq(cq, 1, &amp;wc) &lt; 1) continue;
+        /* wc.status == IBV_WC_WR_FLUSH_ERR for each WR that never ran:
+           release its buffer, remember to resend it if it mattered */
+        if (wc.wr_id == 0xD0E) break;          /* everything before it is out */
+    }
+    ibv_destroy_qp(qp);                        /* or modify to RESET and reuse */
+    reconnect();                               /* new QP, new exchange, resend */
+}</code></pre><figcaption>Drain a failed QP with a marker WR, the same idea as the kernel's ib_drain_qp (syntax-checked against stub headers; not run on RDMA hardware).</figcaption></figure>
+<section><p><strong>Quiz:</strong> Your RC QP has <code>timeout = 14</code> and <code>retry_cnt = 7</code>. A peer machine loses power mid-transfer. What does the sender see, and roughly when?</p><ol type="A"><li>Nothing; the WR stays pending forever</li><li>An IBV_WC_RETRY_EXC_ERR completion after on the order of half a second, with the QP in an error state</li><li>An RNR error immediately</li><li>A TCP reset</li></ol><details><summary>Answer</summary><p><strong>An IBV_WC_RETRY_EXC_ERR completion after on the order of half a second, with the QP in an error state</strong>. With no ACKs, the NIC retries after each 67.1 ms timeout; once retry_cnt is exhausted the WR completes with IBV_WC_RETRY_EXC_ERR (about 7 x 67.1 ms = 470 ms, counting the total as timeout times retry_cnt as NCCL's documentation does). RNR is about missing receive buffers on a live peer, not a dead one.</p></details></section>
+<section><p><strong>Quiz:</strong> After a peer reboots, your sender sees one CQE with <code>IBV_WC_RETRY_EXC_ERR</code> and then 31 CQEs with <code>IBV_WC_WR_FLUSH_ERR</code>. What do the 31 mean, and what should the code do with them?</p><ol type="A"><li>They are 31 more peers that died</li><li>They mean the CQ overflowed</li><li>They are duplicates of the first error and can be ignored without bookkeeping</li><li>They are WRs that were still queued when the QP entered the error state; they did not complete, so release their buffers, then reconnect and resend those that matter</li></ol><details><summary>Answer</summary><p><strong>They are WRs that were still queued when the QP entered the error state; they did not complete, so release their buffers, then reconnect and resend those that matter</strong>. An error moves the QP to the error state and every outstanding WR is flushed back with WR_FLUSH_ERR. None of them is known to have been applied remotely, so the protocol must decide which to resend after reconnecting, and their buffers are now free.</p></details></section>
+<p><a href="/courses/rdma/7">← Receives at scale and waiting for completions without spinning</a>  ·  <a href="/courses/rdma/9">Scaling RDMA: NIC caches, QP state and doorbells →</a></p>
+</main></div>
+  </body>
+</html>

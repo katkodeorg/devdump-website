@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>When the code defeats the detector: Miri, fences and annotations (Concurrency testing with loom, shuttle, Miri and ThreadSanitizer, lesson 6) | DevDump</title>
+    <meta name="description" content="TSan learns about synchronization from instrumented atomics and intercepted pthread calls, so it must see all of it. This lesson covers the cases where it cannot, and how to fix each one, plus one more tool. Start with the tool. Miri is an interpreter for Rust's MIR (mid-level intermediate…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/concurrency-testing/6" />
+    <meta property="og:title" content="When the code defeats the detector: Miri, fences and annotations (Concurrency testing with loom, shuttle, Miri and ThreadSanitizer, lesson 6)" />
+    <meta property="og:description" content="TSan learns about synchronization from instrumented atomics and intercepted pthread calls, so it must see all of it. This lesson covers the cases where it cannot, and how to fix each one, plus one more tool. Start with the tool. Miri is an interpreter for Rust's MIR (mid-level intermediate…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/concurrency-testing/6" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/concurrency-testing.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"When the code defeats the detector: Miri, fences and annotations","url":"https://devdump.katkode.com/courses/concurrency-testing/6","isPartOf":{"@type":"Course","name":"Concurrency testing with loom, shuttle, Miri and ThreadSanitizer","url":"https://devdump.katkode.com/courses/concurrency-testing"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/concurrency-testing.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/concurrency-testing">Concurrency testing with loom, shuttle, Miri and ThreadSanitizer</a> · lesson 6 of 8</p><h1>When the code defeats the detector: Miri, fences and annotations</h1>
+<p>TSan learns about synchronization from instrumented atomics and intercepted pthread calls, so it must see <strong>all</strong> of it. This lesson covers the cases where it cannot, and how to fix each one, plus one more tool. Start with the tool. <strong>Miri</strong> is an interpreter for Rust's MIR (mid-level intermediate representation, the form the compiler lowers Rust to before generating machine code). Run your tests with <code>cargo +nightly miri test</code> and Miri executes them step by step, checking each operation for undefined behavior, including data races and, as its README puts it, emulation of <em>some</em> weak memory effects: atomic reads can return outdated values.</p>
+<p>Miri needs no code changes: <code>std</code> types work as they are. Its concurrency comes from a random number generator. With the default <code>-Zmiri-preemption-rate</code> of 0.01, the running thread is preempted at the end of a basic block (a straight-line run of code with one entry and one exit) 1% of the time; the same RNG decides <code>compare_exchange_weak</code> failures and which older store a weak load returns. <code>-Zmiri-seed=N</code> fixes the seed, and <code>-Zmiri-many-seeds=0..16</code> runs each seed in the range as a separate interpreter instance (the default range is 0..64, which the README warns can be slow). The README is honest about coverage: different seeds will still by far not explore all possible executions, and weak memory emulation is not complete.</p>
+<figure><pre><code>// The one-shot channel used for the rest of the course (core lines)
+struct OneShot { data: UnsafeCell&lt;u64&gt;, ready: AtomicBool }
+
+fn send(&amp;self, v: u64) {
+    self.data.with_mut(|p| unsafe { *p = v });
+    self.ready.store(true, Relaxed);      // BUG: should be Release
+}
+fn try_recv(&amp;self) -&gt; Option&lt;u64&gt; {
+    if !self.ready.load(Acquire) { return None; }
+    Some(self.data.with(|p| unsafe { *p }))
+}
+
+// Test A (once): spawn a sender, call try_recv a single time
+// Test B (spin): spawn a sender, loop { try_recv; yield_now } until Some
+
+$ MIRIFLAGS=&quot;-Zmiri-seed=0&quot; cargo +nightly miri test --test spin
+error: Undefined Behavior: Data race detected between (1) non-atomic write on
+  thread `unnamed-2` and (2) non-atomic read on thread `send_then_spin_recv`
+  --&gt; src/lib.rs:36:42
+36 |         Some(self.data.with(|p| unsafe { *p }))
+   |                                          ^^ (2) just happened here
+help: and (1) occurred earlier here
+  --&gt; src/lib.rs:27:41
+27 |         self.data.with_mut(|p| unsafe { *p = v });</code></pre><figcaption>Run here with the nightly Miri. The Relaxed store releases nothing, so the data write and the read are unordered. The full file, including the small std wrapper that provides with and with_mut, is in the lab lesson.</figcaption></figure>
+<section><p><strong>Predict:</strong> Same bug, two test shapes. Test A calls try_recv once right after spawning the sender; test B spins until the value arrives. Out of 32 Miri seeds for A and 16 for B, how many report the data race?</p><details><summary>Answer</summary><p>Run here, one seed at a time: <strong>test A, 0 of 32; test B, 16 of 16.</strong> In test A the main thread almost always loads <code>ready</code> before the sender has run (preemption is only 1% per basic block), sees false and never reads <code>data</code>, so there is no second access to race with. Test B always reaches the read after the write, and Miri's check needs only that both accesses happen without ordering. A detector can only judge accesses your test makes happen.</p></details></section>
+<figure><p><strong>Animation: Miri seeds that report the race (run here)</strong></p><ol><li>The one-shot test almost never reaches the racing read, so all 32 seeds pass. Seeds sample schedules; they cannot create an access the test does not perform.</li><li>The spinning test reaches the read on every seed and every seed reports the race: same code, different test shape.</li><li>With a Release store the write happens before the read, and no seed reports anything for either test.</li></ol></figure>
+<p>So Miri complements loom rather than replacing it. Miri runs ordinary code and also checks the rest of unsafe Rust (out-of-bounds, use-after-free, uninitialized reads, aliasing rules), but each seed is one sampled execution. loom requires loom types and small tests, but enumerates executions within its bounds. The Miri README itself says that to be really sure about complicated atomic code you should use specialized tools such as loom.</p>
+<p>Now TSan's blind spots. A <strong>fence</strong> (<code>atomic_thread_fence</code> in C++, <code>std::sync::atomic::fence</code> in Rust) orders memory accesses without being tied to any one variable; the memory ordering course covers how a Release fence before a Relaxed store publishes data just like a Release store. TSan does not model that. GCC warns about unsupported TSan features unless you pass <code>-Wno-tsan</code>, and its documentation for that flag says ThreadSanitizer does not support <code>std::atomic_thread_fence</code> and can report false positives. The Rust unstable book says the same for <code>fence</code> and for synchronization done in inline assembly. TSan builds its happens-before edges from a release and an acquire on the <em>same object</em>; a standalone fence has no object to attach the clock to.</p>
+<figure><pre><code>int data = 0;                    // plain payload
+std::atomic&lt;bool&gt; ready{false};
+
+void producer() {
+    data = 42;                                              // line 9
+    std::atomic_thread_fence(std::memory_order_release);   // correct C++...
+    ready.store(true, std::memory_order_relaxed);
+}
+void consumer() {
+    while (!ready.load(std::memory_order_acquire)) std::this_thread::yield();
+    std::printf(&quot;data = %d\n&quot;, data);                       // line 20
+}
+
+$ clang++ -std=c++17 -fsanitize=thread -g -O1 -DUSE_FENCE fence.cc &amp;&amp; ./a.out
+WARNING: ThreadSanitizer: data race (pid=29192)
+  Read of size 4 at 0x00010060c000 by thread T1:
+    #0 consumer() fence.cc:20
+  Previous write of size 4 at 0x00010060c000 by thread T2:
+    #0 producer() fence.cc:9
+SUMMARY: ThreadSanitizer: data race fence.cc:20 in consumer()
+data = 42</code></pre><figcaption>Built with Clang on arm64: a report on every one of 3 runs, for a program that is correct under the C++ model. Replacing the fence and Relaxed store with one Release store: no report on 3 of 3 runs.</figcaption></figure>
+<figure><p><strong>Animation: Why TSan misses the fence (simplified model, computed by script)</strong></p><ol><li>Same rules as the vector-clock figure in the TSan lesson; columns are the producer and consumer entries. The producer writes data: TSan records P@1 and the producer ticks to 2.</li><li>Release fence, then a Relaxed store of ready. The fence has no object to carry a clock and the Relaxed store releases nothing, so ready's clock stays [0,0]. This is where the real ordering is lost.</li><li>The consumer's Acquire load sees true and joins ready's clock: max([0,1],[0,0]) = [0,1]. Reading data checks 1 &lt;= C[P] = 0, which fails: a report on correct code.</li><li>Rewrite as a Release store: ready's clock takes the producer's [2,0] (the producer ticks to 3). The Acquire load gives [2,1], 1 &lt;= 2 holds, no report. For one flag, the Release store gives the data the same guarantee.</li></ol></figure>
+<p>The other blind spot is synchronization TSan cannot see at all: a lock built directly on futex system calls or inline assembly, or a lock inside a library that was not compiled with <code>-fsanitize=thread</code>. Rewriting is not always possible, so TSan lets you <em>describe</em> the synchronization. From <code>sanitizer/tsan_interface.h</code>: <code>__tsan_release(addr)</code> and <code>__tsan_acquire(addr)</code> create a happens-before edge from a release on an address to a later acquire on the same address. For a custom mutex there are richer annotations (<code>__tsan_mutex_create</code>, <code>__tsan_mutex_pre_lock</code> and <code>__tsan_mutex_post_lock</code>, <code>__tsan_mutex_pre_unlock</code> and <code>__tsan_mutex_post_unlock</code>), which the header says give better reports with lock sets, detect more bug types such as deadlocks and mutex misuse, and skip the atomics inside the mutex.</p>
+<figure><pre><code>#include &lt;sanitizer/tsan_interface.h&gt;
+int data = 0;
+unsigned flag = 0;
+
+// arm64 release store and acquire load in inline asm: invisible to TSan
+static void store_release(unsigned *p, unsigned v) {
+    asm volatile(&quot;stlr %w1, [%0]&quot; :: &quot;r&quot;(p), &quot;r&quot;(v) : &quot;memory&quot;);
+}
+static unsigned load_acquire(unsigned *p) {
+    unsigned v;
+    asm volatile(&quot;ldar %w0, [%1]&quot; : &quot;=r&quot;(v) : &quot;r&quot;(p) : &quot;memory&quot;);
+    return v;
+}
+
+void producer() {
+    data = 42;
+    __tsan_release(&amp;flag);       // a release on &amp;flag happens here
+    store_release(&amp;flag, 1);
+}
+void consumer() {
+    while (load_acquire(&amp;flag) == 0) std::this_thread::yield();
+    __tsan_acquire(&amp;flag);       // the matching acquire, after the flag was seen
+    std::printf(&quot;data = %d\n&quot;, data);
+}
+
+// Without the two annotations (run here):
+//   SUMMARY: ThreadSanitizer: data race asmflag.cc:31 in consumer()
+// With them: 3 of 3 runs print data = 42 and no report.</code></pre><figcaption>Built with Clang on arm64. The hardware ordering was always correct; the annotations only tell TSan about it.</figcaption></figure>
+<aside><strong>Warn:</strong> <p>An annotation is a promise TSan believes without checking. Put <code>__tsan_release</code> after the store, or <code>__tsan_acquire</code> before the load has seen the flag, and you can hide a real race or keep a false one. The header says it directly for mutex annotations: the annotated mutex code itself is not checked for correctness. Test the primitive itself with loom; annotate only its callers' view.</p></aside>
+<p>The same detector appears elsewhere. Go's <code>-race</code> flag links the ThreadSanitizer runtime (the <code>runtime/race</code> README says it is based on ThreadSanitizer); the Go docs give typical costs of 5 to 10 times more memory and 2 to 20 times more time. Run here on a goroutine and the main goroutine both incrementing a counter, <code>go run -race</code> printed <code>WARNING: DATA RACE</code> with both stacks and exited with status 66. Valgrind (a framework that runs an unmodified binary on a simulated CPU, adding checks as it translates the machine code) ships <strong>Helgrind</strong> and <strong>DRD</strong>, which take another route: they run your existing binary under Valgrind, so nothing is recompiled, and both reason with happens-before. The DRD manual says most applications run 20 to 50 times slower than a native single-threaded run (Valgrind is not run here). For exhaustive checking of C11 litmus tests with herd7 or GenMC, see the memory ordering course.</p>
+<section><p><strong>Quiz:</strong> TSan reports a race on a payload that your C++ code publishes with <code>atomic_thread_fence(memory_order_release)</code> followed by a Relaxed store of a flag, read with an Acquire load. You are sure the code is correct. What is the cleanest fix?</p><ol type="A"><li>Replace the fence and Relaxed store with one Release store of the flag</li><li>Add the payload to a TSan suppressions file</li><li>Switch the build to -O3 so the fence is optimized out</li><li>Make the payload a Relaxed atomic so TSan stops tracking it</li></ol><details><summary>Answer</summary><p><strong>Replace the fence and Relaxed store with one Release store of the flag</strong>. TSan does not model standalone fences, so it never sees the release. A Release store on the flag gives the same guarantee for this publish and is something TSan models. Suppressing hides future real races on that location, and a Relaxed payload hides the problem from TSan without fixing anything for other tools.</p></details></section>
+<section><p><strong>Quiz:</strong> A teammate annotates a hand-written spin lock: they call <code>__tsan_acquire(&amp;lock)</code> at the top of <code>lock()</code>, before the loop that waits for the lock word to become free, and <code>__tsan_release(&amp;lock)</code> at the end of <code>unlock()</code>. What goes wrong?</p><ol type="A"><li>Nothing: any acquire on the same address creates the edge</li><li>TSan crashes on annotations inside loops</li><li>The acquire runs before the previous owner's release has been observed, so the edge can be missing and races inside the critical section may still be reported</li><li>Every critical section is reported as a deadlock</li></ol><details><summary>Answer</summary><p><strong>The acquire runs before the previous owner's release has been observed, so the edge can be missing and races inside the critical section may still be reported</strong>. An acquire takes the clock that the address holds at that moment. Called before the lock word shows the previous owner's unlock, it can pick up an old clock, so the critical sections are not ordered in TSan's view. Put the acquire after the loop that observes the lock as free.</p></details></section>
+<section><p><strong>Quiz:</strong> <code>MIRIFLAGS=&quot;-Zmiri-many-seeds&quot;</code> runs your concurrent test under 64 seeds with no report. What is the strongest justified conclusion?</p><ol type="A"><li>The code has no data races</li><li>The code has no undefined behavior on any schedule</li><li>The code is correct on Arm</li><li>None of those 64 sampled executions hit undefined behavior; other schedules and weak-memory outcomes may still fail</li></ol><details><summary>Answer</summary><p><strong>None of those 64 sampled executions hit undefined behavior; other schedules and weak-memory outcomes may still fail</strong>. Each seed is one sampled execution. The Miri README says seeds will still by far not explore all possible executions and that weak memory emulation is incomplete. Pair it with loom for exhaustive checking of small cores.</p></details></section>
+<p><a href="/courses/concurrency-testing/5">← ThreadSanitizer: catching races with vector clocks at runtime</a>  ·  <a href="/courses/concurrency-testing/7">Choosing among loom, shuttle, Miri and ThreadSanitizer in a project →</a></p>
+</main></div>
+  </body>
+</html>

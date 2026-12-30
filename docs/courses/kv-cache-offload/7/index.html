@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Fewer bytes, more hits: KV compression and non-prefix reuse (KV cache offloading: tiers, reload vs recompute, capacity and reuse, lesson 7) | DevDump</title>
+    <meta name="description" content="Two limits are left over from earlier lessons. Slow tiers lose to recompute because KV is big, and a hit must be a contiguous prefix. LMCache ships one technique for each: CacheGen shrinks the stored bytes and CacheBlend reuses chunks that are not a prefix. A tiny example first. An 8K-token prompt…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/kv-cache-offload/7" />
+    <meta property="og:title" content="Fewer bytes, more hits: KV compression and non-prefix reuse (KV cache offloading: tiers, reload vs recompute, capacity and reuse, lesson 7)" />
+    <meta property="og:description" content="Two limits are left over from earlier lessons. Slow tiers lose to recompute because KV is big, and a hit must be a contiguous prefix. LMCache ships one technique for each: CacheGen shrinks the stored bytes and CacheBlend reuses chunks that are not a prefix. A tiny example first. An 8K-token prompt…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/kv-cache-offload/7" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/kv-cache-offload.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Fewer bytes, more hits: KV compression and non-prefix reuse","url":"https://devdump.katkode.com/courses/kv-cache-offload/7","isPartOf":{"@type":"Course","name":"KV cache offloading: tiers, reload vs recompute, capacity and reuse","url":"https://devdump.katkode.com/courses/kv-cache-offload"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/kv-cache-offload.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/kv-cache-offload">KV cache offloading: tiers, reload vs recompute, capacity and reuse</a> · lesson 7 of 8</p><h1>Fewer bytes, more hits: KV compression and non-prefix reuse</h1>
+<p>Two limits are left over from earlier lessons. Slow tiers lose to recompute because KV is big, and a hit must be a contiguous prefix. LMCache ships one technique for each: <strong>CacheGen</strong> shrinks the stored bytes and <strong>CacheBlend</strong> reuses chunks that are not a prefix.</p>
+<p>A tiny example first. An 8K-token prompt of Llama 3 8B has 1 GiB of KV. Read from an object store at 1 GB/s it takes 1,074 ms, while recomputing takes 330 ms, so the tier is useless. Make the bytes about 7 times smaller, as CacheGen does below, and the read takes about 152 ms: now the slow tier wins.</p>
+<p>CacheGen (Liu et al., SIGCOMM 2024) encodes KV the way a video codec encodes frames. Three measured properties drive it.</p>
+<ol><li>Within a layer and channel, nearby tokens have similar values. So it splits the context into groups of 10 tokens, keeps the first (<strong>anchor</strong>) token at 8-bit precision, and stores every other token as a <strong>delta</strong>, its difference from the anchor, which is concentrated near zero.</li><li>Errors in shallow layers hurt answers more than errors in deep ones. So it quantizes the deltas of the first third of the layers most finely and the last third most coarsely.</li><li>Values grouped by layer and channel have low entropy. So an <strong>arithmetic coder</strong>, a lossless code that spends fewer bits on frequent symbols, packs the quantized deltas using a probability table profiled offline for each layer and channel.</li></ol>
+<p>Decoding runs on the GPU and is pipelined with the transfer of the next chunk.</p>
+<p>CacheGen also adapts to the network. It splits a context into chunks (1.5K tokens by default in the paper), encodes each at several quantization levels ahead of time, measures the throughput of the chunk just sent, and picks the level for the next chunk that keeps loading within the TTFT target; if bandwidth collapses it sends the chunk as text and lets the GPU recompute it.</p>
+<p>Reported results: KV 3.5 to 4.3x smaller than a quantization baseline at similar quality, and 3.2 to 3.7x lower delay to fetch and process the context. On Mistral-7B with the LongChat dataset, 8-bit KV took 622 MB and CacheGen 176 MB (3.5x), at a quality score of 0.98 against 1.00. Since 8-bit is half of BF16, that is about 7x smaller than the BF16 KV this course has been loading.</p>
+<figure><p><strong>Animation: 8K-token prompt, Llama 3 8B: load time at three KV sizes</strong></p><ol><li>BF16 KV, as in the reload-or-recompute lesson: every tier but the object store beats the 330 ms prefill.</li><li>8-bit KV halves every load. The object store still needs 537 ms, more than recomputing.</li><li>CacheGen-level compression, about 7x smaller than BF16: the object store now loads in 152 ms and beats prefill. Decoding time is assumed hidden behind the transfer, as CacheGen pipelines it.</li></ol></figure>
+<figure><pre><code class="language-latex">B^{\ast} = \frac{n\, b_{kv}\, F}{c \cdot \text{FLOPs}(n)}: \quad 3.26 \;(c=1),\quad 1.63 \;(c=2),\quad 0.46 \;(c \approx 7) \text{ GB/s at } n = 8192</code></pre><figcaption>The break-even bandwidth from the reload-or-recompute lesson, with stored bytes divided by a compression ratio c. Any tier faster than B* should be read. Compression lowers the bar by exactly c.</figcaption></figure>
+<aside><strong>Warn:</strong> <p>Compression is not free. CacheGen is lossy (0.98 vs 1.00 above), so measure answer quality, and its decoder needs GPU time that must stay hidden behind the transfer. The simplest 8-bit option is the engine's own FP8 KV cache (vLLM offers it as a setting), which halves HBM use and every transfer with no separate codec; CacheGen goes further for a slow link.</p></aside>
+<p>Now the prefix rule. In retrieval-augmented generation (RAG) a prompt looks like [system][chunk A][chunk B][chunk C][question], and the next query retrieves the same chunks in a different order, or a different mix. With chained hashes only the leading run of identical tokens hits: the system prompt and at most the first chunk.</p>
+<p>Earlier systems reused chunks anyway. Prompt Cache (Gim et al.) has the user declare reusable <strong>prompt modules</strong> in a schema, gives each module its own range of position IDs, and concatenates their precomputed attention states. This <strong>full KV reuse</strong> keeps positions correct but ignores <strong>cross-attention</strong>, CacheBlend's name for attention between chunks (not the encoder-decoder cross-attention of the Transformer course): a chunk's KV was computed without seeing the chunks before it, so tokens whose meaning depends on an earlier chunk do not reflect it, and answers that need facts from two chunks can go wrong.</p>
+<p>CacheBlend (Yao et al., EuroSys 2025) reuses each chunk's KV wherever it lands and recomputes a few tokens per layer to restore cross-attention.</p>
+<ol><li>Fix positions. With rotary position embedding (RoPE), moving a key to a new position is one multiplication by a rotation matrix, a cheap one-time step.</li><li>At the first layer, recompute every token and measure each token's <strong>KV deviation</strong>, the distance between its reused KV and its freshly computed KV.</li><li>Keep the tokens with the largest deviation (<strong>HKVD</strong>, high-KV-deviation tokens), recompute only those at the next layer, and narrow the set slightly at each layer. This works because tokens that deviate at one layer tend to deviate at the next.</li></ol>
+<p>In the paper about 10 to 15% of tokens carried most of the deviation, and recomputing 15% kept quality close to a full prefill. Compute is proportional to the tokens selected.</p>
+<figure><p><strong>Animation: Four cached chunks, reused in a new order (toy, 5 tokens each)</strong></p><ol><li>Chunks A to D were retrieved before, and each chunk's KV was computed on its own and stored. The new query retrieves them in the order C, A, D, B.</li><li>Prefix caching walks from the first token: C1 is not where A1 was, so not one chunk hits. All 20 tokens are recomputed.</li><li>Full KV reuse loads every chunk with positions fixed. Fast, but A's tokens never attended to C, and D's never attended to C or A.</li><li>CacheBlend, layer 1: recompute all tokens once to see whose KV changes when the real preceding chunks are present. That is 1/32 of a full prefill for a 32-layer model.</li><li>Layers 2 to 32: only the 3 tokens with the largest deviation (15%) are recomputed; the rest use the loaded KV. Toy positions; real HKVD tokens are wherever cross-attention matters.</li></ol></figure>
+<figure><pre><code># CacheBlend-style estimate on Llama 3 8B (course cost model, 400 TFLOPS, 50 GB/s DRAM tier).
+P, L, d, F, B = 6.979e9, 32, 4096, 400e12, 50e9
+bkv = 2 * 32 * 8 * 128 * 2                     # 131,072 bytes per token
+def prefill(n, start=0):                       # FLOPs for tokens start..n-1, causal
+    m = n - start
+    return 2*P*m + 2*L*d*(n*n - start*start)
+chunks, q, r = 4 * 512, 32, 0.15               # 4 retrieved chunks, a 32-token question
+n = chunks + q
+full = prefill(n)
+prefix = prefill(n, 512)                       # at best the first chunk is a cached prefix
+load_ms = chunks * bkv / B * 1e3
+sel = round(r * chunks)
+# layer 1 recomputes every chunk token to find deviations; layers 2..32 recompute r of them
+blend = (1/L + r*(L-1)/L) * prefill(chunks) + prefill(n, chunks)
+reuse = prefill(n, chunks)                     # full KV reuse: only the question
+ms = lambda f: f / F * 1e3
+print(f&quot;recomputed tokens per layer at {r:.0%}: {sel} of {chunks}&quot;)
+print(f&quot;full prefill      {ms(full):6.1f} ms&quot;)
+print(f&quot;prefix caching    {ms(prefix):6.1f} ms (first chunk hit at best)&quot;)
+print(f&quot;full KV reuse     {max(load_ms, 0) + ms(reuse):6.1f} ms (load {load_ms:.1f} + question {ms(reuse):.1f})&quot;)
+lay_load, lay_comp = load_ms / L, ms(blend) / L
+print(f&quot;CacheBlend        compute {ms(blend):.1f} ms, load {load_ms:.1f} ms, &quot;
+      f&quot;per layer {lay_comp:.2f} vs {lay_load:.2f} ms&quot;)
+print(f&quot;  pipelined TTFT  {max(load_ms, ms(blend)) + min(load_ms, ms(blend))/L:6.1f} ms&quot;)</code></pre><figcaption>The course's cost model applied to CacheBlend. Simplified: real kernels, the deviation pass and RoPE fixes add overhead. Output is in the next block.</figcaption></figure>
+<p>Output:</p>
+<pre><code>recomputed tokens per layer at 15%: 307 of 2048
+full prefill        75.4 ms
+prefix caching      57.4 ms (first chunk hit at best)
+full KV reuse        6.6 ms (load 5.4 + question 1.2)
+CacheBlend        compute 14.3 ms, load 5.4 ms, per layer 0.45 vs 0.17 ms
+  pipelined TTFT    14.5 ms</code></pre>
+<p>Four retrieved chunks of 512 tokens in a new order plus a 32-token question. CacheBlend recomputes 307 of the 2,048 chunk tokens per layer; loading the chunks' 268 MB from DRAM pipelines with that compute layer by layer, so TTFT is about 14.5 ms against 57.4 ms for the best case of prefix caching. This idealized model gives 4x over prefix caching and 5.2x over full prefill; on real hardware the paper measured 2.2 to 3.3x lower TTFT than full KV recompute.</p>
+<p>The same overlap logic picks the recompute ratio and the storage device. CacheBlend's loading controller chooses a ratio whose recompute time per layer hides behind the load time per layer. For Llama-7B with a 4K context, recomputing 15% took 3 ms per layer while loading a layer from NVMe took 16 ms, so recompute was free; for Llama-70B it was 7 ms of recompute against 4 ms of loading, so it was not. Given a fixed ratio, the controller can instead pick the cheapest device whose load time still hides the recompute. LMCache exposes CacheBlend as a server option (<a href="https://docs.lmcache.ai/kv_cache_optimizations/cacheblend.html">docs</a>): <code>lmcache server --engine-type blend</code>.</p>
+<aside><strong>Key:</strong> <p>Compression lowers the break-even bandwidth by the compression ratio, which can turn a slow tier from useless to worth reading. Position-independent reuse turns reordered RAG chunks into hits. Both trade a little accuracy, so measure answer quality, not only TTFT.</p></aside>
+<section><p><strong>Quiz:</strong> A RAG service caches each retrieved chunk's KV separately, fixes RoPE positions when chunks are concatenated in a new order, and skips all recomputation. Answers that need facts from two chunks get worse. Why?</p><ol type="A"><li>The RoPE fix shifts every key by the wrong angle</li><li>Each chunk's KV was computed without attending to the chunks now before it, so cross-chunk dependencies are missing</li><li>Chained hashes collide when chunks are reordered</li><li>The question's KV is loaded from the cache instead of computed</li></ol><details><summary>Answer</summary><p><strong>Each chunk's KV was computed without attending to the chunks now before it, so cross-chunk dependencies are missing</strong>. Positions are fixed correctly, but KV at every layer after the first depends on what each token attended to. A chunk computed alone never saw its new neighbours, so its later-layer KV lacks that context. CacheBlend recomputes the few tokens whose KV deviates most to restore it.</p></details></section>
+<section><p><strong>Quiz:</strong> You serve Llama 3 8B with 8K-token prompts on a GPU sustaining 400 TFLOPS and keep cold KV in an object store that delivers 1 GB/s. Which stored format makes reading beat recomputing?</p><ol type="A"><li>BF16, as computed</li><li>8-bit quantized KV</li><li>None: at 1 GB/s recomputing always wins</li><li>A CacheGen-style encoding about 7x smaller than BF16</li></ol><details><summary>Answer</summary><p><strong>A CacheGen-style encoding about 7x smaller than BF16</strong>. Recompute is 330 ms. BF16 needs 1,074 ms and 8-bit 537 ms, both slower. At about 7x smaller the read is 152 ms, faster than prefill, because break-even bandwidth falls from 3.26 to about 0.46 GB/s.</p></details></section>
+<p><a href="/courses/kv-cache-offload/6">← Eviction and placement: what stays, what sinks, what is dropped</a>  ·  <a href="/courses/kv-cache-offload/8">Hands-on: configure an offload tier and measure it →</a></p>
+</main></div>
+  </body>
+</html>

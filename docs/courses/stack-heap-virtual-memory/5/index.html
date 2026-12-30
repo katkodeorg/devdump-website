@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Walking an x86-64 page table, bit by bit (Stack vs heap, virtual memory, paging and TLB, lesson 5) | DevDump</title>
+    <meta name="description" content="Stack and heap addresses are virtual: the prerequisite course showed that a per-process page table maps virtual page numbers to physical frames, and that a multi-level tree keeps that table small. This lesson makes it exact for x86-64 with 4 KiB pages, so you can take any 64-bit pointer and say…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/stack-heap-virtual-memory/5" />
+    <meta property="og:title" content="Walking an x86-64 page table, bit by bit (Stack vs heap, virtual memory, paging and TLB, lesson 5)" />
+    <meta property="og:description" content="Stack and heap addresses are virtual: the prerequisite course showed that a per-process page table maps virtual page numbers to physical frames, and that a multi-level tree keeps that table small. This lesson makes it exact for x86-64 with 4 KiB pages, so you can take any 64-bit pointer and say…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/stack-heap-virtual-memory/5" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/stack-heap-virtual-memory.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Walking an x86-64 page table, bit by bit","url":"https://devdump.katkode.com/courses/stack-heap-virtual-memory/5","isPartOf":{"@type":"Course","name":"Stack vs heap, virtual memory, paging and TLB","url":"https://devdump.katkode.com/courses/stack-heap-virtual-memory"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/stack-heap-virtual-memory.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/stack-heap-virtual-memory">Stack vs heap, virtual memory, paging and TLB</a> · lesson 5 of 8</p><h1>Walking an x86-64 page table, bit by bit</h1>
+<p>Stack and heap addresses are <strong>virtual</strong>: the prerequisite course showed that a per-process page table maps virtual page numbers to physical frames, and that a multi-level tree keeps that table small. This lesson makes it exact for x86-64 with 4 KiB pages, so you can take any 64-bit pointer and say precisely which table entries the hardware reads.</p>
+<p>The numbers come from the page size. A 4 KiB page needs a 12-bit <strong>offset</strong> ($2^{12} = 4096$). Each page-table node is itself one 4 KiB page of 8-byte entries, so it holds 512 entries and is indexed by 9 bits. Four levels of 9 bits plus the 12-bit offset give $4 \times 9 + 12 = 48$ bits of virtual address. Linux names the levels, from the top, page global directory (PGD), page upper directory (PUD), page middle directory (PMD) and page table entry (PTE), the last level. A fifth name, P4D (page level 4 directory), belongs to the extra level used by 5-level paging and is folded away when the hardware uses only four.</p>
+<figure><pre><code class="language-latex">\underbrace{b_{63..48}}_{\text{copies of } b_{47}}\ \underbrace{b_{47..39}}_{\text{PGD}}\ \underbrace{b_{38..30}}_{\text{PUD}}\ \underbrace{b_{29..21}}_{\text{PMD}}\ \underbrace{b_{20..12}}_{\text{PTE}}\ \underbrace{b_{11..0}}_{\text{offset}}</code></pre><figcaption>How x86-64 4-level paging slices a virtual address. To get each level's index, shift the address right by 39, 30, 21 or 12 bits and keep the low 9 bits (mod 512). The shifts are 12 offset bits plus 9 bits per level below.</figcaption></figure>
+<p>Bits 63 to 48 are not translated; they must all equal bit 47. Addresses that obey this are <strong>canonical</strong>; anything else faults. The whole $2^{48}$-byte space is $2^8 \times 2^{40}$ = 256 TiB. Bit 47 splits it into two halves, and Linux's x86-64 memory map gives user space the lower one, <code>0</code> to <code>0x00007fffffffffff</code>, about 128 TiB per process. The kernel lives in the upper half.</p>
+<figure><p><strong>Animation: Slicing 0x00007f3a12345678</strong></p><ol><li>A typical user-space heap pointer, 0x00007f3a12345678. Bit 47 is 0 and bits 63 to 48 are all 0, so it is canonical.</li><li>Shift the address right by 39 bits and keep the low 9 (mod 512): 254, so entry 254 of the process's top-level table.</li><li>Shifts of 30 and 21 bits give 232 and 145, which pick entries in the next two tables.</li><li>A shift of 12 bits gives 325, which selects the PTE. The low 12 bits, 0x678 = 1656, pass through untranslated.</li></ol></figure>
+<figure><p><strong>Animation: The hardware page walk for one TLB miss</strong></p><ol><li>CR3 holds the physical address of this process's top-level table. Switching processes means loading a different CR3.</li><li>Each step reads one 8-byte entry from memory to find the next table. Entry 254, then 232, then 145.</li><li>PTE 325 holds frame number 0x1a2b3 (a made-up value). Physical address = 0x1a2b3 x 4096 + 0x678 = 0x1a2b3678. Four dependent memory reads before the real access.</li><li>Huge page: if the PMD entry has its page-size bit set it maps a 2 MiB frame directly. The walk stops one level early and the low 21 bits, 0x145678, become the offset.</li></ol></figure>
+<p>The same trick works one level higher: a PUD entry can map a 1 GiB page, leaving a 30-bit offset. Linux's documentation describes exactly this: on x86, 2M and 1G pages are mapped by entries in the second and third level tables. Each table level also tells you how much memory one full table covers: a PTE table maps $512 \times 4$ KiB = 2 MiB, a PMD table 1 GiB, a PUD table 512 GiB.</p>
+<p>Newer CPUs add a fifth level (<a href="https://docs.kernel.org/arch/x86/x86_64/5level-paging.html">5-level paging</a>): 9 more bits give 57-bit virtual addresses, 128 PiB in total (a pebibyte, PiB, is $2^{50}$ bytes, and $2^{57} = 2^7 \times 2^{50}$ = 128 PiB) and 56 bits for user space. A miss walks one more table. Linux still does not hand out user addresses above 47 bits by default, because some JIT (just-in-time) compilers stash data in the high bits of pointers; a program opts in by passing a high hint address to <code>mmap</code>.</p>
+<aside><strong>Warn:</strong> <p>A miss does not always cost four DRAM reads. The page-table entries are ordinary data that can sit in the CPU caches, and Linux's page-table docs note that MMUs also keep page walk caches for upper levels. The four loads are the worst case of the structure, not a fixed latency.</p></aside>
+<aside><strong>Key:</strong> <p>Read a pointer as five numbers: four 9-bit table indices and a 12-bit offset. Huge pages simply end the walk early and widen the offset to 21 or 30 bits.</p></aside>
+<section><p><strong>Quiz:</strong> For virtual address 0x00007f3a12345678 mapped with a 2 MiB huge page, which bits form the offset within the page?</p><ol type="A"><li>Bits 11 to 0</li><li>Bits 20 to 0</li><li>Bits 29 to 0</li><li>Bits 47 to 21</li></ol><details><summary>Answer</summary><p><strong>Bits 20 to 0</strong>. A 2 MiB page is $2^{21}$ bytes, so the offset is the low 21 bits (here 0x145678). The PMD entry maps the page directly, so bits 20 to 12, which would normally index a PTE table, become part of the offset.</p></details></section>
+<section><p><strong>Quiz:</strong> A program maps 1 GiB of memory and touches all of it with 4 KiB pages. Roughly how much memory do the last-level page tables alone take?</p><ol type="A"><li>4 KiB</li><li>64 KiB</li><li>2 MiB</li><li>1 GiB</li></ol><details><summary>Answer</summary><p><strong>2 MiB</strong>. 1 GiB / 4 KiB = 262,144 page-table entries at 8 bytes each = 2 MiB, which is 512 PTE tables of 4 KiB. With 2 MiB pages the same gibibyte needs just 512 PMD entries, one 4 KiB table.</p></details></section>
+<p><a href="/courses/stack-heap-virtual-memory/4">← Beyond the basic chunk: size classes, thread caches and fragmentation</a>  ·  <a href="/courses/stack-heap-virtual-memory/6">TLB reach, huge pages and shootdowns →</a></p>
+</main></div>
+  </body>
+</html>

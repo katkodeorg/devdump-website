@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Ring all-reduce, step by step (Multi-GPU communication: NCCL, all-reduce and NVLink, lesson 4) | DevDump</title>
+    <meta name="description" content="The ring fixes the naive scheme's bottleneck by giving every GPU the same job. Arrange the $p$ GPUs in a logical circle: each one sends only to its right-hand neighbour and receives only from its left-hand neighbour. Cut each buffer into $p$ equal chunks. The algorithm is the identity from lesson…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/nccl-collectives/4" />
+    <meta property="og:title" content="Ring all-reduce, step by step (Multi-GPU communication: NCCL, all-reduce and NVLink, lesson 4)" />
+    <meta property="og:description" content="The ring fixes the naive scheme's bottleneck by giving every GPU the same job. Arrange the $p$ GPUs in a logical circle: each one sends only to its right-hand neighbour and receives only from its left-hand neighbour. Cut each buffer into $p$ equal chunks. The algorithm is the identity from lesson…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/nccl-collectives/4" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/nccl-collectives.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Ring all-reduce, step by step","url":"https://devdump.katkode.com/courses/nccl-collectives/4","isPartOf":{"@type":"Course","name":"Multi-GPU communication: NCCL, all-reduce and NVLink","url":"https://devdump.katkode.com/courses/nccl-collectives"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/nccl-collectives.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/nccl-collectives">Multi-GPU communication: NCCL, all-reduce and NVLink</a> · lesson 4 of 15</p><h1>Ring all-reduce, step by step</h1>
+<p>The ring fixes the naive scheme's bottleneck by giving every GPU the same job. Arrange the $p$ GPUs in a logical circle: each one sends only to its right-hand neighbour and receives only from its left-hand neighbour. Cut each buffer into $p$ equal chunks.</p>
+<p>The algorithm is the identity from lesson 2, run on the ring:</p>
+<ol><li><strong>Reduce-scatter</strong>, $p-1$ steps. In each step every GPU sends one chunk to the right and adds the chunk arriving from the left into its own copy. After $p-1$ steps each GPU holds one chunk that contains contributions from all $p$ GPUs.</li><li><strong>All-gather</strong>, $p-1$ more steps. Every GPU passes complete chunks to the right, and the receiver copies them over its stale partial sums.</li></ol>
+<figure><p><strong>Animation: Ring all-reduce on 4 GPUs (values from the simulator below)</strong></p><ol><li>Start: rank r holds [1, 2, 3, 4] x 10^r, so each digit of a sum shows who contributed. The target is [1111, 2222, 3333, 4444] on every rank. Each buffer is cut into 4 chunks, one per column.</li><li>Reduce-scatter step 1: rank r sends chunk r to rank r+1 (rank 3 wraps to rank 0), which adds it to its own copy. Rank 0's chunk 3 becomes 4000 + 4 = 4004. All 4 links carry one chunk at once.</li><li>Step 2: each rank forwards the partial sum it just made. Rank 0 now holds 3303 = 3000 + 300 + 3 in chunk 2: three contributions so far.</li><li>Step 3: after p - 1 = 3 steps, each rank owns one complete chunk (green): rank 0 has 2222, rank 1 has 3333, rank 2 has 4444, rank 3 has 1111. That is a finished ReduceScatter.</li><li>All-gather step 1: each rank sends its complete chunk to the right; the receiver overwrites its stale partial instead of adding. Rank 0 gets 1111 from rank 3.</li><li>All-gather step 2: complete chunks keep moving one hop per step. Uncoloured cells like rank 0's 3303 are leftover partials that will be overwritten.</li><li>Step 3: after 2(p - 1) = 6 steps, every rank holds [1111, 2222, 3333, 4444]. Each rank sent 6 chunks of 1 element: 1.5 times its buffer, which is 2(p-1)/p.</li></ol></figure>
+<p>Now count. In every one of the $2(p-1)$ steps, each GPU sends one chunk of $n/p$ bytes and receives one chunk at the same time, and all links are busy in parallel. So the time is $2(p-1)$ message latencies plus $2(p-1)$ chunk transfers:</p>
+<figure><pre><code class="language-latex">T_{\text{ring}} = 2(p-1)\,\alpha + 2\,\frac{p-1}{p}\,n\beta</code></pre><figcaption>Each GPU sends (and receives) 2(p-1)/p times its buffer in total. With the reduction cost included, Thakur et al. add (p-1)/p n gamma.</figcaption></figure>
+<p>With the lesson 3 numbers ($p = 8$, $n = 100$ MB, $\alpha = 5\,\mu s$, $B = 25$ GB/s): latency $2 \times 7 \times 5 = 70\,\mu s$, bandwidth $2 \times \tfrac{7}{8} \times 4$ ms $= 7.0$ ms, total <strong>7.07 ms</strong>. The naive scheme took 56.07 ms. Nothing got faster; the ring just stopped wasting seven of the eight links.</p>
+<p>The simulator that produced the figure is below. It runs the two phases exactly as described and counts what each rank sends.</p>
+<figure><pre><code>import numpy as np
+
+def ring_allreduce(bufs):
+    p = len(bufs)
+    data = [b.copy() for b in bufs]
+    idx = np.array_split(np.arange(len(data[0])), p)   # p chunks
+    sent = 0
+    for s in range(p - 1):            # reduce-scatter: add what arrives
+        out = [(r, (r - s) % p) for r in range(p)]
+        msgs = [(r, c, data[r][idx[c]].copy()) for r, c in out]
+        for r, c, v in msgs:
+            data[(r + 1) % p][idx[c]] += v
+        sent += len(idx[0])
+    for s in range(p - 1):            # all-gather: copy what arrives
+        out = [(r, (r + 1 - s) % p) for r in range(p)]
+        msgs = [(r, c, data[r][idx[c]].copy()) for r, c in out]
+        for r, c, v in msgs:
+            data[(r + 1) % p][idx[c]] = v
+        sent += len(idx[0])
+    return data, sent
+
+g = [np.array([1, 2, 3, 4]) * 10**r for r in range(4)]
+out, sent = ring_allreduce(g)
+print(out[2].tolist(), &quot;on every rank:&quot;, all((o == out[0]).all() for o in out))
+print(&quot;elements each rank sent:&quot;, sent)
+
+n = 1_200_000
+for p in (2, 4, 8, 16):
+    bufs = [np.random.default_rng(r).integers(0, 9, n) for r in range(p)]
+    out, sent = ring_allreduce(bufs)
+    ok = all((o == sum(bufs)).all() for o in out)
+    print(f&quot;p={p:2d} correct={ok} sent/n={sent / n:.4f} 2(p-1)/p={2*(p-1)/p:.4f}&quot;)</code></pre><figcaption>Python 3 with NumPy. Each step builds all messages first, then delivers them, so every rank sends before any rank receives, as on real links.</figcaption></figure>
+<figure><pre><code>[1111, 2222, 3333, 4444] on every rank: True
+elements each rank sent: 6
+p= 2 correct=True sent/n=1.0000 2(p-1)/p=1.0000
+p= 4 correct=True sent/n=1.5000 2(p-1)/p=1.5000
+p= 8 correct=True sent/n=1.7500 2(p-1)/p=1.7500
+p=16 correct=True sent/n=1.8750 2(p-1)/p=1.8750</code></pre><figcaption>Output of the run.</figcaption></figure>
+<p>NCCL's ring kernel follows the same plan. The <em>Demystifying NCCL</em> paper (Hu et al., with NVIDIA's Sylvain Jeaugey among the authors) lists the primitives one loop of Ring AllReduce runs on $p$ GPUs, as $2p-1$ entries:</p>
+<ul><li>step 0: <code>send</code> (push one chunk to the next GPU);</li><li>steps 1 to $p-2$: <code>recvReduceSend</code> (receive, add, forward);</li><li>step $p-1$: <code>recvReduceCopySend</code> (the final add produces a complete chunk, which is copied to the output and forwarded);</li><li>steps $p$ to $2p-3$: <code>recvCopySend</code> (store a finished chunk and forward it);</li><li>step $2p-2$: <code>recv</code>.</li></ul>
+<p>That list has $2p-1$ entries because the first send and the last receive are counted separately; there are still $2(p-1)$ transfers per chunk. The same comments appear in NCCL's source, <code>src/device/all_reduce.h</code>.</p>
+<aside><strong>Tip:</strong> <p>PyTorch's docs promise that after <code>all_reduce</code> the tensor is bitwise identical on all ranks. The ring explains why: each chunk is summed once, on one GPU, then only copied. But different chunks are summed in different orders (chunk 2 started at rank 2), so the result can differ in the last bits from a single-GPU sum. The course <em>Deterministic inference: bitwise equivalence and reproducibility</em> follows that thread.</p></aside>
+<section><p><strong>Predict:</strong> A ring of 8 GPUs where one link runs at half speed because it crosses a slower connection. Roughly how long does a large all-reduce take compared with an all-fast ring?</p><details><summary>Answer</summary><p><strong>About twice as long.</strong> Every step moves one chunk over every link at once, and the next step cannot start until the slowest transfer has arrived. So the ring runs at the speed of its slowest link, for all $2(p-1)$ steps. This is why ring order matters: NCCL searches the topology for rings that avoid slow hops, and lesson 9 shows how multi-node jobs keep the slow network hops carrying as little as possible.</p></details></section>
+<section><p><strong>Quiz:</strong> In the reduce-scatter phase on p GPUs, how many bytes does each GPU send per step, for an n-byte buffer?</p><ol type="A"><li>n, the whole buffer</li><li>n/2</li><li>n/p, one chunk</li><li>n x (p - 1)</li></ol><details><summary>Answer</summary><p><strong>n/p, one chunk</strong>. Each buffer is cut into p chunks and each step moves exactly one chunk per link. Over 2(p-1) steps that adds up to 2(p-1)/p x n bytes sent per GPU.</p></details></section>
+<section><p><strong>Quiz:</strong> Why does the all-gather phase copy arriving chunks instead of adding them?</p><ol type="A"><li>Copying is faster on GPUs than adding</li><li>NCCL only supports addition in the first phase</li><li>The receiving GPU has no local copy of that chunk</li><li>Arriving chunks are already complete sums; adding again would count contributions twice</li></ol><details><summary>Answer</summary><p><strong>Arriving chunks are already complete sums; adding again would count contributions twice</strong>. After reduce-scatter each chunk circulating in phase 2 already contains all p contributions. The receiver's own copy is a stale partial sum, so it must be overwritten. Adding would double-count.</p></details></section>
+<p><a href="/courses/nccl-collectives/3">← Counting the cost: latency, bandwidth and the alpha-beta model</a>  ·  <a href="/courses/nccl-collectives/5">Why the ring is bandwidth-optimal, and where it breaks →</a></p>
+</main></div>
+  </body>
+</html>

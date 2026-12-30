@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Detection as code for drivers: Sigma rules, tests and conversion (Windows kernel and driver security: BYOVD and kernel hardening, lesson 15) | DevDump</title>
+    <meta name="description" content="Plain idea. From Logging and detection engineering you know Sigma: one YAML rule format that tools convert into each SIEM's query language. Driver loads fit it well. Sigma's Windows log sources include the category driverload (Sysmon event 6 and equivalent EDR data) and the service…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/kernel-driver-security/15" />
+    <meta property="og:title" content="Detection as code for drivers: Sigma rules, tests and conversion (Windows kernel and driver security: BYOVD and kernel hardening, lesson 15)" />
+    <meta property="og:description" content="Plain idea. From Logging and detection engineering you know Sigma: one YAML rule format that tools convert into each SIEM's query language. Driver loads fit it well. Sigma's Windows log sources include the category driverload (Sysmon event 6 and equivalent EDR data) and the service…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/kernel-driver-security/15" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/kernel-driver-security.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Detection as code for drivers: Sigma rules, tests and conversion","url":"https://devdump.katkode.com/courses/kernel-driver-security/15","isPartOf":{"@type":"Course","name":"Windows kernel and driver security: BYOVD and kernel hardening","url":"https://devdump.katkode.com/courses/kernel-driver-security"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/kernel-driver-security.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/kernel-driver-security">Windows kernel and driver security: BYOVD and kernel hardening</a> · lesson 15 of 16</p><h1>Detection as code for drivers: Sigma rules, tests and conversion</h1>
+<p><strong>Plain idea.</strong> From <em>Logging and detection engineering</em> you know <strong>Sigma</strong>: one YAML rule format that tools convert into each SIEM's query language. Driver loads fit it well. Sigma's Windows log sources include the category <code>driver_load</code> (Sysmon event 6 and equivalent EDR data) and the service <code>codeintegrity-operational</code>. The public SigmaHQ rule set already has rules for both: for example <em>Driver Load From A Temporary Directory</em> (Florian Roth of Nextron Systems, 2017, level high, with the honest note that there is &quot;a relevant set of false positives depending on applications in the environment&quot;), and <em>CodeIntegrity - Blocked Image/Driver Load For Policy Violation</em> matching event 3077.</p>
+<p>Here we write a rule, convert it with <strong>pySigma</strong>, the Python library behind Sigma's converters, and measure how noisy each idea is on a synthetic fleet.</p>
+<figure><pre><code># Convert a driver-load Sigma rule to a Splunk search with pySigma.
+from sigma.collection import SigmaCollection
+from sigma.backends.splunk import SplunkBackend
+from sigma.pipelines.sysmon import sysmon_pipeline
+from sigma.pipelines.splunk import splunk_windows_pipeline
+
+RULE = r&quot;&quot;&quot;
+title: Driver Loaded From A User-Writable Folder Or Without A Valid Signature
+id: 6f1d2c1e-0000-4000-8000-000000000001
+status: experimental
+logsource:
+    product: windows
+    category: driver_load
+detection:
+    user_path:
+        ImageLoaded|contains:
+            - '\Users\'
+            - '\Temp\'
+    valid_sig:
+        SignatureStatus: 'Valid'
+    condition: user_path or not valid_sig
+falsepositives:
+    - Driver installers that unpack to a temporary folder
+level: high
+&quot;&quot;&quot;
+pipeline = sysmon_pipeline() + splunk_windows_pipeline()
+backend = SplunkBackend(processing_pipeline=pipeline)
+print(backend.convert(SigmaCollection.from_yaml(RULE))[0])</code></pre><figcaption>A driver-load rule converted to Splunk SPL with pySigma 2.1.1, the Splunk backend and the Sysmon pipeline, installed in a virtual environment. The output is the real converter output.</figcaption></figure>
+<figure><pre><code>source=&quot;WinEventLog:Microsoft-Windows-Sysmon/Operational&quot; EventCode=6 (ImageLoaded IN (&quot;*\\Users\\*&quot;, &quot;*\\Temp\\*&quot;) OR NOT SignatureStatus=&quot;Valid&quot;)</code></pre><figcaption>Output of the script above (run with Python 3).</figcaption></figure>
+<figure><pre><code>title: CodeIntegrity Blocked Or Revoked Driver
+logsource:
+    product: windows
+    service: codeintegrity-operational
+detection:
+    selection:
+        EventID:
+            - 3077   # blocked by an enforced App Control policy
+            - 3033   # failed policy, often a revoked signature
+            - 3036   # certificate revoked by the issuing authority
+    condition: selection
+level: high
+
+# Converted with the same backend and the Splunk Windows pipeline:
+# source=&quot;WinEventLog:Microsoft-Windows-CodeIntegrity/Operational&quot; (EventCode IN (3077, 3033, 3036))</code></pre><figcaption>A second rule on the CodeIntegrity log. The conversion line is the real output of pySigma for this rule (the id, status and author fields are omitted here for space).</figcaption></figure>
+<figure><pre><code># Alert volume of four driver-load rules on a synthetic week (500 hosts).
+import random
+random.seed(7)
+INVENTORY = {&quot;netx.sys&quot;, &quot;gpu.sys&quot;, &quot;storport.sys&quot;, &quot;wifi.sys&quot;, &quot;vpn.sys&quot;}
+BLOCKLIST = {&quot;fan2.sys&quot;}                 # stands in for a hash list
+loads = []
+for host in range(500):
+    for d in random.sample(sorted(INVENTORY), 4):           # normal boot loads
+        loads.append({&quot;name&quot;: d, &quot;path&quot;: &quot;system32&quot;, &quot;status&quot;: &quot;Valid&quot;})
+    if random.random() &lt; 0.04:                              # vendor updater
+        loads.append({&quot;name&quot;: &quot;vendorupd.sys&quot;, &quot;path&quot;: &quot;temp&quot;, &quot;status&quot;: &quot;Valid&quot;})
+    if random.random() &lt; 0.10:                              # new webcam driver
+        loads.append({&quot;name&quot;: &quot;newcam.sys&quot;, &quot;path&quot;: &quot;system32&quot;, &quot;status&quot;: &quot;Valid&quot;})
+loads.append({&quot;name&quot;: &quot;fan2.sys&quot;, &quot;path&quot;: &quot;temp&quot;, &quot;status&quot;: &quot;Valid&quot;, &quot;bad&quot;: True})
+loads.append({&quot;name&quot;: &quot;oldtool.sys&quot;, &quot;path&quot;: &quot;programdata&quot;, &quot;status&quot;: &quot;Expired&quot;, &quot;bad&quot;: True})
+
+rules = {
+    &quot;every driver load&quot;: lambda e: True,
+    &quot;not in inventory&quot;: lambda e: e[&quot;name&quot;] not in INVENTORY,
+    &quot;user path or bad sig&quot;: lambda e: e[&quot;path&quot;] != &quot;system32&quot; or e[&quot;status&quot;] != &quot;Valid&quot;,
+    &quot;hash on blocklist&quot;: lambda e: e[&quot;name&quot;] in BLOCKLIST,
+}
+for name, rule in rules.items():
+    hits = [e for e in loads if rule(e)]
+    tp = sum(1 for e in hits if e.get(&quot;bad&quot;))
+    print(f&quot;{name:21} alerts={len(hits):5}  true positives={tp}&quot;)</code></pre><figcaption>How many alerts four rule ideas raise on a synthetic week of 500 hosts with two planted bad drivers. The fleet is random but seeded, so the numbers repeat.</figcaption></figure>
+<figure><pre><code>every driver load     alerts= 2085  true positives=2
+not in inventory      alerts=   85  true positives=2
+user path or bad sig  alerts=   24  true positives=2
+hash on blocklist     alerts=    1  true positives=1</code></pre><figcaption>Output of the script above (run with Python 3).</figcaption></figure>
+<figure><p><strong>Animation: Precision and recall of four driver-load rules (synthetic week)</strong></p><ol><li>Precision: the share of alerts that were real. Alerting on every driver load gives 2 true alerts out of 2085, about 0.1 percent: the base-rate trap from the logging course.</li><li>Recall: the share of bad loads caught. The hash rule is perfectly precise but caught only 1 of 2, because the second driver was not on the list yet.</li><li>So run more than one: a precise hash or blocklist rule that pages someone, and a broader path, signature and inventory rule that feeds a daily review queue.</li></ol></figure>
+<p><strong>Testing and tuning, the detection-as-code way.</strong></p>
+<ul><li>Keep synthetic events like the ones in this course as <strong>test fixtures</strong>: one that must fire (driver from <code>Temp</code>, <em>Expired</em> signature) and one that must not (an inventoried driver from <code>System32\drivers</code>).</li><li>Put the <strong>inventory</strong> in a lookup table the rule joins against, not in the rule itself, so adding a new webcam driver is a data change.</li><li>Map rules to ATT&amp;CK: T1068 for BYOVD, and <a href="https://attack.mitre.org/techniques/T1685/">T1685</a> <em>Disable or Modify Tools</em> for what usually follows.</li><li>Expect hash lists to lag: in the synthetic week the second bad driver was not on the list yet. That is why the broader rule exists.</li></ul>
+<p>Sigma's rule format is documented at <a href="https://sigmahq.io/docs/basics/rules.html">sigmahq.io</a> and pySigma at <a href="https://github.com/SigmaHQ/pySigma">its GitHub repository</a>.</p>
+<aside><strong>Key:</strong> <p>Driver detection works best in layers of precision: an exact-match rule (known-bad hashes, CodeIntegrity blocks and revocations) that pages, and an anomaly rule (unusual path, bad signature status, not in inventory) that someone reviews daily.</p></aside>
+<section><p><strong>Quiz:</strong> The 'hash on blocklist' rule had 100 percent precision but missed one of the two bad drivers. What does that tell you?</p><ol type="A"><li>The rule is broken and should be deleted</li><li>Exact-match rules only catch what is already known; they need a broader companion rule for new or unlisted drivers</li><li>Precision and recall always move together</li><li>The second driver must have been signed by Microsoft</li></ol><details><summary>Answer</summary><p><strong>Exact-match rules only catch what is already known; they need a broader companion rule for new or unlisted drivers</strong>. A list catches only listed items, so its recall depends on how current the list is. Pairing it with a broader anomaly rule (path, signature, inventory) trades precision for recall, and a review queue absorbs the extra alerts.</p></details></section>
+<section><p><strong>Quiz:</strong> Why convert Sigma rules with a pipeline such as the Sysmon pipeline rather than only a backend?</p><ol type="A"><li>Pipelines make the rule run faster</li><li>Backends cannot handle the contains modifier</li><li>The pipeline maps the generic log source (category driver_load) to the concrete source and event ID, such as Sysmon's Operational log and EventCode 6</li><li>Pipelines encrypt the query</li></ol><details><summary>Answer</summary><p><strong>The pipeline maps the generic log source (category driver_load) to the concrete source and event ID, such as Sysmon's Operational log and EventCode 6</strong>. A Sigma rule says driver_load, which is generic. In the conversion above, the Sysmon pipeline turned driver_load into Sysmon event ID 6, and the Splunk Windows pipeline mapped that to the Sysmon Operational source and EventCode=6. Without the pipelines the query would search every source for those field names.</p></details></section>
+<p><a href="/courses/kernel-driver-security/14">← Seeing driver loads: Sysmon 6, CodeIntegrity, 7045 and callbacks</a>  ·  <a href="/courses/kernel-driver-security/16">Responding to a BYOVD alert, and the cost of kernel code →</a></p>
+</main></div>
+  </body>
+</html>

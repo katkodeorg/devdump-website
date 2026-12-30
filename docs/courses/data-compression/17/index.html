@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Lab: build an LZ77 plus Huffman compressor and compare with zlib (Data compression: entropy, Huffman, LZ77, ANS, zstd, LZ4 and Brotli, lesson 17) | DevDump</title>
+    <meta name="description" content="Time to assemble the pieces into a working compressor of about 80 lines of Python, run it on RFC 1951 (download it from https://www.rfc-editor.org/rfc/rfc1951.txt as rfc1951.txt) and compare it with zlib. The plan: 1. An LZ77 parser with hash chains, as in lesson 9, with a 32 KiB window and…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/data-compression/17" />
+    <meta property="og:title" content="Lab: build an LZ77 plus Huffman compressor and compare with zlib (Data compression: entropy, Huffman, LZ77, ANS, zstd, LZ4 and Brotli, lesson 17)" />
+    <meta property="og:description" content="Time to assemble the pieces into a working compressor of about 80 lines of Python, run it on RFC 1951 (download it from https://www.rfc-editor.org/rfc/rfc1951.txt as rfc1951.txt) and compare it with zlib. The plan: 1. An LZ77 parser with hash chains, as in lesson 9, with a 32 KiB window and…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/data-compression/17" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/data-compression.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Lab: build an LZ77 plus Huffman compressor and compare with zlib","url":"https://devdump.katkode.com/courses/data-compression/17","isPartOf":{"@type":"Course","name":"Data compression: entropy, Huffman, LZ77, ANS, zstd, LZ4 and Brotli","url":"https://devdump.katkode.com/courses/data-compression"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/data-compression.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/data-compression">Data compression: entropy, Huffman, LZ77, ANS, zstd, LZ4 and Brotli</a> · lesson 17 of 17</p><h1>Lab: build an LZ77 plus Huffman compressor and compare with zlib</h1>
+<p>Time to assemble the pieces into a working compressor of about 80 lines of Python, run it on RFC 1951 (download it from https://www.rfc-editor.org/rfc/rfc1951.txt as <code>rfc1951.txt</code>) and compare it with zlib. The plan:</p>
+<ol><li>An LZ77 parser with hash chains, as in lesson 9, with a 32 KiB window and matches of 3 to 258 bytes, plus a decoder to prove the round trip.</li><li>A size estimate: map tokens to DEFLATE's length and distance buckets (lesson 10), build Huffman codes (lesson 4) and add up codeword lengths plus extra bits.</li><li>Lazy matching, to see what one extra lookahead buys.</li></ol>
+<figure><pre><code>import collections, heapq, zlib, time
+
+def parse(data, window=32768, max_chain=64):
+    head, prev, out, i = {}, {}, [], 0          # hash chains keyed by 3-byte strings
+    def insert(p):
+        key = data[p:p + 3]; prev[p] = head.get(key); head[key] = p
+    while i &lt; len(data):
+        best_len, best_dist, cand, steps = 0, 0, head.get(data[i:i + 3]), 0
+        while cand is not None and i - cand &lt;= window and steps &lt; max_chain:
+            n = 0
+            while n &lt; 258 and i + n &lt; len(data) and data[cand + n] == data[i + n]:
+                n += 1
+            if n &gt; best_len: best_len, best_dist = n, i - cand
+            cand, steps = prev[cand], steps + 1
+        if best_len &gt;= 3:
+            out.append((best_len, best_dist))
+            for p in range(i, i + best_len): insert(p)
+            i += best_len
+        else:
+            out.append(data[i]); insert(i); i += 1
+    return out
+
+def unparse(tokens):
+    out = bytearray()
+    for t in tokens:
+        if isinstance(t, tuple):
+            n, d = t
+            for _ in range(n): out.append(out[-d])
+        else: out.append(t)
+    return bytes(out)</code></pre><figcaption>Step 1: hash-chain LZ77. head maps each 3-byte string to its newest position; prev links each position to the previous one with the same 3 bytes. Python's dictionary stands in for a hash table.</figcaption></figure>
+<figure><pre><code>def code_and_extra(v, bases):                    # DEFLATE-style bucket: (code, extra bits)
+    c = max(k for k, b in enumerate(bases) if b &lt;= v)
+    return c, (bases[c + 1] - bases[c] - 1).bit_length() if c + 1 &lt; len(bases) else 0
+
+LEN = [3,4,5,6,7,8,9,10,11,13,15,17,19,23,27,31,35,43,51,59,67,83,99,115,131,163,195,227,258]
+DIST = [1,2,3,4,5,7,9,13,17,25,33,49,65,97,129,193,257,385,513,769,1025,1537,2049,
+        3073,4097,6145,8193,12289,16385,24577,32769]
+
+def huffman_lengths(freq):
+    heap = [(w, i, [s]) for i, (s, w) in enumerate(freq.items())]
+    heapq.heapify(heap); depth = collections.Counter(); n = len(heap)
+    while len(heap) &gt; 1:
+        w1, _, a = heapq.heappop(heap); w2, _, b = heapq.heappop(heap)
+        for s in a + b: depth[s] += 1
+        heapq.heappush(heap, (w1 + w2, n, a + b)); n += 1
+    return depth
+
+def size_bits(tokens):
+    lit, dist, extra = collections.Counter(), collections.Counter(), 0
+    for t in tokens:
+        if isinstance(t, tuple):
+            lc, le = code_and_extra(t[0], LEN); dc, de = code_and_extra(t[1], DIST)
+            lit[257 + lc] += 1; dist[dc] += 1; extra += le + de
+        else: lit[t] += 1
+    lit[256] += 1                                # end-of-block symbol
+    L, D = huffman_lengths(lit), huffman_lengths(dist)
+    return sum(lit[s] * L[s] for s in lit) + sum(dist[s] * D[s] for s in dist) + extra</code></pre><figcaption>Step 2: DEFLATE-style buckets and a Huffman size estimate. Each match costs a length symbol, a distance symbol and their extra bits; the end-of-block symbol is counted once.</figcaption></figure>
+<figure><pre><code>data = open(&quot;rfc1951.txt&quot;, &quot;rb&quot;).read()
+t = time.perf_counter(); tokens = parse(data); dt = time.perf_counter() - t
+assert unparse(tokens) == data
+matches = sum(isinstance(x, tuple) for x in tokens)
+print(f&quot;{len(data)} bytes -&gt; {len(tokens)} tokens ({matches} matches) in {dt:.2f} s&quot;)
+print(f&quot;LZ77 + Huffman estimate: {size_bits(tokens) // 8} bytes (code tables not counted)&quot;)
+print(f&quot;zlib level 6:            {len(zlib.compress(data, 6))} bytes&quot;)</code></pre><figcaption>Step 3: run it. Output: 36944 bytes -&gt; 6443 tokens (4362 matches) in a fraction of a second; LZ77 + Huffman estimate: 11407 bytes (code tables not counted); zlib level 6: 11138 bytes.</figcaption></figure>
+<p>The greedy parser lands within 2.4% of zlib level 6, but the comparison flatters it: the estimate leaves out the code tables, block headers and the zlib wrapper, and allows Huffman codes longer than DEFLATE's 15-bit limit. Searching harder barely helps: raising <code>max_chain</code> from 64 to 4,096 takes several times as long and only reaches 11,376 bytes. The window matters much more: 1 KiB gives 14,153 bytes, 4 KiB gives 12,150 and 32 KiB gives 11,407.</p>
+<figure><pre><code>def parse_lazy(data, window=32768, max_chain=64):
+    head, prev, out, i = {}, {}, [], 0
+    def insert(p):
+        key = data[p:p + 3]; prev[p] = head.get(key); head[key] = p
+    def longest(i):
+        best_len, best_dist, cand, steps = 0, 0, head.get(data[i:i + 3]), 0
+        while cand is not None and i - cand &lt;= window and steps &lt; max_chain:
+            n = 0
+            while n &lt; 258 and i + n &lt; len(data) and data[cand + n] == data[i + n]: n += 1
+            if n &gt; best_len: best_len, best_dist = n, i - cand
+            cand, steps = prev[cand], steps + 1
+        return best_len, best_dist
+    while i &lt; len(data):
+        n, d = longest(i)
+        if n &gt;= 3:
+            insert(i)
+            n2, _ = longest(i + 1) if i + 1 &lt; len(data) else (0, 0)
+            if n2 &gt; n:                     # a longer match starts one byte later
+                out.append(data[i]); i += 1; continue
+            out.append((n, d))
+            for p in range(i + 1, i + n): insert(p)
+            i += n
+        else:
+            out.append(data[i]); insert(i); i += 1
+    return out
+
+tokens = parse_lazy(data)
+assert unparse(tokens) == data
+print(len(tokens), &quot;tokens,&quot;, size_bits(tokens) // 8, &quot;bytes&quot;)</code></pre><figcaption>Step 4: one-step lazy matching. Output: 6626 tokens, 11093 bytes: more tokens, since some matches become a literal plus a longer match, but 2.8% fewer bits than greedy.</figcaption></figure>
+<figure><p><strong>Animation: Estimated size of RFC 1951 (36,944 bytes) under each variant</strong></p><ol><li>Greedy hash-chain LZ77 with a 32 KiB window and Huffman coding: 11,407 bytes, against zlib level 6's 11,138 (which includes all headers and tables).</li><li>A 1 KiB window loses many repeats: 14,153 bytes. Checking 4,096 candidates per position instead of 64 gains almost nothing: 11,376.</li><li>Lazy matching is the cheap win: 11,093 bytes, below zlib's number, though ours still omits table and header costs.</li></ol></figure>
+<section><p><strong>Predict:</strong> zstd -19 compresses the same file to 10,585 bytes and Brotli 11 to 9,034. Name three techniques from this course that our lab compressor lacks and that could explain the gap.</p><details><summary>Answer</summary><p>Any three of: <strong>optimal parsing</strong> priced in bits (zstd's <code>btultra2</code>), <strong>repeat offsets</strong> (zstd) or the last-four-distances shortcut (Brotli), <strong>fractional-bit entropy coding</strong> of lengths and offsets (FSE), <strong>context modeling</strong> of literals and Brotli's <strong>static dictionary</strong> of English words, which suits an English RFC. The window is not the reason: almost every repeat in the 37 KB file is within 32 KiB of its earlier copy.</p></details></section>
+<p>Exercises to go further:</p>
+<ul><li>Write real bits: assign canonical codes from the Huffman lengths (lesson 5), pack them with a bit writer, then write a decoder that reads them back and checks the round trip.</li><li>Enforce a 15-bit maximum code length and measure what it costs.</li><li>Try a minimum match of 4 bytes, and a hash of 4 bytes, and see how ratio and speed move.</li><li>Split the input into blocks with separate Huffman tables and see whether per-block statistics pay for their headers.</li></ul>
+<aside><strong>Key:</strong> <p>A complete LZ77 plus Huffman compressor fits in about 80 lines and gets close to zlib. Most remaining gains come from better parsing, cheaper repeat distances and better literal models, not from more brute-force search.</p></aside>
+<section><p><strong>Quiz:</strong> Our estimate (11,093 bytes with lazy matching) is slightly below zlib's 11,138. Why does that not mean our compressor beats zlib?</p><ol type="A"><li>zlib uses arithmetic coding, which is measured differently</li><li>Our estimate omits code tables, block headers and the wrapper, and ignores the 15-bit code length limit</li><li>zlib uses a smaller window</li><li>Python integers make our tokens smaller</li></ol><details><summary>Answer</summary><p><strong>Our estimate omits code tables, block headers and the wrapper, and ignores the 15-bit code length limit</strong>. zlib's size is a real, decodable file including headers, Huffman table descriptions and the Adler-32 checksum, all under DEFLATE's limits. Our number counts only codeword bits and extra bits. Both use a 32 KiB window and Huffman coding.</p></details></section>
+<section><p><strong>Quiz:</strong> In the lab, which change helped compression most for the least extra work?</p><ol type="A"><li>Raising max_chain from 64 to 4,096</li><li>Shrinking the window to 4 KiB</li><li>Lazy matching with one byte of lookahead</li><li>Raising the maximum match length beyond 258</li></ol><details><summary>Answer</summary><p><strong>Lazy matching with one byte of lookahead</strong>. Lazy matching cut the estimate from 11,407 to 11,093 bytes with one extra search per match. A 64 times longer chain search gained only 31 bytes, and a smaller window made things worse (12,150 bytes at 4 KiB).</p></details></section>
+<p><a href="/courses/data-compression/16">← Compression bombs, CRIME and BREACH, and corrupted streams</a>  </p>
+</main></div>
+  </body>
+</html>

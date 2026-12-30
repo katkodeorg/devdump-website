@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>TLB reach on a real CPU: levels, per-size entries and walk cycles (Huge pages: 2 MiB and 1 GiB mappings, hugetlbfs and THP, lesson 2) | DevDump</title>
+    <meta name="description" content="The prerequisite's TLB lesson gave the rule reach = entries x page size, and a lab, tlb.c, that counted dTLB-load-misses with and without MADVHUGEPAGE. Its 1,024-entry TLB was a model in which any entry holds any page size. Real TLBs are not built that way. A tiny example: a TLB with 64 entries…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/huge-pages/2" />
+    <meta property="og:title" content="TLB reach on a real CPU: levels, per-size entries and walk cycles (Huge pages: 2 MiB and 1 GiB mappings, hugetlbfs and THP, lesson 2)" />
+    <meta property="og:description" content="The prerequisite's TLB lesson gave the rule reach = entries x page size, and a lab, tlb.c, that counted dTLB-load-misses with and without MADVHUGEPAGE. Its 1,024-entry TLB was a model in which any entry holds any page size. Real TLBs are not built that way. A tiny example: a TLB with 64 entries…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/huge-pages/2" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/huge-pages.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"TLB reach on a real CPU: levels, per-size entries and walk cycles","url":"https://devdump.katkode.com/courses/huge-pages/2","isPartOf":{"@type":"Course","name":"Huge pages: 2 MiB and 1 GiB mappings, hugetlbfs and THP","url":"https://devdump.katkode.com/courses/huge-pages"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/huge-pages.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/huge-pages">Huge pages: 2 MiB and 1 GiB mappings, hugetlbfs and THP</a> · lesson 2 of 7</p><h1>TLB reach on a real CPU: levels, per-size entries and walk cycles</h1>
+<p>The prerequisite's TLB lesson gave the rule reach = entries x page size, and a lab, <code>tlb.c</code>, that counted <code>dTLB-load-misses</code> with and without <code>MADV_HUGEPAGE</code>. Its 1,024-entry TLB was a model in which any entry holds any page size. Real TLBs are not built that way.</p>
+<p>A tiny example: a TLB with 64 entries for 4 KiB pages but only 32 for 2 MiB pages reaches 256 KiB with small pages and 64 MiB with huge ones. That is 256 times more, not 512.</p>
+<p>Intel's optimization reference manual lists the TLBs of each core design. For the Skylake client core (its Table 2-17) there are three groups:</p>
+<ul><li>an <strong>instruction TLB</strong> (ITLB) for code: 128 entries for 4 KiB pages, 8 per thread for 2 MiB pages</li><li>a <strong>first-level data TLB</strong> (DTLB), checked on every load and store: 64 entries for 4 KiB pages, 32 for 2 MiB and 4 for 1 GiB, each set aside for its size</li><li>a <strong>second-level TLB</strong> (STLB), looked up when a first-level TLB misses and shared by code and data: 1,536 entries that 4 KiB and 2 MiB translations share, plus 16 for 1 GiB pages</li></ul>
+<p>Only when the STLB misses too does the hardware walk the page table; these counts are for one thread per core, and with Hyper-Threading on, Intel's table splits the data TLBs between the two threads.</p>
+<figure><pre><code class="language-latex">\begin{aligned}\text{L1 DTLB:}\;&amp; 64 \times 4\,\text{KiB} = 256\,\text{KiB},\;\; 32 \times 2\,\text{MiB} = 64\,\text{MiB},\;\; 4 \times 1\,\text{GiB} = 4\,\text{GiB}\\ \text{STLB:}\;&amp; 1536 \times 4\,\text{KiB} = 6\,\text{MiB},\;\; 1536 \times 2\,\text{MiB} = 3\,\text{GiB},\;\; 16 \times 1\,\text{GiB} = 16\,\text{GiB}\end{aligned}</code></pre><figcaption>Reach per level and page size on the Skylake client core, from the entry counts in Intel's Table 2-17.</figcaption></figure>
+<figure><p><strong>Animation: Skylake client TLB reach per level and page size</strong></p><ol><li>Intel's Table 2-17 lists separate first-level data TLB structures per page size: 64 entries for 4 KiB, 32 for 2 MiB, 4 for 1 GiB. Reach is entries times page size in each column.</li><li>The STLB's 1,536 entries are shared by 4 KiB and 2 MiB translations, so both sizes can use all of them; 1 GiB pages get a separate 16 entries.</li><li>Compare the 2 MiB column with the 4 KiB one. First level: 64 MiB over 256 KiB is 256 times. STLB: 3 GiB over 6 MiB is the full 512 times, because the entries are shared.</li></ol></figure>
+<figure><p><strong>Animation: How much 2 MiB pages raise reach, per TLB level</strong></p><ol><li>The prerequisite's model lets every entry hold any size, so reach rises by the page-size ratio, 2 MiB / 4 KiB = 512.</li><li>Skylake's first-level DTLB has half as many 2 MiB entries as 4 KiB ones (32 vs 64): 256 times. Its STLB shares 1,536 entries between both sizes: 512 times.</li><li>Ice Lake's STLB has 2,048 entries, but 2 MiB pages may use only 1,024 of them (Table 2-10, note 1): 8 MiB of 4 KiB reach becomes 2 GiB, 256 times.</li></ol></figure>
+<aside><strong>Warn:</strong> <p>&quot;Huge pages raise reach 512 times&quot; holds only at a TLB level that gives 2 MiB translations as many entries as 4 KiB ones, like Skylake's shared STLB. The real rule is per level: that level's entries for the page size, times the page size.</p></aside>
+<p>When the STLB misses, a hardware <strong>page walker</strong> reads the page-table entries; Intel calls it the page miss handler (PMH), and Skylake can run two walks at once. The walker's loads go through the ordinary data caches, so a walk costs whatever those loads cost. Ulrich Drepper's arithmetic in <em>What Every Programmer Should Know About Memory</em> gives the floor: four dependent L1d hits take at least 12 cycles at the 3 cycles per hit of his time, or 16 to 20 at the 4 to 5 cycles of current cores. Intel's manual gives the other end: walk durations of hundreds of cycles indicate that the page tables have been thrown out of the last-level cache (LLC). Cheaper still is a first-level miss that hits the STLB, 7 cycles on Sandy Bridge per the same manual. This is why lesson 1 warned that load counts are not latencies.</p>
+<figure><p><strong>Animation: Share of random reads that miss the STLB (simple model)</strong></p><ol><li>With 4 KiB pages Skylake's STLB reaches 6 MiB. Past that, a uniform random read lands on an uncached translation with probability 1 - reach / working set, so nearly every read in a few hundred MiB walks.</li><li>2 MiB pages move the knee to 3 GiB. A 4 GiB working set still walks on about 1 - 3/4 = 25% of reads; 1 GiB pages (16 GiB of reach) remove walks entirely there.</li><li>At Ice Lake's 2,048 entries read only the 4 KiB curve: 2 MiB pages may use just 1,024, so drag to 1,024 for them. Simplified: real TLBs are set-associative, and code, stack and page-table pages compete for entries.</li></ol></figure>
+<p>To see the cost, count cycles, not misses. In the kernel's Skylake event list, <code>dtlb_load_misses.walk_active</code> counts cycles in which at least one page walk for a load is in progress, so dividing it by <code>cycles</code> gives the fraction of time with a walk running. <code>walk_pending</code> adds 1 per cycle for each busy walker. <code>walk_completed_4k</code>, <code>walk_completed_2m_4m</code> and <code>walk_completed_1g</code> count finished walks by the page size they found, which tells you which pages are missing.</p>
+<p>Other CPUs name and scope these events differently. The kernel's AMD Zen 4 list counts walks per page size (<code>ls_l1_d_tlb_miss.tlb_reload_4k_l2_miss</code>, and the same with <code>2m</code> and <code>1g</code>) but lists no event for cycles spent walking, so there you learn how often, not how long. Arm's Neoverse V3 has <code>DTLB_WALK</code> (walks) and <code>DTLB_WALK_PERCYC</code> (walks in progress per cycle), plus <code>DTLB_WALK_LARGE</code> and <code>DTLB_WALK_SMALL</code> split at 2 MiB. How events are programmed and multiplexed is the <em>Hardware performance counters</em> course's subject.</p>
+<figure><pre><code class="language-latex">\text{walk fraction} = \frac{\texttt{dtlb\_load\_misses.walk\_active}}{\texttt{cycles}}</code></pre><figcaption>Intel's manual gives the same ratio for Sandy Bridge with that generation's event name, WALK_DURATION. Loads only; stores and code have their own walk events.</figcaption></figure>
+<figure><pre><code>/* hp.c: ns per random 8-byte read over N GiB, backed four ways */
+#define _GNU_SOURCE
+#include &lt;stdio.h&gt;
+#include &lt;stdlib.h&gt;
+#include &lt;string.h&gt;
+#include &lt;time.h&gt;
+#include &lt;sys/mman.h&gt;
+
+int main(int argc, char **argv) {
+    size_t n = (size_t)atol(argv[1]) &lt;&lt; 30;        /* GiB */
+    const char *m = argv[2];                       /* 4k, thp, 2m or 1g */
+    int fl = MAP_PRIVATE | MAP_ANONYMOUS;
+    if (!strcmp(m, &quot;2m&quot;)) fl |= MAP_HUGETLB | MAP_HUGE_2MB;
+    if (!strcmp(m, &quot;1g&quot;)) fl |= MAP_HUGETLB | MAP_HUGE_1GB;
+    unsigned long *a = mmap(NULL, n, PROT_READ | PROT_WRITE, fl, -1, 0);
+    if (a == MAP_FAILED) { perror(&quot;mmap&quot;); return 1; }   /* pool too small? */
+    if (!strcmp(m, &quot;thp&quot;)) madvise(a, n, MADV_HUGEPAGE);
+    if (!strcmp(m, &quot;4k&quot;)) madvise(a, n, MADV_NOHUGEPAGE);  /* opt out */
+    memset(a, 1, n);                               /* fault it all in */
+    size_t words = n / 8;
+    unsigned long x = 1, sum = 0;
+    struct timespec t0, t1;
+    clock_gettime(CLOCK_MONOTONIC, &amp;t0);
+    for (long k = 0; k &lt; 200000000; k++) {         /* 2e8 random reads */
+        x = x * 6364136223846793005UL + 1442695040888963407UL;
+        sum += a[(x &gt;&gt; 20) % words];
+    }
+    clock_gettime(CLOCK_MONOTONIC, &amp;t1);
+    double ns = (t1.tv_sec - t0.tv_sec) * 1e9 + (t1.tv_nsec - t0.tv_nsec);
+    printf(&quot;%s: %.2f ns per read (%lu)\n&quot;, m, ns / 2e8, sum);
+    return 0;
+}</code></pre><figcaption>hp.c, a Linux benchmark: random reads over N GiB backed by 4 KiB pages (THP opted out), THP (madvise), a 2 MiB hugetlb pool or 1 GiB pages. The reads are independent, so the CPU overlaps several misses; ns per read measures throughput, not one miss's latency.</figcaption></figure>
+<figure><pre><code># needs Linux on an Intel Skylake-family CPU
+cc -O2 hp.c -o hp
+# 4 GiB of 2 MiB pages, and four 1 GiB pages (runtime may fall short;
+# booting with hugepagesz=1G hugepages=4 is the reliable way)
+echo 2048 | sudo tee /sys/kernel/mm/hugepages/hugepages-2048kB/nr_hugepages
+echo 4 | sudo tee /sys/kernel/mm/hugepages/hugepages-1048576kB/nr_hugepages
+for m in 4k thp 2m 1g; do
+  perf stat -e cycles,dtlb_load_misses.walk_active,\
+dtlb_load_misses.walk_completed_4k,dtlb_load_misses.walk_completed_2m_4m,\
+dtlb_load_misses.walk_completed_1g ./hp 4 $m
+done
+# during a run: did the backing take? (thp mode: AnonHugePages near 4 GiB)
+grep -E 'AnonHugePages|HugePages_Free' /proc/meminfo</code></pre><figcaption>A lab for you to run: it needs Linux with hugetlbfs and THP, and an Intel CPU for these events. Event names come from the kernel's Skylake list. THP mode needs enabled set to always or madvise.</figcaption></figure>
+<section><p><strong>Predict:</strong> Run hp.c over 4 GiB on the Skylake client core. Using the reach table, which of the four modes still does many page walks?</p><details><summary>Answer</summary><p><strong>4 KiB</strong>: 1,048,576 pages against 1,536 STLB entries, so nearly every read walks (<code>walk_completed_4k</code>).</p>
+<p><strong>THP and hugetlb 2 MiB</strong>: 2,048 pages, still more than the 1,536 shared STLB entries. A uniform random model gives 1 - 1536/2048 = 25% of reads still walking, now counted in <code>walk_completed_2m_4m</code>, though each walk is one level shorter (lesson 1).</p>
+<p><strong>1 GiB</strong>: 4 pages, exactly the first-level DTLB's four 1 GiB entries, so walks nearly vanish. Simplified: associativity and code and stack pages also compete for entries.</p></details></section>
+<p>What can be measured under macOS on an Arm CPU with 16 KiB base pages? Not huge pages: macOS's SDK header marks its superpage flags &quot;not supported on any current hardware&quot;, and an <code>mmap</code> asking for 2 MiB superpages fails with EINVAL (invalid argument). What can be measured is the cost of translation itself. The program below builds a random pointer cycle over n 64-byte nodes twice: <strong>packed</strong>, nodes back to back so they share few pages, and <strong>spread</strong>, one node per page. Both layouts touch the same cache lines in number, so the difference is the price of translating n pages.</p>
+<figure><pre><code>#include &lt;stdio.h&gt;
+#include &lt;stdlib.h&gt;
+#include &lt;sys/mman.h&gt;
+#include &lt;time.h&gt;
+#include &lt;unistd.h&gt;
+/* ns per hop of a random pointer cycle over n 64-byte nodes, placed
+   one per page (stride = page size) or packed (stride = 64) */
+static double hop_ns(size_t n, size_t stride) {
+    char *b = mmap(NULL, n * stride, PROT_READ | PROT_WRITE,
+                   MAP_PRIVATE | MAP_ANON, -1, 0);
+    size_t *o = malloc(n * sizeof *o);
+    for (size_t i = 0; i &lt; n; i++) o[i] = i;
+    for (size_t i = n - 1; i &gt; 0; i--) {         /* shuffle */
+        size_t j = random() % (i + 1), t = o[i]; o[i] = o[j]; o[j] = t;
+    }
+    /* vary the line inside each page so lines spread over L1 sets */
+#define NODE(i) (b + (i) * stride + (i) % (stride / 64) * 64)
+    for (size_t k = 0; k &lt; n; k++)
+        *(void **)NODE(o[k]) = NODE(o[(k + 1) % n]);
+    void **p = (void **)NODE(o[0]);
+    for (long h = 0; h &lt; 2 * (long)n + 100000; h++) p = *p;  /* warm */
+    struct timespec t0, t1;
+    clock_gettime(CLOCK_MONOTONIC, &amp;t0);
+    for (long h = 0; h &lt; 20000000; h++) p = *p;
+    clock_gettime(CLOCK_MONOTONIC, &amp;t1);
+    munmap(b, n * stride); free(o);
+    return p ? ((t1.tv_sec - t0.tv_sec) * 1e9 + (t1.tv_nsec - t0.tv_nsec)) / 2e7 : 0;
+}
+int main(int argc, char **argv) {
+    size_t pg = getpagesize();
+    for (int i = 1; i &lt; argc; i++) {
+        size_t n = atol(argv[i]);
+        double a = hop_ns(n, 64), s = hop_ns(n, pg);
+        printf(&quot;%6zu pages  packed %5.2f  spread %5.2f  extra %5.2f ns\n&quot;,
+               n, a, s, s - a);
+    }
+}</code></pre><figcaption>walkc.c, built with cc -O2 and run with n = 128 to 65,536, three runs each. A dependent pointer chase, so each hop waits for the previous one: ns per hop is latency.</figcaption></figure>
+<figure><p><strong>Animation: Measured: ns per hop, packed vs one node per 16 KiB page</strong></p><ol><li>Packed nodes: the same number of cache lines, but few pages. The rise from 2,560 nodes on is the 128 KiB L1d overflowing into L2, not translation.</li><li>Spread nodes, one per page: same lines, now n pages. Medians of 3 runs.</li><li>Extra cost of translation (spread minus packed, median of the 3 paired differences): 0 up to 160 pages, about 1.3 ns to 2,048, about 2 ns at 2,560 to 3,072, then 5.5, 8 and 12.5 ns (the last point is noisy: 8.5 to 18 ns across runs).</li></ol></figure>
+<p>Up to 160 pages the spread layout costs nothing extra: every translation hits the first-level TLB. From 192 to 2,048 pages each hop pays about 1.3 ns, a first-level miss that hits the second level. Between 3,072 and 3,584 pages the extra jumps to about 5.5 ns and keeps rising, to 12.5 ns at 65,536 pages (1 GiB of address space; 8.5 to 18 ns across a dozen runs, median about 10 ns, so this point is noisy). That fits a first-level data TLB of about 160 entries (2.5 MiB of reach) and a second level of between 3,072 and 3,584 entries (48 to 56 MiB). The chip vendor publishes neither size and no counters were read, so treat both as inferences.</p>
+<p>Even 12.5 ns is small next to a random hop to DRAM, about 113 ns in a separate pointer chase over 256 MB: 65,536 last-level entries of 8 bytes are only 512 KiB, so the walks hit in the caches.</p>
+<p>Code misses too. Instruction fetches go through the ITLB, and Intel's appendix on large code pages reports that language runtimes such as Node.js stall on ITLB misses because their text sits on 4 KiB pages. It measures the stall as <code>ICACHE_64B.IFTAG_STALL</code> over cycles; <code>itlb_misses.walk_active</code> counts cycles with a code page walk running. In its Ghost.js case study, large pages for the text cut the ITLB miss stall from 6.47% to 2.87% of cycles and raised performance by 5%. Lesson 6 shows how programs get huge pages for their code.</p>
+<p>Page sizes themselves vary. Arm's 64-bit architecture lets the kernel choose a 4, 16 or 64 KiB base page, called the <strong>granule</strong>, and the huge sizes follow from it. The kernel's arm64 huge page doc lists them: with 4 KiB pages, 64 KiB (contiguous PTEs), 2 MiB (PMD), 32 MiB (contiguous PMD entries) and 1 GiB (PUD); with 16 KiB pages, 2 MiB, 32 MiB (PMD) and 1 GiB; with 64 KiB pages, 2 MiB, 512 MiB (PMD) and 16 GiB. The <strong>contiguous bit</strong> marks a run of aligned entries that the TLB may cache as one. AMD Zen 4 merges entries on its own: its event list counts coalesced pages, 16 KiB entries built from four adjacent 4 KiB pages.</p>
+<aside><strong>Key:</strong> <p>Get reach per level and per page size from your CPU's TLB table, and measure walk cost as a share of cycles (<code>walk_active / cycles</code> on Intel). Huge pages pay when walks take a real share of cycles; a miss count alone cannot tell you that.</p></aside>
+<section><p><strong>Quiz:</strong> On the Skylake client core, a service does uniform random reads over a 3 GiB table backed by 2 MiB pages. Which statement is right?</p><ol type="A"><li>It fits in first-level DTLB reach, so translation is free</li><li>It exceeds STLB reach, so most reads still need page walks</li><li>It just fits the STLB (1,536 x 2 MiB = 3 GiB), but the first-level DTLB covers only 64 MiB, so nearly every read pays a first-level miss that hits the STLB</li><li>Reach is 512 times the 4 KiB case at every level, so the first level covers 128 MiB</li></ol><details><summary>Answer</summary><p><strong>It just fits the STLB (1,536 x 2 MiB = 3 GiB), but the first-level DTLB covers only 64 MiB, so nearly every read pays a first-level miss that hits the STLB</strong>. 3 GiB / 2 MiB = 1,536 pages, exactly the STLB's shared entries, so walks become rare on paper; at the edge, set conflicts and code or stack pages will still cause some. The first level holds 32 two-MiB entries, 64 MiB, so about 98% of reads miss it. Its 2 MiB reach is 256 times its 4 KiB reach, not 512.</p></details></section>
+<section><p><strong>Quiz:</strong> Before trying THP, a profile shows a high <code>dtlb_load_misses.walk_completed_4k</code> count, but <code>walk_active</code> is only 1.5% of <code>cycles</code>. What should you expect from 2 MiB pages?</p><ol type="A"><li>A large speedup, because the walk count is high</li><li>A speedup of about a quarter, because walks lose one of four levels</li><li>No effect on walks at all, because THP does not change the page table</li><li>Little gain from walks: they are in progress in only 1.5% of cycles, so removing every one saves about that much</li></ol><details><summary>Answer</summary><p><strong>Little gain from walks: they are in progress in only 1.5% of cycles, so removing every one saves about that much</strong>. walk_active counts cycles with at least one walk running. At 1.5% of cycles the walks are cheap (their entries are cached) or overlapped with other work, so eliminating them saves roughly that share. A high count with a low cycle fraction is the case where huge pages buy little. THP does change the table: a PMD entry maps the page directly.</p></details></section>
+<p><a href="/courses/huge-pages/1">← What 4 KiB pages cost a 16 GiB working set</a>  ·  <a href="/courses/huge-pages/3">Anatomy of a 2 MiB mapping: offset bits, alignment, contiguity →</a></p>
+</main></div>
+  </body>
+</html>

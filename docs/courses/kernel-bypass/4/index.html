@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Lab: run testpmd without a NIC, then read a 100-line receive path (Kernel bypass: driving NICs and NVMe from user space (DPDK, SPDK), lesson 4) | DevDump</title>
+    <meta name="description" content="So far every DPDK program in this course has only been read. This lab runs code in three parts: run DPDK's test application on a fake port, measure a toy descriptor ring (its driver loop is shown; it runs on any multicore machine), and read the real receive function of a small user-space driver…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/kernel-bypass/4" />
+    <meta property="og:title" content="Lab: run testpmd without a NIC, then read a 100-line receive path (Kernel bypass: driving NICs and NVMe from user space (DPDK, SPDK), lesson 4)" />
+    <meta property="og:description" content="So far every DPDK program in this course has only been read. This lab runs code in three parts: run DPDK's test application on a fake port, measure a toy descriptor ring (its driver loop is shown; it runs on any multicore machine), and read the real receive function of a small user-space driver…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/kernel-bypass/4" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/kernel-bypass.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Lab: run testpmd without a NIC, then read a 100-line receive path","url":"https://devdump.katkode.com/courses/kernel-bypass/4","isPartOf":{"@type":"Course","name":"Kernel bypass: driving NICs and NVMe from user space (DPDK, SPDK)","url":"https://devdump.katkode.com/courses/kernel-bypass"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/kernel-bypass.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/kernel-bypass">Kernel bypass: driving NICs and NVMe from user space (DPDK, SPDK)</a> · lesson 4 of 11</p><h1>Lab: run testpmd without a NIC, then read a 100-line receive path</h1>
+<p>So far every DPDK program in this course has only been read. This lab runs code in three parts: run DPDK's test application on a fake port, measure a toy descriptor ring (its driver loop is shown; it runs on any multicore machine), and read the real receive function of a small user-space driver line by line.</p>
+<p>A tiny example first. DPDK can create <strong>virtual devices</strong> in software: <code>--vdev net_null0</code> adds a port whose driver, the NULL PMD, hands back the requested number of empty 64-byte packets on every receive call and simply frees every packet you transmit. No NIC, no binding to vfio-pci and, with the option <code>--no-huge</code> for the EAL (Environment Abstraction Layer, the DPDK library that sets up cores, memory and devices before the app runs) (use ordinary anonymous memory instead of hugepages), no hugepage reservation.</p>
+<figure><pre><code># On a Linux machine with DPDK built (meson + ninja). The null
+# ports below need no NIC.
+./build/app/dpdk-testpmd -l 0-3 --no-huge -m 1024 \
+    --vdev net_null0 --vdev net_null1 -- -i --burst=32
+
+testpmd&gt; start                 # io mode: port 0 to port 1 and back
+testpmd&gt; show port stats all   # run twice, a few seconds apart
+testpmd&gt; stop                  # prints the forward statistics
+testpmd&gt; quit
+
+# experiment: restart with --burst=1, 4, 128 and compare Rx-pps
+# experiment: --vdev &quot;net_null0,copy=1&quot; makes the PMD copy packet data
+# experiment: set fwd mac   (rewrites MAC addresses: touches every packet)</code></pre><figcaption>Options from DPDK's testpmd and EAL guides and the NULL PMD page. Everything before -- is for the EAL (-l picks cores 0 to 3); everything after is for testpmd (-i is the interactive prompt). io forwarding, the default, forwards packets as-is without reading their data.</figcaption></figure>
+<p><code>show port stats</code> prints the port counters from DPDK's <code>struct rte_eth_stats</code>. What each one means:</p>
+<ul><li><strong>RX-packets / TX-packets</strong>: packets received and sent successfully (<code>ipackets</code>, <code>opackets</code>).</li><li><strong>RX-missed</strong> (<code>imissed</code>): packets the hardware dropped because the RX queue had no free descriptor. The core was too slow or the ring too small.</li><li><strong>RX-errors / TX-errors</strong>: bad frames received, failed transmits.</li><li><strong>RX-nombuf</strong> (<code>rx_nombuf</code>): times the driver could not get an mbuf from the mempool to refill a descriptor. The pool is too small or something leaks buffers (lesson 5 sizes pools).</li><li><strong>Rx-pps / Tx-pps</strong>: the rate since the previous <code>show</code>.</li></ul>
+<p>On null ports there is no wire and no hardware ring, so RX-missed has nothing to count and the rate measures how many packets per second one forwarding core (testpmd's default is one) can push through testpmd and the PMD.</p>
+<p>Now vary <code>--burst</code> (1 to 512, default 32). Lesson 3's model predicts the shape: a fixed cost per call is shared by B packets, so 1 is slow, the gain flattens out somewhere past 32. The other two experiments separate costs: <code>copy=1</code> makes the NULL PMD copy each packet's data, and <code>set fwd mac</code> makes testpmd rewrite the Ethernet addresses, so both add per-byte or per-packet work on top of the pure pointer passing of io mode.</p>
+<p>What this lab cannot show: <code>--rxd</code> and <code>--txd</code> set descriptor ring sizes (defaults 128 and 512), but a null port has no hardware ring to fill, so the ring-size and latency effects of lesson 11 need a real NIC and a traffic generator.</p>
+<section><p><strong>Predict:</strong> Without a NIC, a toy stands in: two threads share a 512-slot ring of 16-byte descriptors. A &quot;nic&quot; thread sets done flags; the &quot;driver&quot; polls them, refills the slot and publishes a tail index once per burst. How much faster would you expect burst 128 to be than burst 1?</p><details><summary>Answer</summary><p>Median of 3 runs of 50 million packets, with the operating system picking the cores: <strong>49.0 Mpps</strong> at burst 1, 107.3 at 8, 202.0 at 32 and <strong>355.5 Mpps</strong> at 128, about 7.3 times faster, with doorbells per packet falling from 1 to 0.008. The toy's doorbell is a store to a cache line the other core reads, much cheaper than an MMIO write across PCIe, so only the trend carries over to a real NIC. Unlike lesson 3's model, the toy keeps gaining past 32: it does almost no work per packet, so the per-burst cost stays the larger share for longer.</p></details></section>
+<figure><pre><code>/* driver side of rxring.c: poll done flags, refill, one doorbell */
+while (got &lt; total) {
+    uint32_t last = rx_index, n;
+    for (n = 0; n &lt; burst; n++) {
+        struct desc *d = &amp;ring[rx_index];
+        if (!(atomic_load_explicit(&amp;d-&gt;status, memory_order_acquire) &amp; DD))
+            break;                         /* slot not done: stop */
+        atomic_store_explicit(&amp;d-&gt;status, 0, memory_order_relaxed);
+        d-&gt;addr = got;                     /* &quot;new buffer&quot; for the slot */
+        last = rx_index;
+        rx_index = (rx_index + 1) &amp; MASK;  /* RING = 512, a power of two */
+    }
+    if (n) {                               /* the doorbell: tail store */
+        atomic_store_explicit(&amp;tail, last, memory_order_release);
+        doorbells++;
+        got += n;
+    }
+}
+/* the &quot;nic&quot; thread sets DD on slots up to tail, re-reading tail only
+   when it runs out of free slots */</code></pre><figcaption>The driver loop of the toy rxring.c (77 lines in all with the nic thread and timing; built with cc -O2 -std=c11 -pthread). It follows ixgbe_rx_batch below: check the done flag, replace the buffer, advance with a power-of-two mask, one tail write per burst.</figcaption></figure>
+<figure><p><strong>Animation: Toy descriptor ring: throughput by burst size</strong></p><ol><li>Median of 3 runs of 50 million packets each (runs ranged 48.8 to 50.0 Mpps at burst 1, 349.4 to 357.3 at burst 128). Real output of rxring on an ARM CPU; a toy, not a NIC.</li><li>Doorbells per packet in the same runs, times 1000: 1000, 125, 31.3 and 7.8, exactly 1 per burst. Batching cuts the shared-line writes the two cores fight over.</li></ol></figure>
+<p>Now the real thing. <a href="https://github.com/emmericp/ixy">ixy</a> is the teaching driver from lesson 1's measurements: a forwarder including its whole driver for Intel 82599-family NICs in about 1000 lines of C (in 2019 its authors rewrote it in nine high-level languages, from Rust to Python, arguing for memory-safe drivers). Its receive function, <code>ixgbe_rx_batch</code> in <code>src/driver/ixgbe.c</code>, is the loop from lesson 3's ring figure written out. It is shown below lightly trimmed (its interrupt-mode code and most comments removed). Two ideas from earlier lessons appear directly: each slot gets a fresh buffer from the mempool the moment its packet is taken, and the tail register (RDT) is written once, after the loop.</p>
+<figure><p><strong>Animation: ixy's ixgbe_rx_batch on lesson 3's burst of three packets</strong></p><ol><li>Same state as lesson 3's figure: packets sit in slots 0, 1 and 2 with their done (DD) flags set. The function starts at the slot it stopped at last time.</li><li>Read the status word of slot 0 straight from memory. DD is set, so a packet is there. EOP (end of packet) must also be set: ixy does not chain buffers for frames larger than one buffer.</li><li>Take the buffer, record its length, then refill the slot at once: a new buffer from the mempool, its physical address written into the descriptor. Writing hdr_addr = 0 clears the old status flags.</li><li>Advance with wrap_ring, which masks with num_entries - 1: the reason ixy demands power-of-two ring sizes. Slots 1 and 2 repeat the same steps.</li><li>Slot 3 has no DD flag: the loop stops without touching any device register. If nothing at all had arrived, the function would return 0 right here.</li><li>One MMIO write: RDT = last_rx_index = 2, the tail in lesson 3's figure. It points at the last refilled slot, not the next one, because with RDT equal to the NIC's head the card would see no free descriptors and drop.</li></ol></figure>
+<aside><strong>Tip:</strong> <p>Read ixy before reading a DPDK PMD. DPDK's drivers do the same steps but add vector code, offload flags and dozens of device variants. ixy's comments cite sections of the Intel 82599 datasheet, so each line can be checked against the hardware's own description.</p></aside>
+<section><p><strong>Predict:</strong> Exercise: open <code>ixgbe_tx_batch</code> in the same file. Where does it write the TX tail (TDT), how often, and how does it get sent buffers back into the mempool?</p><details><summary>Answer</summary><p>Step 1 reclaims: once at least <code>TX_CLEAN_BATCH</code> = 32 descriptors are in flight, it reads the DD flag of only the <strong>last</strong> descriptor of that batch, and if the NIC has set it, frees all 32 buffers with <code>pkt_buf_free</code>. Reading one flag per 32 packets keeps cleanup cheap. Step 2 fills one descriptor per packet (buffer address, then flags such as EOP and RS (report status: write back DD when sent) plus the length) and stops if the next slot is still waiting to be reclaimed. Finally it writes the tail <strong>once per call</strong>: <code>set_reg32(dev-&gt;addr, IXGBE_TDT(queue_id), queue-&gt;tx_index)</code>.</p></details></section>
+<aside><strong>Warn:</strong> <p>What needs real hardware and root: binding a NIC to vfio-pci, reserving hugepages, ixy itself (82599, X540, X550 or virtio NICs; it unbinds the device without checking whether it is in use), and every ring-size or latency effect. The null-port lab only needs a Linux machine with DPDK built; DPDK's guide lists what running without root requires on your system.</p></aside>
+<section><p><strong>Quiz:</strong> A testpmd run on a real NIC shows RX-nombuf climbing steadily while RX-missed stays at 0. What is the most likely cause?</p><ol type="A"><li>The core is too slow to keep up with the link</li><li>The RX ring has too few descriptors</li><li>The mempool runs out of mbufs, because it is too small or the application never frees some buffers</li><li>The NIC's checksum offload is disabled</li></ol><details><summary>Answer</summary><p><strong>The mempool runs out of mbufs, because it is too small or the application never frees some buffers</strong>. rx_nombuf counts failed mbuf allocations while refilling descriptors. A slow core or a short ring shows up as imissed (hardware drops for lack of descriptors) instead. Size the pool for every ring, burst and cache (lesson 5), and look for leaks.</p></details></section>
+<section><p><strong>Quiz:</strong> ixy's transmit cleanup checks the done flag of only the last descriptor in each batch of 32. Why is that safe?</p><ol type="A"><li>Because the NIC never writes done flags on the other 31 descriptors</li><li>Because the queue is processed in ring order, so a done flag on the batch's last descriptor means the whole batch has been sent</li><li>Because the mempool checks each buffer again before reuse</li><li>It is not safe; ixy accepts occasional corruption</li></ol><details><summary>Answer</summary><p><strong>Because the queue is processed in ring order, so a done flag on the batch's last descriptor means the whole batch has been sent</strong>. ixy's code relies on in-order processing: when the hardware marks the last descriptor of the batch as sent, all 32 buffers go back to the mempool. Its comment says checking every descriptor would cost too much, so one memory read covers 32 frees.</p></details></section>
+<p><a href="/courses/kernel-bypass/3">← Poll-mode drivers: descriptor rings, doorbells and bursts</a>  ·  <a href="/courses/kernel-bypass/5">Scaling across cores: one queue per core, rings and mempools →</a></p>
+</main></div>
+  </body>
+</html>

@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>I/O virtualization: emulation, virtio, passthrough and the IOMMU (Virtualization and hypervisor security, lesson 4) | DevDump</title>
+    <meta name="description" content="Plain idea: a guest needs a disk and a network card. There are three ways to give it one, and each moves the attack surface somewhere different. 1. Full emulation: the VMM pretends to be a real, well-known device (a floppy controller, an Intel e1000 network card). The guest's unmodified driver…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/virtualization-hypervisor-security/4" />
+    <meta property="og:title" content="I/O virtualization: emulation, virtio, passthrough and the IOMMU (Virtualization and hypervisor security, lesson 4)" />
+    <meta property="og:description" content="Plain idea: a guest needs a disk and a network card. There are three ways to give it one, and each moves the attack surface somewhere different. 1. Full emulation: the VMM pretends to be a real, well-known device (a floppy controller, an Intel e1000 network card). The guest's unmodified driver…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/virtualization-hypervisor-security/4" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/virtualization-hypervisor-security.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"I/O virtualization: emulation, virtio, passthrough and the IOMMU","url":"https://devdump.katkode.com/courses/virtualization-hypervisor-security/4","isPartOf":{"@type":"Course","name":"Virtualization and hypervisor security","url":"https://devdump.katkode.com/courses/virtualization-hypervisor-security"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/virtualization-hypervisor-security.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/virtualization-hypervisor-security">Virtualization and hypervisor security</a> · lesson 4 of 16</p><h1>I/O virtualization: emulation, virtio, passthrough and the IOMMU</h1>
+<p>Plain idea: a guest needs a disk and a network card. There are three ways to give it one, and each moves the attack surface somewhere different.</p>
+<ol><li><strong>Full emulation</strong>: the VMM pretends to be a real, well-known device (a floppy controller, an Intel e1000 network card). The guest's unmodified driver pokes registers; each poke exits to the VMM, which runs a software model of the device. Maximum compatibility, maximum guest-reachable code.</li><li><strong>Paravirtual devices</strong>: the guest knows it is virtualised and uses a device designed for VMs. The <strong>virtio</strong> standard (from OASIS, a standards body) moves data through shared-memory rings it calls virtqueues (&quot;pretentiously called a virtqueue&quot;, says the specification). Hyper-V's equivalent is <strong>enlightened I/O</strong> over its VMBus channel. Fewer exits, simpler devices, but the guest now writes descriptors in shared memory that host code parses.</li><li><strong>Device assignment (passthrough)</strong>: hand a real PCI device to the guest. Linux's VFIO (originally Virtual Function I/O) documentation says this &quot;turns the VM into a userspace driver&quot;.</li></ol>
+<p><strong>Why passthrough is dangerous without help.</strong> A device can do <strong>DMA</strong> (direct memory access): read and write RAM without the CPU. A NIC handed to a guest will DMA to whatever addresses the guest's driver programs into it, and those are <em>guest-physical</em> addresses. Without translation, the device would write to those host addresses directly, inside other VMs or the hypervisor. VFIO's documentation is blunt: &quot;DMA is by far the most critical aspect for maintaining a secure environment&quot;.</p>
+<p>The fix is an <strong>IOMMU</strong> (input/output memory management unit): an MMU for devices, which Microsoft's Hyper-V documentation describes as remapping &quot;physical memory addresses to the addresses that are used by the child partitions&quot;. Intel's is <strong>VT-d</strong> (Virtualization Technology for Directed I/O) and AMD's is <strong>AMD-Vi</strong> (AMD I/O Virtualization Technology). The same hardware also does <strong>interrupt remapping</strong>: VFIO describes &quot;DMA and interrupt remapping facilities&quot; that &quot;help ensure I/O devices behave within the boundaries they've been allotted&quot;.</p>
+<figure><p><strong>Animation: Three I/O paths, and where checks happen</strong></p><ol><li>Full emulation: each register access exits to a software device model on the host. Its code is the attack surface (VENOM, lesson 8).</li><li>Paravirtual: the guest writes descriptors into a shared ring and the host parses them. Fewer exits, but every descriptor is untrusted input (lesson 6).</li><li>Passthrough without an IOMMU: the device writes wherever the guest told it to, and those addresses mean host RAM. Isolation is gone.</li><li>Passthrough with an IOMMU: each DMA request is translated through a per-device table; pages outside the VM's mapping fault and are logged.</li></ol></figure>
+<figure><pre><code># Toy IOMMU: each device (PCI requester ID) gets its own I/O page table.
+PAGE = 0x1000
+io_tables = {
+    &quot;07:00.0&quot;: {0x0000: (0x40000, &quot;rw&quot;), 0x1000: (0x41000, &quot;r&quot;)},  # VM A's NIC
+}
+
+def dma(device, iova, op, iommu_on=True):
+    if not iommu_on:
+        return f&quot;{op} host PA {iova:#x} (no check: device reaches all RAM)&quot;
+    entry = io_tables.get(device, {}).get(iova &amp; ~(PAGE - 1))
+    if entry is None or op[0] not in entry[1]:
+        return (f&quot;AMD-Vi: Event logged [IO_PAGE_FAULT device={device} &quot;
+                f&quot;address={iova:#x}] blocked&quot;)
+    return f&quot;{op} host PA {entry[0] | (iova &amp; (PAGE - 1)):#x}&quot;
+
+print(dma(&quot;07:00.0&quot;, 0x0040, &quot;write&quot;))            # inside VM A's buffer
+print(dma(&quot;07:00.0&quot;, 0x1040, &quot;write&quot;))            # mapped read-only
+print(dma(&quot;07:00.0&quot;, 0x9000, &quot;read&quot;))             # not mapped for this device
+print(dma(&quot;07:00.0&quot;, 0x9000, &quot;read&quot;, iommu_on=False))</code></pre><figcaption>A toy IOMMU: one I/O page table per device (identified by its PCI address), with permissions. The fault line imitates the AMD-Vi format shown in the Linux kernel docs.</figcaption></figure>
+<figure><pre><code>$ python3 l4_iommu.py
+write host PA 0x40040
+AMD-Vi: Event logged [IO_PAGE_FAULT device=07:00.0 address=0x1040] blocked
+AMD-Vi: Event logged [IO_PAGE_FAULT device=07:00.0 address=0x9000] blocked
+read host PA 0x9000 (no check: device reaches all RAM)</code></pre></figure>
+<p><strong>IOMMU groups.</strong> Isolation is only as fine as the hardware path. VFIO's documentation explains that a multi-function card may let its functions talk to each other without going through the IOMMU, and a bridge without PCIe <strong>ACS</strong> (Access Control Services) can redirect traffic before it reaches the IOMMU. Linux therefore assigns devices in <strong>IOMMU groups</strong>: &quot;a set of devices which is isolatable from all other devices in the system&quot;. You give a guest the whole group or nothing.</p>
+<p><strong>Defender view.</strong> Prevent: enable the IOMMU in firmware and kernel (on Intel, the firmware's ACPI DMAR (DMA Remapping) table must be present and the kernel prints <code>PCI-DMA: Using DMAR IOMMU</code>), and only assign whole groups. Detect: IOMMU faults are logged with the device and address, as <code>DMAR:[DMA Write] Request device [00:02.0] fault addr ...</code> on Intel or <code>AMD-Vi: Event logged [IO_PAGE_FAULT ...]</code> on AMD; a burst of these from an assigned device is worth an alert. Respond: detach the device and treat its VM as hostile.</p>
+<aside><strong>Key:</strong> <p>EPT/NPT confines what the guest's <em>CPU</em> can touch; the IOMMU confines what the guest's <em>devices</em> can touch. Device assignment without an IOMMU (or with a group shared across tenants) quietly removes the memory wall from lesson 3.</p></aside>
+<section><p><strong>Quiz:</strong> A host assigns two functions of the same multi-function NIC to two different tenants' VMs. The IOMMU is on. What does the VFIO documentation warn about?</p><ol type="A"><li>Nothing: the IOMMU translates each function separately</li><li>Multi-function devices cannot do DMA</li><li>Interrupt remapping must be turned off for multi-function devices</li><li>Functions inside one enclosure may talk to each other without their traffic reaching the IOMMU, so they belong to one group and should go to one owner</li></ol><details><summary>Answer</summary><p><strong>Functions inside one enclosure may talk to each other without their traffic reaching the IOMMU, so they belong to one group and should go to one owner</strong>. VFIO's documentation names this case: 'a multi-function PCI device with backdoors between functions'. The IOMMU group is the unit of ownership; splitting a group across tenants breaks isolation the IOMMU cannot see.</p></details></section>
+<section><p><strong>Quiz:</strong> Which I/O approach exposes the least host device-emulation code to a guest?</p><ol type="A"><li>Full emulation of a legacy floppy controller</li><li>An assigned NVMe drive behind an IOMMU</li><li>A virtio block device</li><li>Emulated IDE</li></ol><details><summary>Answer</summary><p><strong>An assigned NVMe drive behind an IOMMU</strong>. With passthrough the device model is mostly gone; the guest talks to real hardware, and the IOMMU plus interrupt remapping enforce the boundary. The trade-offs are hardware cost, live migration and trusting the device's own firmware.</p></details></section>
+<p><a href="/courses/virtualization-hypervisor-security/3">← Memory virtualization: shadow page tables, EPT/NPT and the 2D walk</a>  ·  <a href="/courses/virtualization-hypervisor-security/5">Hypervisor designs: where device models run and what one bug reaches →</a></p>
+</main></div>
+  </body>
+</html>

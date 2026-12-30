@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Build it: a CuTe DSL GEMM from layouts to TFLOP/s (CUTLASS and CuTe: tiling GEMMs across the GPU memory hierarchy, lesson 11) | DevDump</title>
+    <meta name="description" content="Layouts and pipelines only become real once you have built one and watched a wrong layout produce wrong numbers. This lesson has three parts. Part 1 runs on any laptop CPU: a NumPy GEMM that walks the CTA, warp and MMA levels and counts the bytes each level moves, then a check that a TiledMMA's C…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/cutlass-cute/11" />
+    <meta property="og:title" content="Build it: a CuTe DSL GEMM from layouts to TFLOP/s (CUTLASS and CuTe: tiling GEMMs across the GPU memory hierarchy, lesson 11)" />
+    <meta property="og:description" content="Layouts and pipelines only become real once you have built one and watched a wrong layout produce wrong numbers. This lesson has three parts. Part 1 runs on any laptop CPU: a NumPy GEMM that walks the CTA, warp and MMA levels and counts the bytes each level moves, then a check that a TiledMMA's C…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/cutlass-cute/11" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/cutlass-cute.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Build it: a CuTe DSL GEMM from layouts to TFLOP/s","url":"https://devdump.katkode.com/courses/cutlass-cute/11","isPartOf":{"@type":"Course","name":"CUTLASS and CuTe: tiling GEMMs across the GPU memory hierarchy","url":"https://devdump.katkode.com/courses/cutlass-cute"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/cutlass-cute.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/cutlass-cute">CUTLASS and CuTe: tiling GEMMs across the GPU memory hierarchy</a> · lesson 11 of 11</p><h1>Build it: a CuTe DSL GEMM from layouts to TFLOP/s</h1>
+<p>Layouts and pipelines only become real once you have built one and watched a wrong layout produce wrong numbers. This lesson has three parts. Part 1 runs on any laptop CPU: a NumPy GEMM that walks the CTA, warp and MMA levels and counts the bytes each level moves, then a check that a TiledMMA's C partition gives every element exactly one owner. Part 2 needs an NVIDIA GPU (a rented or hosted Linux machine): run the CuTe DSL Ampere GEMM, verify it and compute TFLOP/s. Part 3 sweeps tile shapes and stage counts and explains the winners with the arithmetic of lessons 8 and 10.</p>
+<figure><pre><code>import numpy as np, sys
+M = N = K = 256
+bM, bN, bK = 128, 128, 32               # CTA tile
+wM = wN = int(sys.argv[1]) if len(sys.argv) &gt; 1 else 64   # warp tile
+mM, mN, mK = 16, 8, 16                  # MMA instruction tile
+rng = np.random.default_rng(0)
+A = rng.standard_normal((M, K)).astype(np.float16)
+B = rng.standard_normal((K, N)).astype(np.float16)
+C = np.zeros((M, N), np.float32)
+g2s = s2r = mmas = 0                    # elements moved, MMAs issued
+for m0 in range(0, M, bM):
+  for n0 in range(0, N, bN):            # one CTA per output tile
+    for k0 in range(0, K, bK):          # mainloop: one k-tile
+      sA, sB = A[m0:m0+bM, k0:k0+bK], B[k0:k0+bK, n0:n0+bN]
+      g2s += sA.size + sB.size
+      for wm in range(0, bM, wM):
+        for wn in range(0, bN, wN):     # one warp
+          rA = sA[wm:wm+wM].astype(np.float32)
+          rB = sB[:, wn:wn+wN].astype(np.float32)
+          s2r += rA.size + rB.size
+          for kk in range(0, bK, mK):
+            for i in range(0, wM, mM):
+              for j in range(0, wN, mN):
+                C[m0+wm+i:m0+wm+i+mM, n0+wn+j:n0+wn+j+mN] += \
+                    rA[i:i+mM, kk:kk+mK] @ rB[kk:kk+mK, j:j+mN]
+                mmas += 1
+ref = A.astype(np.float64) @ B.astype(np.float64)
+flops = 2 * M * N * K
+print(&quot;max abs error:&quot;, float(np.abs(C - ref).max()), &quot; MMAs:&quot;, mmas)
+print(&quot;global to shared FLOP/byte:&quot;, flops / (2 * g2s))
+print(&quot;shared to register FLOP/byte:&quot;, flops / (2 * s2r))
+# output:
+# max abs error: 1.0788440704345703e-05  MMAs: 8192
+# global to shared FLOP/byte: 64.0
+# shared to register FLOP/byte: 32.0</code></pre><figcaption>Part 1a, run on a CPU with NumPy (FP16 inputs, FP32 accumulation, 16x8x16 MMA tiles). Each level reuses what the level above staged: 64 FLOP per byte from global memory matches lesson 1's b/2 for b = 128.</figcaption></figure>
+<section><p><strong>Predict:</strong> Save the script as tiled_gemm.py and run it with a 32x32 warp tile (<code>python3 tiled_gemm.py 32</code>), so the CTA has 4x4 warps. What happens to the two FLOP-per-byte numbers?</p><details><summary>Answer</summary><p>Global to shared stays at <strong>64.0</strong>: the CTA tile did not change. Shared to register halves to <strong>16.0</strong>: a warp tile of $w \times w$ reads $2wb_K$ elements for $2w^2b_K$ FLOPs, so its intensity is $w/2$ FLOP per byte in FP16, 16 for w = 32 instead of 32 for w = 64. The run prints exactly that, with the same error and 8192 MMAs. Bigger warp tiles reuse shared memory better but need more registers per thread.</p></details></section>
+<figure><pre><code>from collections import Counter
+def layout(shape, stride):                    # flat CuTe layout as a function
+    def f(i):
+        idx = 0
+        for s, d in zip(shape, stride):
+            idx += (i % s) * d; i //= s
+        return idx
+    return f
+
+bM, bN = 128, 128
+# SM80 16x8x16 atom C layout ((4,8),(2,2)):((32,1),(16,8)): (lane, v) to m + 16n
+atom_c = layout((4, 8, 2, 2), (32, 1, 16, 8))
+owner, per_thread = Counter(), Counter()
+for rm in range(bM // 32):
+  for rn in range(bN // 32):
+    for vn in range(2):                       # Tile&lt;_32,_32,_16&gt;: 2 atoms along N
+      for wm in range(2):
+        for wn in range(2):                   # 2x2 warps = 128 threads
+          for lane in range(32):
+            for v in range(4):
+              c = atom_c(lane + 32 * v)
+              m = rm * 32 + wm * 16 + c % 16
+              n = rn * 32 + vn * 16 + wn * 8 + c // 16
+              owner[m, n] += 1
+              per_thread[lane + 32 * (wm + 2 * wn)] += 1
+print(&quot;elements covered:&quot;, len(owner), &quot;of&quot;, bM * bN)
+print(&quot;owners per element:&quot;, set(owner.values()))
+print(&quot;threads:&quot;, len(per_thread), &quot;accumulators each:&quot;, set(per_thread.values()))
+print(&quot;lane 5 of warp 0 holds (m,n):&quot;,
+      [(atom_c(5 + 32 * v) % 16, atom_c(5 + 32 * v) // 16) for v in range(4)])
+# output:
+# elements covered: 16384 of 16384
+# owners per element: {1}
+# threads: 128 accumulators each: {128}
+# lane 5 of warp 0 holds (m,n): [(1, 2), (1, 3), (9, 2), (9, 3)]</code></pre><figcaption>Part 1b: a model of the C partition for the tensorop_gemm defaults (128x128 tile, 2x2 warps of the SM80 16x8x16 atom). In C++, print(mmaC) or print_latex(mmaC) on the host shows CuTe's real layout (sgemm_sm80 has both calls in a disabled #if 0 block; enable it to see the layout); this check asserts the property the kernel relies on.</figcaption></figure>
+<section><p><strong>Predict:</strong> Introduce a bug: compute n as <code>rn * 32 + vn * 8 + wn * 8</code> instead of <code>rn * 32 + vn * 16 + wn * 8</code>. What do the checks print?</p><details><summary>Answer</summary><p>Two atom columns now land on the same 8 columns, so the partition overlaps itself and leaves gaps: the run prints <strong>elements covered: 12288 of 16384</strong> and <strong>owners per element: {1, 2}</strong>, while threads and accumulators per thread look perfectly normal. On a GPU the same mistake gives no error, just a C matrix where a quarter of the outputs are never written and others are written twice. Only a reference check catches it.</p></details></section>
+<p>Part 2 needs Linux (or Windows) with an NVIDIA driver; the CuTe DSL quick start lists the supported systems and does not include macOS. Install <code>nvidia-cutlass-dsl</code>, plus <code>torch</code> for the reference, and run the Ampere tensor core example. Time <code>torch.matmul</code> on the same tensors too: cuBLAS is the default for a plain GEMM, and CUTLASS and CuTe are for fusions, layouts or types the library lacks. It checks its result against <code>torch.bmm</code> within a tolerance before timing, then prints the time per iteration in microseconds. Its tile shape and stage count are class constants, <code>_CTA_TILER_FP16_BF16 = (128, 128, 32)</code> and <code>self.num_stages = 4</code>: edit them to run a sweep. Use an Ampere-or-newer GPU; Hopper and Blackwell runs (H100, B200) are optional and only needed for the DSL's SM90 and SM100 examples.</p>
+<figure><pre><code># Linux with an NVIDIA GPU (SM80 or newer).
+pip install nvidia-cutlass-dsl torch
+git clone https://github.com/NVIDIA/cutlass.git &amp;&amp; cd cutlass
+python examples/python/CuTeDSL/cute/ampere/kernel/dense_gemm/tensorop_gemm.py \
+  --mnkl 8192,8192,8192,1 --atom_layout_mnk 2,2,1 \
+  --ab_dtype Float16 --c_dtype Float16 --acc_dtype Float32 \
+  --a_major m --b_major n --c_major n --use_cold_l2
+# prints: [DSL INFO] Execution time: &lt;t&gt; microseconds per iteration, then PASS
+
+# sweep: edit the class constants in tensorop_gemm.py and rerun
+#   _CTA_TILER_FP16_BF16 = (128, 128, 32)   try (128, 256, 32), (256, 128, 32), (64, 128, 32)
+#   self.num_stages = 4                      try 3 and 5</code></pre><figcaption>Command and flags from the example's docstring and argument parser. The quick start recommends using setup.sh from the same commit when running examples from the repository.</figcaption></figure>
+<figure><pre><code class="language-latex">\text{TFLOP/s} = \frac{2MNK}{t \cdot 10^{12}}, \qquad \text{share of peak} = \frac{\text{TFLOP/s}}{\text{dense FP16 Tensor Core peak of the card}}</code></pre><figcaption>t in seconds (the example prints microseconds). For M = N = K = 8192, 2MNK is about 1.1 x 10^12 FLOP. Take the peak from the GPU's datasheet for dense (not sparse) FP16 with FP32 accumulation.</figcaption></figure>
+<p>Part 3: run 4 tile shapes x 2 stage counts for two problem sizes, say 8192 cubed and 1536 x 1536 x 4096, and tabulate TFLOP/s. Then explain each winner with numbers you can compute before running: tiles and waves on your SM count (the plot below), shared memory per stage and how many stages fit (lesson 8), accumulators per thread (lesson 5). A wave is the SM count times the number of CTAs that fit on one SM at once, limited by shared memory, registers and threads. The Hopper warp-specialized kernels of lessons 8 and 10 fill shared memory, so one CTA fits per SM; this Ampere example uses 64 KiB of shared memory and 128 threads, so two or more fit, and Nsight Compute's waves-per-SM figure gives the number. For CUTLASS C++ kernels, <code>cutlass_profiler --operation=Gemm --m=... --n=... --k=...</code> with <code>--cta_m</code>, <code>--cta_n</code>, <code>--cta_k</code> filters and <code>--output=results.csv</code> does the same sweep over prebuilt kernels. How to search large spaces of configurations efficiently is beyond this course.</p>
+<figure><p><strong>Animation: Wave efficiency: tiles over tile slots</strong></p><ol><li>On a 132-SM GPU the efficiency drops sharply just past each multiple of 132 tiles, to about 0.5 after the first (133 of 264 slots) and less deeply after later ones: 144 tiles of a 1536x1536 output with 128x128 tiles use 144 of 264 slots.</li><li>Shrinking the tile to 64x64 makes 576 tiles: 5 waves, 576 of 660 slots, 87%. Better wave fit, but half the per-tile intensity (lesson 1). Measuring decides.</li><li>Set S to your own GPU's SM count (torch.cuda.get_device_properties(0).multi_processor_count) before reading the winners of a sweep.</li></ol></figure>
+<aside><strong>Key:</strong> <p>Check before you time. A wrong layout rarely crashes; it writes plausible numbers in the wrong places. Assert ownership on the CPU, compare against a reference on the GPU with a tolerance, and only then compute TFLOP/s.</p></aside>
+<aside><strong>Warn:</strong> <p>Benchmark with warmup and many repeats: the first call of a CuTe DSL kernel includes JIT compilation, and a warm L2 can flatter small problems (the example's <code>--use_cold_l2</code> rotates buffers). Report the problem size, data types, tile shape and stage count with every number.</p></aside>
+<section><p><strong>Quiz:</strong> Suppose the Ampere example prints 5000 microseconds per iteration for M = N = K = 8192. What throughput is that?</p><ol type="A"><li>About 440 TFLOP/s</li><li>About 110 TFLOP/s</li><li>About 0.22 TFLOP/s</li><li>About 220 TFLOP/s</li></ol><details><summary>Answer</summary><p><strong>About 220 TFLOP/s</strong>. 2MNK = 2 x 8192^3, about 1.0995 x 10^12 FLOP. Divided by 0.005 s that is about 2.2 x 10^14 FLOP/s, 220 TFLOP/s. On an A100 (312 TFLOP/s dense FP16 Tensor Core peak) that is 70% of peak. Forgetting the factor 2 gives 110; using milliseconds as seconds gives 0.22.</p></details></section>
+<section><p><strong>Quiz:</strong> A sweep at M = N = 1536, K = 4096 on a Hopper GPU with 132 SMs, using a warp-specialized kernel that fits one CTA per SM, finds 64x128 tiles beating 128x128. Which explanation fits the arithmetic best?</p><ol type="A"><li>64x128 has higher arithmetic intensity</li><li>288 tiles fill 3 waves of 132 at 73% instead of 144 tiles at 55%</li><li>64x128 needs more shared memory, so more stages fit</li><li>Smaller tiles always run faster</li></ol><details><summary>Answer</summary><p><strong>288 tiles fill 3 waves of 132 at 73% instead of 144 tiles at 55%</strong>. 128x128 gives 144 tiles: 2 waves, 144 / 264 = 55% of slots busy. 64x128 gives 288 tiles: 3 waves, 288 / 396 = 73%. Its intensity is lower (about 43 versus 64 FLOP per byte) and it needs less shared memory per stage, not more; wave fit is what changed.</p></details></section>
+<p><a href="/courses/cutlass-cute/10">← The CUTLASS 3.x API, epilogues and tuning tradeoffs</a>  </p>
+</main></div>
+  </body>
+</html>

@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Old-to-young pointers: write barriers and card tables (Garbage collection: tracing, generational and concurrent collectors, lesson 9) | DevDump</title>
+    <meta name="description" content="A long-lived cache object sits in the old generation. The program runs cache.latest = new Request(). The request is young, and the cache's field is its only reference. At the next minor collection the request is reachable (through the cache), but the collector traces only the young generation from…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/garbage-collection/9" />
+    <meta property="og:title" content="Old-to-young pointers: write barriers and card tables (Garbage collection: tracing, generational and concurrent collectors, lesson 9)" />
+    <meta property="og:description" content="A long-lived cache object sits in the old generation. The program runs cache.latest = new Request(). The request is young, and the cache's field is its only reference. At the next minor collection the request is reachable (through the cache), but the collector traces only the young generation from…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/garbage-collection/9" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/garbage-collection.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Old-to-young pointers: write barriers and card tables","url":"https://devdump.katkode.com/courses/garbage-collection/9","isPartOf":{"@type":"Course","name":"Garbage collection: tracing, generational and concurrent collectors","url":"https://devdump.katkode.com/courses/garbage-collection"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/garbage-collection.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/garbage-collection">Garbage collection: tracing, generational and concurrent collectors</a> · lesson 9 of 15</p><h1>Old-to-young pointers: write barriers and card tables</h1>
+<p>A long-lived cache object sits in the old generation. The program runs <code>cache.latest = new Request()</code>. The request is young, and the cache's field is its only reference. At the next minor collection the request is reachable (through the cache), but the collector traces only the young generation from the roots, so it must somehow know about that field. Otherwise it frees a live object.</p>
+<p>The set of old-generation locations that may hold pointers into the young generation is the <strong>remembered set</strong> (JEP 439's definition). A minor collection treats every entry as an extra root.</p>
+<p>Scanning the whole old generation to find those pointers would throw away the point of generations. Instead, the compiler inserts a <strong>write barrier</strong>: a few instructions run on every store of a pointer into a heap object (HotSpot's glossary: code executed on every oop store, an oop being HotSpot's name for an object pointer, for example to maintain a remembered set). The barrier records that the store happened, and the minor collection looks only at what was recorded.</p>
+<p>Ungar's Generation Scavenging recorded whole objects: the barrier checked whether a young pointer was being stored into an old object and, if so, added the object to the remembered set (a header bit prevented duplicates). Wilson's survey notes the drawback: a large object that is stored into repeatedly must be scanned entirely at every collection.</p>
+<p><strong>Card marking</strong>, the scheme most generational collectors use today, divides the heap into small fixed-size <strong>cards</strong> and keeps a <strong>card table</strong> with one byte per card. The barrier does not check anything; it unconditionally writes a byte, marking the card that contains the updated field as dirty. At a minor collection the collector scans only the dirty cards for pointers into the young generation.</p>
+<p>Using a whole byte per card instead of a bit costs eight times the table space, but a byte store is a single cheap instruction. Wilson's survey describes Self's version as three instructions per pointer store and a refinement by Urs Holzle as two (on SPARC), at the price of slightly more scanning.</p>
+<figure><p><strong>Animation: A card table: one byte per 512-byte card of the old generation</strong></p><ol><li>A toy 8 KiB old generation is 16 cards of 512 bytes; the table is 16 bytes, all clean (0).</li><li>Stores into fields at offsets 100 and 300: both lie in bytes 0 to 511, so both dirty card 0. The table removes duplicates for free.</li><li>A store at offset 1500 dirties card 2 (1500 / 512 = 2.9, rounded down).</li><li>Stores at offsets 5000 and 5100 both land in card 9.</li><li>Minor collection: scan only cards 0, 2 and 9 (1,536 of 8,192 bytes), treat young pointers found there as roots, and clean the table.</li></ol></figure>
+<figure><pre><code># Card marking: one byte per 512-byte card of the old generation.
+CARD_SHIFT = 9                         # 2**9 = 512 bytes per card
+OLD_BYTES = 8 * 1024                   # a toy 8 KiB old generation
+cards = bytearray(OLD_BYTES &gt;&gt; CARD_SHIFT)   # 16 cards, all clean (0)
+
+def write_ref(field_offset, value):
+    # ... the actual store of `value` into the field happens here ...
+    cards[field_offset &gt;&gt; CARD_SHIFT] = 1    # the barrier: one shift, one byte store
+
+# The program stores pointers into old objects at these byte offsets:
+for off in [100, 300, 1500, 5000, 5100]:
+    write_ref(off, &quot;young object&quot;)
+    print(f&quot;store at offset {off:5d} dirties card {off &gt;&gt; CARD_SHIFT}&quot;)
+
+dirty = [i for i, c in enumerate(cards) if c]
+print(&quot;dirty cards:&quot;, dirty)
+print(f&quot;minor GC scans {len(dirty) * 512} of {OLD_BYTES} old bytes&quot;)</code></pre><figcaption>Card marking in miniature. <code>&gt;&gt; 9</code> divides by 512, so the barrier is a shift and a one-byte store.</figcaption></figure>
+<figure><pre><code>store at offset   100 dirties card 0
+store at offset   300 dirties card 0
+store at offset  1500 dirties card 2
+store at offset  5000 dirties card 9
+store at offset  5100 dirties card 9
+dirty cards: [0, 2, 9]
+minor GC scans 1536 of 8192 old bytes</code></pre><figcaption>Real output, matching the figure.</figcaption></figure>
+<p>Real numbers. HotSpot's G1 uses 512-byte cards by default, and a JVM started with <code>-Xlog:gc+init</code> prints <code>CardTable entry size: 512</code>. For a 4 GiB old generation that is 8,388,608 cards, so an 8 MiB table, about 0.2 percent of the heap.</p>
+<p>The barrier is a tax on every pointer store, whether or not a collection is near. Wilson's survey estimates that compiled Lisp executes about one pointer store per hundred instructions, so a two- or three-instruction card-marking barrier slows such a program by roughly four or five percent, plus card scanning at each collection.</p>
+<p>Modern collectors refine the idea. G1 keeps a remembered set per group of regions, made of card entries, so it can collect any set of regions, not just a young generation (lesson 14). Generational ZGC records exact field addresses in bitmaps, one bit per possible field, with two bitmaps per old region that swap at each young collection. JEP 439 notes that this lets the application and the GC work on different bitmaps without a memory fence. G1 has since adopted the same idea: since JDK 26 (<a href="https://openjdk.org/jeps/522">JEP 522</a>) it keeps two card tables that swap, so its write barrier no longer synchronizes with the threads that process cards.</p>
+<aside><strong>Key:</strong> <p>Generational GC trades a small, constant cost on every pointer store (the write barrier) for cheap minor collections. The barrier records where old objects were written, and a minor collection scans only those places for old-to-young pointers.</p></aside>
+<section><p><strong>Quiz:</strong> Why may a card-marking barrier dirty cards even for stores that write a pointer to an old object, or into a young object?</p><ol type="A"><li>Because checking the stored value and the target generation costs instructions on every store; an unconditional byte store is cheaper, and the collector filters at scan time</li><li>Because old-to-old pointers must also be roots of a minor collection</li><li>Because the card table needs every card dirty to be valid</li><li>Because young objects are scanned with the card table too</li></ol><details><summary>Answer</summary><p><strong>Because checking the stored value and the target generation costs instructions on every store; an unconditional byte store is cheaper, and the collector filters at scan time</strong>. Filtering in the barrier means extra loads and branches on the hottest path. Marking unconditionally is a shift and a byte store. When the collector scans a dirty card it checks each pointer and keeps only the ones into the young generation. Extra dirty cards cost a little scanning, not correctness.</p></details></section>
+<section><p><strong>Quiz:</strong> A team considers 4 KiB cards instead of 512-byte cards. What is the tradeoff?</p><ol type="A"><li>The barrier needs more instructions</li><li>Old-to-young pointers can be missed</li><li>The card table shrinks eightfold, but each dirty card means scanning eight times as many bytes at a minor collection</li><li>Nothing changes; card size only affects the old generation's size</li></ol><details><summary>Answer</summary><p><strong>The card table shrinks eightfold, but each dirty card means scanning eight times as many bytes at a minor collection</strong>. The barrier is the same shift-and-store with a different shift. A coarser card means a smaller table but more work per dirty card, which hurts when stores are sparse and scattered. Wilson's survey describes this as the tradeoff between page marking and card marking.</p></details></section>
+<p><a href="/courses/garbage-collection/8">← Most objects die young: generations and minor collections</a>  ·  <a href="/courses/garbage-collection/10">Finding the roots: stack maps, safepoints and conservative scanning →</a></p>
+</main></div>
+  </body>
+</html>

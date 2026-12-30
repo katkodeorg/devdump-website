@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Build HyDE and measure it on SciFact (HyDE: retrieving with a hypothetical document, lesson 6) | DevDump</title>
+    <meta name="description" content="Toys and paper tables only go so far. In this lesson we build HyDE end to end on SciFact and measure it, so every number below comes from our own run. SciFact (from lesson 2) has 5,183 paper abstracts and 300 test claims, each with the abstracts judged to support or refute it. The plan: embed the…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/hyde/6" />
+    <meta property="og:title" content="Build HyDE and measure it on SciFact (HyDE: retrieving with a hypothetical document, lesson 6)" />
+    <meta property="og:description" content="Toys and paper tables only go so far. In this lesson we build HyDE end to end on SciFact and measure it, so every number below comes from our own run. SciFact (from lesson 2) has 5,183 paper abstracts and 300 test claims, each with the abstracts judged to support or refute it. The plan: embed the…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/hyde/6" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/hyde.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Build HyDE and measure it on SciFact","url":"https://devdump.katkode.com/courses/hyde/6","isPartOf":{"@type":"Course","name":"HyDE: retrieving with a hypothetical document","url":"https://devdump.katkode.com/courses/hyde"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/hyde.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/hyde">HyDE: retrieving with a hypothetical document</a> · lesson 6 of 7</p><h1>Build HyDE and measure it on SciFact</h1>
+<p>Toys and paper tables only go so far. In this lesson we build HyDE end to end on SciFact and measure it, so every number below comes from our own run. SciFact (from lesson 2) has 5,183 paper abstracts and 300 test claims, each with the abstracts judged to support or refute it. The plan: embed the corpus with Contriever, write hypothetical abstracts for each claim, average, search, and score.</p>
+<p>One substitution: the paper used InstructGPT through a paid API. We use <strong>qwen3:8b</strong>, an open 8-billion-parameter model run locally through Ollama (a local model server), with its step-by-step thinking mode turned off. The encoder is the same <code>facebook/contriever</code> checkpoint the paper used.</p>
+<figure><pre><code>import json, numpy as np, torch
+from transformers import AutoTokenizer, AutoModel
+torch.set_num_threads(2)
+tok = AutoTokenizer.from_pretrained(&quot;facebook/contriever&quot;)
+model = AutoModel.from_pretrained(&quot;facebook/contriever&quot;).eval()
+
+def encode(texts, bs=16):
+    out = []
+    with torch.inference_mode():
+        for i in range(0, len(texts), bs):
+            enc = tok(texts[i:i+bs], padding=True, truncation=True,
+                      max_length=512, return_tensors=&quot;pt&quot;)
+            h = model(**enc).last_hidden_state
+            m = enc[&quot;attention_mask&quot;].unsqueeze(-1).float()
+            out.append(((h * m).sum(1) / m.sum(1)).numpy())   # mean pooling
+    return np.concatenate(out)
+
+docs = [json.loads(l) for l in open(&quot;scifact/corpus.jsonl&quot;)]
+ids = [d[&quot;_id&quot;] for d in docs]
+E = encode([(d[&quot;title&quot;] + &quot; &quot; + d[&quot;text&quot;]).strip() for d in docs])  # (5183, 768)
+
+def search(v, k=100):
+    return [ids[j] for j in np.argsort(-(E @ v))[:k]]</code></pre><figcaption>Step 1: embed the corpus with Contriever. Mean pooling (average the token vectors, ignoring padding) as the model card specifies; search is a plain inner product.</figcaption></figure>
+<p>On 2 CPU threads the corpus took 498 s to embed. Contriever alone, the query vector straight into the index, scores nDCG@10 <strong>0.649</strong> on the 300 test claims, matching the paper's 64.9, so the setup is right. Recall@100 (the share of relevant abstracts found in the top 100) is 0.926. For scale on the same 300 claims, BM25 with Porter stemming scores 0.677 and all-MiniLM-L6-v2 0.645, so Contriever alone sits between a small supervised model and lexical search.</p>
+<figure><pre><code>import hashlib, json, urllib.request
+INST = (&quot;Please write a scientific paper passage to support/refute the claim.\n&quot;
+        &quot;Claim: {}\nPassage:&quot;)
+MODEL, TEMP, MAXTOK = &quot;qwen3:8b&quot;, 0.7, 128
+cache = {}   # in production: a key-value store with a TTL
+
+def cache_key(query, k):
+    norm = &quot; &quot;.join(query.lower().split())
+    return hashlib.sha1(json.dumps([norm, INST, MODEL, k, TEMP, MAXTOK]).encode()).hexdigest()
+
+def generate(query, k):
+    key = cache_key(query, k)
+    if key not in cache:
+        body = {&quot;model&quot;: MODEL, &quot;prompt&quot;: INST.format(query), &quot;think&quot;: False,
+                &quot;stream&quot;: False, &quot;options&quot;: {&quot;temperature&quot;: TEMP,
+                &quot;num_predict&quot;: MAXTOK, &quot;seed&quot;: k}}
+        req = urllib.request.Request(&quot;http://localhost:11434/api/generate&quot;,
+              json.dumps(body).encode(), {&quot;Content-Type&quot;: &quot;application/json&quot;})
+        cache[key] = json.load(urllib.request.urlopen(req))[&quot;response&quot;]
+    return cache[key]</code></pre><figcaption>Step 2: generate hypothetical passages with the paper's SciFact instruction, through a cache. Run against a local Ollama server.</figcaption></figure>
+<p>The cache key holds everything that changes the output: the normalized query (lowercased, spaces collapsed), the instruction, the model, the sample index k, the temperature and the length cap. Leave one out and a prompt or model change silently serves stale passages. Repeated queries then cost one lookup instead of a generation. We capped passages at 128 tokens (the official code allows 512) and drew <strong>one</strong> sample per claim at temperature 0.7. The official code draws 8; the 300 generations alone took about 45 minutes, so the N sweep is code for you to run, below.</p>
+<figure><p><strong>Animation: The grid loop: one HyDE vector per setting</strong></p><ol><li>Embed the 300 claims once and the generated passages once. Every setting below reuses these vectors, so the grid costs searches, not generations. Our run has N = 1.</li><li>Two baselines: the raw query (Contriever alone) and the passage without the query, Equation 7.</li><li>Equation 8: the sum of n passage vectors plus the query, divided by n + 1. With N = 1 only n = 1 runs; generate 8 samples per claim and the same loop fills in 2, 4 and 8.</li><li>The weight sweep from lesson 5 made real: w is the query's share, the passages share the rest. With one passage, w = 0.5 is Equation 8.</li><li>Score each setting with nDCG@10 and recall@100. Searching 300 vectors against 5,183 takes well under a second; the generations were the slow part.</li></ol></figure>
+<section><p><strong>Predict:</strong> With one generated passage, does keeping the query in the average (Equation 8) beat using the passage alone (Equation 7) on SciFact, and do both beat Contriever alone?</p><details><summary>Answer</summary><p>Measured: Contriever alone 0.649, passage alone 0.634, passage plus query 0.679. The passage alone is slightly <em>worse</em> than no HyDE at all, while the same passage averaged with the query gains +0.030. A small local model writes passages that drift; the query vector anchors them. This is query2doc's ablation (passage only below plain BM25) again, in vector space.</p></details></section>
+<figure><p><strong>Animation: Our SciFact run: HyDE with qwen3:8b and Contriever</strong></p><ol><li>nDCG@10 on 300 test claims. One passage plus the query: 0.679 against 0.649. In the paper, HyDE with InstructGPT (8 samples in the official code) lifted Contriever from 64.9 to 69.1.</li><li>Recall@100: 0.926 for Contriever, 0.959 with one passage plus the query. Recall is already high on SciFact, so most of the change is in how the top 10 are ordered.</li></ol></figure>
+<figure><p><strong>Animation: Query weight w with one passage (measured)</strong></p><ol><li>nDCG@10 by query weight. The best here is w = 0.5 (0.6795), a near tie with w = 0.4 (0.6793); w = 0 (passage only, LangChain's default) gives 0.634 and w = 1 is Contriever alone. Picked on the test set itself, so treat the best w as optimistic.</li></ol></figure>
+<p>A mean hides who pays. Against Contriever alone, one passage plus the query improved 61 claims, hurt 43 and left 196 unchanged. The mean difference is +0.030 with a standard error of 0.013 (the spread of the per-claim differences divided by the square root of 300), so it is 2.4 standard errors from zero.</p>
+<p>The worst loss was claim 644, <em>Insulin increases risk of severe kidney failure.</em>: nDCG@10 fell from 1.00 to 0.00. The generated passage argued the opposite, that insulin may protect the kidneys, and drifted toward abstracts about protective effects. The biggest wins were claims where Contriever scored 0 and HyDE put the right abstract first, such as <em>Albendazole is used to treat lymphatic filariasis.</em></p>
+<aside><strong>Warn:</strong> <p>Do not ship on the mean alone. Keep the per-query table, read the passages behind the biggest losses, and check whether they share a cause (a misread abbreviation, an invented mechanism). That is how the failure modes of lesson 5 show up in your own data.</p></aside>
+<p>What about more samples? We did not run N &gt; 1, so we do not know what it buys here. Two other sources say: the noise-versus-bias model of lesson 3 predicts that each extra sample removes less error than the one before, and Wang et al. (2024), from lesson 5, measured N = 8 against N = 1 on DL19 and found no gain (75.12 against 75.44) at roughly twice the latency. Generate 8 samples per claim, rerun the loop, and look at both the mean and the per-claim differences before paying for them.</p>
+<p>Cost in this run (the model on an integrated GPU shared with other jobs): each passage took 9.0 s on average and wrote 128 output tokens (every one of the 300 hit the 128-token cap), against milliseconds for the search. To score against labels in a library rather than by hand, BEIR's <code>EvaluateRetrieval</code> and ranx (a fast Python ranking-evaluation library) both compute nDCG@10 and recall@100 from a run (a dictionary of document scores per query) and the qrels (the relevance labels per query).</p>
+<section><p><strong>Quiz:</strong> On your own eval set, N=8 beats N=1 by 0.3 nDCG@10 points (0.003) at 8 times the generated tokens, with a standard error of the difference around 0.008. What do you ship?</p><ol type="A"><li>N=8, since any gain is worth having</li><li>N=1 (or N=2), since the difference is well inside the noise and the tokens and latency cost 8 times as much</li><li>N=16, since the trend is upward</li><li>Neither; drop HyDE because the gain is small</li></ol><details><summary>Answer</summary><p><strong>N=1 (or N=2), since the difference is well inside the noise and the tokens and latency cost 8 times as much</strong>. 0.003 is under half a standard error: indistinguishable from zero on this set. The cost is certain, the gain is not. Dropping HyDE entirely ignores the N=1 versus no-HyDE comparison, which is the one that matters.</p></details></section>
+<section><p><strong>Quiz:</strong> A teammate builds the cache key from the raw query string only. Next week they change the instruction to ask for shorter passages. What happens?</p><ol type="A"><li>Repeated queries keep returning passages written under the old instruction, so the new prompt only affects new queries and the eval mixes the two</li><li>Nothing; the cache keeps working correctly</li><li>The cache misses every query and becomes useless</li><li>The embedding model must be retrained</li></ol><details><summary>Answer</summary><p><strong>Repeated queries keep returning passages written under the old instruction, so the new prompt only affects new queries and the eval mixes the two</strong>. The instruction, model, temperature, length cap and sample index all change the output, so they belong in the key. Normalizing the query (case, whitespace) is what lets repeated queries hit.</p></details></section>
+<p><a href="/courses/hyde/5">← Latency, cost, and when HyDE hurts</a>  ·  <a href="/courses/hyde/7">Grounded HyDE: corpus text in the prompt, or questions at index time →</a></p>
+</main></div>
+  </body>
+</html>

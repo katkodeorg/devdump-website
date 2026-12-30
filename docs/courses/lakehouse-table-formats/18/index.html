@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Lab: build a tiny table format and break it on purpose (Lakehouse table formats: Parquet, Iceberg, Delta Lake and Hudi, lesson 18) | DevDump</title>
+    <meta name="description" content="Time to put the course's mechanisms in about 60 lines of plain Python 3 with no libraries. The toy table keeps the essentials of a Delta-style log: data files written first under fresh names, a numbered log where each commit is created only if it does not exist, replay to get any version, deletion…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/lakehouse-table-formats/18" />
+    <meta property="og:title" content="Lab: build a tiny table format and break it on purpose (Lakehouse table formats: Parquet, Iceberg, Delta Lake and Hudi, lesson 18)" />
+    <meta property="og:description" content="Time to put the course's mechanisms in about 60 lines of plain Python 3 with no libraries. The toy table keeps the essentials of a Delta-style log: data files written first under fresh names, a numbered log where each commit is created only if it does not exist, replay to get any version, deletion…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/lakehouse-table-formats/18" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/lakehouse-table-formats.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Lab: build a tiny table format and break it on purpose","url":"https://devdump.katkode.com/courses/lakehouse-table-formats/18","isPartOf":{"@type":"Course","name":"Lakehouse table formats: Parquet, Iceberg, Delta Lake and Hudi","url":"https://devdump.katkode.com/courses/lakehouse-table-formats"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/lakehouse-table-formats.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/lakehouse-table-formats">Lakehouse table formats: Parquet, Iceberg, Delta Lake and Hudi</a> · lesson 18 of 18</p><h1>Lab: build a tiny table format and break it on purpose</h1>
+<p>Time to put the course's mechanisms in about 60 lines of plain Python 3 with no libraries. The toy table keeps the essentials of a Delta-style log: data files written first under fresh names, a numbered log where each commit is created only if it does not exist, replay to get any version, deletion vectors, compaction and vacuum. Simplifications, so you know what is fake: data files are JSON lines instead of Parquet; the local file system's exclusive create (<code>O_CREAT | O_EXCL</code>) stands in for S3's <code>If-None-Match: *</code>; there are no statistics, checkpoints or conflict validation beyond put-if-absent.</p>
+<figure><pre><code>import json, os, uuid
+class Table:
+    def __init__(s, root):
+        s.root = root; os.makedirs(f&quot;{root}/_log&quot;, exist_ok=True)
+    def versions(s):
+        return sorted(int(f[:-5]) for f in os.listdir(f&quot;{s.root}/_log&quot;))
+    def state(s, v=None):                     # replay the log: path -&gt; deleted positions
+        files = {}
+        for n in s.versions():
+            if v is not None and n &gt; v: break
+            for a in json.load(open(f&quot;{s.root}/_log/{n:06d}.json&quot;)):
+                if a[&quot;op&quot;] == &quot;add&quot;: files[a[&quot;path&quot;]] = set()
+                elif a[&quot;op&quot;] == &quot;remove&quot;: files.pop(a[&quot;path&quot;])
+                elif a[&quot;op&quot;] == &quot;dv&quot;: files[a[&quot;path&quot;]] |= set(a[&quot;pos&quot;])
+        return files
+    def write_file(s, rows):                  # data first, under a fresh name
+        p = f&quot;part-{uuid.uuid4().hex[:8]}.jsonl&quot;
+        with open(f&quot;{s.root}/{p}&quot;, &quot;w&quot;) as f:
+            f.writelines(json.dumps(r) + &quot;\n&quot; for r in rows)
+        return p
+    def commit(s, base, actions):             # put-if-absent on the next version
+        try:
+            fd = os.open(f&quot;{s.root}/_log/{base + 1:06d}.json&quot;, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError:
+            return False
+        with os.fdopen(fd, &quot;w&quot;) as f: json.dump(actions, f)
+        return True
+    def scan(s, v=None):
+        out = []
+        for p, dead in sorted(s.state(v).items()):
+            rows = [json.loads(l) for l in open(f&quot;{s.root}/{p}&quot;)]
+            out += [r for i, r in enumerate(rows) if i not in dead]
+        return out</code></pre><figcaption>tinytable.py: the table format. state() replays the log; commit() is put-if-absent on the next version.</figcaption></figure>
+<p>Read <code>commit</code> first. It tries to create <code>_log/&lt;base + 1&gt;.json</code> exclusively; if the file exists, another writer won that version and the call returns False without touching anything. Data files were already written by <code>write_file</code> under random names, so a lost race wastes nothing but a retry. <code>state(v)</code> is replay: <code>add</code> puts a path in the table with an empty set of deleted positions, <code>remove</code> drops it, <code>dv</code> adds positions to its deletion vector. <code>scan(v)</code> reads each live file and skips deleted positions, the selection-vector idea from the columnar course.</p>
+<figure><p><strong>Animation: Running the scenarios (run.py, real output)</strong></p><ol><li>Version 0: the first commit adds one file with ids 1 to 3. Then writers A and B both build on version 0 and race for version 1. A wins; B's exclusive create fails.</li><li>B retries on top of version 1. An append conflicts with nothing, so it simply commits as version 2. Real formats would validate here; appends need no checks.</li><li>Delete id 2 by committing a deletion vector for its position instead of rewriting the file. Every version stays readable: replay up to v and scan.</li><li>Compaction writes one file with the live rows and commits remove-all plus add-one. The table has 1 file, but 4 remain on disk because older versions still need them.</li><li>Vacuum keeping only versions 4 and later deletes the 3 old files. Storage is reclaimed, and time travel to version 1 now fails: retention bounds history.</li></ol></figure>
+<figure><pre><code>A commits v1: True
+B commits v1: False
+B retries v2: True
+versions: [0, 1, 2, 3]
+scan at v0: [1, 2, 3]
+scan at v1: [1, 2, 3, 4]
+scan at v2: [1, 2, 3, 4, 5]
+scan at v3: [1, 3, 4, 5]
+compact v4: True | files now: 1 | on disk: 4
+time travel v1 still works: [1, 2, 3, 4]
+vacuum keep&gt;=4 deleted: 3
+time travel v1 now fails: its files are gone
+current: [1, 3, 4, 5]</code></pre><figcaption>Full real output of run.py (Python 3.15.2).</figcaption></figure>
+<p>Now break it, one experiment at a time, and explain each result with a lesson from this course.</p>
+<p><strong>Experiment 1: remove the exclusive create.</strong> Replace <code>os.open(..., O_CREAT | O_EXCL | O_WRONLY)</code> with a plain <code>open(..., &quot;w&quot;)</code>. Rerun: B's commit now silently overwrites A's version 1, and id 4 disappears from history. This is the last-writer-wins PUT that put-if-absent exists to prevent.</p>
+<p><strong>Experiment 2: add conflict validation.</strong> Make <code>commit</code> take the set of paths the operation read or removed, and on a lost race re-read the winning versions and fail if any of them removed one of those paths. Then run two compactions of the same file from the same base: the second must fail, like Delta's <code>ConcurrentDeleteDeleteException</code>.</p>
+<p><strong>Experiment 3: vacuum an in-progress write.</strong> Call <code>write_file</code> for a new batch, run <code>vacuum(t, 4)</code> before committing, then commit. The commit succeeds but the scan raises <code>FileNotFoundError</code>: the orphan cleanup deleted a file that was about to be committed. Add an age threshold based on file modification time, as Iceberg and Delta do.</p>
+<p><strong>Experiment 4: add a checkpoint.</strong> Every 3 versions, write <code>_log/&lt;v&gt;.checkpoint.json</code> holding the replayed state, and make <code>state</code> start from the newest checkpoint at or below the target version. Count how many log files a scan of the latest version opens before and after.</p>
+<section><p><strong>Predict:</strong> In experiment 2, writer X compacts file F while writer Y appends a new file G, both from the same base version. With your validation, which commit must fail?</p><details><summary>Answer</summary><p><strong>Neither.</strong> Y's append removed nothing and read nothing X depends on; X's compaction removed only F, which Y did not touch. Whichever loses the race validates the winner's actions, finds no removed path in its own read or remove set, and retries at the next version. That matches the Delta conflict table: compaction cannot conflict with INSERT.</p></details></section>
+<aside><strong>Tip:</strong> <p>Keep both the code and its output for every experiment, change one thing at a time, and write down which lesson predicts the result before you run it. A prediction that turns out wrong is the most useful outcome: it shows exactly which part of your model of the format was off.</p></aside>
+<aside><strong>Key:</strong> <p>A table format is a small amount of logic: immutable files, an atomic put-if-absent or compare-and-swap commit point, replay or a metadata tree for state, conflict validation on retry, and retention rules for cleanup. Everything else in Iceberg, Delta and Hudi makes those steps faster, safer or richer.</p></aside>
+<section><p><strong>Quiz:</strong> In the lab, why did <code>compact v4</code> leave 4 data files on disk even though the table has 1 file?</p><ol type="A"><li>Compaction failed to delete the inputs</li><li>JSON lines files cannot be deleted</li><li>The new file was written 4 times</li><li>Versions 0 to 3 still reference the old files, so they must stay until vacuum removes history that needs them</li></ol><details><summary>Answer</summary><p><strong>Versions 0 to 3 still reference the old files, so they must stay until vacuum removes history that needs them</strong>. Compaction is a logical change in the log. Deleting old files immediately would break time travel and any reader still on an older version, so physical deletion waits for vacuum with a retention rule.</p></details></section>
+<section><p><strong>Quiz:</strong> What does the lab's put-if-absent commit guarantee, and what does it not?</p><ol type="A"><li>It guarantees one winner per version, but not that the loser's change is still valid on top of the winner's; that needs validation</li><li>It guarantees serializable isolation for every operation</li><li>It guarantees that data files are never orphaned</li><li>It guarantees nothing without a lock server</li></ol><details><summary>Answer</summary><p><strong>It guarantees one winner per version, but not that the loser's change is still valid on top of the winner's; that needs validation</strong>. Exclusive create gives a single history with one commit per version. Whether a losing operation may retry unchanged depends on what the winner did, which only conflict validation (experiment 2) can decide.</p></details></section>
+<p><a href="/courses/lakehouse-table-formats/17">← Catalogs, protocol versions and moving between formats</a>  </p>
+</main></div>
+  </body>
+</html>

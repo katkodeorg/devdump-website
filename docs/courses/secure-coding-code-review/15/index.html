@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Rust: FFI boundaries, release-mode overflow and panics (Secure code review: spot the bug in Python, Go, JS, C and Rust, lesson 15) | DevDump</title>
+    <meta name="description" content="Safe Rust removes memory bugs, not logic bugs. Three Rust-specific traps show up in reviews of otherwise safe code: integer arithmetic that behaves differently in debug and release builds, calls into C across the FFI (foreign function interface, the mechanism for calling functions written in…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/secure-coding-code-review/15" />
+    <meta property="og:title" content="Rust: FFI boundaries, release-mode overflow and panics (Secure code review: spot the bug in Python, Go, JS, C and Rust, lesson 15)" />
+    <meta property="og:description" content="Safe Rust removes memory bugs, not logic bugs. Three Rust-specific traps show up in reviews of otherwise safe code: integer arithmetic that behaves differently in debug and release builds, calls into C across the FFI (foreign function interface, the mechanism for calling functions written in…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/secure-coding-code-review/15" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/secure-coding-code-review.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Rust: FFI boundaries, release-mode overflow and panics","url":"https://devdump.katkode.com/courses/secure-coding-code-review/15","isPartOf":{"@type":"Course","name":"Secure code review: spot the bug in Python, Go, JS, C and Rust","url":"https://devdump.katkode.com/courses/secure-coding-code-review"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/secure-coding-code-review.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/secure-coding-code-review">Secure code review: spot the bug in Python, Go, JS, C and Rust</a> · lesson 15 of 18</p><h1>Rust: FFI boundaries, release-mode overflow and panics</h1>
+<p>Safe Rust removes memory bugs, not logic bugs. Three Rust-specific traps show up in reviews of otherwise safe code: integer arithmetic that behaves differently in debug and release builds, calls into C across the <strong>FFI</strong> (foreign function interface, the mechanism for calling functions written in another language), and panics that an attacker can trigger on purpose.</p>
+<p>Start with arithmetic. The Rust book: in debug builds, integer overflow makes the program panic; in release builds (<code>--release</code>), Rust does not check and instead performs two's complement wrapping, so a <code>u8</code> value of 256 becomes 0. Cargo's default release profile sets <code>overflow-checks = false</code>. Separately, the <code>as</code> operator converts between integer types by silently truncating, in every build.</p>
+<figure><pre><code>// A length field read from a packet, as in many parsers
+fn total_len(header: u16, payload: u16) -&gt; u16 {
+    header + payload // overflow: panics in debug, wraps in release
+}
+
+fn main() {
+    let claimed: u32 = 70_000;
+    let as_u16 = claimed as u16; // `as` silently truncates
+    println!(&quot;70000 as u16 = {}&quot;, as_u16);
+    println!(&quot;checked: {:?}&quot;, 65_000u16.checked_add(1_000));
+    println!(&quot;total = {}&quot;, total_len(65_000, 1_000));
+}
+
+$ cargo run                       $ cargo run --release
+70000 as u16 = 4464               70000 as u16 = 4464
+checked: None                     checked: None
+thread 'main' panicked at         total = 464
+src/main.rs:3:5:
+attempt to add with overflow</code></pre><figcaption>Real output, rustc 1.90. The tests (debug) would catch the overflow; production (release) computes 464 and carries on.</figcaption></figure>
+<p>In safe Rust a wrong length usually cannot corrupt memory, because every index is still checked. But it can still be a security bug: a size limit that wraps lets an oversized message through, a quota that wraps resets to zero, an offset that wraps reads the wrong record. And if the wrapped value reaches <code>unsafe</code> code or C, it is a memory bug again.</p>
+<p>What to ask for in review:</p>
+<ul><li><code>checked_add</code>, <code>checked_mul</code> and friends (returning <code>None</code> on overflow) wherever a value from input feeds arithmetic, or <code>saturating_*</code> where clamping is the intended behaviour.</li><li><code>u16::try_from(x)</code> instead of <code>x as u16</code>, so an out-of-range value becomes an error rather than a different number.</li><li>Optionally <code>overflow-checks = true</code> in the release profile for code that parses untrusted input, accepting a small speed cost.</li></ul>
+<figure><p><strong>Animation: What to check where Rust calls C</strong></p><ol><li>Safe Rust on the left, a C library on the right. The extern block in between is unsafe: the compiler cannot see what the C code does.</li><li>Strings: C expects a NUL-terminated char pointer. A Rust &amp;str has a length and may contain a NUL byte, which C would treat as the end.</li><li>Lifetimes: a pointer passed to C must stay valid as long as C uses it. If C keeps it after the call returns, Rust may already have freed it.</li><li>Ownership: memory must be freed by the allocator that made it. CString::from_raw on a C-allocated string is undefined behaviour; calling it twice is a double free.</li><li>Lengths and errors: every size C returns or receives is checked, and C error codes become Rust errors. Each box needs a SAFETY comment.</li></ol></figure>
+<figure><pre><code>use std::ffi::{c_char, CString};
+
+unsafe extern &quot;C&quot; {
+    fn strlen(s: *const c_char) -&gt; usize; // from the C library
+}
+
+fn c_len(name: &amp;str) -&gt; Result&lt;usize, String&gt; {
+    // CString adds the terminating NUL and refuses interior NULs
+    let c = CString::new(name).map_err(|e| e.to_string())?;
+    // SAFETY: c is a valid NUL-terminated string that outlives the call.
+    Ok(unsafe { strlen(c.as_ptr()) })
+}
+
+fn main() {
+    println!(&quot;{:?}&quot;, c_len(&quot;ana&quot;));
+    println!(&quot;{:?}&quot;, c_len(&quot;admin\0.txt&quot;));
+}
+
+// output:
+// Ok(3)
+// Err(&quot;nul byte found in provided data at position: 5&quot;)</code></pre><figcaption>CString enforces the C string contract at the boundary. Passing name.as_ptr() from a &amp;str instead would hand C bytes with no terminator.</figcaption></figure>
+<p>Why the interior NUL matters: if Rust checked that a file name ends in <code>.txt</code> and then passed <code>admin</code> NUL <code>.txt</code> to a C function, C would stop at the NUL and open <code>admin</code>. Validating in one language and using in another, with different rules about where a string ends, is a classic boundary bug. <code>CString::new</code> turns the mismatch into an error.</p>
+<p><strong>Panics as denial of service.</strong> <code>unwrap()</code> and <code>expect()</code> say &quot;this cannot fail; if it does, panic&quot;. On input from outside, it can fail whenever the attacker likes. Indexing <code>v[i]</code> with an attacker's <code>i</code> panics the same way. Depending on the server framework, a panic kills a request, a worker thread or the whole process; since Rust 1.81, a panic that reaches the edge of an <code>extern &quot;C&quot;</code> function aborts the whole process instead of unwinding into C, as every panic does in a build with <code>panic = &quot;abort&quot;</code>.</p>
+<p><strong>Defender view.</strong> <em>Prevent</em>: checked arithmetic, try_from and no unwrap on input, enforced with Clippy lints such as <code>unwrap_used</code> and <code>cast_possible_truncation</code> in CI. <em>Detect</em>: the same panic message repeating in service logs from one route means someone is feeding it bad input. <em>Respond</em>: return an error for that input, and make sure one panic cannot stop the whole process.</p>
+<figure><pre><code>fn page_size(param: &amp;str) -&gt; usize {
+    param.parse().unwrap() // VULNERABLE: bad input panics the handler
+}
+
+fn page_size_fixed(param: &amp;str) -&gt; usize {
+    param.parse::&lt;usize&gt;().ok().filter(|n| (1..=100).contains(n)).unwrap_or(20)
+}
+
+// page_size_fixed(&quot;ten&quot;)        20
+// page_size_fixed(&quot;100000000&quot;)  20   (also capped: no huge pages)
+// page_size(&quot;ten&quot;)
+// thread 'main' panicked at src/bin/page.rs:2:19:
+// called `Result::unwrap()` on an `Err` value: ParseIntError { kind: InvalidDigit }</code></pre></figure>
+<aside><strong>Key:</strong> <p>Rust review checklist beyond unsafe: arithmetic on input uses checked_* or try_from, not + or as; every FFI call has a SAFETY comment covering NUL termination, pointer lifetime, ownership and lengths; and no unwrap, expect or unchecked index on anything an attacker controls.</p></aside>
+<section><p><strong>Quiz:</strong> A Rust parser computes <code>let end = offset + len;</code> with both values from a file, then uses <code>&amp;buf[offset..end]</code>. In a release build, a huge <code>len</code> makes <code>end</code> wrap to a small number. What happens?</p><ol type="A"><li>Memory corruption, as in C</li><li>Rust silently returns the whole buffer</li><li>The compiler rejects the code</li><li>The slice has end &lt; offset, so slicing panics: a denial of service, not an out-of-bounds read</li></ol><details><summary>Answer</summary><p><strong>The slice has end &lt; offset, so slicing panics: a denial of service, not an out-of-bounds read</strong>. Release builds wrap the addition, but slicing is still bounds-checked, and a range whose end is before its start panics. Safe Rust turns the C-style overflow into a crash. Use checked_add and return an error instead, so the bad file is rejected cleanly.</p></details></section>
+<section><p><strong>Quiz:</strong> Which FFI call is correct for passing a Rust string to a C function that expects a NUL-terminated string?</p><ol type="A"><li><code>f(name.as_ptr() as *const c_char)</code> with <code>name: &amp;str</code></li><li><code>let c = CString::new(name)?; unsafe { f(c.as_ptr()) }</code></li><li><code>unsafe { f(CString::new(name).unwrap().into_raw()) }</code> and never free it</li><li><code>unsafe { f(name.to_string().as_ptr() as *const c_char) }</code></li></ol><details><summary>Answer</summary><p><strong><code>let c = CString::new(name)?; unsafe { f(c.as_ptr()) }</code></strong>. A &amp;str or String has no terminating NUL, so C would read past its end. into_raw without a matching from_raw leaks memory, and unwrap panics on interior NULs. Binding the CString to a variable keeps it alive for the call and guarantees exactly one terminator.</p></details></section>
+<p><a href="/courses/secure-coding-code-review/14">← Rust: what safe Rust promises, and reviewing unsafe</a>  ·  <a href="/courses/secure-coding-code-review/16">Memory-safe roadmaps: CISA's guidance and Android's numbers →</a></p>
+</main></div>
+  </body>
+</html>

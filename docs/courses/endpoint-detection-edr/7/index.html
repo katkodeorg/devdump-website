@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Process injection as telemetry: Sysmon events 8, 10 and 25 (How EDR works: telemetry, ETW, Sysmon and endpoint hardening, lesson 7) | DevDump</title>
+    <meta name="description" content="Plain idea. Process injection is running your code inside another, already running process. ATT&amp;CK (T1055) explains the attacker's motive: the code gains the other process's memory, resources and possibly privileges, and &quot;execution via process injection may also evade detection from security…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/endpoint-detection-edr/7" />
+    <meta property="og:title" content="Process injection as telemetry: Sysmon events 8, 10 and 25 (How EDR works: telemetry, ETW, Sysmon and endpoint hardening, lesson 7)" />
+    <meta property="og:description" content="Plain idea. Process injection is running your code inside another, already running process. ATT&amp;CK (T1055) explains the attacker's motive: the code gains the other process's memory, resources and possibly privileges, and &quot;execution via process injection may also evade detection from security…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/endpoint-detection-edr/7" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/endpoint-detection-edr.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Process injection as telemetry: Sysmon events 8, 10 and 25","url":"https://devdump.katkode.com/courses/endpoint-detection-edr/7","isPartOf":{"@type":"Course","name":"How EDR works: telemetry, ETW, Sysmon and endpoint hardening","url":"https://devdump.katkode.com/courses/endpoint-detection-edr"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/endpoint-detection-edr.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/endpoint-detection-edr">How EDR works: telemetry, ETW, Sysmon and endpoint hardening</a> · lesson 7 of 16</p><h1>Process injection as telemetry: Sysmon events 8, 10 and 25</h1>
+<p><strong>Plain idea.</strong> <strong>Process injection</strong> is running your code inside another, already running process. ATT&amp;CK (<a href="https://attack.mitre.org/techniques/T1055/">T1055</a>) explains the attacker's motive: the code gains the other process's memory, resources and possibly privileges, and &quot;execution via process injection may also evade detection from security products since the execution is masked under a legitimate process&quot;. Tiny example: a malicious program puts its code into a long-running <code>explorer.exe</code>; network connections then appear to come from Explorer.</p>
+<p>You will not need any injection code to defend against it. What matters is that every method must <strong>touch another process</strong>, and that touch leaves marks a sensor can record.</p>
+<p><strong>The marks.</strong> To act on another process, a program first asks Windows for a <strong>handle</strong> with specific <strong>access rights</strong>. Microsoft documents each right: <code>PROCESS_VM_READ</code> (0x0010) to read its memory, <code>PROCESS_VM_WRITE</code> (0x0020) and <code>PROCESS_VM_OPERATION</code> (0x0008) to write and change its memory, <code>PROCESS_CREATE_THREAD</code> (0x0002) to start a thread in it. These rights are bits in a number, the <strong>access mask</strong>. Three sensor views:</p>
+<ul><li><strong>Sysmon event 10 (ProcessAccess)</strong> records source, target and the <strong>GrantedAccess</strong> mask actually granted.</li><li><strong>Sysmon event 8 (CreateRemoteThread)</strong> records a thread created in another process, with its StartAddress, StartModule and StartFunction. Sysmon's documentation notes the module and function are inferred and &quot;might be empty if the starting address is outside loaded modules&quot;: code with no file behind it.</li><li><strong>Sysmon event 25 (ProcessTampering)</strong> fires, per its documentation, when process hiding techniques such as &quot;hollow&quot; or &quot;herpaderp&quot; are detected: ways of making a process run code other than the file it appears to come from.</li></ul>
+<figure><pre><code># Process access rights from Microsoft's &quot;Process Security and Access Rights&quot;
+RIGHTS = {
+    0x0001: &quot;TERMINATE&quot;,          0x0002: &quot;CREATE_THREAD&quot;,
+    0x0008: &quot;VM_OPERATION&quot;,       0x0010: &quot;VM_READ&quot;,
+    0x0020: &quot;VM_WRITE&quot;,           0x0040: &quot;DUP_HANDLE&quot;,
+    0x0080: &quot;CREATE_PROCESS&quot;,     0x0200: &quot;SET_INFORMATION&quot;,
+    0x0400: &quot;QUERY_INFORMATION&quot;,  0x0800: &quot;SUSPEND_RESUME&quot;,
+    0x1000: &quot;QUERY_LIMITED_INFORMATION&quot;,
+}
+ALL_ACCESS = 0x000F0000 | 0x00100000 | 0xFFFF   # = 0x1FFFFF
+
+def decode(mask):
+    if mask == ALL_ACCESS:
+        return [&quot;ALL_ACCESS&quot;]
+    return [name for bit, name in RIGHTS.items() if mask &amp; bit]
+
+for granted in (0x1000, 0x1010, 0x143A, 0x1FFFFF):
+    names = decode(granted)
+    reads = &quot;VM_READ&quot; in names or &quot;ALL_ACCESS&quot; in names
+    writes = {&quot;VM_WRITE&quot;, &quot;CREATE_THREAD&quot;} &lt;= set(names) or &quot;ALL_ACCESS&quot; in names
+    print(f&quot;0x{granted:X}: {', '.join(names)}&quot;)
+    print(f&quot;   can read memory: {reads}; can write and start a thread: {writes}&quot;)
+
+# Output:
+# 0x1000: QUERY_LIMITED_INFORMATION
+#    can read memory: False; can write and start a thread: False
+# 0x1010: VM_READ, QUERY_LIMITED_INFORMATION
+#    can read memory: True; can write and start a thread: False
+# 0x143A: CREATE_THREAD, VM_OPERATION, VM_READ, VM_WRITE, QUERY_INFORMATION, QUERY_LIMITED_INFORMATION
+#    can read memory: True; can write and start a thread: True
+# 0x1FFFFF: ALL_ACCESS
+#    can read memory: True; can write and start a thread: True</code></pre><figcaption>Decoding GrantedAccess values. 0x1010 and 0x1FFFFF appear in sysmon-modular's LSASS module; 0x143A in both its LSASS and DLL-injection modules.</figcaption></figure>
+<figure><p><strong>Animation: Reading an access mask bit by bit</strong></p><ol><li>Eleven rights from Microsoft's list, highest bit on the left. 0x1000 alone is query limited information: read basic facts such as the image name.</li><li>0x1010 adds VM_READ (0x0010). Query plus read memory is the pair a tool needs to read LSASS; sysmon-modular logs it when the target is lsass.exe.</li><li>0x143A sets query, query limited, VM write, VM read, VM operation and create thread: enough to write into a process and start code there.</li><li>0x1FFFFF is PROCESS_ALL_ACCESS: every right shown here plus the standard rights (0x1F0000). Many legitimate tools request it lazily, so sysmon-modular warns that EDRs and antivirus will trigger this rule too.</li></ol></figure>
+<p><strong>Call traces.</strong> Event 10 also carries a <strong>CallTrace</strong>: the chain of code addresses (by module) that made the request. Normal requests come through system DLLs such as <code>ntdll.dll</code> and <code>kernelbase.dll</code>. sysmon-modular's DLL-injection module flags call traces that contain those DLLs <strong>plus</strong> an <code>UNKNOWN</code> frame, a caller with no module on disk behind it, together with an injection-capable access mask. Its syscalls module flags call traces that do not begin in <code>ntdll.dll</code>, which can indicate a program calling the kernel directly (a direct system call) to skip user-mode monitoring: some EDR products also watch API calls through hooks, small detours placed in each process's copy of <code>ntdll.dll</code>, and a direct call never passes them.</p>
+<p><strong>Who is the parent?</strong> Injection and parent nomination (from the kernel callbacks lesson) both make process trees misleading. A <code>rundll32.exe</code> making web requests with no command line, or a Word process that suddenly opens LSASS, are behaviours that do not fit the process they appear in.</p>
+<p><strong>Defender view.</strong></p>
+<ul><li><strong>Prevent:</strong> LSA protection (RunAsPPL) stops non-protected processes from reading LSASS, and Credential Guard keeps the most reusable secrets out of LSASS entirely. Application control (later lessons) stops the injecting program from running in the first place.</li><li><strong>Detect:</strong> event 10 rules on high-value targets with injection-capable masks; event 8 with an empty StartModule; event 25; and the richer telemetry commercial EDRs collect through kernel callbacks and ETW.</li><li><strong>Respond:</strong> treat the <em>target</em> process as compromised too. Killing the injector does not remove code already running inside <code>explorer.exe</code>; the host usually needs isolation and investigation, as in lesson 1.</li></ul>
+<aside><strong>Warn:</strong> <p>Misconception: &quot;a GrantedAccess of 0x1FFFFF on LSASS is always an attack.&quot; Security products, backup agents and admin tools often request all access. Context decides: which signed program, how often, from which path, and with which call trace. Baseline the normal requesters on your hosts, then alert on the rest.</p></aside>
+<section><p><strong>Quiz:</strong> Sysmon event 10 shows <code>C:\Users\Public\upd.exe</code> opening lsass.exe with GrantedAccess 0x1010. What did the program get?</p><ol type="A"><li>Permission to terminate LSASS</li><li>Query-limited information plus the right to read LSASS memory</li><li>Only the process name</li><li>The right to start a thread inside LSASS</li></ol><details><summary>Answer</summary><p><strong>Query-limited information plus the right to read LSASS memory</strong>. 0x1010 is PROCESS_QUERY_LIMITED_INFORMATION (0x1000) plus PROCESS_VM_READ (0x0010). Reading LSASS memory is how credential dumping works; an unsigned program in a public folder asking for it is a strong signal.</p></details></section>
+<section><p><strong>Quiz:</strong> Sysmon event 8 shows a remote thread created in explorer.exe with StartModule and StartFunction empty. Why does that matter?</p><ol type="A"><li>It means Sysmon is misconfigured</li><li>It proves the thread belongs to Windows Update</li><li>Empty fields mean the thread failed to start</li><li>Sysmon could not map the thread's start address to any loaded module</li></ol><details><summary>Answer</summary><p><strong>Sysmon could not map the thread's start address to any loaded module</strong>. Sysmon infers StartModule and StartFunction and documents that they may be empty when the start address lies outside loaded modules or known exports. Legitimate remote threads usually start in a known module function.</p></details></section>
+<p><a href="/courses/endpoint-detection-edr/6">← Worked configs: SwiftOnSecurity's sysmon-config and sysmon-modular</a>  ·  <a href="/courses/endpoint-detection-edr/8">WMI: remote execution, event subscriptions and their telemetry →</a></p>
+</main></div>
+  </body>
+</html>

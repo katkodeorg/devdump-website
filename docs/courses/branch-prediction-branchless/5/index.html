@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Branchless code: cmov, masks and lookup tables (Branch prediction and branchless code, lesson 5) | DevDump</title>
+    <meta name="description" content="The prerequisite course measured the classic case: summing the elements that are at least 128 ran several times slower on shuffled data than on sorted data when the compiler kept the if as a jump, and the same in either order once GCC used a conditional move. This lesson is about removing the jump…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/branch-prediction-branchless/5" />
+    <meta property="og:title" content="Branchless code: cmov, masks and lookup tables (Branch prediction and branchless code, lesson 5)" />
+    <meta property="og:description" content="The prerequisite course measured the classic case: summing the elements that are at least 128 ran several times slower on shuffled data than on sorted data when the compiler kept the if as a jump, and the same in either order once GCC used a conditional move. This lesson is about removing the jump…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/branch-prediction-branchless/5" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/branch-prediction-branchless.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Branchless code: cmov, masks and lookup tables","url":"https://devdump.katkode.com/courses/branch-prediction-branchless/5","isPartOf":{"@type":"Course","name":"Branch prediction and branchless code","url":"https://devdump.katkode.com/courses/branch-prediction-branchless"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/branch-prediction-branchless.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/branch-prediction-branchless">Branch prediction and branchless code</a> · lesson 5 of 7</p><h1>Branchless code: cmov, masks and lookup tables</h1>
+<p>The prerequisite course measured the classic case: summing the elements that are at least 128 ran several times slower on shuffled data than on sorted data when the compiler kept the <code>if</code> as a jump, and the same in either order once GCC used a conditional move. This lesson is about removing the jump on purpose. Here is that loop again, as our running example:</p>
+<figure><pre><code>long sum_big(const int *a, long n) {
+    long s = 0;
+    for (long i = 0; i &lt; n; i++)
+        if (a[i] &gt;= 128)      // random data: taken about half the time
+            s += a[i];
+    return s;
+}</code></pre></figure>
+<p><strong>Branchless</strong> code removes the conditional jump and computes the result with data flow instead, so there is nothing to predict. The main tools:</p>
+<ul><li><strong>Conditional move / select</strong>: x86 <code>cmov</code> (conditional move) and Arm <code>csel</code> (conditional select) pick one of two registers based on a condition such as less than or equal, which they read from the condition flags, bits that the preceding compare instruction set. Both inputs are computed; only the choice depends on the condition.</li><li><strong>Masks</strong>: turn a 0/1 condition into all-zeros or all-ones and use AND/OR.</li><li><strong>Lookup tables</strong>: index a small array with the condition.</li><li><strong>SIMD compares</strong>: vector compares turn many conditions into masks at once; the simd course owns this (lesson &quot;Masks instead of branches&quot;).</li></ul>
+<figure><p><strong>Animation: Selecting without a jump: the mask trick</strong></p><ol><li>Call select(1, 7, 9). The condition is already a 0 or 1 integer, for example the result of a comparison.</li><li>Negating 1 in two's complement gives -1, which is all 32 bits set.</li><li>AND with all ones keeps a; AND with the inverted mask (all zeros) clears b.</li><li>OR combines them: 7. No instruction depended on predicting anything.</li><li>Now select(0, 7, 9): mask = 0, keep_a = 0, keep_b = 9, result 9. Same instructions, same time, whatever c is, as long as the compiler keeps it branch-free (lesson 6 shows one turning a select back into a jump).</li></ol></figure>
+<figure><pre><code>s += a[i] &amp; -(a[i] &gt;= 128);    // mask: 200 &amp; 0xffffffff = 200, 50 &amp; 0 = 0
+
+const float table[2] = {2.6f, 1.5f};
+float v = table[b];             // b must be exactly 0 or 1 (Agner Fog's example)</code></pre><figcaption>The filter-sum with a mask, and a lookup table replacing b ? 1.5f : 2.6f.</figcaption></figure>
+<p>A second example, with a choice the prerequisite did not cover: a shipping fee that depends on two yes or no fields of an order, express and international, so there are four outcomes. Written as nested <code>if</code>s, each order passes two branches, and on random orders each is a coin flip.</p>
+<p>Packing the fields into an index removes both: <code>express * 2 + intl</code> is a number from 0 to 3, and one load from a 4-entry table gives the fee. It is the same table-lookup trick as above with a 4-way choice instead of a 2-way one, and it needs each field to be exactly 0 or 1.</p>
+<figure><pre><code>typedef struct { unsigned char express, intl; } Order;   /* each 0 or 1 */
+
+long fees_branchy(const Order *o, long n) {
+    long total = 0;
+    for (long i = 0; i &lt; n; i++) {
+        if (o[i].express) { if (o[i].intl) total += 40; else total += 15; }
+        else              { if (o[i].intl) total += 25; else total += 5;  }
+    }
+    return total;
+}
+
+static const int fee_table[4] = { 5, 25, 15, 40 };   /* index = express * 2 + intl */
+
+long fees_table(const Order *o, long n) {
+    long total = 0;
+    for (long i = 0; i &lt; n; i++)
+        total += fee_table[o[i].express * 2 + o[i].intl];
+    return total;
+}</code></pre><figcaption>Two branches per order versus one table load. The test program fills 2^20 orders with random 0 or 1 fields and checks that both totals agree.</figcaption></figure>
+<section><p><strong>Predict:</strong> Orders are random, each field 0 or 1 with probability one half. If the compiler keeps both <code>if</code>s as jumps, about how many mispredictions per order should you expect, and how many for the table version?</p><details><summary>Answer</summary><p><strong>About one per order.</strong> Each order goes through two coin-flip branches (the express test, then one of the two intl tests), and a coin flip is missed about half the time: 0.5 + 0.5. The table version has no data-dependent branch at all, only the loop branch.</p>
+<p>Measured below with a GCC build that keeps both <code>if</code>s as <code>cbz</code> jumps (Arm's compare and branch if zero): the branchy loop took about 4.7 ns per order and the table version 0.27 ns, roughly 17x, with identical totals.</p></details></section>
+<figure><pre><code>$ gcc-14 -isysroot &quot;$(xcrun --show-sdk-path)&quot; -O1 -fno-if-conversion -fno-if-conversion2 fee.c -o fee
+$ ./fee
+branchy 4.914 ns/order, table 0.272 ns/order, same total: yes
+$ ./fee
+branchy 4.731 ns/order, table 0.272 ns/order, same total: yes
+$ ./fee
+branchy 4.705 ns/order, table 0.271 ns/order, same total: yes</code></pre><figcaption>arm64 CPU (macOS), GCC 14.3, measured on a shared machine. Six runs in all: branchy 4.69 to 4.91 ns, table 0.271 to 0.272 ns. The -fno-if-conversion flags stand in for a compiler that chose to keep the jumps.</figcaption></figure>
+<p>You often do not need to write these by hand. GCC's <code>-fif-conversion</code> pass (if-conversion: converting an if into straight-line code), on at <code>-O1</code> and above, tries to turn conditional jumps into branch-free code using conditional moves, min, max, set-flag and abs instructions. We compiled the <code>sum_big</code> loop above with a recent clang at <code>-O2</code>: for x86-64 the main loop became SIMD compares and ANDs (<code>pcmpgtd</code>, packed compare greater than on 32-bit integers, and <code>pand</code>, packed AND) and the leftover elements use <code>cmovle</code>, a conditional move if less or equal; for AArch64, the 64-bit Arm instruction set, it used <code>cmgt</code> vector compare masks and <code>csel</code>. The compiler can go further than you expect: Apple clang 21 at <code>-O2</code> vectorized even the nested fee loop for arm64 (vector compares and <code>bsl</code> bit selects), which is why the measurement above needed a GCC build that keeps the jumps. Lesson 6 shows how to steer and check this.</p>
+<figure><pre><code>pick:                    ; int pick(int b,int c,int d,int e){ return b &gt; c ? d : e; }
+    movl    %edx, %eax   ; result = d
+    cmpl    %esi, %edi   ; compare b with c
+    cmovlel %ecx, %eax   ; if b &lt;= c, result = e
+    retq</code></pre><figcaption>clang -O2 output for x86-64: no jump at all.</figcaption></figure>
+<aside><strong>Warn:</strong> <p><code>cmov</code> with a memory operand always reads memory, even when the condition is false (the Intel pseudocode does <code>temp := SRC</code> first and lists page faults as possible). So a compiler cannot turn <code>p ? *p : 0</code> into a cmov from <code>*p</code>: it would fault on a null pointer. C's <code>?:</code> only evaluates the chosen side; branchless code evaluates both.</p></aside>
+<aside><strong>Key:</strong> <p>Branchless code trades a <em>possible</em> misprediction for <em>always</em> doing the work of both sides plus the select. Always check the compiler output (Compiler Explorer, the godbolt.org website that shows the assembly a compiler produces, or the <code>-S</code> flag, which makes the compiler write assembly instead of an object file) before hand-rewriting: the optimizer may already have done it, or may have a good reason not to.</p></aside>
+<section><p><strong>Quiz:</strong> Which lookup replaces <code>y = (k == 0) ? 1.0f : 2.5f</code> with <code>table[2] = {1.0f, 2.5f}</code>, stays in bounds for any int k from untrusted input, and gives the same result as the original for every k?</p><ol type="A"><li><code>table[k]</code></li><li><code>table[k != 0]</code></li><li><code>table[k - 1]</code></li><li><code>table[k &amp; 1]</code></li></ol><details><summary>Answer</summary><p><strong><code>table[k != 0]</code></strong>. <code>k != 0</code> is always 0 or 1 and is exactly the original condition, so every nonzero k gives 2.5f. <code>k &amp; 1</code> is also in bounds (Agner Fog uses it when b is known to be 0 or 1) but maps k = 2 to 1.0f, a different function. <code>table[k]</code> reads out of bounds for k = 7, and <code>table[k - 1]</code> for k = 0.</p></details></section>
+<section><p><strong>Quiz:</strong> You replace a well-predicted branch (99.9 percent accuracy) that skips an expensive computation with a branchless select that always does the computation. Most likely result?</p><ol type="A"><li>Faster, branches are always slow</li><li>Same speed, the select is free</li><li>Slower, because the expensive side now runs every time</li><li>Undefined behavior</li></ol><details><summary>Answer</summary><p><strong>Slower, because the expensive side now runs every time</strong>. A well-predicted branch costs almost nothing, and it lets the CPU skip the expensive side entirely. Agner Fog: a conditional jump is preferred when it lets you avoid a lengthy calculation of the side that is not chosen.</p></details></section>
+<section><p><strong>Quiz:</strong> The same orders now arrive grouped: all domestic standard orders first, then each of the other three kinds in one run. The branchy jumps are kept. Compared with the table version, what should you expect?</p><ol type="A"><li>Still about 17x slower, since it executes the same branches</li><li>Much closer to the table version, because each branch goes the same way for long runs and is predicted</li><li>Faster than both, because grouped data skips the loads</li><li>Wrong totals, because grouping changes which branch runs</li></ol><details><summary>Answer</summary><p><strong>Much closer to the table version, because each branch goes the same way for long runs and is predicted</strong>. Grouping turns each coin flip into long runs that the predictor learns, so only a few predictions around the 3 boundaries between groups miss. The totals are the same. Whether it beats the table then depends on instruction counts, so measure; the misprediction penalty is gone either way.</p></details></section>
+<p><a href="/courses/branch-prediction-branchless/4">← Indirect branches and returns: switch, virtual calls and interpreters</a>  ·  <a href="/courses/branch-prediction-branchless/6">Lab: control what the compiler emits, then verify the result →</a></p>
+</main></div>
+  </body>
+</html>

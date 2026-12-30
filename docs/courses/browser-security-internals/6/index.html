@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Sandbox escapes at the IPC boundary: CVE-2025-2783 and CVE-2020-16010 (Browser security internals: architecture, sandboxes and patch gaps, lesson 6) | DevDump</title>
+    <meta name="description" content="Plain idea: a sandbox escape does not need a memory bug in the sandbox. It needs the privileged side to do something powerful on behalf of the sandboxed side that it should have refused. Two in-the-wild Chrome escapes show the two common shapes: a logic error in what the broker hands back, and a…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/browser-security-internals/6" />
+    <meta property="og:title" content="Sandbox escapes at the IPC boundary: CVE-2025-2783 and CVE-2020-16010 (Browser security internals: architecture, sandboxes and patch gaps, lesson 6)" />
+    <meta property="og:description" content="Plain idea: a sandbox escape does not need a memory bug in the sandbox. It needs the privileged side to do something powerful on behalf of the sandboxed side that it should have refused. Two in-the-wild Chrome escapes show the two common shapes: a logic error in what the broker hands back, and a…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/browser-security-internals/6" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/browser-security-internals.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Sandbox escapes at the IPC boundary: CVE-2025-2783 and CVE-2020-16010","url":"https://devdump.katkode.com/courses/browser-security-internals/6","isPartOf":{"@type":"Course","name":"Browser security internals: architecture, sandboxes and patch gaps","url":"https://devdump.katkode.com/courses/browser-security-internals"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/browser-security-internals.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/browser-security-internals">Browser security internals: architecture, sandboxes and patch gaps</a> · lesson 6 of 15</p><h1>Sandbox escapes at the IPC boundary: CVE-2025-2783 and CVE-2020-16010</h1>
+<p>Plain idea: a sandbox escape does not need a memory bug in the sandbox. It needs the privileged side to do something powerful on behalf of the sandboxed side that it should have refused. Two in-the-wild Chrome escapes show the two common shapes: a logic error in what the broker hands back, and a memory bug in how the broker processes data the renderer sent.</p>
+<p>Background term: on Windows a <strong>handle</strong> is a number that refers to an object the kernel manages for a process (a file, a thread, another process). <code>DuplicateHandle</code> copies a handle from one process into another. Windows also has <strong>pseudo handles</strong>: special constants returned by <code>GetCurrentProcess()</code> (-1) and <code>GetCurrentThread()</code> (-2) that the kernel interprets as &quot;the calling process&quot; or &quot;the calling thread&quot;.</p>
+<p><strong>CVE-2025-2783 (March 2025).</strong> The security company Kaspersky detected a wave of infections in mid-March 2025 and named it <a href="https://securelist.com/operation-forumtroll/115989/">Operation ForumTroll</a>: personalised, short-lived links in phishing emails inviting recipients to the &quot;Primakov Readings&quot; forum, sent to media outlets, educational institutions and government organisations in Russia. Opening the link in Chrome was enough. Kaspersky captured the sandbox escape; the renderer exploit that should have preceded it was not obtained. Boris Larin and Igor Kuznetsov of Kaspersky reported it on 20 March, and <a href="https://chromereleases.googleblog.com/2025/03/stable-channel-update-for-desktop_25.html">Chrome 134.0.6998.177/.178 for Windows</a> fixed it on 25 March as &quot;Incorrect handle provided in unspecified circumstances in Mojo on Windows&quot;, noting an exploit existed in the wild.</p>
+<p>Kaspersky's later Securelist write-up, &quot;Mem3nt0 mori: The Hacking Team is back!&quot; (27 October 2025; cited by name and not linked, because it walks through the exploit's steps), gives the root cause: Chrome's IPC code already rejected the pseudo handle -1, but not -2. When the broker passed a -2 received from the renderer to <code>DuplicateHandle</code>, the kernel read it as the broker's own current thread, so the renderer was handed a real handle to a thread in the privileged process.</p>
+<figure><pre><code># Toy model of a broker relaying OS handles for a sandboxed renderer.
+# Toy OS rule: small negative values are &quot;pseudo handles&quot; that mean the
+# CALLER's own process (-1) or own thread (-2), not the sender's.
+def os_duplicate(caller, source_table, value):
+    if value == -1:
+        return f&quot;process:{caller}&quot;
+    if value == -2:
+        return f&quot;thread:{caller}&quot;
+    return source_table[value]
+
+renderer_handles = {4: &quot;file:upload.png (read-only)&quot;}
+
+def relay_vulnerable(value):
+    if value == -1:                        # only one pseudo value blocked
+        raise ValueError(&quot;rejected -1&quot;)
+    return os_duplicate(&quot;browser&quot;, renderer_handles, value)
+
+def relay_fixed(value):
+    if value not in renderer_handles:      # only real handles the sender owns
+        raise ValueError(f&quot;bad message: {value}, terminate renderer&quot;)
+    return os_duplicate(&quot;browser&quot;, renderer_handles, value)
+
+for relay in (relay_vulnerable, relay_fixed):
+    for value in (4, -1, -2):
+        try:
+            print(f&quot;{relay.__name__:17} {value:&gt;2} -&gt; {relay(value)}&quot;)
+        except ValueError as e:
+            print(f&quot;{relay.__name__:17} {value:&gt;2} -&gt; {e}&quot;)</code></pre><figcaption>A toy relay with the same shape: the vulnerable version blocks one pseudo value; the fixed version accepts only handles the sender really owns.</figcaption></figure>
+<figure><pre><code>relay_vulnerable   4 -&gt; file:upload.png (read-only)
+relay_vulnerable  -1 -&gt; rejected -1
+relay_vulnerable  -2 -&gt; thread:browser
+relay_fixed        4 -&gt; file:upload.png (read-only)
+relay_fixed       -1 -&gt; bad message: -1, terminate renderer
+relay_fixed       -2 -&gt; bad message: -2, terminate renderer</code></pre><figcaption>Output of python3 l6_handles.py.</figcaption></figure>
+<figure><p><strong>Animation: How a pseudo handle turned into the broker's own thread</strong></p><ol><li>Normal relay: the renderer sends handle 4, a file it owns. The broker duplicates it and the kernel resolves it in the renderer's table.</li><li>The broker rejects -1, the known pseudo handle for 'current process'.</li><li>But -2 means 'current thread', and the kernel resolves pseudo handles relative to the caller: the broker. The renderer receives a real handle to a broker thread.</li><li>Fix shape: accept only handles that exist in the sender's own handle set, and report any other value as a bad message.</li></ol></figure>
+<p><strong>One bug, two browsers.</strong> Two days later Mozilla shipped <a href="https://www.mozilla.org/en-US/security/advisories/mfsa2025-19/">Firefox 136.0.4 (MFSA 2025-19, a Mozilla Foundation Security Advisory)</a>: after the Chrome escape, Firefox developers &quot;identified a similar pattern in our IPC code&quot;, where a compromised child process could make the parent return &quot;an unintentionally powerful handle&quot;. It was CVE-2025-2857, Windows only. That is <strong>variant analysis</strong>: when a bug class is published, look for the same pattern in your own code. Kaspersky later linked the toolset to Dante, commercial spyware from the Italian company Memento Labs (formerly Hacking Team, a vendor of surveillance software to governments), and called the pattern a whole class &quot;worth hunting for&quot; in other software. Its stated lesson: if a privileged process accepts a handle from a less privileged one, it must return an error for any pseudo handle.</p>
+<p><strong>CVE-2020-16010 (November 2020).</strong> <a href="https://chromereleases.googleblog.com/2020/11/chrome-for-android-update.html">Chrome 86.0.4240.185 for Android</a> fixed a heap buffer overflow in UI on Android, reported by Maddie Stone, Mark Brand and Sergei Glazunov of Project Zero (Google's vulnerability research team) and exploited in the wild. Project Zero's <a href="https://googleprojectzero.github.io/0days-in-the-wild/0day-RCAs/2020/CVE-2020-16010.html">root-cause analysis</a> explains it: browser-side code converting a Skia bitmap (Skia is Chrome's 2D graphics library) into an Android Java bitmap handled only some pixel formats. For an unsupported one it hit <code>NOTREACHED()</code>, which then &quot;has no effect in release builds&quot; (it now crashes), and fell back to 32 bits per pixel. A renderer-supplied bitmap in a 64-bit-per-pixel format then got a destination buffer half the size of its pixels, and the copy used the input size. The analysis says to check every input parameter before converting and to check the destination size before the copy. It was chained with a renderer bug, CVE-2020-15999 (lesson 11).</p>
+<figure><pre><code>/* Toy browser-side code converting a bitmap that a renderer sent. */
+#include &lt;assert.h&gt;
+#include &lt;stdio.h&gt;
+#include &lt;stdlib.h&gt;
+#include &lt;string.h&gt;
+enum Format { RGB565 = 2, ARGB8888 = 4, RGBA_F16 = 8 };  /* bytes/pixel */
+
+static int output_bpp(enum Format f) {
+  switch (f) {
+    case RGB565: return 2;
+    case ARGB8888: return 4;
+    default: assert(!&quot;unsupported&quot;); /* gone when built with -DNDEBUG */
+             return 4;                /* silent fallback */
+  }
+}
+
+static int convert_vulnerable(const void *px, int w, int h, enum Format f) {
+  unsigned char *out = malloc((size_t)w * h * output_bpp(f));
+  memcpy(out, px, (size_t)w * h * f);   /* copies INPUT size */
+  free(out);
+  return 1;
+}
+
+static int convert_fixed(const void *px, int w, int h, enum Format f) {
+  if (f != RGB565 &amp;&amp; f != ARGB8888) return 0;   /* reject, report bad IPC */
+  size_t n = (size_t)w * h * output_bpp(f);
+  if (n != (size_t)w * h * f) return 0;         /* sizes must agree */
+  unsigned char *out = malloc(n);
+  memcpy(out, px, n);
+  free(out);
+  return 1;
+}
+
+int main(int argc, char **argv) {
+  static unsigned char px[4 * 4 * 8];           /* 4x4 RGBA_F16 from renderer */
+  printf(&quot;fixed, ARGB8888: %d\n&quot;, convert_fixed(px, 4, 4, ARGB8888));
+  printf(&quot;fixed, RGBA_F16: %d\n&quot;, convert_fixed(px, 4, 4, RGBA_F16));
+  fflush(stdout);
+  if (argc &gt; 1) printf(&quot;vulnerable, F16: %d\n&quot;, convert_vulnerable(px, 4, 4, RGBA_F16));
+  return 0;
+}</code></pre><figcaption>A toy with the CVE-2020-16010 shape in C: an assert that disappears with -DNDEBUG, a silent fallback, and a copy sized from the input.</figcaption></figure>
+<figure><pre><code>fixed, ARGB8888: 1
+fixed, RGBA_F16: 0
+
+$ ./l6_bitmap vulnerable 2&gt;&amp;1 | grep -E 'ERROR|SUMMARY'
+==75404==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x606000000300 at pc 0x0001056d2cc4 ...
+SUMMARY: AddressSanitizer: heap-buffer-overflow l6_bitmap.c:19 in convert_vulnerable</code></pre><figcaption>Built with clang -g -O0 -DNDEBUG -fsanitize=address on macOS. The fixed path rejects the 64-bit format; the vulnerable path writes 128 bytes into a 64-byte buffer, which AddressSanitizer reports.</figcaption></figure>
+<aside><strong>Tip:</strong> <p>Defender view for both cases: patch within days (CISA, the US Cybersecurity and Infrastructure Security Agency, put CVE-2025-2783 in its Known Exploited Vulnerabilities catalog on 27 March 2025 with a 21-day deadline for US federal agencies), inventory every Chromium-based browser and Electron app (apps that embed Chromium; lesson 13), and alert on a browser child process loading unexpected DLLs or starting programs. Kaspersky's October 2025 write-up cites a rule for a DLL load in a Chrome process started from Outlook.</p></aside>
+<section><p><strong>Quiz:</strong> In the CVE-2025-2783 pattern, why did checking only for -1 fail?</p><ol type="A"><li>-1 is a valid handle on Windows</li><li>Mojo encrypts handles</li><li>The renderer could not send negative numbers</li><li>Windows has other pseudo handles, including -2 for the current thread, and the kernel resolves them relative to the process that calls DuplicateHandle, which was the broker</li></ol><details><summary>Answer</summary><p><strong>Windows has other pseudo handles, including -2 for the current thread, and the kernel resolves them relative to the process that calls DuplicateHandle, which was the broker</strong>. Kaspersky's analysis: GetCurrentThread returns -2, there was no check for -2 or other undocumented pseudo handles, and DuplicateHandle in the broker turned it into a real handle to the broker's own thread. A denylist of one value missed the class; an allowlist of the sender's real handles does not.</p></details></section>
+<section><p><strong>Quiz:</strong> The CVE-2020-16010 code had a debug-only assertion for unsupported formats. What made that insufficient?</p><ol type="A"><li>Assertions are slow</li><li>The assertion was in Java</li><li>The renderer could disable assertions</li><li>Debug-only checks (DCHECK, assert, and NOTREACHED as it worked in 2020) do nothing in release builds, so release code silently took the fallback path</li></ol><details><summary>Answer</summary><p><strong>Debug-only checks (DCHECK, assert, and NOTREACHED as it worked in 2020) do nothing in release builds, so release code silently took the fallback path</strong>. Project Zero noted that NOTREACHED had no effect in release builds at the time (Chromium has since made it crash in every build), the same trap Chromium's IPC tips warn about for DCHECK. Validation of data from a less privileged process must be a real runtime check that rejects the input.</p></details></section>
+<p><a href="/courses/browser-security-internals/5">← IPC and Mojo: the renderer asks, the browser decides</a>  ·  <a href="/courses/browser-security-internals/7">Extensions: isolated worlds, permissions and Manifest V3 →</a></p>
+</main></div>
+  </body>
+</html>

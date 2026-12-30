@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Rate limits, backoff with jitter, and partial failure (Security automation and AI-assisted security operations, lesson 5) | DevDump</title>
+    <meta name="description" content="In Python for security work one script called one API: it paced itself at 4 requests a minute and, on a 429, waited for Retry-After and tried again. Now scale it. Ten workers share one API key and each paces itself at 4 a minute, so together they send 40. The quota runs out, all ten get 429 at the…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/security-automation-ai-ops/5" />
+    <meta property="og:title" content="Rate limits, backoff with jitter, and partial failure (Security automation and AI-assisted security operations, lesson 5)" />
+    <meta property="og:description" content="In Python for security work one script called one API: it paced itself at 4 requests a minute and, on a 429, waited for Retry-After and tried again. Now scale it. Ten workers share one API key and each paces itself at 4 a minute, so together they send 40. The quota runs out, all ten get 429 at the…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/security-automation-ai-ops/5" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/security-automation-ai-ops.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Rate limits, backoff with jitter, and partial failure","url":"https://devdump.katkode.com/courses/security-automation-ai-ops/5","isPartOf":{"@type":"Course","name":"Security automation and AI-assisted security operations","url":"https://devdump.katkode.com/courses/security-automation-ai-ops"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/security-automation-ai-ops.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/security-automation-ai-ops">Security automation and AI-assisted security operations</a> · lesson 5 of 13</p><h1>Rate limits, backoff with jitter, and partial failure</h1>
+<p>In <em>Python for security work</em> one script called one API: it paced itself at 4 requests a minute and, on a 429, waited for <code>Retry-After</code> and tried again. Now scale it. Ten workers share one API key and each paces itself at 4 a minute, so together they send 40. The quota runs out, all ten get 429 at the same moment, all ten wait the same 60 seconds, and all ten return together and fail together again. Waves of synchronised retries are how automation turns a slow dependency into a dead one.</p>
+<p>Start by reading what the API tells you. GitHub's <a href="https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api">REST rate limit docs</a> are a good model:</p>
+<ul><li>A <strong>primary</strong> limit per user or app, for example 5,000 requests per hour for an authenticated user.</li><li>Response headers on every call: <code>x-ratelimit-limit</code>, <code>x-ratelimit-remaining</code>, <code>x-ratelimit-used</code> and <code>x-ratelimit-reset</code> (when the window resets, in UTC epoch seconds).</li><li><strong>Secondary</strong> limits against abuse, such as no more than 100 concurrent requests.</li><li>When limited: if <code>retry-after</code> is present, wait that many seconds; if remaining is 0, wait until the reset time; otherwise wait at least a minute, then an exponentially increasing time, and give up after a set number of tries. Continuing to send requests while limited may get your integration banned.</li></ul>
+<p><strong>Exponential backoff</strong> doubles the wait after each failure. On its own it still synchronises clients that failed together. <strong>Jitter</strong> (a small random variation in timing) spreads them out. Marc Brooker, an Amazon engineer, wrote in the <a href="https://aws.amazon.com/builders-library/timeouts-retries-and-backoff-with-jitter/">Amazon Builders' Library</a> that retries are selfish: each one demands more of a service that is already struggling, and if all failed calls back off to the same time they cause the overload again. The standard retry mode of the AWS SDKs (software development kits: the client libraries Amazon Web Services publishes for each language) (<a href="https://docs.aws.amazon.com/sdkref/latest/guide/feature-retry-behavior.html">docs</a>) uses <em>full jitter</em>: wait a uniformly random time between zero and the exponential ceiling.</p>
+<figure><pre><code class="language-latex">d_r = U(0,1) \times \min\left(\text{cap},\ \text{base} \times 2^{r}\right)</code></pre><figcaption>Full jitter, as the AWS SDK retry docs give it. r = 0 for the first retry. The newer behaviour (opt-in for now) uses base = 50 ms for transient errors and 1,000 ms for throttling, with cap = 20 s.</figcaption></figure>
+<figure><p><strong>Animation: Backoff ceiling and average wait per retry</strong></p><ol><li>Throttling settings: base 1 s, cap 20 s. The ceiling doubles 1, 2, 4, 8, 16 s, then flattens at 20 s. With full jitter the average wait is half the ceiling.</li><li>Transient-error settings: base 0.05 s. The first retries are nearly instant, because a dropped connection usually recovers within milliseconds.</li><li>A lower cap (8 s) bounds the worst wait, at the cost of pressing a struggling service harder in a long outage.</li></ol></figure>
+<figure><pre><code>import random
+
+def full_jitter(retry, base=1.0, cap=20.0):
+    &quot;&quot;&quot;Seconds to wait before retry number `retry` (0 = first retry).&quot;&quot;&quot;
+    return random.random() * min(cap, base * 2 ** retry)
+
+random.seed(7)
+for retry in range(6):
+    ceiling = min(20.0, 1.0 * 2 ** retry)
+    waits = [round(full_jitter(retry), 2) for _ in range(3)]
+    print(f&quot;retry {retry}: ceiling {ceiling:&gt;4} s, three clients wait {waits}&quot;)</code></pre><figcaption>backoff.py: three clients that failed together compute their waits.</figcaption></figure>
+<figure><pre><code>retry 0: ceiling  1.0 s, three clients wait [0.32, 0.15, 0.65]
+retry 1: ceiling  2.0 s, three clients wait [0.14, 1.07, 0.73]
+retry 2: ceiling  4.0 s, three clients wait [0.23, 2.03, 0.15]
+retry 3: ceiling  8.0 s, three clients wait [3.47, 0.56, 0.73]
+retry 4: ceiling 16.0 s, three clients wait [6.79, 13.23, 1.98]
+retry 5: ceiling 20.0 s, three clients wait [4.46, 12.55, 18.95]</code></pre><figcaption>Real output (Python 3.15, seed 7). The clients no longer arrive together.</figcaption></figure>
+<p>Backoff reacts to 429s. To avoid them, all workers must share one limiter. The classic one is the <strong>token bucket</strong>: a bucket holds up to <em>b</em> tokens and refills at <em>r</em> tokens per second; each request takes a token; an empty bucket means wait. It allows short bursts of up to <em>b</em> requests while holding the long-run average to <em>r</em>. Amazon API Gateway <a href="https://docs.aws.amazon.com/apigateway/latest/developerguide/api-gateway-request-throttling.html">throttles requests</a> with exactly this algorithm, and the AWS SDKs use a token bucket as a <em>retry quota</em>: when retries keep failing, tokens run out and the client fails fast instead of piling on.</p>
+<p>In a pipeline with many workers the bucket must live somewhere shared, such as Redis. Ten private buckets of 4 a minute add up to 40 a minute against a quota of 4.</p>
+<figure><pre><code>class TokenBucket:
+    &quot;&quot;&quot;rate tokens per second, at most `capacity` saved up.&quot;&quot;&quot;
+    def __init__(self, rate, capacity):
+        self.rate, self.capacity = rate, capacity
+        self.tokens, self.last = capacity, 0.0
+
+    def allow(self, now):
+        self.tokens = min(self.capacity,
+                          self.tokens + (now - self.last) * self.rate)
+        self.last = now
+        if self.tokens &gt;= 1:
+            self.tokens -= 1
+            return True
+        return False
+
+# Shared by every worker: 4 lookups a minute, bursts of up to 4
+bucket = TokenBucket(rate=4 / 60, capacity=4)
+for t in [0, 0, 0, 0, 0, 5, 15, 30, 45, 60]:
+    print(f&quot;t={t:&gt;2}s&quot;, &quot;send&quot; if bucket.allow(t) else &quot;wait&quot;,
+          f&quot;(tokens left {bucket.tokens:.2f})&quot;)</code></pre><figcaption>bucket.py: one shared bucket for an API allowing 4 lookups a minute.</figcaption></figure>
+<figure><p><strong>Animation: The shared bucket, request by request</strong></p><ol><li>A burst of five lookups at t=0. The bucket starts full (4 tokens), so the first four go straight out.</li><li>The fifth request at t=0 finds no token and waits. At t=5 only a third of a token has refilled (4 per 60 s), still not enough.</li><li>From then on one token arrives every 15 s and each is spent at once: the long-run rate is exactly 4 a minute, whatever the burst.</li></ol></figure>
+<p><strong>Partial failure.</strong> A batch of 500 indicators comes back with 497 answers and 3 timeouts. Failing the whole batch wastes 497 good answers; dropping the 3 silently hides a gap. Record a status per item, put the failures back on the queue (or the DLQ after enough tries), and say it in the case: &quot;497 enriched, 3 failed: timeout&quot;.</p>
+<p><strong>Only retry what is safe.</strong> The Builders' Library is blunt: APIs with side effects are not safe to retry unless they provide idempotency (lesson 4). And retry at <strong>one layer</strong> of the stack. Its example: a five-deep chain of service calls with three tries at each layer multiplies load on the database 243 times when it starts failing ($3^5 = 243$). Circuit breakers, which stop calls entirely after an error threshold, are often suggested; the same article warns they add modal behaviour that is hard to test, and that Amazon prefers to cap retries locally with a token bucket.</p>
+<aside><strong>Key:</strong> <p>Pace all workers with one shared limiter, honour Retry-After and the reset headers, back off exponentially with full jitter, retry only idempotent calls and only at one layer, and report partial failures item by item.</p></aside>
+<section><p><strong>Quiz:</strong> A five-layer chain of services each makes 3 tries per call. The database at the bottom starts failing. How much does the load on it grow, according to the Builders' Library example?</p><ol type="A"><li>3 times</li><li>15 times</li><li>243 times</li><li>5 times</li></ol><details><summary>Answer</summary><p><strong>243 times</strong>. Retries multiply across layers: 3 x 3 x 3 x 3 x 3 = 243. Adding the tries (3 x 5 = 15) is the common mistake. This is why retries belong at a single layer.</p></details></section>
+<section><p><strong>Quiz:</strong> Why add jitter rather than using exponential backoff alone?</p><ol type="A"><li>Jitter makes each retry faster</li><li>Without jitter the API will not accept the retry</li><li>Jitter replaces the need to honour Retry-After</li><li>Clients that failed together would otherwise retry together at every step, recreating the overload</li></ol><details><summary>Answer</summary><p><strong>Clients that failed together would otherwise retry together at every step, recreating the overload</strong>. Exponential backoff with identical timing keeps failed clients in lock step. Randomising the wait spreads them out. Retry-After, when present, still sets the minimum wait.</p></details></section>
+<p><a href="/courses/security-automation-ai-ops/4">← Idempotent steps: designing work that is safe to run twice</a>  ·  <a href="/courses/security-automation-ai-ops/6">Case management APIs, and reading Netflix's Dispatch →</a></p>
+</main></div>
+  </body>
+</html>

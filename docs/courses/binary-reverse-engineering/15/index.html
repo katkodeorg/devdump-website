@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Patch diffing: finding the fix in a stripped binary (Binary reverse engineering: ARM64, compiled languages and firmware, lesson 15) | DevDump</title>
+    <meta name="description" content="Patch diffing compares a vulnerable build with its fixed build to find what changed. Here we do it on stripped binaries, which is what you have for closed-source software. Tiny example: our toy parser has a version 1 with a bug and a version 2 with the fix. The two stripped ARM64 files are exactly…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/binary-reverse-engineering/15" />
+    <meta property="og:title" content="Patch diffing: finding the fix in a stripped binary (Binary reverse engineering: ARM64, compiled languages and firmware, lesson 15)" />
+    <meta property="og:description" content="Patch diffing compares a vulnerable build with its fixed build to find what changed. Here we do it on stripped binaries, which is what you have for closed-source software. Tiny example: our toy parser has a version 1 with a bug and a version 2 with the fix. The two stripped ARM64 files are exactly…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/binary-reverse-engineering/15" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/binary-reverse-engineering.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Patch diffing: finding the fix in a stripped binary","url":"https://devdump.katkode.com/courses/binary-reverse-engineering/15","isPartOf":{"@type":"Course","name":"Binary reverse engineering: ARM64, compiled languages and firmware","url":"https://devdump.katkode.com/courses/binary-reverse-engineering"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/binary-reverse-engineering.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/binary-reverse-engineering">Binary reverse engineering: ARM64, compiled languages and firmware</a> · lesson 15 of 16</p><h1>Patch diffing: finding the fix in a stripped binary</h1>
+<p><strong>Patch diffing</strong> compares a vulnerable build with its fixed build to find what changed. Here we do it on stripped binaries, which is what you have for closed-source software.</p>
+<p>Tiny example: our toy parser has a version 1 with a bug and a version 2 with the fix. The two stripped ARM64 files are exactly the same size, 67344 bytes, yet <code>cmp -l</code> reports 511 differing bytes. Most of them are not the fix: inserting six instructions moved every later function, and every address that points past them changed too. A byte diff is useless; you need to match functions.</p>
+<figure><pre><code>int parse_record(const uint8_t *buf, size_t n, struct record *out) {
+    if (n &lt; 2) return -1;
+    out-&gt;type = buf[0];
+    out-&gt;len  = buf[1];
+#ifdef FIXED
+    if (out-&gt;len &gt; sizeof out-&gt;name || (size_t)out-&gt;len + 2 &gt; n) return -1;
+#endif
+    memcpy(out-&gt;name, buf + 2, out-&gt;len);
+    out-&gt;flags = 0;
+    return 2 + out-&gt;len;
+}</code></pre><figcaption>From cfg.c (lesson 7's struct record). Built twice with aarch64-linux-musl-gcc -O2 -fno-inline, with and without -DFIXED, then stripped. -fno-inline keeps each source function separate; in a normal build the change would appear inside the caller.</figcaption></figure>
+<p>Without the check, <code>len</code> comes straight from the input (0 to 255) and is used as the copy size into <code>name</code>, a 16-byte field: a classic heap or stack overflow, depending on where <code>out</code> lives (here <code>main</code> passes a stack variable). The memory-safety course showed what such an overflow corrupts; the fix adds two conditions, and both matter. <code>len &gt; sizeof out-&gt;name</code> stops the write past <code>name</code>; <code>len + 2 &gt; n</code> stops the <strong>read</strong> past the end of the input buffer, which would otherwise copy neighbouring memory into the record (an out-of-bounds read, the Heartbleed pattern).</p>
+<p><strong>Matching functions without names.</strong> Diffing tools match functions between the two builds using features that do not depend on addresses: the sequence of instruction mnemonics, the number of basic blocks, call counts and the shape of the call graph. We exported such features with a short Ghidra script and matched them in Python, in three passes: names that survive stripping (<code>entry</code>, <code>_init</code>, imports) as anchors; identical mnemonic sequences; then the closest remaining function with the same number of calls. The real tools, <a href="https://github.com/google/bindiff">BinDiff</a> (open-sourced by Google) and <a href="https://github.com/joxeankoret/diaphora">Diaphora</a> (Greek for 'difference', an open-source diffing plugin for IDA), use many more features, and Ghidra's Version Tracking does the same inside Ghidra.</p>
+<figure><pre><code>$ cut -d'|' -f1-5 cfg_v1.features | head -4        # entry|name|insns|blocks|calls
+004005c8|_init|4|1|0
+004005e0|FUN_004005e0|5|1|1
+00400680|FUN_00400680|59|13|6
+0040076c|entry|17|2|1
+$ python3 match.py cfg_v1.features cfg_v2.features
+00400940 -&gt; 00400940  CHANGED: insns 22 -&gt; 28, blocks 3 -&gt; 7, calls 1
+12 unchanged, 1 changed, 0 only in new</code></pre><figcaption>Real output. Of 13 functions Ghidra found, 12 match exactly; one grew by 6 instructions and 4 basic blocks.</figcaption></figure>
+<figure><p><strong>Animation: Matching 13 functions across two stripped builds</strong></p><ol><li>Two stripped builds. Bytes differ in 511 places, so we compare functions, not bytes.</li><li>Pass 1: names that survive stripping, like _fini and entry, anchor the match. _fini moved from 0x4009c0 to 0x4009d0 because code before it grew.</li><li>Pass 2: functions with identical instruction sequences match regardless of address. The 8-instruction function after the changed one moved by 16 bytes but is the same code.</li><li>What is left pairs by call count and size. FUN_00400940 went from 22 to 28 instructions and 3 to 7 blocks: the new blocks are the two added checks.</li></ol></figure>
+<figure><pre><code>; v1 (vulnerable)                      ; v2 (fixed)
+40096c: ldrb  w2, [x3, #1]   ; len       400960: ldrb  w19, [x0, #1]   ; len
+400970: strb  w2, [x19, #1]              400964: strb  w19, [x20, #1]
+                                         400968: cmp   w19, #0x10      ; len &gt; 16 ?
+                                         40096c: b.hi  4009a0          ;   reject
+                                         400970: mov   w2, w19
+                                         400974: add   x3, x2, #0x2    ; len + 2
+                                         400978: cmp   x3, x1          ;   &gt; n ?
+                                         40097c: b.hi  4009a0          ;   reject
+400974: mov   x20, x2                    400980: add   x1, x0, #0x2
+                                         400984: add   x0, x20, #0x2
+400978: bl    400610 &lt;memcpy@plt&gt;        400988: bl    400610 &lt;memcpy@plt&gt;</code></pre><figcaption>The heart of the diff in the two stripped builds, aligned by hand (v1 set up memcpy's other arguments earlier; registers differ because the compiler allocated them differently). Two compare-and-branch pairs appear before memcpy. 0x4009a0 in v2 returns -1.</figcaption></figure>
+<p>Reading the changed function in the decompiler (lesson 7 showed the full output) gives the same answer at a higher level: version 2 wraps <code>memcpy</code> in <code>if ((bVar1 &lt; 0x10 || uVar3 == 0x10) &amp;&amp; ((ulong)uVar3 + 2 &lt;= n))</code>. From the diff alone you now know the bug class (unchecked length into a fixed buffer), the field (offset 2, 16 bytes) and the input that reaches it (byte 1 of each record). That is enough for a defender to judge severity and write a detection for malformed files, without building any attack.</p>
+<p><strong>Case, advisory level: MS17-010 (2017).</strong> Microsoft's bulletin <a href="https://learn.microsoft.com/en-us/security-updates/securitybulletins/2017/ms17-010">MS17-010</a>, published 14 March 2017, fixed six SMBv1 vulnerabilities (CVE-2017-0143 to CVE-2017-0148) &quot;by correcting how SMBv1 handles specially crafted requests&quot;. The EternalBlue exploit, leaked a month later, targeted one of them, CVE-2017-0144. Check Point Research's root-cause write-up (not linked here: it also walks through the exploitation flow and links a public exploit) describes three bugs that EternalBlue combines; the first is in the srv.sys driver: when shrinking a list of file extended attributes, <code>SrvOs2FeaListSizeToNt</code> updated only the low 16 bits (a WORD) of a 32-bit (DWORD) size field, so the size could grow instead of shrink. That kind of fix shows up in a binary diff as a single changed store width.</p>
+<figure><pre><code>struct fea_list { uint32_t size_in_bytes; /* ... entries follow ... */ };
+
+/* VULNERABLE (toy modelled on the bug class): writes 2 of the 4 bytes */
+void shrink_v1(struct fea_list *l, uint32_t new_size) {
+    *(uint16_t *)&amp;l-&gt;size_in_bytes = (uint16_t)new_size;
+}
+/* FIXED: writes the whole 32-bit field */
+void shrink_v2(struct fea_list *l, uint32_t new_size) {
+    l-&gt;size_in_bytes = new_size;
+}
+
+; ARM64:   shrink_v1: strh w1, [x0]          shrink_v2: str w1, [x0]
+; x86-64:  shrink_v1: mov WORD PTR [rdi],si  shrink_v2: mov DWORD PTR [rdi],esi
+; old size 0x10ff0, new 0xff00:  v1 leaves 0x1ff00 (130816, bigger!)  v2 gives 0xff00</code></pre><figcaption>Our own toy, not Microsoft's code. The compiled output (GCC 14.2 -O2) differs by one instruction; the arithmetic in the last line was computed in Python.</figcaption></figure>
+<p><strong>Case: the Juniper backdoor, found by diffing (2015).</strong> Juniper's advisory named affected ScreenOS versions and shipped rebuilt older releases with a &quot;b&quot; suffix that removed the unauthorised code with minimal other changes. Rapid7 chose those as the comparison point because a minimal diff is easy to read. Comparing 6.3.0r19 with 6.3.0r19b, they found a <code>strcmp</code> call in the authentication function that the clean build lacked; its argument was a hardcoded password disguised to look like one of the many debug format strings in the code. Rapid7 also noted that an employee of the security company Fox-IT had identified the password within six hours of the advisory, and that the backdoor was only present in releases from late 2013, not in every version the advisory listed.</p>
+<p><strong>Defender view.</strong> Diffing works for everyone, so the time between a patch and attacks on it is short. Patch internet-facing systems first, use the diff (or a trusted analysis of it) to judge real exposure, and add detections for the malformed input the fix rejects.</p>
+<section><p><strong>Quiz:</strong> Two builds of a stripped program differ in 2000 bytes. Why is a byte-level diff not enough to find the security fix?</p><ol type="A"><li>Byte diffs only work on text files</li><li>Adding instructions shifts every later function and changes every address that refers to them, so most differences are noise; matching functions by structure isolates the real change</li><li>Stripping randomises the bytes</li><li>The fix is always in .data</li></ol><details><summary>Answer</summary><p><strong>Adding instructions shifts every later function and changes every address that refers to them, so most differences are noise; matching functions by structure isolates the real change</strong>. Code layout shifts after any insertion. Diffing tools match functions by features that survive relocation, then compare only the matched pairs.</p></details></section>
+<section><p><strong>Quiz:</strong> A patched function gained <code>cmp w19, #0x10; b.hi reject</code> right before a memcpy whose length is w19. What did the patch most likely fix?</p><ol type="A"><li>An overflow: the length was not limited to the 16-byte destination before copying</li><li>A null pointer dereference</li><li>A race condition</li><li>Integer division by zero</li></ol><details><summary>Answer</summary><p><strong>An overflow: the length was not limited to the 16-byte destination before copying</strong>. A new upper bound on the copy length, using an unsigned comparison, directly before the copy is the signature of a buffer-overflow fix.</p></details></section>
+<p><a href="/courses/binary-reverse-engineering/14">← Inside extracted firmware: boot chain, filesystem and findings</a>  ·  <a href="/courses/binary-reverse-engineering/16">Putting it together: a workflow, language fingerprints and practice →</a></p>
+</main></div>
+  </body>
+</html>

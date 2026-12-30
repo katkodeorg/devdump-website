@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>From a framework: NVTX, torch.profiler and comparing to a baseline (GPU profiling and speed-of-light analysis with Nsight, lesson 7) | DevDump</title>
+    <meta name="description" content="Most kernels you will profile were launched by PyTorch, not by your own C++. A line like y = layer(x) becomes an ATen operator (ATen is PyTorch's C++ tensor library; its ops are named aten::linear, aten::addmm and so on), which may call a library such as cuBLAS, which launches kernels with names…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/gpu-profiling-sol/7" />
+    <meta property="og:title" content="From a framework: NVTX, torch.profiler and comparing to a baseline (GPU profiling and speed-of-light analysis with Nsight, lesson 7)" />
+    <meta property="og:description" content="Most kernels you will profile were launched by PyTorch, not by your own C++. A line like y = layer(x) becomes an ATen operator (ATen is PyTorch's C++ tensor library; its ops are named aten::linear, aten::addmm and so on), which may call a library such as cuBLAS, which launches kernels with names…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/gpu-profiling-sol/7" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/gpu-profiling-sol.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"From a framework: NVTX, torch.profiler and comparing to a baseline","url":"https://devdump.katkode.com/courses/gpu-profiling-sol/7","isPartOf":{"@type":"Course","name":"GPU profiling and speed-of-light analysis with Nsight","url":"https://devdump.katkode.com/courses/gpu-profiling-sol"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/gpu-profiling-sol.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/gpu-profiling-sol">GPU profiling and speed-of-light analysis with Nsight</a> · lesson 7 of 9</p><h1>From a framework: NVTX, torch.profiler and comparing to a baseline</h1>
+<p>Most kernels you will profile were launched by PyTorch, not by your own C++. A line like <code>y = layer(x)</code> becomes an ATen operator (ATen is PyTorch's C++ tensor library; its ops are named <code>aten::linear</code>, <code>aten::addmm</code> and so on), which may call a library such as cuBLAS, which launches kernels with names like <code>sgemm_32x32x32_NN</code>; the exact names change with the library version and the GPU. On a timeline that is hundreds of kernels with no link to your code. The fix is to label phases so both tools can show, and filter by, your own names.</p>
+<p><strong>NVTX ranges from Python.</strong> <code>torch.cuda.nvtx.range_push(&quot;attention&quot;)</code> opens a range and <code>range_pop()</code> closes it; <code>torch.cuda.nvtx.range(&quot;attention&quot;)</code> does both as a context manager. To label every operator at once, wrap the step in <code>torch.autograd.profiler.emit_nvtx()</code>, which makes every autograd operation emit an NVTX range and appends <code>seq=&lt;N&gt;</code> so a backward op can be matched with the forward op that created it. Nsight Systems can do it with no code change: <code>--pytorch=autograd-nvtx</code> turns on <code>emit_nvtx</code>, and <code>--pytorch=functions-trace</code> annotates forward, backward and optimizer step functions.</p>
+<p>On the timeline, ranges on a CPU thread are projected onto the GPU rows, and the <code>nvtx_gpu_proj_sum</code> report totals each range's projected GPU time. A GPU operation counts as inside a range if the API call that launched it was inside.</p>
+<figure><p><strong>Animation: How a named range reaches the GPU row</strong></p><ol><li>Your code opens an NVTX range. Under Nsight the call is redirected to the tool; without a tool attached it does nothing.</li><li>Inside the range, one Python call becomes an ATen op, the op calls cuBLAS, and cuBLAS launches a GEMM kernel. The launch call happens while layer1 is open.</li><li>A second op launches its own kernel directly, with no library in between.</li><li>The range closes on the CPU, usually long before the kernels finish: launches are asynchronous.</li><li>The tool projects the range onto the GPU row through the launches it contained, so layer1's GPU time covers both kernels even though they ran after the CPU range closed.</li></ol></figure>
+<p><strong>torch.profiler</strong> records the same correlation from inside PyTorch. With <code>activities=[ProfilerActivity.CPU, ProfilerActivity.CUDA]</code> it records operators on the CPU and kernels on the GPU; <code>key_averages().table(sort_by=&quot;self_cuda_time_total&quot;)</code> prints a per-operator table, and <code>export_chrome_trace(&quot;trace.json&quot;)</code> writes a trace that the PyTorch recipe opens in Chrome's trace viewer (<code>chrome://tracing</code>). <code>record_function(&quot;name&quot;)</code> adds your own labels, and <code>schedule(wait=..., warmup=..., active=...)</code> skips the first steps.</p>
+<p>The PyTorch profiler recipe shows the op-to-kernel mapping on ResNet-18 (a small image model): <code>aten::conv2d</code> totals 10.484 ms of CUDA time, and listed below it are the kernels it launched, <code>im2col_kernel</code> at 3.844 ms, <code>sgemm_32x32x32_NN</code> at 3.206 ms and <code>sgemm_32x32x32_NN_vec</code> at 3.093 ms. Self time is time in the op itself; total includes its children.</p>
+<figure><pre><code># Not run: needs an NVIDIA GPU. model and x are yours.
+import torch
+from torch.profiler import profile, ProfilerActivity, record_function
+
+for _ in range(3): model(x)                     # warm up
+torch.cuda.synchronize()
+
+# 1) labels for Nsight Systems and ncu
+torch.cuda.nvtx.range_push(&quot;step&quot;)
+with torch.autograd.profiler.emit_nvtx():       # one range per op
+    model(x)
+torch.cuda.nvtx.range_pop()
+
+# 2) PyTorch's own view: per-op table and Chrome trace
+with profile(activities=[ProfilerActivity.CPU, ProfilerActivity.CUDA]) as p:
+    with record_function(&quot;step&quot;):
+        model(x)
+    torch.cuda.synchronize()
+print(p.key_averages().table(sort_by=&quot;self_cuda_time_total&quot;, row_limit=10))
+p.export_chrome_trace(&quot;step_trace.json&quot;)    # open in ui.perfetto.dev</code></pre><figcaption>Not run. API names from the PyTorch torch.cuda, autograd and profiler documentation. Under torch.compile, kernels get generated names starting with triton_, so these labels matter even more.</figcaption></figure>
+<figure><pre><code># Not run. Timeline with labels, then GPU time per range
+nsys profile --trace=cuda,nvtx,osrt -o run python train.py
+nsys stats --report nvtx_gpu_proj_sum --report cuda_gpu_kern_sum run.nsys-rep
+
+# Counters only for kernels launched inside the push/pop range &quot;step&quot;.
+# The trailing slash marks a push/pop range in ncu's NVTX filter syntax.
+ncu --nvtx --nvtx-include &quot;step/&quot; --section SpeedOfLight -c 5 -o step python train.py
+
+# Long jobs: trace only between torch.cuda.profiler.start() and stop();
+# node mode shows each kernel inside a CUDA graph (more overhead)
+nsys profile --capture-range=cudaProfilerApi --cuda-graph-trace=node -o few python train.py</code></pre><figcaption>Not run. NVTX filtering requires --nvtx; --nvtx-include and --nvtx-exclude can be repeated (Nsight Compute CLI guide).</figcaption></figure>
+<p><strong>Comparing against a baseline.</strong> Profiling is a loop: save a report, change one thing, profile again, compare. In the Nsight Compute UI, <strong>Add Baseline</strong> promotes the current result to a baseline; every other result, from this report or any report opened in the same instance, then shows each metric next to the baseline value or its percent change. With several baselines it shows the difference to their average and a z-score. Baselines are not stored inside a report; save them to an <code>.ncu-bln</code> file to keep or share them.</p>
+<p>On the command line, give every run its own <code>-o</code> name, keep the flags identical (lesson 8), and print both reports with <code>--import &lt;file&gt; --page raw --csv</code> to diff them. Bob Crovella's 2019 blog post used a UI baseline to show an 87.5 percent drop in global load sectors after one indexing fix, then about a 68 percent drop in kernel duration.</p>
+<p>Here is that loop on the course's 14.52 ms iteration, one change per report, with every number computed from models used earlier in the course:</p>
+<ul><li><strong>R0, Nsight Systems</strong>: 14.52 ms, of which 8.60 ms is idle or exposed copies (lesson 1).</li><li><strong>R1, Nsight Systems</strong> after pinned, async, overlapped copies: max(host 5.00, kernels 5.92, copies 3.50) + 0.10 = 6.02 ms. Kernels are now the critical path, so lesson 6's ranking starts to matter.</li><li><strong>R2, Nsight Compute against a baseline</strong> of <code>bias_add_relu</code>: modeled 319.57 to 50.08 us per launch, two launches: kernels 5.38 ms, iteration 5.48 ms.</li><li><strong>R3</strong>, softmax row kept on chip, 183.02 to 122.01 us: iteration 5.42 ms.</li><li><strong>R4</strong>, cuBLAS GEMMs at the 90 percent target, saving 0.439 ms: kernels 4.88 ms, iteration 5.10 ms, with the host now on the critical path.</li></ul>
+<figure><p><strong>Animation: One change per report on the 14.52 ms iteration</strong></p><ol><li>R0: the traced iteration, 14.52 ms.</li><li>R1: the timeline fix (pinned buffers, async copies, overlap) gives 6.02 ms, 2.41x, without touching a kernel. Kernels, at 5.92 ms, are now the critical path.</li><li>R2: bias_add_relu with vector loads (modeled at 80 percent of DRAM peak): 5.48 ms. Confirm the kernel in ncu against the baseline, then the iteration in nsys.</li><li>R3 and R4: softmax row on chip (5.42 ms), then cuBLAS at 90 percent for the GEMMs (5.10 ms). Total 2.85x. Kernels are now 4.88 ms, below the 5.00 ms of host work: the bottleneck moved again.</li></ol></figure>
+<section><p><strong>Predict:</strong> After R4 the kernels total 4.88 ms per iteration. You find one more kernel change worth 0.30 ms. How much faster does the iteration get?</p><details><summary>Answer</summary><p><strong>Not at all, to first order.</strong> After R4 the critical path is host work: the iteration is max(5.00, 4.88, 3.50) + 0.10 = 5.10 ms, and shaving the kernels to 4.58 ms leaves it at 5.10 ms.</p>
+<p>This is why every round ends with a fresh timeline. The bottleneck moved from copies to kernels to the host, and the next profile to read is the CPU side: Nsight Systems' CPU rows or <code>torch.profiler</code>'s CPU table, not another counter run.</p></details></section>
+<aside><strong>Warn:</strong> <p>A baseline compares whatever you hand it. A different <code>-k</code> filter, launch index (<code>-s</code>), input size, or clock and cache setting (Nsight Compute locks clocks and flushes caches by default, lesson 8) makes the deltas meaningless. The ADO series ran into exactly this: its first comparison was between runs with very different problem sizes, and the author warned that kernel duration was therefore not directly comparable.</p></aside>
+<aside><strong>Key:</strong> <p>Label, filter, compare. NVTX names your phases on the timeline, <code>--nvtx-include</code> points the counter run at the kernel the timeline picked, and a baseline turns two reports into per-metric deltas. Re-check the timeline after every kernel win: it only shortens the iteration if that kernel was on the critical path.</p></aside>
+<section><p><strong>Quiz:</strong> You wrap the attention block in <code>torch.cuda.nvtx.range_push(&quot;attn&quot;)</code> and <code>range_pop()</code>, then run <code>ncu --nvtx --nvtx-include &quot;attn/&quot; python train.py</code>. What gets profiled?</p><ol type="A"><li>Every kernel in the process, with the attn ones highlighted</li><li>Only the CPU time spent inside the attn range</li><li>Nothing, because NVTX ranges only work in Nsight Systems</li><li>Only kernels launched while the push/pop range attn is open</li></ol><details><summary>Answer</summary><p><strong>Only kernels launched while the push/pop range attn is open</strong>. NVTX filtering in ncu requires --nvtx, and --nvtx-include limits profiling to kernels that satisfy the range condition; the trailing slash marks attn as a push/pop range. Ranges live on the CPU thread, so membership is decided by where the launch call happened, the same rule Nsight Systems uses to project ranges onto GPU rows.</p></details></section>
+<section><p><strong>Quiz:</strong> In torch.profiler's table, an <code>aten::linear</code> row shows 0 us of self CUDA time but 2.1 ms of CUDA total. What does that mean?</p><ol type="A"><li>The op ran on the CPU only</li><li>The op launched no kernel itself; its CUDA time belongs to kernels launched by the ops it called, such as a GEMM</li><li>The profiler dropped the kernel's timestamps</li><li>The op was blocked in a synchronize</li></ol><details><summary>Answer</summary><p><strong>The op launched no kernel itself; its CUDA time belongs to kernels launched by the ops it called, such as a GEMM</strong>. Self time counts only the op itself, total includes its children. The PyTorch recipe's ResNet-18 table shows the same shape: model_inference and aten::conv2d have 0 self CUDA time, while the kernels below them (im2col_kernel and the sgemm kernels) carry the self time.</p></details></section>
+<p><a href="/courses/gpu-profiling-sol/6">← The SOL gap: ranking many kernels by what they can return</a>  ·  <a href="/courses/gpu-profiling-sol/8">How profiling perturbs what it measures →</a></p>
+</main></div>
+  </body>
+</html>

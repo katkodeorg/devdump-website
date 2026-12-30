@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>CAGRA search on the GPU, and picking an index (DiskANN and CAGRA: billion-scale ANN on SSDs and GPUs, lesson 8) | DevDump</title>
+    <meta name="description" content="CAGRA search keeps one contiguous buffer per query: an internal top-M list (the best M nodes so far, $M \ge k$; cuVS calls it itopksize) followed by a candidate list of $p \times d$ slots, where $p$ is the number of parents expanded per iteration (searchwidth, default 1) and $d$ the graph degree.…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/diskann-cagra/8" />
+    <meta property="og:title" content="CAGRA search on the GPU, and picking an index (DiskANN and CAGRA: billion-scale ANN on SSDs and GPUs, lesson 8)" />
+    <meta property="og:description" content="CAGRA search keeps one contiguous buffer per query: an internal top-M list (the best M nodes so far, $M \ge k$; cuVS calls it itopksize) followed by a candidate list of $p \times d$ slots, where $p$ is the number of parents expanded per iteration (searchwidth, default 1) and $d$ the graph degree.…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/diskann-cagra/8" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/diskann-cagra.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"CAGRA search on the GPU, and picking an index","url":"https://devdump.katkode.com/courses/diskann-cagra/8","isPartOf":{"@type":"Course","name":"DiskANN and CAGRA: billion-scale ANN on SSDs and GPUs","url":"https://devdump.katkode.com/courses/diskann-cagra"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/diskann-cagra.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/diskann-cagra">DiskANN and CAGRA: billion-scale ANN on SSDs and GPUs</a> · lesson 8 of 9</p><h1>CAGRA search on the GPU, and picking an index</h1>
+<p>CAGRA search keeps one contiguous buffer per query: an <strong>internal top-M list</strong> (the best M nodes so far, $M \ge k$; cuVS calls it <code>itopk_size</code>) followed by a <strong>candidate list</strong> of $p \times d$ slots, where $p$ is the number of parents expanded per iteration (<code>search_width</code>, default 1) and $d$ the graph degree. Here $p$ counts parents; it is not the node $p$ of lesson 2, and $M$ is a list length, not HNSW's $M$. Each entry is a node id and its distance to the query.</p>
+<p>One iteration has three steps:</p>
+<ol><li><strong>Top-M update</strong>: keep the M smallest distances from the whole buffer (top list plus candidates).</li><li><strong>Graph traversal</strong>: pick the best $p$ nodes in the top-M list that have not been parents yet, and copy all their neighbor ids into the candidate list.</li><li><strong>Distance calculation</strong>: compute distances only for nodes seen for the first time; a visited-node hash table filters the rest.</li></ol>
+<p>The search stops when the top-M ids stop changing, and returns the first $k$.</p>
+<p>Here it runs on the toy CAGRA graph from lesson 7 (12 points, $d = 4$), with $M = 4$, $p = 1$, query at (0, 6). Distances are Euclidean on the grid and were computed by script.</p>
+<figure><p><strong>Animation: CAGRA search buffer, iteration by iteration</strong></p><ol><li>Step 0: sample p x d = 4 random nodes (E, H, A, L) and compute their distances to the query at (0, 6). Step 1 copies the best M = 4 into the top-M list. Parent: A.</li><li>Step 2 copies parent A's 4 neighbors into the candidate list. Step 3 scores only first-time nodes: L was already scored, so it is skipped. B (4.24) jumps to the top. Next parent: B.</li><li>B's neighbors are D, E, A, F; only D is new (2.24). Three of four slots were wasted on known nodes, which the hash table detects cheaply. Next parent: D.</li><li>D's neighbors C, G, B, K bring three new nodes, including K at 1.00, the true nearest neighbor. Next parent: K.</li><li>K's neighbors C, D, G, F are all known, so the top-M list is unchanged: the search has converged. Return the top k entries, here K (1.00) and C (2.00).</li></ol></figure>
+<p>GPU details that make this fast, from the paper:</p>
+<ul><li><strong>Warp splitting</strong>: one distance is computed by a <em>team</em> of 4, 8, 16 or 32 threads (the cuVS <code>team_size</code>). A 96-d float vector is 3072 bits (96 x 32), less than the 4096 bits a full warp loads with 128-bit loads (32 threads x 128 bits), so one distance per warp would leave a quarter of the warp idle; teams of 8 let one warp compute four distances at once.</li><li><strong>Sorting</strong>: top-M merges use a warp-level bitonic sort (a sorting network: a fixed, data-independent pattern of compare-and-swap steps, so all 32 threads do the same work) when the candidate buffer has at most 512 entries, and a radix-based sort across the CTA above that.</li><li><strong>Forgettable hash table</strong>: in single-CTA mode the visited table lives in shared memory (typically 4 KB or less per query) and is periodically reset, keeping only the current top-M. Recomputing a few distances is cheaper than a big table.</li><li><strong>Parent flag</strong>: whether a node has been a parent is stored in the top bit of its id, which limits a 32-bit index to $2^{31} - 1$ nodes.</li></ul>
+<p><strong>Single-CTA vs multi-CTA.</strong> Single-CTA maps one query to one thread block, good for large batches (100 and up). For small batches that would leave most of the GPU idle, multi-CTA runs one query on several CTAs that each expand one parent and share a hash table in device memory (the GPU's large main memory, slower than shared memory). The paper uses multi-CTA when the batch is smaller than the number of SMs or when M exceeds 512. In cuVS, <code>algo = AUTO</code> makes this choice.</p>
+<figure><p><strong>Animation: CAGRA speedups reported in the paper (upper end of each range)</strong></p><ol><li>Graph build: 2.2 to 27x faster than HNSW. Large-batch search at 90 to 95 percent recall: 33 to 77x HNSW and 3.8 to 8.8x other GPU methods.</li><li>Lower ends of the same ranges. Single-query search: 3.4 to 53x faster than HNSW at 95 percent recall, thanks to multi-CTA. Ranges depend on dataset and hardware (an NVIDIA A100 GPU versus a 64-core AMD EPYC CPU).</li></ol></figure>
+<figure><pre><code>from cuvs.neighbors import cagra, hnsw
+
+# build on the GPU (defaults: intermediate_graph_degree=128, graph_degree=64)
+index = cagra.build(cagra.IndexParams(graph_degree=64), dataset)
+
+# search on the GPU: itopk_size is the main recall knob (default 64)
+distances, neighbors = cagra.search(
+    cagra.SearchParams(itopk_size=128), index, queries, 10)
+
+# or convert to HNSW and serve on CPUs
+hnsw_index = hnsw.from_cagra(hnsw.IndexParams(hierarchy=&quot;gpu&quot;), index)</code></pre><figcaption>cuVS Python API as shown in the cuVS CAGRA guide; parameter defaults from its tables.</figcaption></figure>
+<p><strong>CAGRA to HNSW.</strong> cuVS can convert a CAGRA graph into an hnswlib-format HNSW index, so GPUs do the expensive build and CPUs serve queries. The <code>hierarchy</code> option chooses a base-layer-only index (<code>NONE</code>) or a full index with upper layers built on the CPU or GPU. The guide also advises not keeping the dataset attached to the CAGRA index when converting right after build (<code>attach_dataset_on_build = False</code> in C++).</p>
+<aside><strong>Key:</strong> <p>Choosing: <strong>DiskANN</strong> when the data is far larger than RAM and an SSD is acceptable (a few ms per query at high recall on one machine). <strong>CAGRA</strong> when vectors fit in GPU memory and you need high throughput or fast builds; IVF-PQ initial graph builds can run in batches on datasets larger than GPU memory. <strong>CAGRA then HNSW</strong> when you build on GPUs but serve on CPUs. In production, Azure Cosmos DB runs DiskANN inside the database, one index per partition (Upreti et al., VLDB 2025). You will also meet DiskANN as the DISKANN index in Milvus, as StreamingDiskANN in pgvectorscale for PostgreSQL and as the vector index of SQL Server 2025 (in preview there), and CAGRA as GPU_CAGRA in Milvus and GpuIndexCagra in Faiss.</p></aside>
+<p><strong>When the vectors do not fit in GPU memory.</strong> The cuVS guide's baseline after build is the dataset, $N \times D \times B$ bytes ($B$ = 4 for fp32), plus the graph, $N \times G \times 4$ bytes with 32-bit ids and $G$ = graph_degree, and search needs both resident in GPU memory. For 100M 96-d float32 vectors at graph_degree 64 that is 38.4 GB + 25.6 GB = 64 GB before any workspace, more than many GPUs hold. The documented ways out: build the kNN graph with IVF-PQ in batches or with ACE partitions, attach a compressed dataset (the <code>compression</code> build parameter; with CAGRA-Q, CAGRA searching these compressed vectors, the original vectors can stay in host memory), or convert to HNSW and serve on CPUs, detaching the dataset after build.</p>
+<section><p><strong>Quiz:</strong> In the toy search, the query's true nearest neighbor K was not in the random start sample. How did the search reach it?</p><ol type="A"><li>The hash table stored K's distance in advance</li><li>Each iteration expanded the best non-parent node (A, then B, then D), and D's neighbor list contained K</li><li>Multi-CTA mode searched all nodes</li><li>K was added by the reverse-edge step during search</li></ol><details><summary>Answer</summary><p><strong>Each iteration expanded the best non-parent node (A, then B, then D), and D's neighbor list contained K</strong>. Search moves through parents: A gave B, B gave D, and D's out-edges include K. The top-M list stopped changing after K was expanded, so the search ended. Reverse edges matter at build time, not search time.</p></details></section>
+<section><p><strong>Quiz:</strong> A recommendation service sends one query at a time to a GPU CAGRA index, and the GPU is mostly idle. Which setting addresses this?</p><ol type="A"><li>Multi-CTA search, which spreads one query across several thread blocks</li><li>A larger team_size</li><li>A smaller graph_degree</li><li>Single-CTA with a persistent kernel</li></ol><details><summary>Answer</summary><p><strong>Multi-CTA search, which spreads one query across several thread blocks</strong>. Single-CTA maps a query to one block, so a batch of 1 uses a sliver of the GPU. Multi-CTA assigns several CTAs to one query, each expanding a parent, which the paper designed for batch sizes of about 1 to 100. cuVS AUTO selects it for small batches.</p></details></section>
+<p><a href="/courses/diskann-cagra/7">← CAGRA: a fixed-degree graph built for GPUs</a>  ·  <a href="/courses/diskann-cagra/9">Build and measure: DiskANN and CAGRA indexes end to end →</a></p>
+</main></div>
+  </body>
+</html>

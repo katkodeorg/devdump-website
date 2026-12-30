@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Debugging C: gdb and Valgrind on a real crash (Learn C: pointers, memory and the toolchain, lesson 12) | DevDump</title>
+    <meta name="description" content="Sanitizers explain memory errors, but many bugs are not memory errors: a wrong sum, a loop that runs once too often, a crash whose cause is several calls away. For those you need a debugger: a program that runs yours under its control, stops it where you ask, and lets you read its variables and…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/study-learn-c-pointers-memory-the-toolchain/12" />
+    <meta property="og:title" content="Debugging C: gdb and Valgrind on a real crash (Learn C: pointers, memory and the toolchain, lesson 12)" />
+    <meta property="og:description" content="Sanitizers explain memory errors, but many bugs are not memory errors: a wrong sum, a loop that runs once too often, a crash whose cause is several calls away. For those you need a debugger: a program that runs yours under its control, stops it where you ask, and lets you read its variables and…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/study-learn-c-pointers-memory-the-toolchain/12" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/study-learn-c-pointers-memory-the-toolchain.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Debugging C: gdb and Valgrind on a real crash","url":"https://devdump.katkode.com/courses/study-learn-c-pointers-memory-the-toolchain/12","isPartOf":{"@type":"Course","name":"Learn C: pointers, memory and the toolchain","url":"https://devdump.katkode.com/courses/study-learn-c-pointers-memory-the-toolchain"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/study-learn-c-pointers-memory-the-toolchain.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/study-learn-c-pointers-memory-the-toolchain">Learn C: pointers, memory and the toolchain</a> · lesson 12 of 12</p><h1>Debugging C: gdb and Valgrind on a real crash</h1>
+<p>Sanitizers explain memory errors, but many bugs are not memory errors: a wrong sum, a loop that runs once too often, a crash whose cause is several calls away. For those you need a <em>debugger</em>: a program that runs yours under its control, stops it where you ask, and lets you read its variables and stack. gdb is the GNU debugger, standard on Linux. LLDB, from the LLVM project, is the default on macOS and has nearly the same commands (see its <a href="https://lldb.llvm.org/use/map.html">GDB to LLDB command map</a>).</p>
+<figure><pre><code>#include &lt;stdio.h&gt;
+#include &lt;stdlib.h&gt;
+
+typedef struct node { int value; struct node *next; } node;
+
+node *push_front(node *head, int value) {
+    node *n = malloc(sizeof *n);
+    if (!n) exit(1);
+    n-&gt;value = value;
+    n-&gt;next = head;
+    return n;
+}
+
+int nth(const node *head, int k) {
+    const node *n = head;
+    for (int i = 0; i &lt; k; i++)
+        n = n-&gt;next;
+    return n-&gt;value;
+}
+
+int main(void) {
+    node *head = NULL;
+    for (int v = 1; v &lt;= 3; v++)
+        head = push_front(head, v * 10);
+    int sum = 0;
+    for (int k = 1; k &lt;= 3; k++)
+        sum += nth(head, k);
+    printf(&quot;sum = %d\n&quot;, sum);
+    return 0;
+}</code></pre><figcaption>A small program with a bug: it should sum the list's three values, but it crashes. Lesson 8's linked list, with push_front returning the new head; exit(1) ends the whole program with exit status 1.</figcaption></figure>
+<figure><pre><code>clang -g -O0 crash.c -o crash &amp;&amp; ./crash;  echo &quot;exit $?&quot;
+# exit 139        (killed by signal 11, SIGSEGV)
+
+clang -g -O0 -fsanitize=address crash.c -o crash_asan &amp;&amp; ./crash_asan
+# ERROR: AddressSanitizer: SEGV on unknown address 0x000000000000
+# The signal is caused by a READ memory access.
+# Hint: address points to the zero page.
+#     #0 0x000100a3ca08 in nth crash.c:18
+#     #1 0x000100a3caa4 in main crash.c:27</code></pre><figcaption>Real output. A plain build just dies; exit status 139 is 128 + 11, the shell's way of saying signal 11, a segmentation fault. ASan names the read of address 0, a null pointer, and prints a backtrace.</figcaption></figure>
+<p><strong>Reading a backtrace.</strong> A <em>backtrace</em> lists the active function calls, one <em>frame</em> per call, innermost first. Frame #0 is where the program stopped: <code>nth</code> at line 18, <code>return n-&gt;value;</code>. Frame #1 is its caller: <code>main</code> at line 27, the call <code>nth(head, k)</code>. Read down until you reach code you wrote; frames below main (here <code>start</code>, in the system's loader) are rarely interesting.</p>
+<p>The backtrace says <em>where</em>. It does not say why n was null. For that, stop the program and look at its state.</p>
+<p><strong>Build for debugging.</strong> Compile with <code>-g</code>, which records debug information: the map from machine instructions back to source lines and variable names. Add <code>-O0</code> (no optimization) so the machine code follows your source line by line and every variable stays visible; optimized code reorders and removes work, which makes stepping confusing. The Valgrind manual gives the same advice for its tool.</p>
+<figure><pre><code>gdb ./crash
+(gdb) run             # run until it stops: here, at the SIGSEGV
+(gdb) bt              # backtrace: frame #0 nth, frame #1 main
+(gdb) print n         # the null pointer
+(gdb) print k         # 3
+(gdb) frame 1         # select main's frame
+(gdb) info locals     # main's variables: head, sum, k
+(gdb) break nth       # stop every time nth is entered
+(gdb) run             # start over
+(gdb) next            # run one source line, stepping over calls
+(gdb) step            # like next, but enter called functions
+(gdb) finish          # run until this function returns; print its value
+(gdb) watch sum       # stop whenever sum changes
+(gdb) continue        # run until the next stop</code></pre><figcaption>Commands from the gdb manual, not run for this course. In LLDB, bt, print, next, step, finish and continue are the same; break nth is b nth, frame 1 is f 1, info locals is frame variable, watch sum is watchpoint set variable sum.</figcaption></figure>
+<figure><p><strong>Animation: Walking to the crash with a breakpoint on nth</strong></p><ol><li>break nth, then run. The list is built (30, 20, 10 from head) and the debugger stops on entry to nth for k = 1. Values here are worked out from the code; a debugger prints them in its own format.</li><li>finish runs nth to its return and prints the value: 20, the element at index 1. Fine so far, but index 0 (30) was skipped. A first clue.</li><li>continue: stops in nth again with k = 2. next steps one line at a time through the loop; n moves 30, then 20, then 10.</li><li>Third stop: k = 3. The loop follows three links from 30: 20, 10, then the last node's next, which is NULL.</li><li>next executes line 18: n-&gt;value reads through a null pointer and the process gets SIGSEGV. print n shows 0x0; the real bug is in main, which asks for k = 1 to 3 on a 3-node list whose indexes are 0 to 2.</li></ol></figure>
+<p>The session points at main, not nth: list indexes run from 0 to 2, but the loop asks for k = 1, 2, 3. The first call already returned 20 instead of 30, and the third walked off the end. The fix is <code>for (int k = 0; k &lt; 3; k++)</code>, after which the program prints <code>sum = 60</code>. That is lesson 5's off-by-one again, which no sanitizer can call wrong until it finally touches bad memory.</p>
+<p><strong>Watchpoints.</strong> <code>break</code> stops at a place in the code; <code>watch expr</code> stops when the program writes a new value to it, wherever in the code that happens. It answers 'who keeps overwriting this variable?', the question behind many memory-corruption hunts. The gdb manual notes that on many targets, such as most x86-based ones, gdb uses hardware watchpoints, which do not slow the program down; without them gdb single-steps the program and checks the value each time, which the manual calls hundreds of times slower.</p>
+<p><strong>Valgrind.</strong> Valgrind's Memcheck tool finds many of the same errors as ASan by a different route: it runs your unmodified executable on a synthetic CPU and checks every memory access, so nothing needs to be recompiled (though <code>-g</code> gives line numbers). Run it as <code>valgrind --leak-check=yes ./prog args</code>. The cost is speed, around 20 to 30 times slower according to its quick-start guide, against about 2x for ASan. Its manual also notes a gap: it cannot detect out-of-range reads or writes to static or stack arrays, which ASan can.</p>
+<p>Valgrind's supported platforms are Linux on many CPUs, FreeBSD, Solaris, Android and older Intel Macs. There is no Apple Silicon macOS port, so the output below is the example from Valgrind's own guide.</p>
+<figure><pre><code>==19182== Invalid write of size 4
+==19182==    at 0x804838F: f (example.c:6)
+==19182==    by 0x80483AB: main (example.c:11)
+==19182==  Address 0x1BA45050 is 0 bytes after a block of size 40 alloc'd
+==19182==    at 0x1B8FF5CD: malloc (vg_replace_malloc.c:130)
+==19182==    by 0x8048385: f (example.c:5)
+==19182==    by 0x80483AB: main (example.c:11)
+
+==19182== 40 bytes in 1 blocks are definitely lost in loss record 1 of 1
+==19182==    at 0x1B8FF5CD: malloc (vg_replace_malloc.c:130)
+==19182==    by 0x8048385: f (a.c:5)
+==19182==    by 0x80483AB: main (a.c:11)</code></pre><figcaption>From the Valgrind Quick Start Guide (not run here). The program mallocs 10 ints, writes x[10] and never frees x. 19182 is the process ID.</figcaption></figure>
+<p>How to read it: the first line names the error (an <em>invalid write</em> of 4 bytes, one int); the <code>at</code>/<code>by</code> lines are a backtrace, innermost first; the <code>Address ... is 0 bytes after a block of size 40</code> part says the write landed just past the end of a 40-byte block, and where that block was allocated. That is the same information ASan gave you in lesson 11, in a different layout.</p>
+<p>The leak report says where the leaked block was allocated, not why it leaked. <em>Definitely lost</em> means no pointer to the block remains anywhere: fix it. The guide also suggests fixing errors in the order they are reported, since later errors can be caused by earlier ones.</p>
+<figure><p><strong>Animation: Which tool for which C bug</strong></p><ol><li>A crash, a wrong answer or a suspected leak. Start with the cheapest tool and move down.</li><li>Warnings cost nothing and catch whole classes of bugs before the program runs: format mismatches, sign comparisons, returning a local's address.</li><li>Memory errors and UB on the paths you run: rebuild with sanitizers. Clang's docs give ASan's typical slowdown as 2x. On Linux, ASan also reports leaks at exit.</li><li>Valgrind memcheck runs the existing binary on a synthetic CPU, so no rebuild is needed (use -g for line numbers), at about 20 to 30 times slower. It runs on Linux and some other systems, not on Apple Silicon Macs.</li><li>Logic bugs and crashes you need to understand: a debugger. Stop at the crash or a breakpoint, read the backtrace and the variables, step forward, and watch values change.</li></ol></figure>
+<aside><strong>Warn:</strong> <p>On Apple Silicon macOS, the ASan runtime in Apple's clang refused leak detection: running with <code>ASAN_OPTIONS=detect_leaks=1</code> printed <code>detect_leaks is not supported on this platform</code>. On Linux, ASan's leak check is on by default. Check leaks where your tools support them, for example in Linux CI.</p></aside>
+<aside><strong>Key:</strong> <p>Build with <code>-g -O0</code> when debugging. Read a backtrace from frame #0 down to your own code, then use breakpoints, next, step, finish and print to see why the state went wrong. Use watchpoints for 'who changed this', and Valgrind when you cannot rebuild.</p></aside>
+<section><p><strong>Quiz:</strong> A crash report shows <code>#0 nth crash.c:18</code> and <code>#1 main crash.c:27</code>. Which statement is right?</p><ol type="A"><li>main crashed, and nth was the last function it called</li><li>The bug must be on line 18, because frame #0 is always the culprit</li><li>Line 27 ran after line 18</li><li>The crash happened in nth at line 18, called from main at line 27; the cause may be in either</li></ol><details><summary>Answer</summary><p><strong>The crash happened in nth at line 18, called from main at line 27; the cause may be in either</strong>. Frame #0 is where execution stopped and #1 is its caller. The faulting line is where the bad pointer was used, not necessarily where the mistake was made: here main passed an index that was out of range.</p></details></section>
+<section><p><strong>Quiz:</strong> A third-party library, shipped only as a compiled binary, seems to corrupt the heap in your Linux service. You cannot recompile it. Which tool fits first?</p><ol type="A"><li>AddressSanitizer, by adding -fsanitize=address to your own build</li><li>Valgrind memcheck on the existing binary</li><li>-Wall -Wextra on your own code</li><li>gdb with a breakpoint on main</li></ol><details><summary>Answer</summary><p><strong>Valgrind memcheck on the existing binary</strong>. Valgrind instruments the program at run time, including code in libraries you did not compile, so no rebuild is needed. ASan only instruments code compiled with the flag, and warnings only see your source. A debugger helps once you know where to look.</p></details></section>
+<p><a href="/courses/study-learn-c-pointers-memory-the-toolchain/11">← Undefined behavior, and the tools that catch it</a>  </p>
+</main></div>
+  </body>
+</html>

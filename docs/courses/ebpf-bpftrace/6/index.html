@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Writing real bpftrace scripts: structure, state and output (eBPF tracing with bpftrace: probes, verifier, maps, lesson 6) | DevDump</title>
+    <meta name="description" content="One-liners answer one question once. The scripts that ship in bpftrace's tools/ directory answer a question every second, combine several probes and take options. The smallest example is vfsstat.bt: one block prints a header at start, one block counts calls to five groups of VFS functions (the…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/ebpf-bpftrace/6" />
+    <meta property="og:title" content="Writing real bpftrace scripts: structure, state and output (eBPF tracing with bpftrace: probes, verifier, maps, lesson 6)" />
+    <meta property="og:description" content="One-liners answer one question once. The scripts that ship in bpftrace's tools/ directory answer a question every second, combine several probes and take options. The smallest example is vfsstat.bt: one block prints a header at start, one block counts calls to five groups of VFS functions (the…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/ebpf-bpftrace/6" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/ebpf-bpftrace.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Writing real bpftrace scripts: structure, state and output","url":"https://devdump.katkode.com/courses/ebpf-bpftrace/6","isPartOf":{"@type":"Course","name":"eBPF tracing with bpftrace: probes, verifier, maps","url":"https://devdump.katkode.com/courses/ebpf-bpftrace"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/ebpf-bpftrace.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/ebpf-bpftrace">eBPF tracing with bpftrace: probes, verifier, maps</a> · lesson 6 of 8</p><h1>Writing real bpftrace scripts: structure, state and output</h1>
+<p>One-liners answer one question once. The scripts that ship in bpftrace's <code>tools/</code> directory answer a question every second, combine several probes and take options. The smallest example is <code>vfsstat.bt</code>: one block prints a header at start, one block counts calls to five groups of VFS functions (the kernel's virtual file system layer, which every file read and write passes through), and one block fires every second to print the counts and reset them. Its documented output shows <code>vfs_read</code> running over 10,000 times per second in the tool's own example.</p>
+<figure><pre><code>// tools/vfsstat.bt from the bpftrace repository (header comments trimmed)
+BEGIN
+{
+  printf(&quot;Tracing key VFS calls... Hit Ctrl-C to end.\n&quot;);
+}
+
+kprobe:vfs_read*,
+kprobe:vfs_write*,
+kprobe:vfs_fsync,
+kprobe:vfs_open,
+kprobe:vfs_create
+{
+  @[func] = count();
+}
+
+interval:1s
+{
+  time();
+  print(@);
+  clear(@);
+}
+
+END
+{
+  clear(@);
+}
+
+// documented output, one block per second:
+// 21:30:38
+// @[vfs_write]: 1274
+// @[vfs_open]: 8675
+// @[vfs_read]: 11515</code></pre><figcaption>Several probes can share one action (comma-separated, with wildcards), and func names the function that fired.</figcaption></figure>
+<p><strong>Anatomy of a script.</strong> A file that starts with <code>#!/usr/bin/env bpftrace</code> runs directly once made executable. bpftrace's language reference fixes the order of sections: C definitions first (<code>#include</code>, <code>#define</code>, struct definitions), then a <code>config</code> block and any imports, then action blocks, macros and map declarations in any order. Comments use <code>//</code> and <code>/* */</code>.</p>
+<p>The special probe <code>begin</code> fires once before the other probes attach and <code>end</code> once after they detach. The current docs spell them in lower case; older scripts, including most of <code>tools/</code>, use <code>BEGIN</code> and <code>END</code>. Maps still left in memory are printed at exit, which is why tools clear them in <code>end</code> when they have printed them already.</p>
+<p><strong>Three kinds of state.</strong></p>
+<ul><li><code>@name</code> maps are global: every probe on every CPU sees the same map, and it lives until bpftrace exits.</li><li>Maps keyed by <code>tid</code> hold per-thread state, like the <code>@start[tid]</code> timestamps from the maps lesson.</li><li><code>$name</code> scratch variables live only while one action runs, on the 512-byte BPF stack.</li></ul>
+<p>Three functions empty maps, with different timing. <code>delete(@m, key)</code> removes one key at once, inside the kernel. <code>clear(@m)</code> removes every key, but asynchronously: bpftrace does it from user space after the probe returns. <code>zero(@m)</code> keeps the keys and sets every value to 0. To size a map, set <code>max_map_keys</code> in the config block, or declare it, for example <code>let @start = lruhash(100000);</code>.</p>
+<p><strong>Periodic output.</strong> <code>interval:s:1</code> fires once a second on one CPU (unlike <code>profile</code>, which fires on every CPU). The idiom <code>print(@); clear(@);</code> turns a whole-run summary into one that describes only the last second, which is what shows a spike when it happens. <code>print(@, 10)</code> prints only the 10 entries with the highest values.</p>
+<p>Two ways to stamp the time: <code>time(&quot;%H:%M:%S&quot;)</code> prints the wall clock when bpftrace in user space handles the event, and <code>strftime(fmt, nsecs)</code> formats the timestamp taken inside the probe. <code>print</code> and <code>clear</code> are asynchronous too: maps are printed by reference, so the docs warn that values printed while probes keep updating the map can be inconsistent.</p>
+<p><strong>Control flow and strings.</strong> Actions support <code>if</code> / <code>else</code> and the ternary <code>cond ? a : b</code>, whose two branches must have the same type. Loops are bounded, for the verifier's sake: <code>for</code> over an integer range (<code>0..10</code> runs 0 to 9) or over a map's entries, and <code>unroll(n)</code>, which copies the body n times at compile time. The docs mark <code>while</code> loops as deprecated, because a <code>for</code> range is easier for the verifier to prove bounded.</p>
+<p><code>str(ptr)</code> copies at most <code>max_strlen</code> bytes (default 1024), since BPF must know every buffer size in advance. Compare strings with <code>==</code> in a filter, for example <code>/comm == &quot;postgres&quot;/</code>.</p>
+<p><strong>Typed kernel data.</strong> With BTF, an <code>fentry</code> probe's <code>args</code> already carry types. <code>vfs_read</code> takes a <code>struct file *</code>, so <code>args.file.f_path.dentry.d_name.name</code> walks from the open file to its path, to the directory entry (dentry: the kernel's record that names one file), to the name string. In bpftrace, <code>.</code> on a pointer dereferences it automatically; the C-style <code>-&gt;</code> still works as an alias.</p>
+<p>Each step in that chain is a read of kernel memory through a pointer. bpftrace compiles every one into a read the verifier accepts and that cannot crash on a bad pointer, such as the <code>bpf_probe_read_kernel</code> helper described in the verifier lesson. With a <code>kprobe</code> you get the same result by casting first, <code>((struct file *)arg0).f_path</code>.</p>
+<p><strong>Parameters.</strong> Positional parameters look like numbered scratch variables: <code>$1</code> is the first argument after the script name. A missing one reads as 0 in a number context and as an empty string in a string context, so a filter such as &quot;no PID given, or this PID&quot; works without extra code. The docs recommend <strong>named</strong> parameters for anything more: <code>getopt(&quot;pid&quot;, 0)</code> reads <code>--pid=1234</code> passed after a <code>--</code> on the command line, with 0 as the default. <code>pid</code> is the process ID as seen from bpftrace's own PID namespace, so when tracing a container from the host, pass the host's PID, not the one shown inside the container.</p>
+<figure><pre><code>#!/usr/bin/env bpftrace
+// readlat.bt: vfs_read latency per process and per file name.
+// Usage: ./readlat.bt [PID]    (no PID: every process)
+config = { max_map_keys = 16384; }
+
+begin {
+  printf(&quot;Tracing vfs_read... Hit Ctrl-C to end.\n&quot;);
+}
+
+fentry:vfs_read
+/$1 == 0 || pid == $1/
+{
+  @start[tid] = nsecs;
+}
+
+fexit:vfs_read
+/has_key(@start, tid)/
+{
+  $us = (nsecs - @start[tid]) / 1000;
+  @us[comm] = hist($us);
+  @slow_us[str(args.file.f_path.dentry.d_name.name)] = max($us);
+  delete(@start, tid);
+}
+
+interval:s:1 {
+  time(&quot;%H:%M:%S\n&quot;);
+  print(@us);
+  print(@slow_us, 10);
+  clear(@us);
+  clear(@slow_us);
+}
+
+end {
+  clear(@start);
+  clear(@us);
+  clear(@slow_us);
+}</code></pre><figcaption>The first lesson's question answered: which process reads, how long each read takes, the distribution and the slowest files, every second. Uses only features from bpftrace's language and stdlib docs, and needs bpftrace 0.25 or newer for this syntax.</figcaption></figure>
+<p>Walk through it block by block. The <code>config</code> block raises the key limit so a busy box with many files does not silently stop recording new ones. The entry probe stores a start time per thread, filtered to one process if a PID was given. The return probe turns the elapsed nanoseconds into microseconds, adds them to a histogram per process name and keeps the worst latency seen per file name, then deletes the start entry. Once a second the interval probe prints both maps and clears them, so each block of output describes one second. The <code>end</code> probe clears everything, so exit does not dump the leftover start times and the unprinted partial last second.</p>
+<figure><p><strong>Animation: readlat.bt on three kinds of events: enter, return, tick</strong></p><ol><li>Before any probe attaches, config raises the map key limit and begin prints the header. Run as ./readlat.bt 1234, so positional parameter 1 is 1234.</li><li>postgres thread 4211 (pid 1234) enters vfs_read. The filter is true, so its start time is stored under its tid.</li><li>It returns 905 ns later. The filter finds its start, and integer division by 1000 turns 905 ns into 0 us: every read under 1,000 ns lands in bucket [0].</li><li>The histogram for postgres gains one value in [0], the file pg_filenode.map records a maximum of 0 us, and the start entry is deleted.</li><li>A read of data file 16410 by thread 4300 had to go to disk: 7,100,000 to 7,350,000 ns is 250 us, which lands in [128, 256) and becomes that file's maximum.</li><li>Thread 4388 enters a read at 9,990,000 ns, just before the one-second tick. Its start time is in @start, and the read is still in flight.</li><li>The tick prints the second's 18 reads (full output in the next block) and clears @us and @slow_us. It does not touch @start, so the in-flight read keeps its start.</li><li>When thread 4388 returns after the tick, its start is still there, so the read is counted in the next second. Clearing @start in the tick would have lost it.</li></ol></figure>
+<figure><pre><code># ./readlat.bt 1234
+Tracing vfs_read... Hit Ctrl-C to end.
+10:15:01
+@us[postgres]:
+[0]                    5 |@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@|
+[1]                    4 |@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@           |
+[2, 4)                 1 |@@@@@@@@@@                                          |
+[4, 8)                 0 |                                                    |
+[8, 16)                0 |                                                    |
+[16, 32)               0 |                                                    |
+[32, 64)               3 |@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@                     |
+[64, 128)              3 |@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@                     |
+[128, 256)             2 |@@@@@@@@@@@@@@@@@@@@                                |
+
+@slow_us[pg_filenode.map]: 0
+@slow_us[postgresql.conf]: 1
+@slow_us[2619]: 1
+@slow_us[1259]: 2
+@slow_us[16402]: 97
+@slow_us[16399]: 131
+@slow_us[16410]: 250</code></pre><figcaption>Output for one second containing the 18 reads from the maps lesson (640 ns to 250,000 ns), assigned to made-up file names. Computed by script from those durations, not measured. print(@, 10) lists the top entries in ascending order.</figcaption></figure>
+<p>Compare <code>tools/biolatency.bt</code> from the bpftrace repository. It uses the same start-and-finish pattern on the stable <code>block</code> tracepoints, but keys <code>@start</code> by <strong>disk sector</strong>, not by tid. A block I/O request is issued by one thread and completed later in another context (often an interrupt), so the thread id at completion says nothing about which request finished. The key must name the operation in flight: tid works for a synchronous call like <code>vfs_read</code>, a (device, sector) pair or the request pointer for asynchronous I/O.</p>
+<aside><strong>Warn:</strong> <p>Clear the <strong>result</strong> maps on each tick, never the <strong>in-flight</strong> state. If the interval probe cleared <code>@start</code>, every read that spans a tick would lose its start and be filtered out at return. Long reads are the most likely to span a tick, so the histogram would quietly lose its slowest values.</p></aside>
+<section><p><strong>Quiz:</strong> A colleague's version of readlat.bt clears @start instead of @us in the interval probe. What happens to the output?</p><ol type="A"><li>Nothing changes: @start is rebuilt every second anyway</li><li>The verifier rejects the script because @start is still in use</li><li>Reads in flight at each tick lose their start time, are skipped at return, and the slowest reads are under-counted</li><li>@us grows forever, so bpftrace eventually runs out of memory and exits</li></ol><details><summary>Answer</summary><p><strong>Reads in flight at each tick lose their start time, are skipped at return, and the slowest reads are under-counted</strong>. A read whose entry came before the tick and whose return comes after it finds no start and fails the has_key filter. The longer a read, the more likely it spans a tick, so the loss is biased toward exactly the slow reads you are hunting. @us, never cleared, also turns into a whole-run summary.</p></details></section>
+<section><p><strong>Quiz:</strong> You change the script to key @slow_us by each file's full path. On a busy server it soon stops showing new files. Why?</p><ol type="A"><li>Each distinct path is a new key; an undeclared map holds max_map_keys entries (4096 by default) and new keys beyond that are not stored</li><li>Strings cannot be used as map keys</li><li>hist() and max() reject string keys</li><li>Paths longer than 64 bytes crash the program</li></ol><details><summary>Answer</summary><p><strong>Each distinct path is a new key; an undeclared map holds max_map_keys entries (4096 by default) and new keys beyond that are not stored</strong>. Map capacity is fixed when the map is created. Past the limit, updates with new keys fail, so new files silently vanish from the output. Raise max_map_keys, declare a bigger map, or key by something with fewer distinct values. Every string key also takes up to max_strlen bytes.</p></details></section>
+<section><p><strong>Quiz:</strong> You write a script that times block I/O from issue to completion. Which key should the start-time map use?</p><ol type="A"><li>tid, as in the vfs_read script</li><li>The request's device and sector (or request pointer), which identifies the I/O in flight</li><li>comm, so each process has one start time</li><li>cpu, since completion happens on the issuing CPU</li></ol><details><summary>Answer</summary><p><strong>The request's device and sector (or request pointer), which identifies the I/O in flight</strong>. Block I/O completes asynchronously, often in interrupt context on another thread or CPU, so tid, comm and cpu at completion do not identify the request. biolatency.bt keys by sector for this reason. tid works only when the same thread starts and finishes the operation.</p></details></section>
+<p><a href="/courses/ebpf-bpftrace/5">← Maps: counting, histograms and timing in the kernel</a>  ·  <a href="/courses/ebpf-bpftrace/7">Overhead, pitfalls and using bpftrace in production →</a></p>
+</main></div>
+  </body>
+</html>

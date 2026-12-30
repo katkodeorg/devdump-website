@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Crash triage: deduplicate, minimise, root-cause, fix (Fuzzing and vulnerability research, lesson 8) | DevDump</title>
+    <meta name="description" content="A day of fuzzing can leave thousands of crash files. Most describe the same few bugs. Triage turns the pile into a short list of distinct, understood bugs, in four steps: 1. Deduplicate: group crashes that are the same bug. 2. Minimise: shrink each representative input to the smallest one that…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/fuzzing-vuln-research/8" />
+    <meta property="og:title" content="Crash triage: deduplicate, minimise, root-cause, fix (Fuzzing and vulnerability research, lesson 8)" />
+    <meta property="og:description" content="A day of fuzzing can leave thousands of crash files. Most describe the same few bugs. Triage turns the pile into a short list of distinct, understood bugs, in four steps: 1. Deduplicate: group crashes that are the same bug. 2. Minimise: shrink each representative input to the smallest one that…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/fuzzing-vuln-research/8" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/fuzzing-vuln-research.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Crash triage: deduplicate, minimise, root-cause, fix","url":"https://devdump.katkode.com/courses/fuzzing-vuln-research/8","isPartOf":{"@type":"Course","name":"Fuzzing and vulnerability research","url":"https://devdump.katkode.com/courses/fuzzing-vuln-research"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/fuzzing-vuln-research.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/fuzzing-vuln-research">Fuzzing and vulnerability research</a> · lesson 8 of 16</p><h1>Crash triage: deduplicate, minimise, root-cause, fix</h1>
+<p>A day of fuzzing can leave thousands of crash files. Most describe the same few bugs. <strong>Triage</strong> turns the pile into a short list of distinct, understood bugs, in four steps:</p>
+<ol><li><strong>Deduplicate</strong>: group crashes that are the same bug.</li><li><strong>Minimise</strong>: shrink each representative input to the smallest one that still fails.</li><li><strong>Root-cause</strong>: find the faulty line and the wrong assumption.</li><li><strong>Fix and test</strong>: patch, then turn the reproducer into a regression test.</li></ol>
+<p>Deduplication is harder than it sounds. AFL's whitepaper notes that grouping by faulting address lumps unrelated bugs together when they all crash inside <code>strcpy</code>, while hashing the whole call stack inflates counts when one bug is reachable along many paths. A common compromise is a <strong>stack hash</strong>: hash the top few frames of the crashing stack, ignoring the fuzzer's own frames. ClusterFuzz, the infrastructure behind Google's OSS-Fuzz service (lesson 10), advertises accurate crash deduplication along these lines.</p>
+<p><strong>Minimisation</strong> cuts an input down while the same crash still happens. libFuzzer's <code>-minimize_crash=1</code> keeps mutating and keeps only smaller inputs that still crash; AFL's <code>afl-tmin</code> zeroes and deletes blocks of decreasing size, then normalises bytes (it uses the ASCII digit '0' rather than a zero byte, to keep text formats parseable). The real run on this course's crash (<code>xxd</code> prints a file as hex bytes beside their ASCII characters):</p>
+<figure><pre><code>$ ./fuzz_tlv -minimize_crash=1 -runs=20000 -exact_artifact_path=min.bin crash-fdaa623c...
+CRASH_MIN: minimizing crash input: 'crash-fdaa623c1525f0600847bbdb20a0edb07a40f84b' (114 bytes)
+...
+CRASH_MIN: failed to minimize beyond min.bin (29 bytes), exiting
+
+$ xxd min.bin
+00000000: 544c 5631 4e17 0000 0001 0000 0000 0000  TLV1N...........
+00000010: 214e 4e4e 4e4e 4e4e 4e4e 4e4e 4e         !NNNNNNNNNNNN
+
+$ ./fuzz_tlv min.bin
+==36105==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x603000001d64 ...
+WRITE of size 23 at 0x603000001d64 thread T0
+    #1 0x000100e68b78 in parse_tlv tlv.c:16
+    #2 0x000100e68e00 in LLVMFuzzerTestOneInput fuzz_tlv.c:10
+0x603000001d64 is located 0 bytes after 20-byte region [0x603000001d50,0x603000001d64)
+allocated by thread T0 here:
+    #1 0x000100e68dec in LLVMFuzzerTestOneInput fuzz_tlv.c:9
+SUMMARY: AddressSanitizer: heap-buffer-overflow tlv.c:16 in parse_tlv</code></pre><figcaption>Real output, trimmed. 114 bytes became 29: the magic, one N record with length hex 17 (23), and 23 value bytes. The leftover byte values are noise the minimiser had no reason to change.</figcaption></figure>
+<p>Now read the report like a detective, line by line:</p>
+<ul><li><strong>What</strong>: heap-buffer-overflow, a WRITE of 23 bytes.</li><li><strong>Where</strong>: <code>parse_tlv</code> at tlv.c line 16, the <code>memcpy</code> into <code>out-&gt;name</code>.</li><li><strong>Which object</strong>: the address is &quot;0 bytes after&quot; a <strong>20-byte</strong> region allocated in the harness at line 9. That is <code>struct rec</code>: 16 bytes of name plus a 4-byte count.</li><li><strong>Input</strong>: the length byte is 23.</li></ul>
+<p>So the root cause is a broken assumption: the code checks that <code>len</code> bytes exist in the <em>input</em>, never that they fit in the <em>destination</em>. A <strong>debugger</strong> (lldb on macOS, gdb on Linux) confirms this in the concept sense: run the reproducer, stop at a breakpoint on the <code>memcpy</code> line, print <code>len</code> and <code>sizeof out-&gt;name</code>, and watch the comparison that should have been there. The trace below steps through exactly that.</p>
+<figure><p><strong>Animation: Root-causing parse_tlv with the 29-byte reproducer</strong></p><ol><li>29 bytes arrive. The first 4 are TLV1, so the magic check passes.</li><li>The cursor i starts after the magic. 4 + 2 &lt;= 29, so the loop reads one record header.</li><li>The header says type 'N', length 23.</li><li>The value check: 6 + 23 = 29, not greater than 29. The value fits in the input, so the check passes. It is the only length check.</li><li>memcpy copies 23 bytes into name[16]: 4 bytes clobber count, 3 land past the 20-byte struct. ASan stops here: root cause found.</li></ol></figure>
+<figure><pre><code>        if (type == 'N') {
+-            memcpy(out-&gt;name, buf + i, len);  /* BUG: len can exceed 16 */
++            if (len &gt; sizeof out-&gt;name) return -1;  /* FIX: reject, do not truncate silently */
++            memcpy(out-&gt;name, buf + i, len);
+
+/* test_tlv.c: regression test, built with -fsanitize=address,undefined */
+int main(void) {
+    struct rec r = {0};
+    uint8_t crash[29] = {'T','L','V','1','N',0x17};          /* the minimised crash */
+    assert(parse_tlv(crash, sizeof crash, &amp;r) == -1);
+    uint8_t ok[22] = {'T','L','V','1','N',16};             /* boundary: 16 fits */
+    memset(ok + 6, 'a', 16);
+    assert(parse_tlv(ok, sizeof ok, &amp;r) == 0);
+    uint8_t over[23] = {'T','L','V','1','N',17};           /* 17 does not */
+    assert(parse_tlv(over, sizeof over, &amp;r) == -1);
+    puts(&quot;all tlv tests passed&quot;);
+}
+
+$ ./test_tlv            (fixed parser)
+all tlv tests passed
+$ ./test_tlv_old        (original parser)
+ERROR: AddressSanitizer: stack-buffer-overflow ... tlv.c:16 in parse_tlv
+$ ./fuzz_tlv_fixed -seed=1 -max_total_time=20 corpus2
+Done 18806202 runs in 21 second(s)</code></pre><figcaption>The fix compares the length with the destination, the assumption that was missing, and rejects rather than truncates so callers learn the record was bad. The test pins the reproducer and both sides of the boundary. All output is real.</figcaption></figure>
+<p>Two more triage tools matter at scale. <strong>Bisection</strong> finds the commit that introduced a bug by testing the reproducer against builds in between a good and a bad version (ClusterFuzz does this automatically for regression ranges). And the reproducer itself should live on: commit it to the project's fuzzing corpus or test data so every future build runs it. Go does this for you, as lesson 11 shows.</p>
+<aside><strong>Tip:</strong> <p>Write the root cause as one sentence before writing the fix: &quot;parse_tlv trusts the record length when copying into the 16-byte name field.&quot; If you cannot, you have found a symptom, not the cause, and the fix will likely miss variants.</p></aside>
+<section><p><strong>Quiz:</strong> Two crash files both end in memcpy inside parse_tlv, but one is reached from load_config() and one from load_profile(). How should a stack-hash deduplicator with the top 3 frames treat them?</p><ol type="A"><li>Always as one bug, because the faulting line is the same</li><li>As zero bugs, because memcpy is a library function</li><li>As two separate buckets, since frame 3 (the caller of parse_tlv) differs, even though they may be one root cause</li><li>It cannot hash them without source code</li></ol><details><summary>Answer</summary><p><strong>As two separate buckets, since frame 3 (the caller of parse_tlv) differs, even though they may be one root cause</strong>. Stack hashes include callers, so different paths into the same bug make different buckets. That is the over-counting Klees et al. measured. A human or a fix-based check (does one patch fix both?) merges them.</p></details></section>
+<section><p><strong>Quiz:</strong> Why does the fix return -1 for len &gt; 16 instead of copying only the first 16 bytes?</p><ol type="A"><li>Truncation is slower</li><li>memcpy cannot copy fewer bytes than requested</li><li>Returning -1 is required by ASan</li><li>Silently truncating hides malformed input from the caller and changes data without telling anyone; rejecting makes the error visible</li></ol><details><summary>Answer</summary><p><strong>Silently truncating hides malformed input from the caller and changes data without telling anyone; rejecting makes the error visible</strong>. Both stop the overflow. Rejecting keeps the parser honest about invalid input. Truncation can be right for some formats, but it should be a deliberate decision, documented and tested.</p></details></section>
+<p><a href="/courses/fuzzing-vuln-research/7">← Seeds, dictionaries and corpus minimisation</a>  ·  <a href="/courses/fuzzing-vuln-research/9">Measuring fuzzers honestly: coverage, crashes and statistics →</a></p>
+</main></div>
+  </body>
+</html>

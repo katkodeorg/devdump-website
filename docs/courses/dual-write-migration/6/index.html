@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Build it: a migration you can break, in SQLite (Online data migration (dual-write and backfill), lesson 6) | DevDump</title>
+    <meta name="description" content="The last few lessons claimed that a blind backfill clobbers newer writes, that insert-if-absent resurrects deletes, that two dual-writers race, and that a crash between two writes leaves a hole. This lab makes each of those happen, counts it, and fixes it, in about 150 lines of Python using only…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/dual-write-migration/6" />
+    <meta property="og:title" content="Build it: a migration you can break, in SQLite (Online data migration (dual-write and backfill), lesson 6)" />
+    <meta property="og:description" content="The last few lessons claimed that a blind backfill clobbers newer writes, that insert-if-absent resurrects deletes, that two dual-writers race, and that a crash between two writes leaves a hole. This lab makes each of those happen, counts it, and fixes it, in about 150 lines of Python using only…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/dual-write-migration/6" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/dual-write-migration.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Build it: a migration you can break, in SQLite","url":"https://devdump.katkode.com/courses/dual-write-migration/6","isPartOf":{"@type":"Course","name":"Online data migration (dual-write and backfill)","url":"https://devdump.katkode.com/courses/dual-write-migration"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/dual-write-migration.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/dual-write-migration">Online data migration (dual-write and backfill)</a> · lesson 6 of 10</p><h1>Build it: a migration you can break, in SQLite</h1>
+<p>The last few lessons claimed that a blind backfill clobbers newer writes, that insert-if-absent resurrects deletes, that two dual-writers race, and that a crash between two writes leaves a hole. This lab makes each of those happen, counts it, and fixes it, in about 150 lines of Python using only the standard library's <code>sqlite3</code> module.</p>
+<p>Two tables in one in-memory SQLite database, <code>old</code> and <code>new</code>, stand for the two stores. Every row has a key <code>k</code>, a value, a version <code>ver</code> and a <code>dead</code> flag. App writers and backfill workers are Python generators: each <code>yield</code> is a point where another actor may run next.</p>
+<p>A <strong>scheduler</strong> picks which actor takes its next step, using a random generator seeded with the run's seed. The same seed always gives the same interleaving, so any divergence it finds can be replayed exactly. Each run starts with 200 keys, 150 of them already in the old store (the history the backfill must copy), then performs 300 app writes, 20 percent of them deletes, while two backfill workers each copy half of the keys. Every variant runs 1,000 seeds, and at the end the live rows of the two stores are compared key by key.</p>
+<figure><pre><code>import random, sqlite3, sys, hashlib
+
+def backfill(db, keys, mode):
+    for k in keys:
+        row = db.execute(&quot;select val, ver, dead from old where k=?&quot;, (k,)).fetchone()
+        yield                          # the gap between reading old and writing new
+        if row is None: continue
+        val, v, dead = row
+        if mode == &quot;blind&quot;: new_write(db, &quot;blind&quot;, k, val, v, dead)
+        elif mode == &quot;ifabsent&quot;:
+            db.execute(&quot;insert or ignore into new values (?,?,?,0)&quot;, (k, val, v))
+        else: new_write(db, &quot;versioned&quot;, k, val, v, dead)
+        yield
+
+def run(seed, variant, nw=2):
+    rng = random.Random(seed); db = setup(rng)   # 200 keys, 150 already in old
+    actors = writers(db, rng, variant, nw) + [backfill(db, s, mode(variant))
+                                             for s in (range(0, 200, 2), range(1, 200, 2))]
+    while actors:                      # seeded scheduler: one step of one actor
+        a = rng.choice(actors)
+        try: next(a)
+        except StopIteration: actors.remove(a)
+    if variant == &quot;crash+rerun&quot;:       # repair pass after the writers stop
+        for _ in backfill(db, range(KEYS), &quot;versioned&quot;): pass
+    return db, diff(db)                # missing / resurrected / stale keys</code></pre><figcaption>Excerpt of lab.py: the backfill worker and the seeded scheduler. setup, writers, mode and diff are short helpers in the full file.</figcaption></figure>
+<p><strong>Step 1: naive.</strong> One app writer dual-writes (old store, then new store), deletes are hard deletes, and the backfill blindly overwrites. Result: 62 of 1,000 seeds end with the stores different, 66 bad keys in total: 54 stale and 12 resurrected.</p>
+<p>Seed 16 shows the clobber of lesson 5 exactly. Key 14 ends with <code>w671312</code> in the old store and <code>h14</code>, its original history value, in the new one: a backfill worker read <code>h14</code>, the writer then updated both stores, and the worker wrote its stale copy over the newer value.</p>
+<section><p><strong>Predict:</strong> Change only the backfill write to <code>INSERT OR IGNORE</code> (insert if absent). Of the 66 bad keys, how many remain, and of which kind?</p><details><summary>Answer</summary><p><strong>12, all resurrected.</strong> The 54 stale keys disappear: a row the dual write already put in the new store now blocks the stale copy. But a delete leaves no row behind to block anything. In seed 28, key 92 is deleted from both stores while a worker holds an old copy, and the worker then inserts <code>h92</code> into the empty slot.</p>
+<p>That is the delete quiz of lesson 5, now in code: the 12 resurrections were in the naive run too, untouched by the fix.</p></details></section>
+<p><strong>Step 2: two writers.</strong> Keep insert-if-absent but let two app writers run, so writes to the same key can overlap. Divergence jumps to 195 seeds and 215 bad keys: 127 stale, 68 resurrected, 20 missing. These are the races of lesson 3, where the two stores apply the same pair of writes in different orders, now adding to the backfill's resurrections.</p>
+<figure><pre><code>def new_write(db, mode, k, val, v, dead):
+    if mode == &quot;blind&quot;:
+        if dead: db.execute(&quot;delete from new where k=?&quot;, (k,))
+        else: db.execute(&quot;insert or replace into new values (?,?,?,0)&quot;, (k, val, v))
+    else:  # versioned upsert: apply only if strictly newer; deletes are tombstones
+        db.execute(&quot;&quot;&quot;insert into new values (?,?,?,?) on conflict(k) do update
+            set val=excluded.val, ver=excluded.ver, dead=excluded.dead
+            where excluded.ver &gt; new.ver&quot;&quot;&quot;, (k, val, v, dead))
+
+def applier(db, rng, done):            # mini CDC over a change table
+    offset, committed = 0, 0
+    while True:
+        batch = db.execute(&quot;select seq,k,val,ver,dead from changes where seq&gt;? &quot;
+                           &quot;order by seq limit 5&quot;, (offset,)).fetchall()
+        if not batch:
+            if all(done): return
+            yield; continue
+        for seq, k, val, v, dead in batch:
+            new_write(db, &quot;versioned&quot;, k, val, v, dead); offset = seq
+            yield
+        if rng.random() &lt; 0.3:         # crash before saving the offset: replay
+            offset = committed
+        else:
+            committed = offset</code></pre><figcaption>Excerpt of lab.py: the versioned conditional write (SQLite upsert syntax) and the change-table applier used in step 5.</figcaption></figure>
+<p><strong>Step 3: versions and tombstones.</strong> The old store now keeps deleted rows with <code>dead = 1</code> (a <strong>soft delete</strong>) and bumps <code>ver</code> on every write inside its own transaction. Every write to the new store, from the app or the backfill, is the conditional upsert above: it applies only if the incoming version is strictly newer. The backfill copies dead rows too, so a delete is a <strong>tombstone</strong> with a version, not an absence.</p>
+<p>Result: <strong>0 of 1,000 seeds</strong>. Notice that the version check also removed the two-writer race. Versions are assigned by the source of truth, so a late write carrying an older version is simply rejected. Notion's sharding write-up puts the same rule in one line: a backfill should compare record versions before writing old data, skipping records with more recent updates.</p>
+<p><strong>Step 4: crash between the two writes.</strong> Same as step 3, but with a 2 percent chance that the process dies after the old store commits and before the new store write. Result: 902 seeds and 2,388 bad keys. Versions cannot help, because nothing ever arrives to be compared. That is lesson 3's partial failure.</p>
+<p>The repair is the rerun from lesson 3: running the versioned backfill over all keys once more after the writers stop brings it back to <strong>0 of 1,000</strong>. A versioned backfill is safe to rerun at any time, which is what makes it a repair path.</p>
+<p><strong>Step 5: a change table instead of dual writes.</strong> The writer now inserts a row into a <code>changes</code> table in the <strong>same transaction</strong> as its old-store write, like a database trigger (code the database runs on every write, lesson 8) or the audit log table Notion used (lesson 10) would. An applier reads the table in <code>seq</code> order, five rows at a time, applies each with the versioned write, and after each batch crashes 30 percent of the time before saving its offset, so batches are replayed. Two writers, versioned backfill. Result: <strong>0 of 1,000 seeds</strong>, despite constant replays: the change row commits atomically with the data, and replaying is idempotent (lesson 4).</p>
+<figure><p><strong>Animation: Seeds with any divergence, out of 1,000</strong></p><ol><li>Steps 1 and 2: insert-if-absent cuts 62 seeds to 12 (only resurrected deletes remain), but a second writer brings back the dual-write race: 195 seeds.</li><li>Step 3: versions assigned by the old store plus tombstones and conditional writes reach zero, even with two writers.</li><li>Step 4: a 2 percent crash between the two writes breaks 902 seeds; versions cannot fix writes that never arrive. A versioned rerun repairs them all.</li><li>Step 5: one atomic write plus an ordered change table and an idempotent applier: zero, with 30 percent of batches replayed.</li></ol></figure>
+<figure><pre><code>$ python3 lab.py 1000
+variant       seeds diverged  bad keys  missing  resurr  stale
+naive w1             62/1000        66        0      12     54
+ifabsent w1          12/1000        12        0      12      0
+ifabsent w2         195/1000       215       20      68    127
+versioned w2          0/1000         0        0       0      0
+crash w2            902/1000      2388      422     401   1565
+crash+rerun w2          0/1000         0        0       0      0
+cdc w2                0/1000         0        0       0      0
+compare seed 0 (crash variant): 2 divergent keys, found [30, 84]
+  with 56 range hashes (vs 400 for row by row), key ranges hashed: 292</code></pre><figcaption>Real output of the full lab (Python 3 with SQLite 3.54, under half a minute). The last line is wrapped and the list of drilled ranges that follows it is omitted.</figcaption></figure>
+<p><strong>Step 6: find the bad keys without comparing every row.</strong> A <strong>chunked checksum</strong> hashes each primary-key range on both stores and compares only the hashes; a range whose hashes differ is split into smaller ranges and compared again, down to single keys. On seed 0 of the crash variant (2 bad keys), ranges of 25 keys found keys 30 and 84 with 28 range hashes per store, 56 in all, instead of 200 rows per store.</p>
+<p>Be precise about the saving: every row was still read and hashed at the top level, plus 92 re-reads while drilling down. What shrinks is the comparison and the data sent between the stores, which is what matters when they sit on different machines. Lesson 7 scales this up.</p>
+<figure><pre><code>def chunk_hash(db, t, lo, hi):
+    h = hashlib.sha256()
+    for row in db.execute(f&quot;select k,val from {t} where k&gt;=? and k&lt;? and dead=0 order by k&quot;, (lo, hi)):
+        h.update(repr(row).encode())
+    return h.hexdigest()
+
+def compare(db, lo=0, hi=KEYS, chunk=25, stats=None):
+    &quot;&quot;&quot;Hash each primary-key range on both stores; split mismatching ranges.&quot;&quot;&quot;
+    stats = stats if stats is not None else {&quot;queries&quot;: 0, &quot;bad&quot;: []}
+    for a in range(lo, hi, chunk):
+        b = min(a + chunk, hi); stats[&quot;queries&quot;] += 2
+        stats[&quot;keys&quot;] = stats.get(&quot;keys&quot;, 0) + (b - a)
+        stats.setdefault(&quot;trace&quot;, []).append((a, b))
+        if chunk_hash(db, &quot;old&quot;, a, b) != chunk_hash(db, &quot;new&quot;, a, b):
+            if b - a == 1: stats[&quot;bad&quot;].append(a)
+            else: compare(db, a, b, max(1, (b - a) // 2), stats)
+    return stats</code></pre><figcaption>Excerpt of lab.py: the recursive range comparer.</figcaption></figure>
+<aside><strong>Key:</strong> <p>Each fix answers one failure: insert-if-absent stops clobbering, tombstones stop resurrection, versions from the source of truth stop races, and only a single atomic write (plus an ordered log) or a repair pass handles the crash between two writes.</p></aside>
+<section><p><strong>Quiz:</strong> With insert-if-absent and one writer, 12 keys diverged, all resurrected deletes. Which change brings this to zero without adding a change table?</p><ol type="A"><li>Go back to blind overwrites, so the backfill always writes the latest value it read</li><li>Add more backfill workers so the copy finishes sooner</li><li>Retry each failed write to the new store</li><li>Soft deletes with versions, and backfill and app writes that apply only if the version is newer</li></ol><details><summary>Answer</summary><p><strong>Soft deletes with versions, and backfill and app writes that apply only if the version is newer</strong>. Resurrection happens because a deleted row leaves nothing to block the stale insert. A versioned tombstone does block it. Blind overwrites made it worse (66 bad keys), more workers only change the timing, and there were no failed writes in that variant.</p></details></section>
+<section><p><strong>Quiz:</strong> In the crash variant, the versioned conditional write is still in place, yet 2,388 keys diverge. Why does the version guard not help?</p><ol type="A"><li>The guard compares versions with the wrong operator</li><li>The crashes corrupt the version column</li><li>The guard only rejects older writes that arrive; a write lost between the two stores never arrives</li><li>SQLite does not support conditional upserts</li></ol><details><summary>Answer</summary><p><strong>The guard only rejects older writes that arrive; a write lost between the two stores never arrives</strong>. A version check decides between two values that both reach the new store. A crash after the old store commits means the new store never hears about the write, so there is nothing to compare. Only a repair pass or making the second write come from the same atomic commit (step 5) closes that hole.</p></details></section>
+<p><a href="/courses/dual-write-migration/5">← Backfilling history without overwriting newer writes</a>  ·  <a href="/courses/dual-write-migration/7">Proving the new read path before trusting it →</a></p>
+</main></div>
+  </body>
+</html>

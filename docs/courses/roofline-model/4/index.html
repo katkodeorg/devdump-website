@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Measuring the flat roof and placing your own kernel (Roofline model and GPU bandwidth measurement, lesson 4) | DevDump</title>
+    <meta name="description" content="Lesson 3 measured the sloped roof with a copy kernel. The flat roof needs its own probe. Start tiny: one thread computes x = x a + b four times. Each step needs the previous x, so the four FMAs (fused multiply-adds: one instruction computing a x b + c, counted as 2 FLOPs) run one after another,…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/roofline-model/4" />
+    <meta property="og:title" content="Measuring the flat roof and placing your own kernel (Roofline model and GPU bandwidth measurement, lesson 4)" />
+    <meta property="og:description" content="Lesson 3 measured the sloped roof with a copy kernel. The flat roof needs its own probe. Start tiny: one thread computes x = x a + b four times. Each step needs the previous x, so the four FMAs (fused multiply-adds: one instruction computing a x b + c, counted as 2 FLOPs) run one after another,…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/roofline-model/4" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/roofline-model.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Measuring the flat roof and placing your own kernel","url":"https://devdump.katkode.com/courses/roofline-model/4","isPartOf":{"@type":"Course","name":"Roofline model and GPU bandwidth measurement","url":"https://devdump.katkode.com/courses/roofline-model"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/roofline-model.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/roofline-model">Roofline model and GPU bandwidth measurement</a> · lesson 4 of 7</p><h1>Measuring the flat roof and placing your own kernel</h1>
+<p>Lesson 3 measured the sloped roof with a copy kernel. The flat roof needs its own probe. Start tiny: one thread computes <code>x = x * a + b</code> four times. Each step needs the previous x, so the four <strong>FMAs</strong> (fused multiply-adds: one instruction computing a x b + c, counted as 2 FLOPs) run one after another, each waiting for the last result. Give the thread four separate x values instead and the four FMAs are independent, so they can overlap in the pipeline.</p>
+<p>Nsight Compute's guide puts a number on the wait: on NVIDIA GPUs a dependent FFMA (FP32 FMA) to FFMA chain has a latency of 4 cycles. A peak-FLOP probe therefore needs many independent chains in flight, from more threads, more chains per thread, or both.</p>
+<p>The Empirical Roofline Toolkit (ERT), whose V100 numbers you met in lesson 3, measures both roofs with one kernel. Each thread walks an array with a grid-stride loop. For every element it loads <code>A[i]</code>, runs a chain <code>beta = beta * A[i] + alpha</code>, and stores the result back. A compile-time constant, <code>ERT_FLOP</code>, sets the FLOPs per element (1, 2, 4, up to 1024) while the bytes stay fixed at one read and one write.</p>
+<p>So the intensity is <code>ERT_FLOP</code> divided by twice the element size, and sweeping <code>ERT_FLOP</code> walks the same kernel along the x axis: memory bound at small values, compute bound at large ones. Each element's chain is dependent; the independent work comes from the other threads on a GPU, and from an unrolled loop over neighbouring elements on a CPU.</p>
+<figure><pre><code>#include &lt;metal_stdlib&gt;
+using namespace metal;
+// ERT-style probe, NF = FLOPs per element (replaced by a literal before compiling)
+kernel void ert(device float* A [[buffer(0)]], constant uint* k [[buffer(1)]],
+                uint gid [[thread_position_in_grid]], uint gsz [[threads_per_grid]]) {
+    const float alpha = 2.0f;
+    for (uint i = gid; i &lt; k[0]; i += gsz) {   // grid-stride loop
+        float a = A[i];                         // 4 bytes read
+        float b = 1.0f;
+        #pragma unroll
+        for (int r = 0; r &lt; NF / 2; ++r) b = fma(b, a, alpha);  // NF FLOPs
+        A[i] = -b;                              // 4 bytes written: A = -1 stays -1
+    }
+}</code></pre><figcaption>The Metal version we ran on an integrated GPU, modeled on ERT's CUDA kernel. 32 Mi floats (128 MiB), 1 Mi threads, best of 3, timed with command-buffer GPU start and end times. NF = 1 uses one add instead. Compiled with fast math off.</figcaption></figure>
+<figure><p><strong>Animation: ERT-style sweep on a 20-core integrated GPU (measured)</strong></p><ol><li>One sweep, best of 3 per point: 13 builds of one kernel, 1 to 4,096 FLOPs per element. Up to 128 FLOPs per element (16 FLOP/byte) every point sits on a 261 to 272 GB/s slope: the GPU moves bytes at full speed and the math is free.</li><li>From 256 FLOPs per element (32 FLOP/byte) on, the points flatten at 8.16 to 8.26 TFLOP/s: the measured flat roof. A roof through 266 GB/s and 8,257 GFLOP/s puts the ridge at about 31 FLOP/byte.</li><li>The vendor rates this chip at 307 GB/s. Drawing the slope at 307 lifts it above every measured point: the measured slope reaches 85 to 89 percent of the rated number. The vendor's spec page gives no FLOP/s figure, so the flat roof is measured only.</li></ol></figure>
+<section><p><strong>Predict:</strong> A register-only FMA kernel (no memory traffic, 16,384 FMAs per thread, one dependent chain per thread) is launched with only 20 SIMD groups in total, about one per GPU core. Roughly what fraction of the 8.26 TFLOP/s flat roof will it reach?</p><details><summary>Answer</summary><p>Measured on the same GPU (best of 3; a rerun matched): <strong>127.5 GFLOP/s, about 1.5 percent</strong>. Neither FLOPs nor bytes limit it: too few independent FMAs are in flight, the latency limiter from lesson 1. More chains per thread help: at 20 groups, 2 chains reached 1,088 (990 on the rerun) and 8 chains 1,681.9 (20 percent). The launch sets a second cap: each GPU core is usually described as four 32-lane units, and one SIMD group runs on only one of them, so 20 groups can reach at most a quarter of the roof, about 2 TFLOP/s, which is where 8 chains level off.</p></details></section>
+<figure><p><strong>Animation: Register-only FMA kernel vs work in flight (20-core GPU)</strong></p><ol><li>One run. One dependent chain per thread: 20 and 160 groups both take 0.165 ms, as each thread waits on every result. Some single-chain runs were slower than latency alone explains.</li><li>Eight independent chains per thread: the same small launches reach 1,682, 7,192 and 7,779 GFLOP/s. Independent work inside a thread (ILP) substitutes for more threads. The best register-only run was 8,189 GFLOP/s, just under the 8,257 of the ERT sweep.</li></ol></figure>
+<aside><strong>Warn:</strong> <p>Check that a FLOP benchmark did the work. Our first version gave every thread identical inputs, and with 2 or more chains per thread it reported hundreds of TFLOP/s, which is physically impossible. Turning fast math off (Metal's <code>mathMode = .safe</code>) did not fix it; making each thread's starting value depend on its index did. We did not dig into what the compiler removed. Compare every result with a CPU reference and with a plausible peak.</p></aside>
+<p>Why does a measured flat roof sit below the datasheet? ERT's authors say measured ceilings reflect real power and thermal limits and real programming models. On a V100 their extended ERT measured 15.2 TFLOP/s in FP32, within 5 percent of the advertised 15.7. For Tensor Cores they computed a theoretical 107.5 TFLOP/s at a 1.312 GHz clock (80 SMs x 8 Tensor Cores x 64 FMAs x 2 FLOPs per cycle) and reached 103.7 with cuBLAS, 96.5 percent. The 125 TFLOP/s headline from lesson 2 corresponds to about 1.53 GHz by the same formula: every peak figure assumes a clock.</p>
+<p>Each execution unit and precision is its own flat roof, so measure the one your kernel uses.</p>
+<figure><p><strong>Animation: Measured flat roofs on one V100 (extended ERT)</strong></p><ol><li>Four flat roofs on the same chip, from Yang et al.: 7.7, 15.2, 29.2 and 103.7 TFLOP/s. A kernel doing FP32 math on the regular cores can never reach the Tensor Core roof, however high its intensity.</li></ol></figure>
+<p>To place your own kernel you need three numbers: run time, FLOPs and DRAM bytes. Count FLOPs and bytes by hand first, from the algorithm, as lesson 3 did for the copy kernel. Then cross-check with hardware counters. In Nsight Compute, FP32 FLOPs are the sum of the <code>fadd</code> and <code>fmul</code> instruction counts plus twice the <code>ffma</code> count (each FMA is 2 FLOPs), and DRAM bytes are <code>dram__bytes_read.sum</code> plus <code>dram__bytes_write.sum</code>.</p>
+<p>Two defaults matter: <code>ncu</code> flushes all GPU caches before each replay pass (<code>--cache-control all</code>) and locks clocks (<code>--clock-control</code>, default <code>boost</code>), so counters describe the kernel in isolation at a fixed clock; measure the roof and your kernel at the same clock, or use <code>--clock-control none</code> to profile at the clocks your application really sees. Profiler workflow in depth belongs to the GPU profiling and speed-of-light course.</p>
+<figure><pre><code># Not run here: needs an NVIDIA GPU and Nsight Compute.
+ncu --kernel-name tiled_sgemm --launch-count 1 --metrics \
+  gpu__time_duration.sum,\
+smsp__sass_thread_inst_executed_op_fadd_pred_on.sum,\
+smsp__sass_thread_inst_executed_op_fmul_pred_on.sum,\
+smsp__sass_thread_inst_executed_op_ffma_pred_on.sum,\
+dram__bytes_read.sum,dram__bytes_write.sum ./app
+
+# FLOPs     = fadd + fmul + 2 * ffma
+# intensity = FLOPs / (dram read + write bytes)
+# FLOP/s    = FLOPs / gpu__time_duration</code></pre><figcaption>Not run here (it needs an NVIDIA GPU). Metric names from the Nsight Compute nvprof transition table; check them with ncu --query-metrics on your version.</figcaption></figure>
+<p>Worked example on the same GPU: a naive and a 16 x 16 tiled FP32 matrix multiply (the shared memory tiled kernel from the GPU memory hierarchy and coalescing course, written in Metal) at N = 2048. Both do $2N^3$ = 17.18 GFLOP. Analytic byte counts bracket the truth:</p>
+<ul><li>Naive with no cache: every FMA loads one float of A and one of B, 8 bytes per 2 FLOPs, intensity 0.25.</li><li>Tiled with no cache beyond the tile: each loaded element serves 16 FMAs, intensity 4.</li><li>Ideal, each matrix moved once: 50.3 MB, intensity 341.</li></ul>
+<p>Measured (one run, best of 3): naive 24.28 ms, <strong>707.7 GFLOP/s</strong>; tiled 11.82 ms, <strong>1,453.3 GFLOP/s</strong>. Both matched a CPU reference at four checked entries.</p>
+<figure><p><strong>Animation: Placing two matmuls on the measured GPU roof</strong></p><ol><li>At their no-cache intensities the points sit far above the slope: 0.25 x 266 allows only 66.5 GFLOP/s, yet the naive kernel ran at 707.7. A point this far above the roof means the byte count is wrong, not the roof.</li><li>The roof gives a floor on the real intensity: achieved FLOP/s divided by bandwidth, 707.7 / 266 = 2.66 and 1,453.3 / 266 = 5.46. Caches served most of the loads; counters would give the exact bytes.</li><li>Same FLOPs, different bytes, both far below the flat roof (8.6 and 17.6 percent of 8,257 GFLOP/s). Their real intensities are only bounded below, so only counters can place them against the ridge (31). Next step: register tiling (CUTLASS and CuTe course).</li></ol></figure>
+<aside><strong>Key:</strong> <p>A kernel's point needs time, FLOPs and bytes. Count FLOPs and bytes from the algorithm, then compare with counters. Measured bytes below your count mean caches gave you reuse; above it means over-fetch, such as whole 32-byte sectors pulled in for strided accesses. A point well above a measured roof means the byte count is too high; one just above it may only mean the roof was measured low (266 GB/s measured against 307 rated here).</p></aside>
+<section><p><strong>Quiz:</strong> An analytic count says your kernel moves 10 GB for 5 GFLOP (intensity 0.5). On a GPU with a measured 2 TB/s roof it runs in 1 ms, which is 5 TFLOP/s. What can you conclude?</p><ol type="A"><li>It is memory bound and runs at exactly the roof</li><li>The roof measurement must be wrong</li><li>Its real DRAM traffic is under 10 GB: the roof allows only 1 TFLOP/s at intensity 0.5, so caches must be giving reuse</li><li>It is compute bound because 5 TFLOP/s is a lot</li></ol><details><summary>Answer</summary><p><strong>Its real DRAM traffic is under 10 GB: the roof allows only 1 TFLOP/s at intensity 0.5, so caches must be giving reuse</strong>. At intensity 0.5 the roof allows 2 TB/s x 0.5 = 1 TFLOP/s, but the kernel ran at 5 TFLOP/s. The roof is a hard bound, so the real intensity must be at least 5 / 2 = 2.5 FLOP/byte: at most 5 GFLOP / 2.5 = 2 GB of DRAM traffic. Caches absorbed most of the 10 GB you counted. Counters such as dram__bytes_read.sum would give the exact number.</p></details></section>
+<section><p><strong>Quiz:</strong> Your peak-FLOP kernel keeps one accumulator per thread and launches one 32-thread group per GPU core. It reaches 2 percent of the vendor's FP32 peak. What is the most effective fix?</p><ol type="A"><li>Give each thread several independent accumulators, or launch many more threads</li><li>Use larger arrays so the data comes from DRAM</li><li>Count each FMA as 1 FLOP instead of 2</li><li>Switch to a copy kernel to measure the flat roof</li></ol><details><summary>Answer</summary><p><strong>Give each thread several independent accumulators, or launch many more threads</strong>. A single dependent chain per thread issues one FMA per pipeline latency, and one group per core cannot cover that wait. More independent chains per thread (ILP) or more groups (parallelism) keep the ALUs busy. In our runs at 20 groups, 2 to 8 chains raised 1,088 to 1,682 GFLOP/s. Array size is irrelevant to a register-only kernel.</p></details></section>
+<p><a href="/courses/roofline-model/3">← Measuring achieved bandwidth with a copy kernel</a>  ·  <a href="/courses/roofline-model/5">Placing GEMM, softmax and LLM decode on the roofline →</a></p>
+</main></div>
+  </body>
+</html>

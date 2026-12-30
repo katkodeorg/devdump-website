@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Michael-Scott in real C++: atomics, orderings and counted pointers (Lock-free stacks and queues: Treiber, Michael-Scott, Vyukov, lesson 6) | DevDump</title>
+    <meta name="description" content="The last lesson's pseudocode leaves three things open that a compiler will not: how a &lt;ptr, count pair is read and CASed as one unit, which memory ordering each access needs, and what happens to fields of a node that another thread may be recycling. This lesson answers all three with C++ that…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/lock-free-stacks-queues/6" />
+    <meta property="og:title" content="Michael-Scott in real C++: atomics, orderings and counted pointers (Lock-free stacks and queues: Treiber, Michael-Scott, Vyukov, lesson 6)" />
+    <meta property="og:description" content="The last lesson's pseudocode leaves three things open that a compiler will not: how a &lt;ptr, count pair is read and CASed as one unit, which memory ordering each access needs, and what happens to fields of a node that another thread may be recycling. This lesson answers all three with C++ that…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/lock-free-stacks-queues/6" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/lock-free-stacks-queues.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Michael-Scott in real C++: atomics, orderings and counted pointers","url":"https://devdump.katkode.com/courses/lock-free-stacks-queues/6","isPartOf":{"@type":"Course","name":"Lock-free stacks and queues: Treiber, Michael-Scott, Vyukov","url":"https://devdump.katkode.com/courses/lock-free-stacks-queues"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/lock-free-stacks-queues.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/lock-free-stacks-queues">Lock-free stacks and queues: Treiber, Michael-Scott, Vyukov</a> · lesson 6 of 9</p><h1>Michael-Scott in real C++: atomics, orderings and counted pointers</h1>
+<p>The last lesson's pseudocode leaves three things open that a compiler will not: how a <code>&lt;ptr, count&gt;</code> pair is read and CASed as one unit, which memory ordering each access needs, and what happens to fields of a node that another thread may be recycling. This lesson answers all three with C++ that compiles and passes a stress test on an arm64 CPU with 128-byte cache lines.</p>
+<figure><pre><code>#include &lt;atomic&gt;
+#include &lt;cstdint&gt;
+struct Node;
+struct alignas(16) Ptr {                  // the paper's pointer_t
+  Node* ptr; uintptr_t count;
+  bool operator==(const Ptr&amp; o) const { return ptr == o.ptr &amp;&amp; count == o.count; }
+};
+static_assert(std::atomic&lt;Ptr&gt;::is_always_lock_free, &quot;need a 16-byte CAS&quot;);
+
+struct Node {
+  std::atomic&lt;uint64_t&gt; value{0};          // atomic on purpose: see the TSan report
+  std::atomic&lt;Ptr&gt; next{Ptr{nullptr, 0}};
+  std::atomic&lt;Node*&gt; free_next{nullptr};   // free-list link; next keeps its count
+};
+struct MSQueue {
+  alignas(128) std::atomic&lt;Ptr&gt; Head;      // 128: line size on some arm64 CPUs
+  alignas(128) std::atomic&lt;Ptr&gt; Tail;      // keeps Head and Tail off one line
+  FreeList fl;   // Treiber stack with a counted top; nodes never go back to the OS
+};</code></pre><figcaption>The types. A 16-byte struct in std::atomic, with a static_assert so the build fails instead of silently falling back to a lock. FreeList is the Treiber stack from lesson 2 with a counted top, linked through free_next so a recycled node keeps the count on next.</figcaption></figure>
+<p><code>is_always_lock_free</code> is a compile-time constant that is true only if this atomic type is lock-free on every machine the build can target (cppreference). For 16 bytes that depends on the target. On arm64 with the Armv8.1 atomics (LSE, as on Apple M-series chips) clang emits a single compare-and-swap-pair instruction. On x86-64 the instruction is <code>CMPXCHG16B</code>, which compares RDX:RAX with a 16-byte memory operand and must be used with LOCK to be atomic (Intel's manual, via felixcloutier.com). The original x86-64 baseline does not guarantee it, so without <code>-mcx16</code> clang calls a library routine instead. GCC routes a 16-byte <code>std::atomic</code> through its libatomic library even with that flag, and MSVC does not treat it as always lock-free by default, so this <code>static_assert</code> fails with both. The output below is real; the atomics-cas course explains lock-free checks and the aba-problem course covers spare-bit and index alternatives to a wide CAS.</p>
+<figure><pre><code>$ clang++ -std=c++20 -O2 lf16.cpp -o lf16 &amp;&amp; ./lf16   # arm64, Apple clang 21
+is_always_lock_free=1 is_lock_free=1 sizeof=16
+$ clang++ -std=c++20 -O2 -S lf16.cpp     # the release CAS on a Ptr becomes
+	caspl	x2, x3, x4, x5, [x8]
+
+# the same 16-byte CAS via __atomic builtins, cross-compiled for x86-64 Linux:
+$ clang -O2 -S --target=x86_64-linux-gnu w16.c
+	callq	__atomic_compare_exchange_16@PLT        # always_lock_free(16) = 0
+$ clang -O2 -S --target=x86_64-linux-gnu -mcx16 w16.c
+	lock		cmpxchg16b	word(%rip)             # always_lock_free(16) = 1</code></pre><figcaption>Real output from an arm64 build. The x86 lines are clang -S only (nothing was run on x86); a C file with __atomic builtins is used because no Linux C++ headers were installed.</figcaption></figure>
+<figure><pre><code>void enqueue(uint64_t v) {
+  Node* node = fl.pop();                                        // E1
+  node-&gt;value.store(v, relaxed);                                // E2
+  Ptr old = node-&gt;next.load(relaxed);                           // E3: ptr = NULL,
+  node-&gt;next.store({nullptr, old.count}, relaxed);              //     keep the count
+  Ptr tail;
+  for (;;) {
+    tail = Tail.load(acquire);                                  // E5
+    Ptr next = tail.ptr-&gt;next.load(acquire);                    // E6
+    if (!(tail == Tail.load(acquire))) continue;                // E7
+    if (next.ptr == nullptr) {                                  // E8
+      if (tail.ptr-&gt;next.compare_exchange_strong(next,
+              {node, next.count + 1}, release, relaxed))       // E9: link
+        break;
+    } else {
+      Tail.compare_exchange_strong(tail,
+              {next.ptr, tail.count + 1}, release, relaxed);   // E13: help
+    }
+  }
+  Tail.compare_exchange_strong(tail,
+          {node, tail.count + 1}, release, relaxed);           // E17: swing
+}</code></pre><figcaption>Enqueue with the paper's labels, as tested, except that the tested file spells out memory_order_acquire, memory_order_release and memory_order_relaxed. E3 resets only the pointer, as in the paper, so the count on next keeps growing across reuse.</figcaption></figure>
+<p><strong>Why these orderings.</strong> E9 is the publication: the enqueuer wrote <code>value</code> and reset <code>next</code> with relaxed stores, so the successful E9 CAS must be a <strong>release</strong>, and every load that later reads a <code>next</code> pointer (E6, D4) must be an <strong>acquire</strong>. Then a dequeuer that sees the new node also sees its value: the message-passing pattern from the memory-ordering course.</p>
+<p>The Tail and Head CASes (E13, E17, D10, D13) look like bookkeeping, but they too must be release, and their loads (E5, D2, D3) acquire. A thread that reads <code>Tail = X</code> immediately reads <code>X-&gt;next</code>. Only if the CAS that installed X in Tail was a release, by a thread that itself acquired X from its predecessor's <code>next</code>, does a happens-before chain lead back to X's E3 reset. Without that chain the reader may see <code>X-&gt;next</code> from X's previous life on the free list, helping-CAS Tail onto a stale node, and corrupt the queue.</p>
+<figure><p><strong>Animation: The happens-before chain that makes reading Tail safe</strong></p><ol><li>The owner resets X-&gt;next to NULL (E3, relaxed), then links X after the last node with a release CAS (E9). The release orders the reset before the link.</li><li>Before the owner reaches E17, a helper acquire-loads P-&gt;next and sees X. Acquire pairs with the owner's release, so the helper now also sees the reset.</li><li>The helper swings Tail to X with a release CAS (E13). Everything the helper had seen, including X's reset, travels with it.</li><li>A reader acquire-loads Tail and gets X, then reads X-&gt;next. Release-acquire is transitive here, so it is guaranteed to see NULL or something newer, never X's stale next from its last life.</li><li>Counterfactual: make E13 relaxed and the chain breaks at the helper. The C++ model then lets the reader see an old X-&gt;next instead of the NULL above, and its own E13 can swing Tail to a node that is no longer in the queue.</li></ol></figure>
+<figure><pre><code>bool dequeue(uint64_t* out) {
+  Ptr head;
+  for (;;) {
+    head = Head.load(acquire);                                  // D2
+    Ptr tail = Tail.load(acquire);                              // D3
+    Ptr next = head.ptr-&gt;next.load(acquire);                    // D4
+    if (!(head == Head.load(acquire))) continue;                // D5
+    if (head.ptr == tail.ptr) {                                 // D6
+      if (next.ptr == nullptr) return false;                    // D7-D8
+      Tail.compare_exchange_strong(tail,
+              {next.ptr, tail.count + 1}, release, relaxed);   // D10
+    } else {
+      *out = next.ptr-&gt;value.load(relaxed);                     // D12
+      if (Head.compare_exchange_strong(head,
+              {next.ptr, head.count + 1}, release, relaxed))   // D13
+        break;
+    }
+  }
+  fl.push(head.ptr);        // D19: release CAS; fl.pop() loads with acquire
+  return true;
+}</code></pre><figcaption>Dequeue. Failure orderings are relaxed: a failed CAS's result is thrown away and the loop reloads everything with acquire. (The lesson 2 stack's pop differs: it reuses the value a failed CAS returns, so it needs acquire on failure.)</figcaption></figure>
+<p><strong>Why <code>value</code> is atomic.</strong> At D12 a dequeuer reads the value of <code>next</code> before its D13 CAS. If it stalls there, other dequeuers can move Head past that node twice, so the node itself becomes the old dummy and goes to the free list, and an enqueuer can pop it and write a new value at E2, all before the first dequeuer reads. Its D13 then fails and the value is discarded, so the algorithm is right, but in C++ a plain read racing with a plain write is a data race, which is undefined behaviour. ThreadSanitizer finds it at once. With <code>value</code> as a plain <code>uint64_t</code>, every one of 3 runs of a 2-producer, 2-consumer test reported the race below; with <code>std::atomic&lt;uint64_t&gt;</code> and relaxed accesses, 0 warnings in 3 runs.</p>
+<figure><pre><code>$ clang++ -std=c++20 -O1 -g -fsanitize=thread stress_plain.cpp   # value is a plain uint64_t
+$ ./stress_plain_tsan 2 2 20000
+WARNING: ThreadSanitizer: data race
+  Write of size 8 at 0x00010b202040 by thread T1:
+    #0 MSQueue::enqueue(unsigned long long) msq_plain.hpp:42     // E2: node-&gt;value = v
+  Previous read of size 8 at 0x00010b202040 by thread T4:
+    #0 MSQueue::dequeue(unsigned long long*) msq_plain.hpp:74    // D12: *out = next.ptr-&gt;value
+  Location is heap block of size 48 ... allocated by thread T1:
+    #1 FreeList::pop() msq_plain.hpp:31</code></pre><figcaption>Real ThreadSanitizer output (trimmed; comments added). The write is E2 reusing a node; the earlier read is a stale D12 whose CAS will fail.</figcaption></figure>
+<p><strong>The baseline: the two-lock queue.</strong> The same paper gives a blocking queue with a lock for Head and a lock for Tail, made safe by the same dummy node, so one enqueuer and one dequeuer can run in parallel. In their measurements on a 12-processor SGI Challenge, the non-blocking queue beat all alternatives once three or more processors were active; the two-lock queue beat a single lock above 5 processors on a dedicated machine, and the authors recommend it for machines that are not multiprogrammed and lack a universal primitive such as CAS or LL/SC.</p>
+<p>Measure before choosing. The bars below are one run of both queues with no work between operations.</p>
+<figure><p><strong>Animation: Measured: Michael-Scott vs two-lock (median of 5 runs)</strong></p><ol><li>200,000 items per producer, consumers polling an often-empty queue. MS: 13.1, 9.3, 5.9 Mops/s (spread 11.4-14.5, 9.0-9.4, 5.8-6.0). Two-lock: 85.4, 20.5, 33.3 (53.5-86.0, 20.0-26.0, 32.6-34.1).</li><li>Here the two-lock queue won at every size: a briefly held lock costs little more than one atomic, while MS does several 16-byte loads and two CASes per enqueue on lines the other side keeps writing. Its win is under preemption, not shown here, and these numbers are noisy: the two-lock runs vary widely, and consumers often poll an empty queue.</li></ol></figure>
+<aside><strong>Warn:</strong> <p>&quot;Lock-free&quot; is a progress guarantee, not a speed guarantee. On a dedicated machine with threads that are never descheduled, a well-built lock can win, as it did here. The 1996 paper's blocking queues collapsed under multiprogramming, where a preempted lock holder stalls everyone; that is the case lock-freedom pays for. Morrison and Afek (2013) also report that both Michael-Scott queues stop scaling past low concurrency because every thread contends on Head and Tail.</p></aside>
+<p><strong>Testing it.</strong> The stress test runs P producers that each enqueue the numbers 0 to N-1 tagged with their id, and C consumers that record what they get. It then checks two properties that any linearizable FIFO queue must have: every value is dequeued <strong>exactly once</strong>, and each consumer sees each producer's values in <strong>increasing order</strong> (per-producer FIFO). Run it both optimized and under ThreadSanitizer.</p>
+<figure><pre><code>$ ./stress_tsan 4 4 10000 m        # value atomic, built with -fsanitize=thread
+ms P=4 C=4 N=10000 total=40000 dup=0 fifo_violations=0 missing=0
+(0 ThreadSanitizer warnings in each of 3 runs)
+$ ./stress 4 4 200000 m             # optimized build, 5 runs
+ms P=4 C=4 N=200000 total=800000 dup=0 fifo_violations=0 missing=0  6.0 Mops/s
+(dup=0 fifo_violations=0 missing=0 in all 5 runs)</code></pre><figcaption>Real output. Passing proves only that these schedules on one machine found no bug.</figcaption></figure>
+<p>A stress test samples a few schedules on one machine, and an arm64 or x86 chip shows only some of the reorderings the C++ model allows; x86 hardware already gives plain loads acquire and plain stores release behaviour, so a relaxed E13 would likely pass every test there. The separate concurrency-testing course, which is not a prerequisite here, covers exploring schedules systematically with loom and what ThreadSanitizer can and cannot see.</p>
+<section><p><strong>Quiz:</strong> A reviewer wants E17 (swing Tail after linking) to be relaxed, arguing &quot;if it fails, someone helps anyway&quot;. What is the real risk?</p><ol type="A"><li>A thread that later acquire-loads Tail and gets the new node has no happens-before edge to that node's reset of next, so it may read a stale next and swing Tail to a bogus node</li><li>None: E17's success or failure never matters</li><li>The CAS may succeed twice</li><li>Relaxed CAS is not atomic on arm64</li></ol><details><summary>Answer</summary><p><strong>A thread that later acquire-loads Tail and gets the new node has no happens-before edge to that node's reset of next, so it may read a stale next and swing Tail to a bogus node</strong>. Atomicity is unaffected by ordering, and a failed E17 is indeed harmless. The problem is a <em>successful</em> relaxed E17: readers of Tail then inherit nothing from the owner, so their read of X-&gt;next is unordered with the E3 reset and can return X's previous-life pointer.</p></details></section>
+<section><p><strong>Quiz:</strong> Why can the dequeuer's read of <code>value</code> at D12 be a relaxed atomic load rather than an acquire?</p><ol type="A"><li>Because values are never shared</li><li>Because the CAS at D13 is a full fence</li><li>Because the acquire load of next at D4 already synchronizes with the enqueuer's E9 release, which was ordered after the E2 write of value</li><li>It cannot: it must be seq_cst</li></ol><details><summary>Answer</summary><p><strong>Because the acquire load of next at D4 already synchronizes with the enqueuer's E9 release, which was ordered after the E2 write of value</strong>. D4 reads next with acquire; if it reads the node linked by E9 (release), everything that thread wrote before E9, including E2, is visible. The value load only needs to be atomic so that a racing reuse is not undefined behaviour; a stale value is thrown away when D13 fails.</p></details></section>
+<p><a href="/courses/lock-free-stacks-queues/5">← The Michael-Scott queue: a dummy node and helping</a>  ·  <a href="/courses/lock-free-stacks-queues/7">The SPSC ring buffer: one producer, one consumer, no CAS at all →</a></p>
+</main></div>
+  </body>
+</html>

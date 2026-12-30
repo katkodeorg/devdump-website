@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Epoch-based reclamation: free garbage two epochs later (Memory reclamation: epochs, hazard pointers, RCU, lesson 4) | DevDump</title>
+    <meta name="description" content="Hazard pointers track which nodes each reader holds. Keir Fraser's epoch-based reclamation (EBR), from Fraser's 2004 Cambridge thesis, tracks only when each reader started. It builds on older &quot;limbo list&quot; designs (Kung and Lehman, 1980): a limbo list holds removed nodes that are neither in the…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/memory-reclamation/4" />
+    <meta property="og:title" content="Epoch-based reclamation: free garbage two epochs later (Memory reclamation: epochs, hazard pointers, RCU, lesson 4)" />
+    <meta property="og:description" content="Hazard pointers track which nodes each reader holds. Keir Fraser's epoch-based reclamation (EBR), from Fraser's 2004 Cambridge thesis, tracks only when each reader started. It builds on older &quot;limbo list&quot; designs (Kung and Lehman, 1980): a limbo list holds removed nodes that are neither in the…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/memory-reclamation/4" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/memory-reclamation.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Epoch-based reclamation: free garbage two epochs later","url":"https://devdump.katkode.com/courses/memory-reclamation/4","isPartOf":{"@type":"Course","name":"Memory reclamation: epochs, hazard pointers, RCU","url":"https://devdump.katkode.com/courses/memory-reclamation"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/memory-reclamation.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/memory-reclamation">Memory reclamation: epochs, hazard pointers, RCU</a> · lesson 4 of 10</p><h1>Epoch-based reclamation: free garbage two epochs later</h1>
+<p>Hazard pointers track <em>which</em> nodes each reader holds. Keir Fraser's <strong>epoch-based reclamation</strong> (EBR), from Fraser's 2004 Cambridge thesis, tracks only <em>when</em> each reader started. It builds on older &quot;limbo list&quot; designs (Kung and Lehman, 1980): a limbo list holds removed nodes that are neither in the structure nor freed yet, waiting until no thread can still be using them.</p>
+<p>The idea: a retired node is already unreachable, so the only threads that can reference it are those whose operation started before it was retired. If we know every thread has started a fresh operation since then, the node is safe. EBR detects this with a single global counter, the <strong>epoch</strong>.</p>
+<p>The rules, in the form used by Rust's <code>crossbeam-epoch</code> (the epoch reclamation part of crossbeam, a widely used Rust library of concurrency tools):</p>
+<ol><li><strong>Pin.</strong> Before touching shared nodes, a thread enters a critical section by copying the global epoch into its own slot and marking itself pinned. On exit it unpins.</li><li><strong>Retire.</strong> Unlinked nodes go into garbage tagged with the current global epoch.</li><li><strong>Advance.</strong> Any thread may move the global epoch from $e$ to $e+1$, but only if every <em>pinned</em> thread is pinned in epoch $e$. Unpinned threads never block it.</li><li><strong>Free.</strong> Garbage tagged $b$ is freed once the global epoch is at least $b + 2$.</li></ol>
+<figure><p><strong>Animation: Three threads, one global epoch</strong></p><ol><li>Start: global epoch 0, no thread pinned, no garbage. Garbage will be tagged with the epoch in which it was retired.</li><li>T0 and T1 pin, recording epoch 0. T1 pops node A and retires it: A goes into the garbage tagged 0. T0 might still hold A, so A must wait.</li><li>T1 unpins. T2 pins at 0 and tries to advance: every pinned thread (T0, T2) is in epoch 0, so the global epoch becomes 1. Nothing is old enough to free yet.</li><li>T1 pins again, now recording epoch 1, and retires B and C, tagged 1. Pinned threads are now spread over epochs 0 and 1, which is the most spread the rule allows.</li><li>T1 tries to advance to 2 and fails: T0 and T2 are still pinned in epoch 0. They might hold A, B or C, so nothing is freed.</li><li>T0 and T2 finish and unpin. T1, the only pinned thread, is in epoch 1, so the epoch advances to 2. A was tagged 0 and 2 minus 0 is 2, so A is freed.</li><li>T0 pins at 2. T1 repins at 2 and retires D (tag 2). Both pinned threads are in epoch 2, so the epoch advances to 3 and B and C (tag 1) are freed.</li><li>Now T0 is descheduled while pinned. T1 repins at 3, retires E, F and H, and fails to advance. Until T0 runs again, nothing tagged 2 or later can ever be freed.</li></ol></figure>
+<section><p><strong>Predict:</strong> Why wait until the epoch reaches b + 2? When the epoch first moves past b to b + 1, are the nodes tagged b not already safe?</p><details><summary>Answer</summary><p>Not yet. Rule 3 only requires pinned threads to be in the <em>current</em> epoch, so at the moment the epoch becomes $b+1$ some threads are still pinned in $b$, and they may have loaded a node retired in $b$. As crossbeam's source puts it, a pinned thread can witness at most one epoch advance. The advance to $b+2$ requires every pinned thread to be in $b+1$, so all critical sections from epoch $b$ have ended. Fraser notes this is why only three limbo lists are ever needed: $e$, $e-1$ and the one being freed.</p></details></section>
+<p>Reading is now cheap: pinning happens once per <em>operation</em>, not once per node, so a traversal of 1000 nodes pays the same as a traversal of 1. Hart et al. count two fences per operation, one on entry and one on exit, against one per visited node for hazard pointers. The entry fence is the one that matters: pin publishes &quot;I am pinned in epoch e&quot; and then loads shared pointers, and that store followed by a load needs a full fence, or an advancing thread could miss the pin and free a node this thread is about to load. Lesson 5 builds a reclaimer around that line.</p>
+<p>The price is in the last scene. Lock-free means that some thread always makes progress, however the others are delayed. Fraser is explicit that the scheme is <em>not strictly lock-free</em>: a process that stalls inside an operation never observes later epochs, &quot;the limbo lists will never be reclaimed and memory cannot be reused.&quot; Preemption is enough to cause this; operations still finish, but reclamation stops and memory grows until allocation fails.</p>
+<figure><pre><code>use crossbeam_epoch::{self as epoch, Atomic};
+use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
+
+struct Node&lt;T&gt; { data: T, next: Atomic&lt;Node&lt;T&gt;&gt; }
+pub struct Stack&lt;T&gt; { head: Atomic&lt;Node&lt;T&gt;&gt; }
+
+impl&lt;T: Copy&gt; Stack&lt;T&gt; {
+    pub fn pop(&amp;self) -&gt; Option&lt;T&gt; {
+        let guard = epoch::pin(); // enter a critical section
+        loop {
+            let head = self.head.load(Acquire, &amp;guard);
+            let h = unsafe { head.as_ref() }?; // valid while pinned
+            let next = h.next.load(Relaxed, &amp;guard);
+            if self.head
+                .compare_exchange(head, next, Release, Relaxed, &amp;guard)
+                .is_ok()
+            {
+                // retire: destroyed once the epoch has moved on
+                unsafe { guard.defer_destroy(head) };
+                return Some(h.data);
+            }
+        }
+    } // guard dropped here: the thread unpins
+}</code></pre><figcaption>A Treiber stack pop with crossbeam-epoch. <code>pin()</code> returns a Guard, an object that keeps the thread pinned until it is dropped at the end of its scope; <code>defer_destroy</code> retires the node. Compare with the hazard pointer version: no per-node publish or validate.</figcaption></figure>
+<p>crossbeam-epoch adds engineering on top of Fraser's rules (from its <code>internal.rs</code>):</p>
+<ul><li>Retired objects first go into a thread-local <strong>bag</strong> of up to 64 deferred functions, so most retires touch no shared memory. A full bag is sealed with the current global epoch and pushed onto a global queue.</li><li>Every 128th pin, the thread tries to advance the epoch and destroys up to 8 expired bags, so no background collector thread is needed.</li><li>A bag is expired when the global epoch minus its tag is at least 2, which is rule 4.</li></ul>
+<aside><strong>Warn:</strong> <p>Holding a guard is holding back everyone's garbage. Pinning across a blocking call, a lock wait or a long iteration stops the epoch from advancing for all threads. crossbeam provides <code>Guard::repin</code> to briefly unpin and pin again inside long loops; references loaded before the repin are no longer protected.</p></aside>
+<aside><strong>Key:</strong> <p>EBR pays per operation, not per node, and needs no per-node announcement. In exchange, a single thread stalled while pinned blocks all reclamation, so garbage is unbounded.</p></aside>
+<section><p><strong>Quiz:</strong> Thread T is pinned in epoch 5 and stays pinned. What is the highest value the global epoch can reach?</p><ol type="A"><li>6</li><li>5</li><li>7</li><li>Unbounded, since other threads keep advancing</li></ol><details><summary>Answer</summary><p><strong>6</strong>. Advancing from 5 to 6 is allowed because T is pinned in 5, the current epoch. Advancing from 6 to 7 requires every pinned thread to be in 6, and T is still in 5. So the epoch stops at 6, and garbage tagged 5 or later (freeable at 7 or later) piles up.</p></details></section>
+<section><p><strong>Quiz:</strong> A request handler calls <code>epoch::pin()</code>, reads a node from a lock-free map, then makes a 2-second network call before dropping the guard. What is the main problem?</p><ol type="A"><li>The node may be freed during the network call</li><li>The network call will deadlock</li><li>No memory retired by any thread during those 2 seconds can be reclaimed</li><li>The guard will be dropped automatically after 128 pins</li></ol><details><summary>Answer</summary><p><strong>No memory retired by any thread during those 2 seconds can be reclaimed</strong>. The node is safe; the guard guarantees that. The cost lands on everyone else: the pinned thread keeps the global epoch from advancing past its epoch plus one, so all garbage retired meanwhile waits. Copy what you need, drop the guard, then do the slow call.</p></details></section>
+<p><a href="/courses/memory-reclamation/3">← Hazard pointers beyond the stack: queues, lists and the C++26 API</a>  ·  <a href="/courses/memory-reclamation/5">Build it: a minimal epoch reclaimer, its fence, and AddressSanitizer →</a></p>
+</main></div>
+  </body>
+</html>

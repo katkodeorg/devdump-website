@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Tiled matmul: 2D pointer blocks, tl.dot and grouped ordering (Triton kernels: block-level GPU programming, lesson 6) | DevDump</title>
+    <meta name="description" content="Matrix multiplication is where the blocked model pays off most. Write it as $C = AB$ with A of shape M x K and B of shape K x N, so C is M x N and each output is a sum of K products along the shared inner dimension K. Each program computes one BLOCKSIZEM x BLOCKSIZEN tile of C, walking along K in…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/triton-kernels/6" />
+    <meta property="og:title" content="Tiled matmul: 2D pointer blocks, tl.dot and grouped ordering (Triton kernels: block-level GPU programming, lesson 6)" />
+    <meta property="og:description" content="Matrix multiplication is where the blocked model pays off most. Write it as $C = AB$ with A of shape M x K and B of shape K x N, so C is M x N and each output is a sum of K products along the shared inner dimension K. Each program computes one BLOCKSIZEM x BLOCKSIZEN tile of C, walking along K in…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/triton-kernels/6" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/triton-kernels.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Tiled matmul: 2D pointer blocks, tl.dot and grouped ordering","url":"https://devdump.katkode.com/courses/triton-kernels/6","isPartOf":{"@type":"Course","name":"Triton kernels: block-level GPU programming","url":"https://devdump.katkode.com/courses/triton-kernels"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/triton-kernels.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/triton-kernels">Triton kernels: block-level GPU programming</a> · lesson 6 of 9</p><h1>Tiled matmul: 2D pointer blocks, tl.dot and grouped ordering</h1>
+<p>Matrix multiplication is where the blocked model pays off most. Write it as $C = AB$ with A of shape M x K and B of shape K x N, so C is M x N and each output is a sum of K products along the shared inner dimension K. Each program computes one <code>BLOCK_SIZE_M x BLOCK_SIZE_N</code> tile of C, walking along K in steps of <code>BLOCK_SIZE_K</code>: load a tile of A, load a tile of B, multiply-accumulate with <code>tl.dot</code>, repeat. The Triton tutorial calls this kernel performance on par with cuBLAS for fp16 (16-bit floats).</p>
+<p>The hard part is addressing. For a 2D tensor with strides, element (i, j) lives at a base pointer plus row and column offsets. Triton builds a whole tile of addresses with NumPy-style broadcasting: a column of row offsets <code>[:, None]</code> plus a row of column offsets <code>[None, :]</code> gives a 2D block of pointers. <code>[:, None]</code> adds a size-1 axis, turning a block of row offsets into a column; <code>[None, :]</code> turns column offsets into a row. Adding a column of 2 values to a row of 3 values broadcasts both to a 2 x 3 grid in which entry (r, c) is column value r plus row value c.</p>
+<figure><pre><code class="language-latex">\&amp;X[i, j] = X + i \cdot s_0 + j \cdot s_1 \qquad \text{ptrs} = X + r[:, \text{None}] \cdot s_0 + c[\text{None}, :] \cdot s_1</code></pre><figcaption>In words: element (i, j) sits at base pointer X plus i times s0 plus j times s1, where s0 and s1 are the strides (elements to skip per row and per column, from tensor.stride()); a row-major M x K matrix has strides (K, 1). The second form does it for whole blocks of rows r and columns c.</figcaption></figure>
+<figure><pre><code>pid = tl.program_id(axis=0)
+num_pid_m = tl.cdiv(M, BLOCK_SIZE_M)
+num_pid_n = tl.cdiv(N, BLOCK_SIZE_N)
+num_pid_in_group = GROUP_SIZE_M * num_pid_n
+group_id = pid // num_pid_in_group
+first_pid_m = group_id * GROUP_SIZE_M
+group_size_m = min(num_pid_m - first_pid_m, GROUP_SIZE_M)
+pid_m = first_pid_m + ((pid % num_pid_in_group) % group_size_m)
+pid_n = (pid % num_pid_in_group) // group_size_m
+
+offs_am = (pid_m * BLOCK_SIZE_M + tl.arange(0, BLOCK_SIZE_M)) % M
+offs_bn = (pid_n * BLOCK_SIZE_N + tl.arange(0, BLOCK_SIZE_N)) % N
+offs_k = tl.arange(0, BLOCK_SIZE_K)
+a_ptrs = a_ptr + offs_am[:, None] * stride_am + offs_k[None, :] * stride_ak
+b_ptrs = b_ptr + offs_k[:, None] * stride_bk + offs_bn[None, :] * stride_bn
+
+acc = tl.zeros((BLOCK_SIZE_M, BLOCK_SIZE_N), dtype=tl.float32)
+for k in range(0, tl.cdiv(K, BLOCK_SIZE_K)):
+    a = tl.load(a_ptrs, mask=offs_k[None, :] &lt; K - k * BLOCK_SIZE_K, other=0.0)
+    b = tl.load(b_ptrs, mask=offs_k[:, None] &lt; K - k * BLOCK_SIZE_K, other=0.0)
+    acc = tl.dot(a, b, acc)
+    a_ptrs += BLOCK_SIZE_K * stride_ak
+    b_ptrs += BLOCK_SIZE_K * stride_bk
+
+offs_cm = pid_m * BLOCK_SIZE_M + tl.arange(0, BLOCK_SIZE_M)
+offs_cn = pid_n * BLOCK_SIZE_N + tl.arange(0, BLOCK_SIZE_N)
+c_ptrs = c_ptr + stride_cm * offs_cm[:, None] + stride_cn * offs_cn[None, :]
+c_mask = (offs_cm[:, None] &lt; M) &amp; (offs_cn[None, :] &lt; N)
+tl.store(c_ptrs, acc.to(tl.float16), mask=c_mask)</code></pre><figcaption>The body of the Triton matmul tutorial kernel (autotune decorator and signature omitted). Accumulation is in fp32; the result is cast to fp16 at the end.</figcaption></figure>
+<p>Edges are handled two ways. Along M and N, offsets wrap with <code>% M</code> and <code>% N</code>, so an edge tile computes some garbage rows that the final store mask drops. For M = 300 and BLOCK_SIZE_M = 128 there are 3 row tiles; the last covers rows 256 to 383, and <code>% 300</code> maps them to 256 to 299 followed by 0 to 83. Along K, garbage would corrupt the sum, so the loads are masked with <code>other=0.0</code>: zeros add nothing to a dot product.</p>
+<figure><p><strong>Animation: K loop with K = 100, BLOCK_SIZE_K = 32</strong></p><ol><li>cdiv(100, 32) = 4 iterations. On k = 0 the bound K - 0 x 32 is 100, so all 32 lanes of offs_k (0 to 31) are valid.</li><li>tl.dot multiplies the two tiles on tensor cores where available and adds into acc.</li><li>Pointers advance by BLOCK_SIZE_K columns of A and rows of B. Iterations k = 1 and 2 have bounds 68 and 36: still all 32 lanes valid.</li><li>k = 3: bound 100 - 96 = 4, so only offs_k 0 to 3 load real data. Lanes 4 to 31 read as 0.0 and contribute nothing.</li></ol></figure>
+<p>Now performance. Programs run in <strong>waves</strong>: the GPU has room for only so many programs at once (a few per SM), so the first batch runs and the next starts as slots free up. Blocks of A and B loaded by one program can be reused from the GPU's <strong>L2 cache</strong> (the cache shared by all SMs, in front of HBM) by other programs running at the same time. So the order in which program ids map to C tiles matters. The plain row-major order (<code>pid_m = pid // num_pid_n</code>, <code>pid_n = pid % num_pid_n</code>, where <code>num_pid_n = cdiv(N, BLOCK_SIZE_N)</code> is the number of tile columns) sweeps across a full row of C before moving down. The tutorial's <strong>grouped ordering</strong> instead walks down <code>GROUP_SIZE_M</code> rows of tiles before moving to the next column.</p>
+<p>Why order matters: to compute one C tile, a program reads a <strong>row-panel</strong> of A (its <code>BLOCK_SIZE_M</code> rows across all of K) and a <strong>column-panel</strong> of B (its <code>BLOCK_SIZE_N</code> columns across all of K). Programs that share a panel can share the L2 copy. In the next figure K is 9 blocks long, so each panel is 9 blocks.</p>
+<figure><p><strong>Animation: Launch order of C tiles, 9 x 9 tiles</strong></p><ol><li>Row-major: each cell shows the pid that computes that tile. The first 9 programs (highlighted) cover all of row 0. They need 1 row-panel of A and all 9 column-panels of B.</li><li>Grouped with GROUP_SIZE_M = 3, computed with the tutorial's formula. pids 0, 1, 2 go down column 0, then 3, 4, 5 down column 1, and so on.</li><li>The first 9 programs now form a 3 x 3 square. They need only 3 row-panels of A and 3 column-panels of B.</li></ol></figure>
+<figure><p><strong>Animation: Blocks loaded so far (each panel = 9 blocks)</strong></p><ol><li>After 9 programs: row-major needs 1 A panel + 9 B panels = 90 blocks; grouped needs 3 + 3 panels = 54 blocks. These are the tutorial's numbers.</li><li>After 18 programs: row-major 2 + 9 panels = 99 blocks, grouped 3 + 6 panels = 81. Simplified model: counts distinct blocks, assumes they stay in L2.</li><li>After 27 programs both have touched 3 + 9 panels = 108 blocks. The gain is about reuse while blocks are still cached, which is why the order within a wave matters.</li></ol></figure>
+<p>The tutorial reports that this reordering alone can improve performance by more than 10% on some hardware, for example from 220 to 245 TFLOPS (trillion floating point operations per second) on an A100. Notice that it costs nothing: it is a few integer operations on <code>pid</code> at the top of the kernel.</p>
+<p><strong>Tensor descriptors.</strong> Instead of building pointer blocks by hand, you can describe the whole tensor once with <code>tl.make_tensor_descriptor(base, shape, strides, block_shape)</code> and then <code>load</code> or <code>store</code> a tile at an element offset. Out-of-bounds reads are filled with zeros and out-of-bounds writes are ignored, so the masks disappear. On NVIDIA GPUs with a Tensor Memory Accelerator (TMA), a copy engine added in the Hopper generation that moves whole tiles between global and shared memory without threads computing each address, these loads use that hardware. Older Triton code used <strong>block pointers</strong> (<code>tl.make_block_ptr</code> and <code>tl.advance</code>); on the current main branch those raise an error saying they were removed in favor of tensor descriptors.</p>
+<figure><pre><code>@triton.jit
+def matmul_desc_kernel(a_ptr, b_ptr, c_ptr, M, N, K,
+                       BLOCK_M: tl.constexpr, BLOCK_N: tl.constexpr,
+                       BLOCK_K: tl.constexpr):
+    pid_m = tl.program_id(0)
+    pid_n = tl.program_id(1)
+    a_desc = tl.make_tensor_descriptor(a_ptr, shape=[M, K], strides=[K, 1],
+                                       block_shape=[BLOCK_M, BLOCK_K])
+    b_desc = tl.make_tensor_descriptor(b_ptr, shape=[K, N], strides=[N, 1],
+                                       block_shape=[BLOCK_K, BLOCK_N])
+    c_desc = tl.make_tensor_descriptor(c_ptr, shape=[M, N], strides=[N, 1],
+                                       block_shape=[BLOCK_M, BLOCK_N])
+    acc = tl.zeros((BLOCK_M, BLOCK_N), dtype=tl.float32)
+    for k in range(0, tl.cdiv(K, BLOCK_K)):
+        a = a_desc.load([pid_m * BLOCK_M, k * BLOCK_K])   # out of bounds reads as 0
+        b = b_desc.load([k * BLOCK_K, pid_n * BLOCK_N])
+        acc = tl.dot(a, b, acc)
+    c_desc.store([pid_m * BLOCK_M, pid_n * BLOCK_N], acc.to(tl.float16))
+
+# host: device-side descriptors need a scratch allocator
+triton.set_allocator(lambda size, alignment, stream:
+                     torch.empty(size, device=&quot;cuda&quot;, dtype=torch.int8))</code></pre><figcaption>Same matmul with tensor descriptors (simple 2D grid, no grouping). The base must be 16-byte aligned, leading strides multiples of 16 bytes (here K and N multiples of 8 in fp16) and the last dimension contiguous; the docs currently support 2D to 5D tensors.</figcaption></figure>
+<aside><strong>Tip:</strong> <p><code>tl.dot(a, b, acc)</code> adds into an fp32 accumulator. For fp32 inputs on NVIDIA GPUs with tensor cores the default <code>input_precision</code> is <code>&quot;tf32&quot;</code>: TensorFloat-32, a tensor core format that keeps fp32's 8 exponent bits but only 10 mantissa bits, so products are faster but carry about 3 significant decimal digits instead of about 7. Pass <code>input_precision=&quot;ieee&quot;</code> (fp32 as the IEEE 754 standard defines it) if you need full fp32 products.</p></aside>
+<p><strong>What tl.dot accepts.</strong> The language reference says both blocks must be 2D (or 3D, where the first dimension is a batch) with matching inner dimensions. Inputs may be int8, float8_e5m2, float16, bfloat16 or float32, and the accumulator float16, float32 or int32. On the current main branch the NVIDIA backend also checks a minimum shape: K must be at least 16 for 16-bit inputs, 32 for 8-bit and 8 for 32-bit, while M and N may be small because the compiler pads them for the tensor cores. The reference also warns that TF32 may truncate fp32 inputs without rounding, which can bias results.</p>
+<p><strong>Persistent matmul.</strong> The softmax lesson's persistent loop applies here too. Triton's persistent-matmul tutorial launches <code>min(NUM_SMS, number of tiles)</code> programs, where <code>NUM_SMS</code> is the SM count from <code>torch.cuda.get_device_properties</code>, and each program loops <code>for tile_id in tl.range(start_pid, num_tiles, NUM_SMS)</code>, mapping each tile id to (pid_m, pid_n) with the same grouped ordering. The same tutorial adds TMA and warp-specialized variants (warps given separate jobs, some loading tiles while others compute); those mechanisms are taught in cutlass-cute.</p>
+<figure><p><strong>Animation: 12 C tiles: one program each vs 4 persistent programs</strong></p><ol><li>Ordinary launch: 12 programs, one per tile. Each program starts, computes its tile and exits; the hardware schedules them in waves.</li><li>Persistent with NUM_SMS = 4: only 4 programs. Program 0 runs tl.range(0, 12, 4) and computes tiles 0, 4 and 8; program 1 computes 1, 5 and 9, and so on.</li><li>Each program stays resident for the whole matmul and pays its startup cost once. Simplified: real code maps each tile id through grouped ordering, so a program's tiles are not adjacent in C.</li></ol></figure>
+<section><p><strong>Quiz:</strong> In the grouped-ordering code, what ordering do you get with GROUP_SIZE_M = 1?</p><ol type="A"><li>Column-major: tiles go down each column of C first</li><li>Plain row-major: pid_m = pid // num_pid_n and pid_n = pid % num_pid_n</li><li>A random permutation of tiles</li><li>Every program computes tile (0, 0)</li></ol><details><summary>Answer</summary><p><strong>Plain row-major: pid_m = pid // num_pid_n and pid_n = pid % num_pid_n</strong>. With G = 1, num_pid_in_group = num_pid_n, so group_id = pid // num_pid_n becomes pid_m and pid_n = pid % num_pid_n. Each group is one full row of tiles: exactly row-major order.</p></details></section>
+<section><p><strong>Quiz:</strong> A colleague removes other=0.0 from the A and B loads in the K loop because &quot;the C store is masked anyway&quot;. When does this break?</p><ol type="A"><li>Never, the store mask covers it</li><li>Only when M is not a multiple of BLOCK_SIZE_M</li><li>When K is not a multiple of BLOCK_SIZE_K, because undefined values in the last K tile get summed into every output</li><li>Only on AMD GPUs</li></ol><details><summary>Answer</summary><p><strong>When K is not a multiple of BLOCK_SIZE_K, because undefined values in the last K tile get summed into every output</strong>. The store mask only drops rows and columns outside C. Garbage in the K dimension is not outside C: it is multiplied and accumulated into valid outputs. Masked K lanes must load 0.0, the neutral element of the sum in the dot product.</p></details></section>
+<p><a href="/courses/triton-kernels/5">← Randomness in a kernel: seeded dropout with tl.rand</a>  ·  <a href="/courses/triton-kernels/7">Autotuning, num_warps, num_stages and when to use Triton →</a></p>
+</main></div>
+  </body>
+</html>

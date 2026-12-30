@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Linux ext4: superblock, inodes, extents and the journal (Disk, file system and mobile forensics, lesson 7) | DevDump</title>
+    <meta name="description" content="ext4 is the Linux file system that succeeded ext2 and ext3. The prereq showed timestamps through stat; here we read them from the disk, where an image puts them. The layout, from the Linux kernel's documentation (block groups): the volume is divided into block groups. In group 0 the first 1,024…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/disk-filesystem-forensics/7" />
+    <meta property="og:title" content="Linux ext4: superblock, inodes, extents and the journal (Disk, file system and mobile forensics, lesson 7)" />
+    <meta property="og:description" content="ext4 is the Linux file system that succeeded ext2 and ext3. The prereq showed timestamps through stat; here we read them from the disk, where an image puts them. The layout, from the Linux kernel's documentation (block groups): the volume is divided into block groups. In group 0 the first 1,024…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/disk-filesystem-forensics/7" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/disk-filesystem-forensics.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Linux ext4: superblock, inodes, extents and the journal","url":"https://devdump.katkode.com/courses/disk-filesystem-forensics/7","isPartOf":{"@type":"Course","name":"Disk, file system and mobile forensics","url":"https://devdump.katkode.com/courses/disk-filesystem-forensics"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/disk-filesystem-forensics.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/disk-filesystem-forensics">Disk, file system and mobile forensics</a> · lesson 7 of 17</p><h1>Linux ext4: superblock, inodes, extents and the journal</h1>
+<p><strong>ext4</strong> is the Linux file system that succeeded ext2 and ext3. The prereq showed timestamps through <code>stat</code>; here we read them from the disk, where an image puts them.</p>
+<p>The layout, from the Linux kernel's documentation (<a href="https://docs.kernel.org/filesystems/ext4/blockgroup.html">block groups</a>): the volume is divided into <strong>block groups</strong>. In group 0 the first 1,024 bytes are left free for an x86 boot sector, then comes the <strong>superblock</strong> (volume-wide settings: magic number 0xEF53 at offset 0x38, block size as 2 to the power of 10 plus <code>s_log_block_size</code>, inodes per group, inode size). Group descriptors follow; each points to its group's bitmaps and <strong>inode table</strong>.</p>
+<p>An <strong>inode</strong> (index node) is the per-file metadata record, numbered from 1. In the first block group, inode N lives at position N minus 1 in the table. Lesson 4's MFT record is NTFS's counterpart.</p>
+<p>Inside an inode (<a href="https://www.kernel.org/doc/html/latest/filesystems/ext4/inodes.html">kernel: inodes</a>):</p>
+<ul><li>offsets 0x08 <code>atime</code>, 0x0C <code>ctime</code> (inode change), 0x10 <code>mtime</code>, 0x14 <code>dtime</code> (deletion time), each seconds since 1970 UTC;</li><li>by default ext4 inodes are 256 bytes, which adds <code>crtime</code> (creation, offset 0x90) and <code>_extra</code> fields: two bits extend the seconds so times do not overflow until May 2446, thirty bits give nanoseconds;</li><li>ext2 and ext3 used fixed 128-byte inodes, which have none of that: no creation time, whole seconds only;</li><li><code>crtime</code> and <code>dtime</code> are not visible through <code>stat()</code>; debugfs (the ext2/ext3/ext4 file system debugger) reports them;</li><li><code>i_block</code> at offset 0x28 starts with an extent header, magic 0xF30A (<a href="https://docs.kernel.org/filesystems/ext4/ifork.html">extent tree</a>), which lists the file's block ranges.</li></ul>
+<figure><p><strong>Animation: One ext4 inode, field by field (inode 12, xattr_cap)</strong></p><ol><li>The first bytes of a 128-byte inode: mode (file type and permissions) and size, then the times (shown as minutes:seconds after 12:00 UTC).</li><li>atime and mtime are 12:15:58. ctime is 12:16:08, ten seconds later: the inode itself changed after the content was written (for this test file, plausibly when its extended attribute was added).</li><li>dtime is 0: never deleted. On deletion ext4 sets dtime and frees the inode; the inode bitmap marks it free.</li><li>i_block begins with the extent header F30A; this empty file has 0 extents. A 128-byte inode ends soon after: no crtime field exists to read.</li></ol></figure>
+<figure><pre><code>import struct, sys
+from datetime import datetime, timezone
+img = open(sys.argv[1], 'rb').read()
+sb = img[1024:2048]                                   # superblock: byte 1024
+magic = struct.unpack_from('&lt;H', sb, 0x38)[0]
+bsize = 1024 &lt;&lt; struct.unpack_from('&lt;I', sb, 0x18)[0]
+ipg   = struct.unpack_from('&lt;I', sb, 0x28)[0]         # inodes per group
+isz   = struct.unpack_from('&lt;H', sb, 0x58)[0]         # bytes per inode
+print(f'magic {magic:#06x}, {bsize}-byte blocks, {isz}-byte inodes, {ipg} inodes/group')
+gdt = (2 if bsize == 1024 else 1) * bsize             # group descriptor table
+table = struct.unpack_from('&lt;I', img, gdt + 8)[0]     # bg_inode_table_lo, group 0
+
+def utc(sec): return datetime.fromtimestamp(sec, timezone.utc).strftime('%Y-%m-%d %H:%M:%S')
+
+for n in (11, 12, 13):                                # inodes start at 1
+    r = img[table*bsize + (n-1)*isz : table*bsize + n*isz]
+    mode, size = struct.unpack_from('&lt;HxxI', r, 0)
+    atime, ctime, mtime, dtime = struct.unpack_from('&lt;4I', r, 0x08)
+    eh_magic, eh_entries = struct.unpack_from('&lt;HH', r, 0x28)   # i_block
+    print(f'inode {n}: mode {mode:o}, {size} B, extents {eh_entries} (magic {eh_magic:#06x})')
+    print(f'   m {utc(mtime)}  c {utc(ctime)}  a {utc(atime)}  dtime {dtime}')
+    if isz &gt;= 160:
+        print('   crtime', utc(struct.unpack_from('&lt;I', r, 0x90)[0]))</code></pre><figcaption>ext4_inodes.py: read the superblock and three inodes straight from an image. Test image: ext4.bin, published as test data by Fox-IT's dissect.extfs project.</figcaption></figure>
+<figure><pre><code>$ python ext4_inodes.py ext4.bin
+magic 0xef53, 1024-byte blocks, 128-byte inodes, 256 inodes/group
+inode 11: mode 40700, 12288 B, extents 1 (magic 0xf30a)
+   m 2018-05-29 08:56:52  c 2018-05-29 08:56:52  a 2018-05-29 08:56:52  dtime 0
+inode 12: mode 100644, 0 B, extents 0 (magic 0xf30a)
+   m 2022-02-14 12:15:58  c 2022-02-14 12:16:08  a 2022-02-14 12:15:58  dtime 0
+inode 13: mode 100644, 26 B, extents 1 (magic 0xf30a)
+   m 2018-05-29 08:57:58  c 2018-05-29 08:57:58  a 2018-05-29 08:57:58  dtime 0</code></pre><figcaption>Real output (UTC). This image uses 128-byte inodes, so there is no creation time to report.</figcaption></figure>
+<p><strong>Deletion on ext4.</strong> Portland State University course notes: on deletion the inode is marked free in the inode bitmap, <code>dtime</code> is set, the data blocks are not overwritten, and ext4 by default zeroes the block pointers in the inode (<a href="https://web.cecs.pdx.edu/~dmcgrath/courses/Su26/forensics/ext.html">PSU notes</a>). Following the metadata to the old content, the FAT and NTFS trick, mostly fails. Two routes remain:</p>
+<ul><li><strong>The journal.</strong> ext4 journals through jbd2 (its journal layer). By default (<code>data=ordered</code>) only <em>metadata</em> goes through the journal (<a href="https://docs.kernel.org/filesystems/ext4/journal.html">kernel: journal</a>), so the journal can still hold an older copy of the block containing the inode, with its block map intact; if the transaction is still there, the pointers can be reconstructed (same notes). Tools such as ext4magic work this way (same notes); success depends on how much was written since, as the journal is reused.</li><li><strong>Carving</strong> the unallocated blocks (lesson 9).</li></ul>
+<p><code>dtime</code> set and the inode free in the bitmap is your sign a file was deleted, and when.</p>
+<aside><strong>Tip:</strong> <p>Collect timestamps from the image, not from a mounted copy: mounting read-write can change atime and the journal, and the classic <code>stat()</code> call does not return crtime (the newer <code>statx()</code> call, Linux 4.11 and later, can report it as a birth time).</p></aside>
+<section><p><strong>Quiz:</strong> An ext4 image has 128-byte inodes. A colleague asks for each file's creation time. What do you answer?</p><ol type="A"><li>128-byte inodes have no creation time field; use other sources (journal, logs, application data) for when files appeared</li><li>Read crtime at offset 0x90</li><li>Use ctime, which is the creation time</li><li>Use dtime, which records the first write</li></ol><details><summary>Answer</summary><p><strong>128-byte inodes have no creation time field; use other sources (journal, logs, application data) for when files appeared</strong>. crtime exists only in the larger inode format. ctime is the inode change time, not creation (the prereq's backdating trick relies on that difference), and dtime is deletion time.</p></details></section>
+<section><p><strong>Quiz:</strong> With the default data=ordered journal mode, what can the ext4 journal give you after a file is deleted?</p><ol type="A"><li>Possibly an older copy of the metadata block holding the file's inode, with its extents</li><li>A full copy of the file's content</li><li>Nothing, because the journal is erased on deletion</li><li>The user name of whoever deleted it</li></ol><details><summary>Answer</summary><p><strong>Possibly an older copy of the metadata block holding the file's inode, with its extents</strong>. data=ordered sends metadata, not file data, through the journal. Older inode blocks in the journal can point recovery tools to the content blocks. ext4 does not log who deleted a file.</p></details></section>
+<p><a href="/courses/disk-filesystem-forensics/6">← The USN change journal: a diary of every file change</a>  ·  <a href="/courses/disk-filesystem-forensics/8">APFS: containers, copy-on-write and snapshots →</a></p>
+</main></div>
+  </body>
+</html>

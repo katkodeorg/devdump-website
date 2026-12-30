@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Build it: reproduce ABA, then fix it with a 16-byte tagged pointer (The ABA problem and tagged pointers, lesson 5) | DevDump</title>
+    <meta name="description" content="ABA hides from stress tests because it needs a stall inside a window a few instructions wide while other threads recycle the exact node the stalled thread holds. So this lab does not wait for the bad interleaving; it forces it. A test hook, a call placed between reading t-next and the CAS, parks…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/aba-problem/5" />
+    <meta property="og:title" content="Build it: reproduce ABA, then fix it with a 16-byte tagged pointer (The ABA problem and tagged pointers, lesson 5)" />
+    <meta property="og:description" content="ABA hides from stress tests because it needs a stall inside a window a few instructions wide while other threads recycle the exact node the stalled thread holds. So this lab does not wait for the bad interleaving; it forces it. A test hook, a call placed between reading t-next and the CAS, parks…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/aba-problem/5" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/aba-problem.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Build it: reproduce ABA, then fix it with a 16-byte tagged pointer","url":"https://devdump.katkode.com/courses/aba-problem/5","isPartOf":{"@type":"Course","name":"The ABA problem and tagged pointers","url":"https://devdump.katkode.com/courses/aba-problem"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/aba-problem.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/aba-problem">The ABA problem and tagged pointers</a> · lesson 5 of 7</p><h1>Build it: reproduce ABA, then fix it with a 16-byte tagged pointer</h1>
+<p>ABA hides from stress tests because it needs a stall inside a window a few instructions wide while other threads recycle the exact node the stalled thread holds. So this lab does not wait for the bad interleaving; it forces it. A <strong>test hook</strong>, a call placed between reading <code>t-&gt;next</code> and the CAS, parks the popping thread on a semaphore until a second thread has run a fixed script. Every run then takes the same path, so the bug reproduces every time, and so does the fix.</p>
+<p>The program (about 140 lines of C++20) has four versions of one stack: no tag, a 4-bit and a 16-bit tag packed into a 64-bit word, and a 64-bit tag beside the pointer in a 16-byte word.</p>
+<figure><pre><code>struct Node { int value; std::atomic&lt;Node*&gt; next{nullptr}; };
+
+// Test hook: the thread with stall_me set parks between reading
+// t-&gt;next and its CAS, until the main thread lets it go.
+std::binary_semaphore stalled{0}, resume{0};
+thread_local bool stall_me = false;
+void maybe_stall() {
+  if (stall_me) { stall_me = false; stalled.release(); resume.acquire(); }
+}
+
+struct Naive {
+  std::atomic&lt;Node*&gt; top{nullptr};
+  void push(Node* n) {
+    Node* t = top.load();
+    do { n-&gt;next.store(t); } while (!top.compare_exchange_weak(t, n));
+  }
+  Node* pop() {
+    Node* t = top.load();
+    while (t) {
+      Node* n = t-&gt;next.load();
+      maybe_stall();                    // the ABA window, held open
+      if (top.compare_exchange_weak(t, n)) return t;
+    }
+    return nullptr;
+  }
+};</code></pre><figcaption>The naive stack plus the hook. C++20's std::binary_semaphore gives a two-step handshake: T1 signals that it is parked, then waits to be released.</figcaption></figure>
+<p>The main thread plays T2. It runs the first lesson's interleaving: pop A and return it to the pool, pop B and keep it, then push a new item, for which the pool hands back node A. Script 16 adds a node D and six pop-push pairs of A, so T2 makes exactly 16 successful CASes and leaves A on top.</p>
+<p>Then comes the check that makes the bug visible: every item still owed must come out exactly once, through T1's pop or by draining the stack afterwards. A duplicate or a missing item prints CORRUPT.</p>
+<figure><pre><code>// Stack A(1), B(2), C(3). T1 pops and parks inside the window.
+s.push(&amp;C); s.push(&amp;B); s.push(&amp;A);
+std::thread t1([&amp;] { stall_me = true; t1_got = s.pop(); });
+stalled.acquire();             // T1 now holds t = A, n = B
+
+Node* a = s.pop();             // T2 pops A (item 1), returns it to the pool
+Node* b = s.pop();             // T2 pops B (item 2) and keeps it
+if (script == 16) { D.value = 5; s.push(&amp;D); }
+a-&gt;value = 4; s.push(a);       // the pool hands A out again for item 4
+if (script == 16)              // 12 more CASes; A ends on top each time
+  for (int i = 0; i &lt; 6; ++i) { Node* x = s.pop(); s.push(x); }
+
+resume.release(); t1.join();   // T1 runs its stale CAS now
+// Check: T1's item plus everything drained must equal the items
+// still owed, {4, 3} (script 3) or {5, 4, 3} (script 16).
+while (Node* n = s.pop()) out.push_back(n-&gt;value);</code></pre><figcaption>The T2 script, condensed from the full program (which also counts CASes and retries and runs each stack type).</figcaption></figure>
+<section><p><strong>Predict:</strong> Script 3 is the first lesson's trace, with three CASes by T2. Script 16 makes 16 CASes and ends with A on top. For each script, which of the four stacks (no tag, 4-bit, 16-bit, 128-bit) end CORRUPT?</p><details><summary>Answer</summary><p>Script 3: only the naive stack. Script 16: the naive stack <strong>and</strong> the 4-bit tag. The three initial pushes leave the tag at 3, so T1 expects tag 3. Script 3 moves it to 6, and every tag catches that. Script 16 moves it to 19, and a 4-bit tag stores 19 mod 16 = 3: the same pointer with the same tag. The output below shows it.</p></details></section>
+<figure><pre><code>$ clang++ -std=c++20 -O2 aba_lab.cpp -o aba_lab &amp;&amp; ./aba_lab
+naive      script  3: T2 made  3 CASes; T1 retries 0, got 4; drained: 2 3  CORRUPT
+4-bit tag  script  3: T2 made  3 CASes; T1 retries 1, got 4; drained: 3  OK
+16-bit tag script  3: T2 made  3 CASes; T1 retries 1, got 4; drained: 3  OK
+128-bit    script  3: T2 made  3 CASes; T1 retries 1, got 4; drained: 3  OK
+naive      script 16: T2 made 16 CASes; T1 retries 0, got 4; drained: 2 3  CORRUPT
+4-bit tag  script 16: T2 made 16 CASes; T1 retries 0, got 4; drained: 2 3  CORRUPT
+16-bit tag script 16: T2 made 16 CASes; T1 retries 1, got 4; drained: 5 3  OK
+128-bit    script 16: T2 made 16 CASes; T1 retries 1, got 4; drained: 5 3  OK</code></pre><figcaption>Real output on arm64, identical in 50 consecutive runs. In every CORRUPT line item 2 comes out again although T2 still holds node B; in script 16 item 5 (node D) is also lost.</figcaption></figure>
+<figure><p><strong>Animation: The 4-bit stack under script 16</strong></p><ol><li>T1 loads top: node A with tag 3, because the three initial pushes each bumped the tag once.</li><li>T1 computes its new word from A's successor B, with tag 4, then parks in the hook.</li><li>T2 makes 16 successful CASes. The full tag would be 3 + 16 = 19, but only 4 bits are stored, and 19 mod 16 = 3.</li><li>T1's CAS compares 64 bits, finds {A, 3}, and succeeds. Top becomes B, which T2 still owns, and D drops off the stack.</li></ol></figure>
+<figure><pre><code class="language-latex">g_{\text{now}} = (3 + 16) \bmod 2^{4} = 3 = g_{\text{seen}}, \qquad (3 + 16) \bmod 2^{16} = 19 \ne 3</code></pre><figcaption>The tagged-pointer lesson's rule in action: with the same pointer back on top, a stale CAS passes exactly when the number of intervening CASes is a multiple of 2^b.</figcaption></figure>
+<p><strong>Making the 16-byte CAS real.</strong> The tagged pointer lesson used <code>std::atomic&lt;TaggedPtr&gt;</code>, the same pattern as the previous course's counted pointers in the Michael-Scott queue; three details decide whether it is lock-free. <code>alignas(16)</code> meets the 16-byte alignment that CMPXCHG16B requires. A <code>static_assert</code> on <code>is_always_lock_free</code> makes the build fail rather than silently fall back to a lock. On x86-64, <code>-mcx16</code> lets clang use CMPXCHG16B at all: it is an optional feature with its own CPUID bit, and the instruction faults on a CPU without it, so the baseline target does not assume it. These flags are clang's. GCC is stricter: GCC 14 and 16 hand every 16-byte <code>std::atomic</code> to libatomic's <code>__atomic_compare_exchange_16</code>, so <code>is_always_lock_free</code> is false and this <code>static_assert</code> fires even on arm64, where clang emits <code>casp</code>. Build the lab with clang. The atomics-cas course covers the fallback rules.</p>
+<figure><pre><code>struct alignas(16) TaggedPtr { Node* ptr; std::uint64_t tag; };
+static_assert(std::atomic&lt;TaggedPtr&gt;::is_always_lock_free,
+              &quot;16-byte CAS is not lock-free here (x86-64: build with -mcx16)&quot;);
+
+struct Tagged128 {
+  std::atomic&lt;TaggedPtr&gt; top{TaggedPtr{nullptr, 0}};
+  Node* pop() {
+    TaggedPtr t = top.load();                 // pointer and tag together
+    while (t.ptr) {
+      TaggedPtr d{t.ptr-&gt;next.load(), t.tag + 1};
+      maybe_stall();
+      if (top.compare_exchange_weak(t, d)) return t.ptr;
+    }
+    return nullptr;
+  }
+  // push: d = {n, t.tag + 1}, same CAS loop as before
+};
+
+// Packed&lt;TAG_BITS&gt;: one 64-bit word, 48-bit pointer, tag in the top bits
+// PTR_MASK = 2^48 - 1, TAG_MASK = 2^TAG_BITS - 1
+static std::uint64_t pack(Node* p, std::uint64_t tag) {
+  return (std::uint64_t)p | ((tag &amp; TAG_MASK) &lt;&lt; 48);
+}
+static Node* ptr(std::uint64_t w) { return (Node*)(w &amp; PTR_MASK); }</code></pre><figcaption>The 128-bit and packed variants, condensed. Only the type of top and the pack and unpack helpers change; the pop logic is the same.</figcaption></figure>
+<figure><pre><code>// try_swap: top.compare_exchange_weak(expected, {n, expected.tag + 1})
+// on the 16-byte TaggedPtr, clang -O2 -S
+
+// arm64, Apple default (ARMv8.1 LSE available): one instruction
+    caspal  x4, x5, x2, x3, [x0]
+
+// arm64, -mcpu=cyclone (ARMv8.0): an exclusive-pair loop
+LBB0_1:
+    ldaxp   x9, x8, [x0]          // load both halves, start watching
+    cmp     x9, x11
+    cset    w13, ne
+    cmp     x8, x10
+    cinc    w13, w13, ne
+    cbz     w13, LBB0_3           // both equal: store the new pair
+    stlxp   w13, x9, x8, [x0]     // not equal: write back what was read
+    cbnz    w13, LBB0_1
+    b       LBB0_4
+LBB0_3:
+    stlxp   w13, x2, x12, [x0]    // store {n, tag + 1}
+    cbnz    w13, LBB0_1           // lost the exclusive: retry
+
+// x86-64, -march=x86-64 -mcx16
+    lock cmpxchg16b xmmword ptr [rdi]
+
+// x86-64, -march=x86-64 without -mcx16
+    call    ___atomic_compare_exchange_16
+// and aba_lab.cpp stops at its static_assert:
+// error: static assertion failed due to requirement
+//   'std::atomic&lt;TaggedPtr&gt;::is_always_lock_free'</code></pre><figcaption>Compiled with clang -O2 -S; the x86-64 lines are compile-only, not run. caspal is CASP with acquire and release semantics, the default sequentially consistent order.</figcaption></figure>
+<p>Two details in that listing. On ARMv8.1 and later the whole compare-and-swap is one <code>casp</code>-family instruction. On ARMv8.0 the compiler builds it from <code>ldaxp</code> and <code>stlxp</code>, and even when the compare fails it writes back the pair it read: Arm's pseudocode notes that only the 32-bit-pair form of the exclusive load is single-copy atomic by itself, and a successful store-exclusive is what makes the 16-byte read count as one snapshot.</p>
+<p>Neither version uses LL/SC's write detection to defeat ABA: the exclusive load starts inside the CAS, after the program's own load of <code>top</code>. The LL/SC lesson next explains why that window matters.</p>
+<aside><strong>Warn:</strong> <p>ThreadSanitizer and AddressSanitizer report nothing on this program, although 3 of its 8 stack-and-script runs end CORRUPT. Every shared access is atomic, so there is no data race, and no memory is freed, so there is no use-after-free. ABA is a logic bug: you catch it with an invariant check and a forced schedule, not a sanitizer.</p></aside>
+<p><strong>In Rust.</strong> The standard library's fixed-width atomics stop at <code>AtomicU64</code>; there is no stable 128-bit atomic. So the Rust version uses the array-index layout from the room-for-the-tag lesson: nodes live in a <code>Vec</code>, linked by 32-bit index, and the top word packs the index and a 32-bit tag into one <code>AtomicU64</code>. An ordinary 64-bit CAS then compares both. Two channels replace the semaphores as the hook, with the same two scripts and the same result.</p>
+<figure><pre><code>// Rust: index in the low 32 bits, tag in the high 32, one AtomicU64.
+struct Stack&lt;const TAG_MASK: u64&gt; { top: AtomicU64, next: Vec&lt;AtomicU32&gt; }
+
+impl&lt;const TAG_MASK: u64&gt; Stack&lt;TAG_MASK&gt; {
+    fn pack(idx: u32, tag: u64) -&gt; u64 { ((tag &amp; TAG_MASK) &lt;&lt; 32) | idx as u64 }
+    fn pop(&amp;self, stall: &amp;mut dyn FnMut()) -&gt; Option&lt;u32&gt; {
+        let mut t = self.top.load(SeqCst);
+        while t as u32 != NIL {
+            let n = self.next[t as u32 as usize].load(SeqCst);
+            stall();                               // the test hook
+            let d = Self::pack(n, (t &gt;&gt; 32) + 1);
+            match self.top.compare_exchange_weak(t, d, SeqCst, SeqCst) {
+                Ok(_) =&gt; return Some(t as u32),
+                Err(cur) =&gt; t = cur,
+            }
+        }
+        None
+    }
+}
+
+// rustc -O aba.rs &amp;&amp; ./aba   (same two scripts, two channels as the hook)
+// no tag      script  3: T1 retries 0, got 4; drained [2, 3]  CORRUPT
+// 4-bit tag   script  3: T1 retries 1, got 4; drained [3]  OK
+// 32-bit tag  script  3: T1 retries 1, got 4; drained [3]  OK
+// no tag      script 16: T1 retries 0, got 4; drained [2, 3]  CORRUPT
+// 4-bit tag   script 16: T1 retries 0, got 4; drained [2, 3]  CORRUPT
+// 32-bit tag  script 16: T1 retries 1, got 4; drained [5, 3]  OK</code></pre><figcaption>Condensed from aba.rs (helpers inlined, retry counter left out); rustc 1.90 on the same machine. TAG_MASK = 0 removes the tag, 0xF keeps 4 bits, 0xFFFF_FFFF keeps 32.</figcaption></figure>
+<section><p><strong>Quiz:</strong> Your clang x86-64 build of aba_lab.cpp fails at static_assert(std::atomic&lt;TaggedPtr&gt;::is_always_lock_free). What is the right fix?</p><ol type="A"><li>Compile with -mcx16 so the compiler may use LOCK CMPXCHG16B, keeping the static_assert</li><li>Delete the static_assert; the code still compiles and runs</li><li>Remove alignas(16) so the struct packs tighter</li><li>Switch to compare_exchange_strong</li></ol><details><summary>Answer</summary><p><strong>Compile with -mcx16 so the compiler may use LOCK CMPXCHG16B, keeping the static_assert</strong>. Without -mcx16, the compiler calls a library routine for the 16-byte CAS, which may take a lock, so the stack would no longer be lock-free; the static_assert exists to catch exactly that. Removing the alignment breaks CMPXCHG16B's 16-byte alignment rule, and strong versus weak does not change the width.</p></details></section>
+<section><p><strong>Quiz:</strong> Using the 4-bit stack, T1 reads {A, tag 3} and parks. Which T2 script makes T1's stale CAS succeed?</p><ol type="A"><li>8 successful CASes, ending with A on top</li><li>16 successful CASes, ending with D on top</li><li>17 successful CASes, ending with A on top</li><li>32 successful CASes, ending with A on top</li></ol><details><summary>Answer</summary><p><strong>32 successful CASes, ending with A on top</strong>. The CAS succeeds only if both the pointer and the stored tag match. 32 is a multiple of 16, so the tag reads 3 again, and A is on top. 8 and 17 leave tags 11 and 4. 16 CASes restore the tag, but D is on top, so the pointer differs and the CAS fails.</p></details></section>
+<p><a href="/courses/aba-problem/4">← Finding room for the tag: wide CAS, spare bits, indices</a>  ·  <a href="/courses/aba-problem/6">LL/SC: watching the location instead of its value →</a></p>
+</main></div>
+  </body>
+</html>

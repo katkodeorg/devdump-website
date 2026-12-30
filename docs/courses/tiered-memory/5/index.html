@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Finding hot pages: hint faults, accessed bits and hardware sampling (Tiered memory: placing pages across DRAM, CXL and SSD, lesson 5) | DevDump</title>
+    <meta name="description" content="Say eight pages sit on CXL and two of them are hot. You can find the two in three ways: make the next access trap into the kernel (a hint fault, lesson 4), read a bit that the memory management unit (MMU) sets on every access (the Accessed bit), or ask the CPU to report the addresses of a sample…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/tiered-memory/5" />
+    <meta property="og:title" content="Finding hot pages: hint faults, accessed bits and hardware sampling (Tiered memory: placing pages across DRAM, CXL and SSD, lesson 5)" />
+    <meta property="og:description" content="Say eight pages sit on CXL and two of them are hot. You can find the two in three ways: make the next access trap into the kernel (a hint fault, lesson 4), read a bit that the memory management unit (MMU) sets on every access (the Accessed bit), or ask the CPU to report the addresses of a sample…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/tiered-memory/5" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/tiered-memory.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Finding hot pages: hint faults, accessed bits and hardware sampling","url":"https://devdump.katkode.com/courses/tiered-memory/5","isPartOf":{"@type":"Course","name":"Tiered memory: placing pages across DRAM, CXL and SSD","url":"https://devdump.katkode.com/courses/tiered-memory"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/tiered-memory.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/tiered-memory">Tiered memory: placing pages across DRAM, CXL and SSD</a> · lesson 5 of 9</p><h1>Finding hot pages: hint faults, accessed bits and hardware sampling</h1>
+<p>Say eight pages sit on CXL and two of them are hot. You can find the two in three ways: make the next access trap into the kernel (a hint fault, lesson 4), read a bit that the memory management unit (MMU) sets on every access (the Accessed bit), or ask the CPU to report the addresses of a sample of its loads (hardware sampling). Each gives a different signal at a different price, and each pays it on a different thread. DAMON in the kernel uses the second; the research systems HeMem and Memtis use the third.</p>
+<p><strong>Hint faults</strong>, recapped: the scanner protects pages, and the fault time minus the scan time measures recency exactly for each page. The price is that every sample is a minor fault on the application's own thread, and a promotion then runs inside that fault handler (<code>do_numa_page()</code> calls <code>migrate_misplaced_folio()</code> in <code>mm/memory.c</code>). The Memtis paper (SOSP 2023) puts it as: tracking memory access using page faults incurs high latency on the critical path.</p>
+<p><strong>The Accessed (A) bit</strong>: each page table entry has a bit that the MMU sets when the page is used. Software clears it, waits, and checks whether it came back. Reclaim's LRU aging already does this. <strong>Idle page tracking</strong> (<code>CONFIG_IDLE_PAGE_TRACKING=y</code>) exposes it to user space in <code>/sys/kernel/mm/page_idle/bitmap</code>: one bit per physical page, in 8-byte words, so the page at page frame number (PFN) $i$ is bit $i \bmod 64$ of word $\lfloor i/64 \rfloor$. Writing a 1 marks a page idle (writes are OR-ed in); any later access clears it. To find your pages' PFNs, read <code>/proc/&lt;pid&gt;/pagemap</code>: one 64-bit entry per virtual page, PFN in bits 0 to 54. Since Linux 4.2 the PFN reads as zero without CAP_SYS_ADMIN, because PFNs help Rowhammer attacks (flipping bits in a DRAM row by rapidly reading the rows next to it).</p>
+<figure><pre><code>// idle.c: which pages of a buffer were touched in 1 s? Run as root.
+#include &lt;fcntl.h&gt;
+#include &lt;stdint.h&gt;
+#include &lt;stdio.h&gt;
+#include &lt;stdlib.h&gt;
+#include &lt;string.h&gt;
+#include &lt;sys/mman.h&gt;
+#include &lt;unistd.h&gt;
+#define N 16384                        /* 64 MiB of 4 KiB pages */
+
+int main(void) {
+    char *buf = aligned_alloc(4096, (size_t)N * 4096);
+    madvise(buf, (size_t)N * 4096, MADV_NOHUGEPAGE); /* idle bit is per head page for THP */
+    memset(buf, 1, (size_t)N * 4096);   /* fault every page in */
+    int pm = open(&quot;/proc/self/pagemap&quot;, O_RDONLY);
+    int bm = open(&quot;/sys/kernel/mm/page_idle/bitmap&quot;, O_RDWR);
+    if (pm &lt; 0 || bm &lt; 0) { perror(&quot;open&quot;); return 1; }
+    uint64_t *pfn = malloc(N * sizeof *pfn), e, one;
+    for (int i = 0; i &lt; N; i++) {      /* virtual page to PFN, bits 0-54 */
+        off_t vpn = (uintptr_t)(buf + (size_t)i * 4096) / 4096;
+        pread(pm, &amp;e, 8, vpn * 8);
+        pfn[i] = e &amp; ((1ULL &lt;&lt; 55) - 1);
+        one = 1ULL &lt;&lt; (pfn[i] % 64);    /* writes are OR-ed into the bitmap */
+        pwrite(bm, &amp;one, 8, pfn[i] / 64 * 8);
+    }
+    for (int i = 0; i &lt; N / 4; i++)    /* the workload: touch a quarter */
+        buf[(size_t)i * 4096]++;
+    sleep(1);
+    int touched = 0;
+    for (int i = 0; i &lt; N; i++) {
+        pread(bm, &amp;e, 8, pfn[i] / 64 * 8);
+        touched += !((e &gt;&gt; (pfn[i] % 64)) &amp; 1);  /* idle bit cleared */
+    }
+    printf(&quot;touched %d of %d pages\n&quot;, touched, N);
+}</code></pre><figcaption>It needs Linux with /proc and /sys. Run it as root with CONFIG_IDLE_PAGE_TRACKING=y. It marks 16,384 pages idle, touches the first quarter, and counts cleared idle bits, so expect at least 4,096 touched.</figcaption></figure>
+<p>Two limits follow from the design. One bit per interval gives <em>recency</em>, not <em>frequency</em>: a page touched once and a page touched a million times look the same. And the work grows with memory size. HeMem's authors (SOSP 2021) measured that checking accessed bits over terabytes of base pages takes on the order of seconds, and that such long scans <em>overestimate</em> the hot set because most bits are found set by the time the scan ends. They also list the TLB shootdowns that come with clearing bits as part of the cost (lesson 6 explains shootdowns).</p>
+<p><strong>DAMON</strong> (Data Access MONitor) bounds that cost by sampling regions instead of pages. It groups adjacent pages assumed to have similar access frequency into a <strong>region</strong>. Every <em>sampling interval</em> it picks one random page per region, clears that page's A bit, checks it one interval later, and if it was set adds one to the region's counter <code>nr_accesses</code>. Every <em>aggregation interval</em> it reports and resets the counters, merges adjacent regions with similar counts, and splits each region in two or three if the total stays under the maximum. Defaults are 5 ms sampling and 100 ms aggregation (the docs recommend keeping that 1/20 ratio), and the minimum number of regions must be 3 or more. A kernel thread, <strong>kdamond</strong>, does the work.</p>
+<p>The payoff in numbers: 1 TiB holds 268,435,456 pages of 4 KiB. A full A-bit scan touches every one of them. DAMON with at most 1,000 regions checks at most 1,000 pages per sampling interval, whatever the memory size. The cost is accuracy: the result is only as good as the assumption that pages in a region behave alike.</p>
+<figure><p><strong>Animation: One DAMON region splitting until the hot pages stand out</strong></p><ol><li>Pages 0 and 1 are touched every interval; the rest never. As one region, DAMON checks one random page per interval: expected nr_accesses is 20 x 2/8 = 5 of 20. One simulated run (seed 7) gave 10.</li><li>The region looks lukewarm, so a policy might move all eight pages or none. The counter is noisy too: 5 expected, 10 seen. Mixed regions are where DAMON loses accuracy.</li><li>Aggregation ends and A splits into B (pages 0 to 3) and C (4 to 7). Next window: B expects 20 x 2/4 = 10 (the run gave 14), C gives 0.</li><li>B splits into D (pages 0 and 1) and E (2 and 3). D scores 20 of 20, E scores 0. The hot pages are now found exactly.</li><li>E and C are adjacent with equal counts, so they merge into one cold region F (simplified: real DAMON also caps a merged region at total size divided by the minimum region count, at least 3). The budget is spent where access differs.</li></ol></figure>
+<p>How much does the region assumption cost in practice? The Memtis paper ran DAMON on SPEC's 654.roms (Figure 1). With 5 ms sampling and 10 to 1,000 regions it used 2.15% CPU but lumped pages with different frequencies together. With 500 ms sampling and 10,000 to 20,000 regions it used 3.18% but could not tell regions apart. Only 5 ms with 10,000 to 20,000 regions was accurate, at 72.85% CPU.</p>
+<p>DAMON can also act. <strong>DAMOS</strong> (DAMON-based Operation Schemes) applies an <em>action</em> to regions that match an <em>access pattern</em> (ranges of size, <code>nr_accesses</code> and age). Two actions are tiering: <code>migrate_hot</code> and <code>migrate_cold</code>, which move matching regions to a <code>target_nid</code>. A <em>quota</em> caps how many bytes per interval an action may touch, and a <em>quota goal</em> auto-tunes that quota toward a metric such as <code>node_mem_used_bp</code> or <code>node_mem_free_bp</code>, a node's used or free memory in basis points (1 bp = 1/10,000).</p>
+<figure><p><strong>Animation: samples/damon/mtier.c: tiering built from two DAMOS schemes</strong></p><ol><li>The sample module starts two DAMON contexts on physical addresses (paddr). One samples node 1, the other node 0. Both auto-tune their intervals toward 4% observed accesses, with sampling kept between 5 ms and 10 s.</li><li>Context 1 matches regions on node 1 with nr_accesses of at least 1 and runs migrate_hot to node 0, at most 200 MiB per second.</li><li>Context 2 matches regions on node 0 with nr_accesses of 0 and runs migrate_cold to node 1, also capped at 200 MiB per second.</li><li>Quota goals close the loop: promote harder while node 0 is below 9970 bp (99.7%) used; demote harder while node 0 has under 50 bp (0.5%) free. Both are module parameters.</li></ol></figure>
+<p><strong>Hardware sampling</strong>: Intel's PEBS (Processor Event-Based Sampling) and AMD's IBS (Instruction-Based Sampling) make the CPU write a record, including the data address, for one in every N chosen events such as loads that miss the last-level cache. No faults and no page-table walks, and repeated samples of the same page give <em>frequency</em>. <strong>HeMem</strong> samples NVM loads, DRAM loads and all stores about once per 5,000 accesses on a separate thread, counts per huge page, and halves every count when any page reaches 18 samples (cooling).</p>
+<p><strong>Memtis</strong> runs a kernel thread, ksampled, that keeps its own CPU use under 3% by adapting the sampling period. It keeps a histogram of pages by access count in 16 bins of exponential width (bin $n$ covers counts $[2^n, 2^{n+1})$). To set the hot threshold it walks from the hottest bin down, adding bins while their total still fits in the fast tier (Algorithm 1). If that hot set is at most 90% of the fast tier, the next bin is <em>warm</em> and its pages are left where they are. Memtis also splits huge pages whose subpages are accessed unevenly. The paper reports up to 169.0% over prior systems, and up to 33.6% over the best of them.</p>
+<figure><p><strong>Animation: Memtis-style threshold from a toy histogram (12 GB fast tier)</strong></p><ol><li>Toy numbers, 8 bins instead of 16: GB of pages per access-count bin. Higher bins are hotter. The fast tier holds 12 GB.</li><li>Walk down from bin 7: 1, then 3, 6, 10 GB. Adding bin 3 would make 16 GB, over 12, so the hot threshold is bin 4 and the hot set is 10 GB.</li><li>10 GB is not above 0.9 x 12 = 10.8 GB, so bin 3 becomes warm: those 6 GB stay wherever they are. Bins 0 to 2 are cold and go to the capacity tier.</li><li>Cooling halves every count. With exponential bins that is a shift one bin left, so no rescan is needed. Recomputed: hot from bin 3, bin 2 warm, bins 0 and 1 cold.</li></ol></figure>
+<p>Side by side:</p>
+<ul><li><strong>Hint faults</strong> (TPP, upstream NUMA balancing): recency, exact per page. Cost grows with pages scanned and pages touched; the application thread pays in faults.</li><li><strong>A-bit scanning</strong> (idle page tracking, reclaim aging): recency, one bit per interval. Cost grows with memory size; a kernel or user scanner thread pays, plus TLB flushes.</li><li><strong>DAMON regions</strong>: frequency per region. Cost is bounded by the number of regions; kdamond pays. Precision depends on how uniform each region is.</li><li><strong>PEBS/IBS</strong> (HeMem, Memtis): frequency, exact addresses even inside a huge page. Cost grows with the sampling rate; a sampling thread pays. Needs CPU support; HeMem and Memtis are research code outside the mainline kernel.</li></ul>
+<aside><strong>Key:</strong> <p>Every hotness signal is a sample. Choose by which question you need answered (recently touched, or touched often), how the cost scales with memory size, and whose thread pays for it.</p></aside>
+<section><p><strong>Quiz:</strong> A 2 TiB in-memory cache has a 50 GB hot set on a DRAM plus CXL machine running a mainline kernel. You may spend about 1% of the CPU on tracking. Which approach fits best?</p><ol type="A"><li>Hint faults over the whole address space with a short scan period, so every page's recency is exact</li><li>Mark all 2 TiB idle through idle page tracking every second and count cleared bits</li><li>DAMON on physical addresses with a bounded number of regions and DAMOS migrate_hot/migrate_cold with quotas</li><li>PEBS with a sample taken on every load so no access is missed</li></ol><details><summary>Answer</summary><p><strong>DAMON on physical addresses with a bounded number of regions and DAMOS migrate_hot/migrate_cold with quotas</strong>. Region sampling keeps the cost bounded by the region count, not by 2 TiB (536,870,912 pages), and quotas cap the migration work. Short-period hint faults put faults on the cache's own threads; a full idle-bit pass over 2 TiB every second costs work proportional to memory; and sampling every load is no longer sampling.</p></details></section>
+<section><p><strong>Quiz:</strong> Why does DAMON's adaptive split and merge matter for tiering decisions?</p><ol type="A"><li>Because a region that mixes hot and cold pages reports an in-between count, so splitting is what separates the hot pages from the cold</li><li>Because merging regions makes the A bit more accurate</li><li>Because DAMON can only migrate whole regions of exactly 2 MiB</li><li>Because splitting reduces the number of pages DAMON checks</li></ol><details><summary>Answer</summary><p><strong>Because a region that mixes hot and cold pages reports an in-between count, so splitting is what separates the hot pages from the cold</strong>. DAMON checks one page per region, so a mixed region of 2 hot and 6 cold pages looks like 5 of 20: lukewarm. Splitting where counts differ and merging where they agree spends a fixed region budget where access actually varies. Splitting increases checks, not reduces them.</p></details></section>
+<p><a href="/courses/tiered-memory/4">← Promotion: hint-fault latency, thresholds and rate limits</a>  ·  <a href="/courses/tiered-memory/6">What moving a page costs: migration step by step →</a></p>
+</main></div>
+  </body>
+</html>

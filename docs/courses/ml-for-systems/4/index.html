@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Lab: build and grade a learned eviction policy on a trace (ML for systems: learned indexes, caching and scheduling, lesson 4) | DevDump</title>
+    <meta name="description" content="A trace is a recorded list of requests, one object ID per request, in order: A B A C D A .... Replaying it through a simulated cache answers &quot;how many misses would policy X have had?&quot; without touching production. In this lab you write such a simulator, plug in LRU, B-LRU, Belady's MIN and a small…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/ml-for-systems/4" />
+    <meta property="og:title" content="Lab: build and grade a learned eviction policy on a trace (ML for systems: learned indexes, caching and scheduling, lesson 4)" />
+    <meta property="og:description" content="A trace is a recorded list of requests, one object ID per request, in order: A B A C D A .... Replaying it through a simulated cache answers &quot;how many misses would policy X have had?&quot; without touching production. In this lab you write such a simulator, plug in LRU, B-LRU, Belady's MIN and a small…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/ml-for-systems/4" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/ml-for-systems.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Lab: build and grade a learned eviction policy on a trace","url":"https://devdump.katkode.com/courses/ml-for-systems/4","isPartOf":{"@type":"Course","name":"ML for systems: learned indexes, caching and scheduling","url":"https://devdump.katkode.com/courses/ml-for-systems"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/ml-for-systems.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/ml-for-systems">ML for systems: learned indexes, caching and scheduling</a> · lesson 4 of 9</p><h1>Lab: build and grade a learned eviction policy on a trace</h1>
+<p>A <strong>trace</strong> is a recorded list of requests, one object ID per request, in order: <code>A B A C D A ...</code>. Replaying it through a simulated cache answers &quot;how many misses would policy X have had?&quot; without touching production. In this lab you write such a simulator, plug in LRU, B-LRU, Belady's MIN and a small LRB-style learned policy, and grade them the way the LRB authors did (the open-source simulator libCacheSim does the same on public traces and includes simple, strong baselines such as S3-FIFO and SIEVE).</p>
+<p>Every number below comes from running the lab script once with seed 1 on a laptop CPU (2 threads, about 22 seconds). LRB's model is a gradient boosting machine, so we build that first.</p>
+<p><strong>Decision trees for regression.</strong> A regression tree asks yes or no questions about the features (&quot;is $\Delta_1 \le 400$?&quot;) and each leaf outputs one number: the average target of the training points that reach it. Training picks, at each node, the feature and threshold whose split gives the smallest <strong>sum of squared errors</strong> (SSE): each point's squared distance from its leaf's average. A tree with a single question is a <strong>stump</strong>.</p>
+<p><strong>Boosting</strong> adds trees one at a time. Start with a constant prediction (the mean). Compute each point's <strong>residual</strong>, target minus current prediction. Fit the next small tree to the residuals, add it (times a <strong>learning rate</strong> $\eta$), and repeat. With squared error $\tfrac{1}{2}(y-F)^2$ the residual $y - F$ is exactly minus the gradient of the loss with respect to the prediction $F$, which is why this is called gradient boosting: each tree is one gradient descent step taken in prediction space.</p>
+<figure><pre><code class="language-latex">F_0 = \bar y, \qquad r_i = y_i - F_{m-1}(x_i), \qquad F_m(x) = F_{m-1}(x) + \eta\, h_m(x)</code></pre><figcaption>h_m is a small tree fit to the residuals r_i by least squares; eta is the learning rate. Library defaults are eta = 0.1 with 100 trees (scikit-learn and LightGBM); the worked example below uses eta = 1 so each step is easy to see.</figcaption></figure>
+<p>Six cached objects, two features each, and the target LRB uses, the log (base 10 here) of the number of requests until the object is requested again:</p>
+<ul><li>A: $\Delta_1 = 2$, EDC1 = 3.0, target 1.0</li><li>B: $\Delta_1 = 5$, EDC1 = 1.2, target 2.2</li><li>C: $\Delta_1 = 8$, EDC1 = 2.5, target 1.2</li><li>D: $\Delta_1 = 300$, EDC1 = 2.8, target 1.4</li><li>E: $\Delta_1 = 500$, EDC1 = 1.0, target 3.5</li><li>F: $\Delta_1 = 900$, EDC1 = 1.1, target 3.7</li></ul>
+<p>The mean target is 2.167, with SSE 7.013. Tree 1 tries every threshold on both features; the best is $\Delta_1 \le 400$, predicting 1.45 on the left and 3.6 on the right. SSE falls to 0.85.</p>
+<figure><p><strong>Animation: Two boosted stumps fit 6 objects (log10 of requests to next use)</strong></p><ol><li>The targets. Recency alone (small d1) explains most of it, but B returns later than its recency suggests and D sooner.</li><li>Step 0: predict the mean, 2.167, for everyone. SSE 7.013.</li><li>Tree 1 (d1 &lt;= 400) moves A to D down to 1.45 and E, F up to 3.6. SSE 0.85. Residuals left over: -0.45, 0.75, -0.25, -0.05, -0.1, 0.1.</li><li>Tree 2 is fit to those residuals and splits on EDC1 &lt;= 1.85: +0.25 for B, E, F and -0.25 for A, C, D. SSE 0.475. The second tree used the feature the first one ignored.</li></ol></figure>
+<section><p><strong>Predict:</strong> After tree 1 the residuals are A -0.45, B +0.75, C -0.25, D -0.05, E -0.1, F +0.1. Which split will tree 2 choose, and why does that matter for caching?</p><details><summary>Answer</summary><p>It splits on <strong>EDC1 &lt;= 1.85</strong>, which separates the objects with few recent requests (B, E, F) from the popular ones (A, C, D), and cuts SSE from 0.85 to 0.475. B was requested recently but rarely, so it comes back later than recency predicts. That is the signal LRU cannot see and a frequency counter can. Boosting found it because tree 2 only looks at what tree 1 got wrong. The learning-to-rank course uses the same machinery for LambdaMART.</p></details></section>
+<p><strong>The trace.</strong> 200,000 requests built with a fixed seed from three ingredients: a <strong>Zipf</strong> popularity law over 20,000 objects (the object of popularity rank $r$ is requested with probability proportional to $1/r^{0.9}$), one-hit wonders (new IDs never requested again) in 25% of the non-scan slots, about 22% of all requests, and a <strong>scan</strong> through the same 3,000 objects about every 23,000 requests. Sizes are lognormal, clipped to 1 to 500 KB. That gives 63,429 distinct objects and 2,018 MB of distinct bytes. Caches of 2%, 5% and 10% of that (40, 101 and 202 MB) are tested.</p>
+<p><strong>The split.</strong> The first 100,000 requests warm the caches and provide all training data; misses are counted only on the second 100,000. MIN needs each request's next use, computed with one backward pass over the trace.</p>
+<figure><pre><code>import heapq, math
+INF = math.inf
+
+def next_use(trace):                  # one backward pass
+    nxt, last = [INF] * len(trace), {}
+    for t in range(len(trace) - 1, -1, -1):
+        nxt[t] = last.get(trace[t], INF)
+        last[trace[t]] = t
+    return nxt
+
+def run_min(trace, size, nxt, cap):   # Belady's MIN with variable sizes
+    cache, used, heap, miss_bytes = {}, 0, [], 0
+    for t, o in enumerate(trace):
+        if o not in cache:
+            miss_bytes += size[o]
+            if nxt[t] == INF:
+                continue                # never requested again: do not admit
+            used += size[o]
+        cache[o] = nxt[t]
+        heapq.heappush(heap, (-nxt[t], o))
+        while used &gt; cap:               # evict the farthest next use
+            neg, v = heapq.heappop(heap)
+            if cache.get(v) != -neg:
+                continue                # stale heap entry
+            del cache[v]
+            used -= size[v]
+    return miss_bytes</code></pre><figcaption>Simplified excerpt of the lab script, which counts misses only on the test half. LRU is an OrderedDict; B-LRU admits an object only on its second request (an exact set stands in for the Bloom filter). With variable sizes, farthest next use is not guaranteed optimal; it stays the yardstick.</figcaption></figure>
+<p><strong>The learned policy (simplified LRB).</strong></p>
+<ul><li><strong>Features</strong> per object: the last 4 deltas $\Delta_1$ to $\Delta_4$, 3 of LRB's 10 EDCs ($i$ = 1, 4, 7, half-lives 1,024, 8,192 and 65,536 requests, lesson 3's formula) and the size.</li><li><strong>Labels</strong>: pick 20,000 random times $t$ in the training half and, at each, one object chosen uniformly among those requested in the last $W$ = 20,000 requests. The label is $\log$ of the requests until its next use, or $\log 2W$ if none comes within $W$. Times are drawn so that $t + W$ stays inside the training half, so every label is known without looking at the test half.</li><li><strong>Model</strong>: scikit-learn's <code>GradientBoostingRegressor</code>, 50 trees of depth 4, learning rate 0.1.</li><li><strong>Eviction</strong>: sample 64 cached objects, predict all of them in one call, evict the largest predicted time to next use. During the training half it behaves like LRU, since no model exists yet.</li></ul>
+<figure><pre><code>EDC_I = (1, 4, 7)       # half-lives 2**(9+i): 1,024, 8,192, 65,536 requests
+
+def touch(m, t):        # update one object's metadata on each request
+    if m.times:
+        d1 = t - m.times[-1]
+        m.edc = [1 + e * 2 ** (-d1 / 2 ** (9 + i)) for e, i in zip(m.edc, EDC_I)]
+    else:
+        m.edc = [1.0, 1.0, 1.0]
+    m.times = (m.times + [t])[-5:]
+
+def feats(m, t, size):
+    ts = m.times
+    d = [t - ts[-1]] + [ts[-k] - ts[-k - 1] if len(ts) &gt; k else 2 * W
+                        for k in (1, 2, 3)]
+    return d + m.edc + [size]
+
+model = GradientBoostingRegressor(n_estimators=50, max_depth=4,
+                                  learning_rate=0.1).fit(X, y)
+
+def evict(cached, meta, t, k=64):
+    cand = [cached[j] for j in rng.integers(len(cached), size=k)]
+    X = np.array([feats(meta[v], t, size[v]) for v in cand])
+    pred = model.predict(X)        # log(requests to next use)
+    return cand[int(np.argmax(pred))]</code></pre><figcaption>Features, model and eviction step, simplified from the lab script (X and y are the 20,000 labeled training samples).</figcaption></figure>
+<figure><p><strong>Animation: Byte miss ratio on the test half (lower is better)</strong></p><ol><li>40 MB cache: LRU 0.736, B-LRU 0.700, learned 0.633, MIN 0.572. Miss ratios are high because about a fifth of requests are one-hit wonders that no policy can hit.</li><li>101 MB: 0.675, 0.640, 0.559, 0.473. The learned policy closes 48.5% of the gap between B-LRU and MIN.</li><li>202 MB: 0.617, 0.582, 0.445, 0.340. The larger the cache, the more the frequency features help: 23.5% fewer missed bytes than B-LRU. Simplified: one synthetic trace, one seed, and no frequency-aware baseline such as GDSF, so treat these gains as an upper estimate.</li></ol></figure>
+<figure><p><strong>Animation: One eviction: 8 of the 64 sampled candidates (40 MB cache)</strong></p><ol><li>Request 100,002 misses and space is needed. Shown are 8 of the 64 random candidates: Zipf popularity rank (#1 is the hottest) or a one-hit wonder (new). The model predicts requests until each one's next use.</li><li>The largest prediction, 34,433, belongs to the one-hit wonder, so it is evicted. Predictions top out near 34,000 because labels were capped at 2W = 40,000 and the model averages logs.</li><li>The truth, read offline from the trace. The second most popular object (#2) returns in 89 requests, and the model guessed 25. The evicted object is never requested again.</li><li>Graded against the Belady boundary for this cache (10,439 requests): 3 of the 8 were good victims. The model ranked #360 low although it is not needed for 21,590 requests, but it only had to find one good victim.</li></ol></figure>
+<p><strong>Grading like LRB.</strong> The Belady boundary is computed from MIN's evictions on the training half only: 10,439, 17,123 and 32,262 requests for the three cache sizes. The learned policy's <strong>good decision ratio</strong> on the test half is 0.922, 0.915 and 0.858.</p>
+<p><strong>Inference cost.</strong> One <code>predict</code> call on 64 rows took a median of about 82 microseconds (scikit-learn from Python, measured with <code>time.perf_counter</code>). Lesson 8 returns to this budget; for now, at 10,000 evictions per second it would use 10,000 x 82 microseconds = 0.82 core-seconds per second, most of a core. LRB's C++ prototype measured about 30 microseconds per batch. Prototype language and library are part of the budget.</p>
+<section><p><strong>Predict:</strong> Ablation: retrain the same model with only one feature, $\Delta_1$ (time since last request). What happens to the byte miss ratio compared with LRU?</p><details><summary>Answer</summary><p>It collapses to LRU or slightly worse: 0.747, 0.684 and 0.628 at the three sizes, against LRU's 0.736, 0.675 and 0.617. The good decision ratio drops to 0.798, 0.763 and 0.610. With only $\Delta_1$ the model can only learn &quot;longer idle means longer until the next request&quot;, so it evicts the least recently used of 64 random candidates: a sampled approximation of LRU, which is a little worse than exact LRU. The gain came from the deltas and EDCs, the history LRU throws away.</p></details></section>
+<aside><strong>Key:</strong> <p>Trace-driven evaluation is cheap and exact for caches: split the trace by time, train only on the earlier part, count misses only on the later part, and compare against both the strongest heuristic and the offline MIN. Then measure what the model costs per decision.</p></aside>
+<section><p><strong>Quiz:</strong> A teammate builds training samples from the whole trace, test half included, and reports a lower miss ratio. What is wrong?</p><ol type="A"><li>Nothing, more training data always gives a fairer estimate</li><li>GBMs cannot train on more than 100,000 samples</li><li>Byte miss ratio cannot be measured on a trace that was used for training</li><li>The labels are times to the next request, so samples from the test half encode the test half's future; the score no longer measures predicting traffic the model has not seen</li></ol><details><summary>Answer</summary><p><strong>The labels are times to the next request, so samples from the test half encode the test half's future; the score no longer measures predicting traffic the model has not seen</strong>. Labels like time to next request are computed from the future. Training on them for the test window lets the model learn the answers it is graded on, which is label leakage. Splitting by time, as the lab does, mirrors deployment: the model only ever knows the past. The ML fundamentals course covers leakage in general.</p></details></section>
+<section><p><strong>Quiz:</strong> Rerun the lab on a pure Zipf trace (no scans, no one-hit wonders). At the smallest cache the byte miss ratios are LRU 0.668, B-LRU 0.663, learned 0.542, MIN 0.458. Why does the learned policy still beat LRU here, and why does B-LRU barely help?</p><ol type="A"><li>The learned policy cheats by looking ahead</li><li>With independent Zipf requests, frequency predicts the next request better than recency, and the EDCs carry frequency. B-LRU only filters one-hit wonders, which this trace lacks</li><li>LRU is broken on Zipf traces</li><li>B-LRU needs a Bloom filter to work</li></ol><details><summary>Answer</summary><p><strong>With independent Zipf requests, frequency predicts the next request better than recency, and the EDCs carry frequency. B-LRU only filters one-hit wonders, which this trace lacks</strong>. Each request is an independent draw, so popularity (frequency) is the true predictor, and the EDCs measure it at several horizons. LRU sees only recency. B-LRU's second-hit admission targets one-hit wonders, which this trace lacks. The learned gain is not tied to one trace pattern: it comes from whatever history predicts the future of that workload.</p></details></section>
+<p><a href="/courses/ml-for-systems/3">← LRB: learning to evict like a relaxed Belady</a>  ·  <a href="/courses/ml-for-systems/5">Reinforcement learning from zero: policy gradient on a toy scheduler →</a></p>
+</main></div>
+  </body>
+</html>

@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Lab: measure your flush and build a group-committing log (fsync, write-ahead logs and group commit, lesson 10) | DevDump</title>
+    <meta name="description" content="Time to test the course's model on a real machine. Measure what one durable flush costs, build a log of about 80 lines with group commit, measure it, then crash-test its recovery. The runs shown used a built-in Apple SSD, macOS on APFS. Your numbers will differ, and only your own run tells you…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/fsync-wal-group-commit/10" />
+    <meta property="og:title" content="Lab: measure your flush and build a group-committing log (fsync, write-ahead logs and group commit, lesson 10)" />
+    <meta property="og:description" content="Time to test the course's model on a real machine. Measure what one durable flush costs, build a log of about 80 lines with group commit, measure it, then crash-test its recovery. The runs shown used a built-in Apple SSD, macOS on APFS. Your numbers will differ, and only your own run tells you…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/fsync-wal-group-commit/10" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/fsync-wal-group-commit.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Lab: measure your flush and build a group-committing log","url":"https://devdump.katkode.com/courses/fsync-wal-group-commit/10","isPartOf":{"@type":"Course","name":"fsync, write-ahead logs and group commit","url":"https://devdump.katkode.com/courses/fsync-wal-group-commit"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/fsync-wal-group-commit.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/fsync-wal-group-commit">fsync, write-ahead logs and group commit</a> · lesson 10 of 10</p><h1>Lab: measure your flush and build a group-committing log</h1>
+<p>Time to test the course's model on a real machine. Measure what one durable flush costs, build a log of about 80 lines with group commit, measure it, then crash-test its recovery. The runs shown used a built-in Apple SSD, macOS on APFS. Your numbers will differ, and only your own run tells you about your drive.</p>
+<p>On Linux, <a href="https://www.postgresql.org/docs/current/pgtestfsync.html">pg_test_fsync</a>, shipped with PostgreSQL, times each wal_sync_method on the file system you point it at with <code>-f</code> (5 seconds per test by default) and reports the average time per sync in microseconds, the number lesson 7 halves for commit_delay. <a href="https://fio.readthedocs.io/en/latest/fio_doc.html">fio</a> can time 4 KiB appends with <code>--rw=write --bs=4k --ioengine=sync --fdatasync=1</code>, which syncs after every write; on macOS fio falls back to fsync, which lesson 2 showed is not a drive flush. Neither was run here. The small C program below measures the three macOS calls directly.</p>
+<figure><pre><code>/* Time 4 KiB append + sync for three macOS sync calls. N appends each. */
+#include &lt;fcntl.h&gt;
+#include &lt;stdio.h&gt;
+#include &lt;stdlib.h&gt;
+#include &lt;string.h&gt;
+#include &lt;time.h&gt;
+#include &lt;unistd.h&gt;
+
+static double now_us(void) {
+    struct timespec t; clock_gettime(CLOCK_MONOTONIC, &amp;t);
+    return t.tv_sec * 1e6 + t.tv_nsec / 1e3;
+}
+static int cmp(const void *a, const void *b) {
+    double x = *(const double *)a, y = *(const double *)b; return (x &gt; y) - (x &lt; y);
+}
+static void run(const char *name, int how, int n) {
+    char buf[4096]; memset(buf, 'x', sizeof buf);
+    int fd = open(&quot;lat.dat&quot;, O_WRONLY | O_CREAT | O_TRUNC | O_APPEND, 0644);
+    double *lat = malloc(n * sizeof *lat), sum = 0;
+    for (int i = 0; i &lt; n; i++) {
+        double t0 = now_us();
+        if (write(fd, buf, sizeof buf) != sizeof buf) { perror(&quot;write&quot;); exit(1); }
+        int r = how == 0 ? fsync(fd) : fcntl(fd, how == 1 ? F_BARRIERFSYNC : F_FULLFSYNC);
+        if (r != 0) { perror(name); exit(1); }
+        lat[i] = now_us() - t0; sum += lat[i];
+    }
+    close(fd); unlink(&quot;lat.dat&quot;);
+    qsort(lat, n, sizeof *lat, cmp);
+    printf(&quot;%-15s n=%d mean=%7.1f us  p50=%7.1f  p99=%7.1f  -&gt; %6.0f appends/s\n&quot;,
+           name, n, sum / n, lat[n / 2], lat[n * 99 / 100], 1e6 * n / sum);
+    free(lat);
+}
+int main(int argc, char **argv) {
+    int n = argc &gt; 1 ? atoi(argv[1]) : 300;
+    run(&quot;fsync&quot;, 0, n);
+    run(&quot;F_BARRIERFSYNC&quot;, 1, n);
+    run(&quot;F_FULLFSYNC&quot;, 2, n);
+    return 0;
+}</code></pre><figcaption>flushlat.c: 300 appends of 4 KiB per call, each followed by a sync. Build with cc -O2 -o flushlat flushlat.c. On Linux, replace the fcntl(F_BARRIERFSYNC or F_FULLFSYNC) call with fdatasync(fd); those two flags exist only on macOS.</figcaption></figure>
+<p>Output of one run (a second run is in lesson 9's figure):</p>
+<pre><code>fsync           n=300 mean=   26.1 us  p50=   24.0  p99=   51.0  -&gt;  38309 appends/s
+F_BARRIERFSYNC  n=300 mean=  560.3 us  p50=  418.0  p99= 4075.0  -&gt;    1785 appends/s
+F_FULLFSYNC     n=300 mean= 4012.5 us  p50= 3854.0  p99= 4363.0  -&gt;     249 appends/s</code></pre>
+<p>So F, the time of one durable flush here, is about 4 ms. Lesson 6's model then predicts at most 1 / 0.004 s = 250 commits per second without group commit.</p>
+<p>Now the log, one Python file (<code>gclog.py</code>). Each record is an 8-byte header (payload length and CRC-32, 4 bytes each) followed by the payload, the toy format of lesson 4. Recovery scans forward and stops at the first record that is short or fails its CRC. <code>flush()</code> picks the durable call for the OS: F_FULLFSYNC on macOS, fdatasync on Linux.</p>
+<figure><pre><code># A tiny group-committing log: length + CRC32 + payload records,
+# appends under a mutex, leader/follower flushing. macOS: F_FULLFSYNC.
+import fcntl, os, random, struct, sys, threading, time, zlib
+
+HDR = struct.Struct(&quot;&lt;II&quot;)              # payload length, crc32(payload)
+
+def flush(fd):                          # the durable flush on this OS
+    if hasattr(fcntl, &quot;F_FULLFSYNC&quot;):
+        fcntl.fcntl(fd, fcntl.F_FULLFSYNC)   # macOS: fsync alone is not enough
+    else:
+        os.fdatasync(fd)                     # Linux
+
+def recover(path):
+    data, pos, n = open(path, &quot;rb&quot;).read(), 0, 0
+    while pos + HDR.size &lt;= len(data):
+        length, crc = HDR.unpack_from(data, pos)
+        body = data[pos + HDR.size: pos + HDR.size + length]
+        if len(body) &lt; length or zlib.crc32(body) != crc:
+            break                            # torn or garbage tail: stop here
+        pos, n = pos + HDR.size + length, n + 1
+    return n, pos</code></pre><figcaption>gclog.py, part 1: record format, the durable flush and the recovery scan.</figcaption></figure>
+<p>Appends happen under one mutex so records never interleave, and <code>end</code> is the LSN, the byte offset where the next record goes. <code>commit()</code> is lesson 6's leader and follower: whoever holds the flush lock first checks whether an earlier flush already covered its record; if not, it becomes the leader and flushes everything appended so far. Setting <code>group=False</code> keeps the lock but always flushes: one flush per commit.</p>
+<figure><pre><code>class Log:
+    def __init__(self, path, group):
+        self.fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_APPEND, 0o644)
+        self.append_lock = threading.Lock()  # orders records, guards end
+        self.flush_lock = threading.Lock()   # one flusher at a time
+        self.end = 0                         # LSN = byte offset of log end
+        self.flushed = 0                     # everything below is durable
+        self.flushes = 0
+        self.group = group
+
+    def append(self, payload):
+        rec = HDR.pack(len(payload), zlib.crc32(payload)) + payload
+        with self.append_lock:
+            os.write(self.fd, rec)
+            self.end += len(rec)
+            return self.end                  # this record's end LSN
+
+    def commit(self, lsn):
+        with self.flush_lock:
+            if self.group and self.flushed &gt;= lsn:
+                return                       # a leader already flushed us
+            with self.append_lock:
+                target = self.end            # cover everyone appended so far
+            flush(self.fd)
+            self.flushes += 1
+            self.flushed = max(self.flushed, target)</code></pre><figcaption>gclog.py, part 2: the Log class with appends under a mutex and a leader/follower commit.</figcaption></figure>
+<figure><p><strong>Animation: Three threads, one flush</strong></p><ol><li>Threads A, B and C each appended a 108-byte record: they end at LSN 108, 216 and 324. A takes the flush lock first; B and C block on it.</li><li>A's record is not yet durable (0 &lt; 108), so A is the leader. It reads the end of the log, 324, which covers B and C too.</li><li>A runs one F_FULLFSYNC, about 4 ms in the measured run, then records that everything below 324 is durable and releases the lock.</li><li>B gets the lock: 324 &gt;= 216, so B returns at once. C does the same. Three commits, one flush.</li></ol></figure>
+<figure><pre><code>def bench(threads, group, total=300, path=&quot;bench.log&quot;):
+    log, done, lock = Log(path, group), [0], threading.Lock()
+    def worker():
+        while True:
+            with lock:
+                if done[0] &gt;= total: return
+                done[0] += 1
+            log.commit(log.append(os.urandom(100)))
+    ts = [threading.Thread(target=worker) for _ in range(threads)]
+    t0 = time.perf_counter()
+    for t in ts: t.start()
+    for t in ts: t.join()
+    dt = time.perf_counter() - t0
+    os.close(log.fd); os.unlink(path)
+    return total / dt, total / log.flushes, 1000 * dt / log.flushes
+
+if __name__ == &quot;__main__&quot;:
+    if sys.argv[1:] == [&quot;crash&quot;]:
+        log = Log(&quot;crash.log&quot;, True)
+        for i in range(50): log.commit(log.append(b&quot;record %02d &quot; % i + os.urandom(20)))
+        os.close(log.fd)
+        rng = random.Random(7)
+        size = os.path.getsize(&quot;crash.log&quot;)
+        for trial in range(3):
+            cut = rng.randrange(size)
+            os.truncate(&quot;crash.log&quot;, cut)                 # power cut mid-write
+            with open(&quot;crash.log&quot;, &quot;ab&quot;) as f: f.write(os.urandom(37))  # stale junk
+            n, end = recover(&quot;crash.log&quot;)
+            print(f&quot;cut at byte {cut}: recovered {n} records, valid end {end}&quot;)
+            size = end
+        os.unlink(&quot;crash.log&quot;)
+    else:
+        for n in (1, 4, 16, 32):
+            for g in (False, True):
+                x, b, f = bench(n, g)
+                print(f&quot;threads={n:2d} group={g!s:5}: {x:6.0f} commits/s, &quot;
+                      f&quot;{b:5.2f} commits/flush, {f:4.2f} ms/flush&quot;)</code></pre><figcaption>gclog.py, part 3: the benchmark (300 commits of 100 random bytes, split over N threads) and the crash test. Run python3 gclog.py, or python3 gclog.py crash.</figcaption></figure>
+<p>Output of one run:</p>
+<pre><code>threads= 1 group=False:    264 commits/s,  1.00 commits/flush, 3.78 ms/flush
+threads= 1 group=True :    262 commits/s,  1.00 commits/flush, 3.81 ms/flush
+threads= 4 group=False:    324 commits/s,  1.00 commits/flush, 3.09 ms/flush
+threads= 4 group=True :    741 commits/s,  2.73 commits/flush, 3.68 ms/flush
+threads=16 group=False:    336 commits/s,  1.00 commits/flush, 2.97 ms/flush
+threads=16 group=True :   3102 commits/s, 12.50 commits/flush, 4.03 ms/flush
+threads=32 group=False:    396 commits/s,  1.00 commits/flush, 2.53 ms/flush
+threads=32 group=True :   5945 commits/s, 25.00 commits/flush, 4.21 ms/flush</code></pre>
+<p>A second run agreed within about 10 percent. ms/flush is wall time divided by flushes, so it includes Python's own overhead.</p>
+<figure><p><strong>Animation: Measured commits per second, own flush versus group commit</strong></p><ol><li>One flush per commit (macOS, F_FULLFSYNC): 264 to 396 commits/s however many threads wait. The flush rate is the ceiling, as lesson 6 predicted.</li><li>Group commit: 262, 741, 3,102 and 5,945 commits/s. One thread gains nothing; at 32 threads each flush carries 25 commits and throughput is 15 times higher.</li></ol></figure>
+<p>Check it against $X = B/F$. With group commit at 16 threads, each flush carried $B = 12.5$ commits and took $F = 4.03$ ms, so $X = 12.5 / 0.00403 \approx 3{,}100$ commits per second, matching the 3,102 measured, as it must while the device is always flushing. Without group commit, B = 1 and the 2.97 ms flushes give 1 / 0.00297 s = 337 per second against 336 measured. The flushes were quicker with many threads and no grouping, so the ceiling sat a little above the 250 per second predicted from the 4 ms single-thread figure.</p>
+<p>The crash test writes 50 committed records of 38 bytes, cuts the file at a random byte (a power cut mid-write), appends 37 random bytes (stale junk), recovers, and repeats on the recovered prefix:</p>
+<pre><code>cut at byte 663: recovered 17 records, valid end 646
+cut at byte 154: recovered 4 records, valid end 152
+cut at byte 101: recovered 2 records, valid end 76</code></pre>
+<p>Each time recovery stops at the last whole record: 17 x 38 = 646, 4 x 38 = 152, 2 x 38 = 76.</p>
+<p>Killing the process is not a power cut: after SIGKILL, everything already written to the kernel survives in the page cache, which is why the test above truncates the file to imitate what a drive may lose. Serious projects go further. ALICE (lesson 1) explores the crash states a file system allows for an application's system-call trace, and CrashMonkey (<a href="https://www.usenix.org/conference/osdi18/presentation/mohan">Mohan et al., OSDI 2018</a>) simulates power-loss crashes during small workloads to test file systems; with its workload generator Ace, its authors report finding 10 new crash-consistency bugs in mature Linux file systems.</p>
+<section><p><strong>Quiz:</strong> You test a log by running it, killing the process with SIGKILL at random moments, and checking that every acknowledged commit is present after restart. It passes 10,000 times. What has this shown?</p><ol type="A"><li>Only that recovery handles a process crash: the page cache survived every kill, so the flush and the drive were never tested</li><li>That commits are durable across power loss</li><li>That the CRC check catches torn records</li><li>That group commit is correct under power loss</li></ol><details><summary>Answer</summary><p><strong>Only that recovery handles a process crash: the page cache survived every kill, so the flush and the drive were never tested</strong>. A process kill loses only what was still in the process. Bytes handed to write() are in the kernel and reach the file anyway, so the test never produced a torn record or a lost flush. Power-loss behaviour needs truncation tests like the lab's, a tool such as ALICE or CrashMonkey, or a real power cut with diskchecker.pl.</p></details></section>
+<section><p><strong>Quiz:</strong> Your log does 12.5 commits per flush with 4 ms flushes at 16 threads. You move it to a drive whose durable flush takes 0.5 ms, and batches shrink to 2 commits per flush because fewer threads are waiting when each flush starts. Predict the throughput.</p><ol type="A"><li>25,000 commits/s</li><li>3,100 commits/s</li><li>4,000 commits/s</li><li>500 commits/s</li></ol><details><summary>Answer</summary><p><strong>4,000 commits/s</strong>. X = B / F = 2 / 0.0005 s = 4,000 commits per second. Faster flushes shrink batches, because fewer commits pile up during each one, so throughput grows less than the 8 times faster flush suggests, and on a fast drive CPU and locking soon become the limit instead.</p></details></section>
+<p><a href="/courses/fsync-wal-group-commit/9">← When fsync lies or fails: drive caches and fsyncgate</a>  </p>
+</main></div>
+  </body>
+</html>

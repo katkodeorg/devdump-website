@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Build it: an event-time pipeline in about 150 lines of Python (Streaming sensor pipelines: event time, watermarks, online filters, lesson 11) | DevDump</title>
+    <meta name="description" content="Time to run everything. This lab is a small simulator in six parts, about 150 lines of plain Python 3 (standard library only). Paste the parts in order into one file, pipeline.py, and run it; the whole file runs in well under a second. It replays a generated stream of 3,000 readings and the…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/streaming-sensor-pipelines/11" />
+    <meta property="og:title" content="Build it: an event-time pipeline in about 150 lines of Python (Streaming sensor pipelines: event time, watermarks, online filters, lesson 11)" />
+    <meta property="og:description" content="Time to run everything. This lab is a small simulator in six parts, about 150 lines of plain Python 3 (standard library only). Paste the parts in order into one file, pipeline.py, and run it; the whole file runs in well under a second. It replays a generated stream of 3,000 readings and the…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/streaming-sensor-pipelines/11" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/streaming-sensor-pipelines.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Build it: an event-time pipeline in about 150 lines of Python","url":"https://devdump.katkode.com/courses/streaming-sensor-pipelines/11","isPartOf":{"@type":"Course","name":"Streaming sensor pipelines: event time, watermarks, online filters","url":"https://devdump.katkode.com/courses/streaming-sensor-pipelines"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/streaming-sensor-pipelines.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/streaming-sensor-pipelines">Streaming sensor pipelines: event time, watermarks, online filters</a> · lesson 11 of 11</p><h1>Build it: an event-time pipeline in about 150 lines of Python</h1>
+<p>Time to run everything. This lab is a small simulator in six parts, about 150 lines of plain Python 3 (standard library only). Paste the parts in order into one file, <code>pipeline.py</code>, and run it; the whole file runs in well under a second. It replays a generated stream of 3,000 readings and the course's 12-reading toy through the stages of lessons 4 and 10: bounded-out-of-orderness watermark, tumbling windows with allowed lateness, a timestamp sanity clamp, dedupe by (device, sequence number) and an upsert sink. Then it adds clock skew, a crash between checkpoints, and a bounded queue.</p>
+<figure><pre><code>import random
+from collections import defaultdict
+
+def make_stream(n_dev=5, secs=600, seed=1, skew=None, dup_p=0.0):
+    &quot;&quot;&quot;One reading per device per second. Returns records in arrival order.&quot;&quot;&quot;
+    rng = random.Random(seed)
+    skew = skew or {}
+    recs = []
+    for d in range(n_dev):
+        for s in range(secs):
+            t_true = s + rng.random()               # when it was measured
+            delay = rng.expovariate(1 / 0.3)         # network, mean 0.3 s
+            if rng.random() &lt; 0.05:
+                delay += rng.uniform(2, 8)           # a retry or a slow hop
+            arrival = t_true + delay
+            if d == 0 and 200 &lt;= t_true &lt; 230:       # device 0 offline 30 s,
+                arrival = 230 + rng.random()         # then flushes its buffer
+            r = dict(dev=d, seq=s, t_true=t_true,
+                     ts=t_true + skew.get(d, 0.0),   # stamped by device clock
+                     value=20 + rng.gauss(0, 0.2), arrival=arrival)
+            recs.append(r)
+            if rng.random() &lt; dup_p:                 # QoS 1 redelivery
+                recs.append(dict(r, arrival=arrival + rng.uniform(0.5, 3)))
+    return sorted(recs, key=lambda r: r[&quot;arrival&quot;])</code></pre><figcaption>Part 1: five devices, one reading per second for 600 s. Network delay is exponential with mean 0.3 s, 5 percent of readings get an extra 2 to 8 s, and device 0 is offline from 200 s to 230 s and then flushes its buffer.</figcaption></figure>
+<p>Each record carries two event times: <code>t_true</code>, when the reading was really taken, and <code>ts</code>, what the device's own clock stamped (the same unless a skew is given). The pipeline sees only <code>ts</code> and <code>arrival</code>. Keeping <code>t_true</code> lets us score the output against the truth, which a real pipeline never can.</p>
+<figure><pre><code>def run(recs, B=2.0, L=0.0, size=10, dedupe=False, clamp=None):
+    wm = mx = float(&quot;-inf&quot;)
+    state, fired, sink, first, log = {}, set(), {}, {}, []
+    seen, st = set(), defaultdict(int)
+    def fire(k, now):
+        sink[k] = state[k][:]  # accumulating result, upsert
+        first.setdefault(k, now)
+        log.append((i, k, state[k][0]))   # (offset, window, count)
+    for i, r in enumerate(recs):
+        now, ts = r[&quot;arrival&quot;], r[&quot;ts&quot;]
+        if dedupe:
+            if (r[&quot;dev&quot;], r[&quot;seq&quot;]) in seen:
+                st[&quot;dup_dropped&quot;] += 1; continue
+            seen.add((r[&quot;dev&quot;], r[&quot;seq&quot;]))
+        if clamp is not None and ts &gt; now + clamp:
+            ts = now; st[&quot;clamped&quot;] += 1   # clock in the future
+        k = (r[&quot;dev&quot;], ts // size * size)
+        if k[1] + size + L &lt;= wm:          # past end + lateness: drop
+            st[&quot;dropped&quot;] += 1; continue
+        s = state.setdefault(k, [0, 0.0])
+        s[0] += 1; s[1] += r[&quot;value&quot;]
+        if k in fired:                     # late but allowed: fire again
+            st[&quot;late_refire&quot;] += 1; fire(k, now)
+        mx = max(mx, ts); wm = mx - B
+        for w in list(state):
+            if w[1] + size &lt;= wm and w not in fired:
+                fired.add(w); fire(w, now)
+            if w[1] + size + L &lt;= wm:
+                del state[w]               # cleanup
+    i = len(recs)
+    for w in state:                        # end of input: flush
+        if w not in fired: fire(w, None)
+    lat = [first[w] - w[1] - size for w in first if first[w] is not None]
+    st[&quot;latency&quot;] = sum(lat) / len(lat)
+    return sink, st, log</code></pre><figcaption>Part 2: the operator. One shared watermark for all devices (as for one Kafka partition), windows keyed by (device, window start), accumulating firings written to an upsert sink, and a log of every firing for part 5.</figcaption></figure>
+<p>The three conditions are lesson 4's formulas: a window [s, s + 10) fires when $W \ge s + 10$, its state is deleted when $W \ge s + 10 + L$, and a reading for a deleted window is dropped. Simplified: the watermark advances on every record (Flink emits it periodically), and the scan over open windows is fine for a toy but not for a million keys. The latency measured is the processing time of a window's first result minus the window's end.</p>
+<figure><pre><code>def truth(recs, size=10):
+    &quot;&quot;&quot;Exact per-window counts: each (dev, seq) once, by true event time.&quot;&quot;&quot;
+    t = {}
+    for r in recs:
+        t[(r[&quot;dev&quot;], r[&quot;seq&quot;])] = r
+    out = defaultdict(int)
+    for r in t.values():
+        out[(r[&quot;dev&quot;], r[&quot;t_true&quot;] // size * size)] += 1
+    return out
+
+recs = make_stream()
+exact = truth(recs)
+n = len(recs)
+print(f&quot;{n} readings, {len(exact)} windows&quot;)
+print(&quot; B    L   dropped  late refires  wrong windows  mean 1st-result latency&quot;)
+for B in [0, 1, 2, 5, 10]:
+    for L in [0, 10, 60]:
+        sink, st, _ = run(recs, B=B, L=L)
+        wrong = sum(1 for k, c in exact.items() if sink.get(k, [0])[0] != c)
+        print(f&quot;{B:2} {L:4}  {st['dropped']:6}  {st['late_refire']:10}&quot;
+              f&quot;  {wrong:9}  {st['latency']:9.2f} s&quot;)</code></pre><figcaption>Part 3: score the output against exact per-window counts and sweep the bound B and the allowed lateness L.</figcaption></figure>
+<p>Output:</p>
+<pre><code>3000 readings, 300 windows
+ B    L   dropped  late refires  wrong windows  mean 1st-result latency
+ 0    0     135           0         99       0.35 s
+ 0   10      15         119          2       0.39 s
+ 0   60       0         133          0       0.45 s
+ 1    0      79           0         57       1.34 s
+ 1   10      10          68          1       1.36 s
+ 1   60       0          77          0       1.43 s
+ 2    0      62           0         43       2.32 s
+ 2   10      10          51          1       2.35 s
+ 2   60       0          60          0       2.41 s
+ 5    0      33           0         15       5.38 s
+ 5   10      10          22          1       5.39 s
+ 5   60       0          31          0       5.44 s
+10    0      15           0          2      10.35 s
+10   10       6           8          1      10.39 s
+10   60       0          14          0      10.39 s</code></pre>
+<figure><p><strong>Animation: Dropped readings and first-result latency against the bound B</strong></p><ol><li>Readings dropped out of 3,000 with no allowed lateness (L = 0). Every reading delayed by more than B behind the newest reading is lost.</li><li>With L = 10 s drops fall to 6 to 15, almost all from device 0's 30 s outage. Late readings now cause refirings instead: 119 at B = 0, 8 at B = 10.</li><li>With L = 60 s nothing is dropped, not even the outage backlog: every window ends correct, at the cost of 14 to 133 corrections and state kept 60 s longer.</li><li>Mean latency of the first result in seconds: about B plus the typical 0.3 s network delay. L barely changes it (0.35 to 0.45 s at B = 0); it mainly adds corrections later.</li></ol></figure>
+<p>The sweep confirms lesson 4's warning about two knobs. B buys completeness of the <em>first</em> result with latency, one second per second. L buys <em>eventual</em> correctness with state and corrections, without delaying the first result. Only L rescues a 30 s outage short of B = 30 s. For a dashboard, small B plus generous L plus an upsert sink is usually the right shape.</p>
+<figure><pre><code># The course toy: 12 readings, B = 2 s, L = 5 s
+t = [1, 4, 2, 8, 13, 9, 16, 11, 22, 19, 27, 7]
+a = [1.2, 4.5, 5.0, 8.6, 13.4, 14.0, 16.3, 17.0, 22.5, 23.5, 27.8, 28.6]
+v = [20.0, 20.1, 20.3, 20.4, 26.5, 20.8, 21.2, 21.0, 21.4, 21.1, 21.3, 20.6]
+toy = [dict(dev=0, seq=i, ts=t[i], t_true=t[i], arrival=a[i], value=v[i])
+       for i in range(12)]
+sink, st, _ = run(toy, B=2, L=5)
+print(&quot;toy:&quot;, dict(st))
+print({k[1]: (c, round(s / c, 3)) for k, (c, s) in sorted(sink.items())})
+
+# Clock skew: device 3 runs ahead of the others
+for sk in [0, 5, 60]:
+    for clamp in [None, 2.0]:
+        rs = make_stream(skew={3: sk})
+        sink, st, _ = run(rs, B=2, L=10, clamp=clamp)
+        ex = truth(rs)
+        wrong = sum(1 for k, c in ex.items() if sink.get(k, [0])[0] != c)
+        print(f&quot;skew {sk:2} s clamp {clamp}: dropped {st['dropped']:4}&quot;
+              f&quot;  clamped {st['clamped']:4}  wrong windows {wrong}&quot;)</code></pre><figcaption>Part 4: reproduce the course's tally on the toy, then give device 3 a clock that runs ahead and try the clamp.</figcaption></figure>
+<p>Output:</p>
+<pre><code>toy: {'late_refire': 2, 'dropped': 1, 'latency': 2.95}
+{0: (5, 20.32), 10: (4, 22.45), 20: (2, 21.35)}
+skew  0 s clamp None: dropped   10  clamped    0  wrong windows 1
+skew  0 s clamp 2.0: dropped   10  clamped    0  wrong windows 1
+skew  5 s clamp None: dropped   22  clamped    0  wrong windows 5
+skew  5 s clamp 2.0: dropped   10  clamped  569  wrong windows 41
+skew 60 s clamp None: dropped 2395  clamped    0  wrong windows 246
+skew 60 s clamp 2.0: dropped   10  clamped  600  wrong windows 39</code></pre>
+<p>The toy matches lesson 4: 9 readings on time, 2 late refirings (e6, e10), 1 dropped (e12), and final means 20.32, 22.45 and 21.35. A clock 60 s ahead drags the shared watermark forward and drops 2,395 readings, all of them from the four <em>healthy</em> devices; clamping timestamps more than 2 s ahead of arrival restores the drops to the baseline 10.</p>
+<aside><strong>Warn:</strong> <p>The clamp is a guard against wild clocks, not a fix for skew. With 5 s of skew it rewrote 569 of device 3's 600 timestamps to arrival times and left 41 windows wrong; without it only 5 windows had a wrong count, yet every one of device 3's readings sat in a window 5 s off (a constant shift keeps 10 readings per window, so counts hide it). Fix modest skew at the source: sync device clocks (NTP, lesson 1) or correct each device's offset at the gateway.</p></aside>
+<figure><pre><code># Duplicates from QoS 1 redelivery: count with and without dedupe
+rs = make_stream(dup_p=0.02)
+ex = truth(rs)
+for dd in [False, True]:
+    sink, st, _ = run(rs, B=2, L=60, dedupe=dd)
+    total = sum(c for c, s in sink.values())
+    print(f&quot;dedupe {dd}: counted {total}, exact {sum(ex.values())},&quot;
+          f&quot; duplicates removed {st['dup_dropped']}&quot;)
+
+# Crash between checkpoints. The job checkpoints at offset 2000 and
+# crashes at offset 2600; recovery replays offsets 2000 to 2599.
+rs = make_stream()
+sink, st, log = run(rs, B=2, L=60)
+ckpt, crash = 2000, 2600
+append = [e for e in log if e[0] &lt; crash] + [e for e in log if e[0] &gt;= ckpt]
+def dash(rows):                        # dashboard sums every row
+    return sum(c for _, k, c in rows)
+upsert = {k: c for _, k, c in append}  # same key overwrites
+print(&quot;firings&quot;, len(log), &quot;rows after replay&quot;, len(append))
+print(&quot;append, no crash:&quot;, dash(log), &quot; append + replay:&quot;, dash(append))
+print(&quot;upsert:&quot;, sum(upsert.values()), &quot; exact:&quot;, sum(truth(rs).values()))</code></pre><figcaption>Part 5: QoS 1 duplicates with and without dedupe, then a crash between checkpoints with an append sink versus an upsert sink.</figcaption></figure>
+<p>Output:</p>
+<pre><code>dedupe False: counted 3072, exact 3000, duplicates removed 0
+dedupe True: counted 3000, exact 3000, duplicates removed 72
+firings 360 rows after replay 428
+append, no crash: 3467  append + replay: 4139
+upsert: 3000  exact: 3000</code></pre>
+<p>Without dedupe, 2 percent redeliveries inflate the count by 72. An append sink is wrong twice: accumulating refirings alone give 3,467 instead of 3,000 (each correction adds a full row), and replaying offsets 2000 to 2599 adds 68 duplicate rows, for a summed count of 4,139. The upsert table is exact both times, which is lesson 10's point.</p>
+<figure><pre><code># Backpressure: a source, a bounded queue of capacity C, a slower operator.
+# 120 s at 5000 readings/s into an operator that handles 4000/s, then 3000/s.
+def queue_sim(policy, C=50_000, dt=0.1):
+    q = lag = dropped = 0.0                # in-queue, waiting in Kafka, lost
+    peak_q = peak_lag = worst_delay = 0.0
+    for step in range(int(600 / dt)):
+        t = step * dt
+        arrive = (5000 if t &lt; 120 else 3000) * dt
+        lag += arrive                      # everything lands in Kafka first
+        if policy == &quot;block&quot;:              # read only what fits
+            take = min(lag, C - q)
+        else:                              # read everything
+            take = lag
+        lag -= take
+        q += take
+        if policy == &quot;drop&quot; and q &gt; C:     # bounded, drop the overflow
+            dropped += q - C; q = C
+        peak_q = max(peak_q, q)
+        q -= min(q, 4000 * dt)             # operator drains 4000/s
+        worst_delay = max(worst_delay, (q + lag) / 4000)
+        peak_lag = max(peak_lag, lag)
+    return peak_q, peak_lag, dropped, worst_delay
+
+for p in [&quot;block&quot;, &quot;drop&quot;, &quot;unbounded&quot;]:
+    peak, lag, drop, d = queue_sim(p)
+    print(f&quot;{p:9}: peak queue {peak:7,.0f}  peak Kafka lag {lag:7,.0f}&quot;
+          f&quot;  dropped {drop:6,.0f}&quot;
+          f&quot;  worst delay {d:5.1f} s&quot;)</code></pre><figcaption>Part 6: a fluid model of a bounded queue between a Kafka source and a slow operator: 5,000 readings/s for 120 s, then 3,000/s, into an operator that handles 4,000/s.</figcaption></figure>
+<p>Output:</p>
+<pre><code>block    : peak queue  50,000  peak Kafka lag  70,400  dropped      0  worst delay  30.0 s
+drop     : peak queue  50,000  peak Kafka lag       0  dropped 70,400  worst delay  12.4 s
+unbounded: peak queue 120,400  peak Kafka lag       0  dropped      0  worst delay  30.0 s</code></pre>
+<p><strong>block</strong> is backpressure (lesson 2): the source reads only what fits, the queue stays bounded at 50,000, and the excess waits in Kafka as consumer lag (70,400 at the peak), so nothing is lost and the worst delay is 30 s. <strong>drop</strong> caps delay at about 12.4 s by discarding 70,400 readings. <strong>unbounded</strong> loses nothing either but holds 120,400 readings in the operator's memory: in a real process that is how a job runs out of memory.</p>
+<p>Exercises:</p>
+<ol><li>Rerun part 3 with a 120 s outage. Which L avoids drops, and how much state does it keep?</li><li>Add a side output: return the dropped records instead of counting them, and write them to a second sink.</li><li>Keep (count, mean, M2) per window and merge two windows with lesson 6's Chan, Golub and LeVeque formula.</li><li>Feed part 1's stream through lesson 7's Kalman filter per device, scaling Q by the time between readings.</li><li>Port part 2 to PyFlink with <code>WatermarkStrategy.for_bounded_out_of_orderness</code>, a tumbling event-time window, <code>allowed_lateness</code> and a local Kafka.</li><li>Port part 2 to Flink SQL with <code>WATERMARK FOR ts AS ts - INTERVAL '2' SECOND</code> (B = 2 s), then find the same knobs elsewhere: Kafka Streams calls allowed lateness the grace period, Spark Structured Streaming's <code>withWatermark</code> has a single delay and no separate allowed lateness, and Apache Beam has <code>withAllowedLateness</code> and accumulating panes.</li></ol>
+<aside><strong>Key:</strong> <p>A pipeline is easy to test offline: generate a stream with known truth, replay it in arrival order, and score every knob. Measured here: first-result latency is about B plus the network delay; L turns drops into corrections; a fast clock poisons a shared watermark; and an upsert sink absorbs both refirings and replays.</p></aside>
+<section><p><strong>Quiz:</strong> In the sweep, B = 2 s and L = 0 dropped 62 readings, and B = 2 s and L = 10 s dropped 10. What were those 10, and what setting saves them?</p><ol type="A"><li>Duplicates; turn on dedupe</li><li>Readings from device 0's 30 s offline window, which arrive about 30 s late; L = 60 s, or any L of about 20 s or more, keeps their windows open</li><li>Readings with clock skew; turn on the clamp</li><li>Readings dropped by the bounded queue; raise its capacity</li></ol><details><summary>Answer</summary><p><strong>Readings from device 0's 30 s offline window, which arrive about 30 s late; L = 60 s, or any L of about 20 s or more, keeps their windows open</strong>. With L = 10 s, device 0's [200, 210) window is deleted when the watermark reaches 220, before the backlog arrives at 230 s, so its 10 readings are dropped. L = 60 s keeps the window and nothing is lost. The stream in part 3 has no duplicates, skew or queue.</p></details></section>
+<section><p><strong>Quiz:</strong> Part 6's block policy and unbounded policy both lost nothing and both had a 30 s worst delay. Why prefer block?</p><ol type="A"><li>Block keeps the backlog in Kafka, which is durable and bounded by retention, while unbounded keeps it in the operator's memory, which grows until the process fails</li><li>Block is faster</li><li>Unbounded drops readings once memory is full, so they are the same</li><li>Block avoids consumer lag</li></ol><details><summary>Answer</summary><p><strong>Block keeps the backlog in Kafka, which is durable and bounded by retention, while unbounded keeps it in the operator's memory, which grows until the process fails</strong>. Both delay the same readings equally, but where the backlog lives matters. Backpressure leaves it in the log (consumer lag), which survives a crash and is limited only by retention; an unbounded in-memory queue grows with the overload and is lost with the process.</p></details></section>
+<p><a href="/courses/streaming-sensor-pipelines/10">← End-to-end exactly-once: transactional sinks and deduplication</a>  </p>
+</main></div>
+  </body>
+</html>

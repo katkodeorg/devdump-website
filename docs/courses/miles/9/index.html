@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Beyond GRPO: distillation, exact alignment and a 744B run (Miles: production RL post-training forked from slime, lesson 9) | DevDump</title>
+    <meta name="description" content="On-policy distillation (OPD) trains a student on its own trajectories while a stronger teacher supplies the signal. Conventional distillation trains on text the teacher wrote, which the student would rarely produce. OPD lets the student generate, then asks the teacher how likely each sampled token…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/miles/9" />
+    <meta property="og:title" content="Beyond GRPO: distillation, exact alignment and a 744B run (Miles: production RL post-training forked from slime, lesson 9)" />
+    <meta property="og:description" content="On-policy distillation (OPD) trains a student on its own trajectories while a stronger teacher supplies the signal. Conventional distillation trains on text the teacher wrote, which the student would rarely produce. OPD lets the student generate, then asks the teacher how likely each sampled token…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/miles/9" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/miles.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Beyond GRPO: distillation, exact alignment and a 744B run","url":"https://devdump.katkode.com/courses/miles/9","isPartOf":{"@type":"Course","name":"Miles: production RL post-training forked from slime","url":"https://devdump.katkode.com/courses/miles"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/miles.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/miles">Miles: production RL post-training forked from slime</a> · lesson 9 of 10</p><h1>Beyond GRPO: distillation, exact alignment and a 744B run</h1>
+<p><strong>On-policy distillation (OPD)</strong> trains a student on its <em>own</em> trajectories while a stronger teacher supplies the signal. Conventional distillation trains on text the teacher wrote, which the student would rarely produce. OPD lets the student generate, then asks the teacher how likely each sampled token is. The per-token signal is the difference of the two log-probabilities of the sampled token, a one-sample estimate of the reverse KL divergence at that position. KL divergence measures how far one distribution is from another and is 0 only when they match. The <em>reverse</em> direction, KL of the student from the teacher, is the average of log p_student minus log p_teacher over tokens the <strong>student</strong> samples, so the token it actually sampled gives an unbiased one-sample estimate; the forward direction would average over the teacher's samples instead.</p>
+<figure><pre><code class="language-latex">\hat{A}_t = A_t - \lambda_{\text{opd}} \big(\log \pi_{\text{student}}(x_t) - \log \pi_{\text{teacher}}(x_t)\big)</code></pre><figcaption>In words: token t's new advantage is its advantage A t minus lambda times (student log-probability minus teacher log-probability). Miles subtracts the signal from the advantage after the chosen estimator runs; the coefficient is --opd-kl-coef (default 1.0).</figcaption></figure>
+<figure><p><strong>Animation: On-policy distillation on four sampled tokens (toy, A = 1)</strong></p><ol><li>Student probabilities of the tokens it sampled: 0.60, 0.30, 0.90, 0.05.</li><li>The teacher scores the same token IDs: 0.30, 0.60, 0.90, 0.20. The signal d = log p_student minus log p_teacher is 0.693, -0.693, 0, -1.386.</li><li>Adjusted advantage A minus d: 0.307, 1.693, 1.000, 2.386. Token 1, which the student over-favored, still gets a positive but much smaller push (0.307); tokens the teacher prefers get a bigger one; agreement leaves A unchanged.</li></ol></figure>
+<p>Because OPD edits advantages rather than adding a loss term, it composes with GRPO, PPO, REINFORCE++ and GSPO, and a run can keep the task reward or set it to zero and distill alone. OPD is switched on with <code>--use-opd</code>, and <code>--opd-type</code> (required with it) picks one of two teacher placements. With <code>sglang</code>, an external SGLang server scores each finished trajectory during rollout; the teacher may be a different architecture or too large to co-locate, but it must share the student's tokenizer because it scores the student's token IDs, and it supports a top-K variant (estimating the reverse KL over several likely tokens at each position instead of only the sampled one) and per-prompt routing to several teachers. With <code>megatron</code>, a second model of the same architecture is loaded beside the student and scored in the training step.</p>
+<p>The documented self-distillation run on Qwen3.5-35B-A3B used a teacher improved by five RL steps and a zero task reward. Over five steps, response length on held-out prompts from the DAPO math set fell from 14,070 to 6,132 tokens, a 56% reduction, while accuracy moved from 84.0% to 85.2%. The report is careful: that 1.2-point change is inside the roughly 1.6-point standard error (the spread in measured accuracy expected from sampling alone), so the supported claim is shorter answers with no reliable accuracy change.</p>
+<p><strong>True-on-policy alignment</strong> goes further than TIS: instead of correcting the importance ratio, it makes it exactly 1. Both sides run FlashAttention-3 (the Hopper version of the fused attention kernel) and batch-invariant matmul kernels (whose result for one sequence does not depend on which other sequences share the batch), Megatron swaps fused Transformer Engine kernels (NVIDIA's library of fused, mixed-precision transformer layers) for implementations matching SGLang, both run in deterministic modes, and the rollout engine re-scores finished sequences with a prefill pass (one forward pass over the whole finished sequence). In supported configurations the reported logprob difference is exactly zero. The costs: slower rollout, and current coverage is only dense Qwen3 0.6B and 4B; Miles refuses to start it on other models.</p>
+<p>Where does a nonzero gap come from when the weights are identical? Floating-point addition is not associative, and fast matmul kernels choose how to split a long sum (for example how many partial sums over the inner dimension, called split-K) based on the batch shape. The same token, scored inside a decode batch of one size and a training batch of another, is summed in a different order and comes out a few bits different. Batch-invariant kernels fix the order per row, whatever else shares the batch, and true-on-policy alignment pins every remaining operator the same way. Miles inherited this mode from slime, where it was first implemented.</p>
+<figure><pre><code>import torch                       # CPU toy: one token's log prob under two reduction orders
+torch.manual_seed(0); d, vocab, tok = 4096, 8192, 17
+W = (torch.randn(d, vocab) / d**0.5).bfloat16(); h = torch.randn(1, d).bfloat16()
+
+def logits_split_k(h, W, splits):  # bf16 partial sums, added in order
+    parts = [(h[:, c].float() @ W[c].float()).bfloat16()
+             for c in torch.chunk(torch.arange(d), splits)]
+    out = parts[0].float()
+    for p in parts[1:]:
+        out = (out + p.float()).bfloat16().float()
+    return out
+
+lp = lambda z: torch.log_softmax(z, -1)[0, tok].item()
+rollout, trainer = lp(logits_split_k(h, W, 1)), lp(logits_split_k(h, W, 8))
+print(f&quot;split 1: {rollout:.6f}  split 8: {trainer:.6f}  diff {abs(rollout-trainer):.2e}&quot;)
+print(f&quot;both split 8: diff {abs(lp(logits_split_k(h, W, 8)) - trainer):.2e}&quot;)
+
+# split 1: -9.716957  split 8: -9.716116  diff 8.41e-04
+# both split 8: diff 0.00e+00</code></pre><figcaption>Simplified: real kernels differ in more than split count (tile order, fusions, attention), but the mechanism is the same. Run with torch 2 on CPU.</figcaption></figure>
+<figure><p><strong>Animation: One token's |log prob gap| between two engines (CPU toy)</strong></p><ol><li>Rollout sums the 4096-term dot products in one pass, the trainer in 8 chunks. Same weights, same token: the log probs differ by 8.41e-4, an importance ratio of 1.00084.</li><li>Fix the reduction order on both sides and the gap is exactly 0. By pinning every operator this way, Miles's documented Qwen3-4B run logs train_rollout_logprob_abs_diff of exactly 0, with slower rollout.</li></ol></figure>
+<aside><strong>Warn:</strong> <p>Bitwise-equal logprobs do not make an async run on-policy. True-on-policy alignment removes numerical mismatch between engines, not staleness from training on groups generated under older weights; the data buffer bounds that separately.</p></aside>
+<p>The report closes with an end-to-end run that uses most of this course at once: <strong>GLM-5.2 744B-A40B</strong> (744 billion parameters, 40 billion active per token) on terminal-bench-2 coding tasks (Terminal-Bench 2.0, a benchmark of tasks an agent completes by running commands in a sandboxed terminal), fully async, on 64 NVIDIA GB300 GPUs (Blackwell Ultra) split 32 for rollout and 32 for training.</p>
+<ul><li>Rollout: eight 4-GPU engines serve FP8 weights and an FP8 KV cache with multi-token prediction (extra model layers that guess several next tokens, used as a built-in draft for speculative decoding); the trainer stays BF16 (&quot;BF16 train, FP8 serve&quot;).</li></ul>
+<p>In that run:</p>
+<ul><li>Training: TP 2, PP 4 and CP 4 multiply to 2 x 4 x 4 = 32, all the training GPUs, which leaves one data-parallel replica; EP 8 regroups those same GPUs for the expert layers rather than multiplying them. With one replica, each rank's optimizer share, about 279 GB, is streamed to node-local disk.</li><li>Batch: 64 trajectories (8 tasks x 8 attempts) for GRPO, up to 128 in flight; sample granularity kept 90 to 100 requests generating and the prefix-cache hit rate (the share of prompt tokens whose KV cache an engine already held from an earlier turn) at 96% thanks to session affinity (sending every turn of an episode to the same engine).</li><li>Correction: TIS on, R3 off; the train-inference KL between rollout and trainer averaged 0.0369.</li><li>Speed: median step 263 s over the first 30 measured steps.</li></ul>
+<aside><strong>Key:</strong> <p>Read the case study's reward numbers the way the report does: the nine-step moving average rose from 0.438 to 0.556 over 100 steps, but one run on one task set cannot separate that from run-to-run variation, so it is an observation, not a measured improvement.</p></aside>
+<section><p><strong>Quiz:</strong> You want to distill a large teacher with a different tokenizer into your student using --opd-type sglang. What goes wrong?</p><ol type="A"><li>Nothing; the SGLang teacher retokenizes the student's text</li><li>The teacher must share the student's tokenizer, because it scores the student's token IDs</li><li>Only the megatron mode allows different architectures</li><li>The top-K variant is required for different tokenizers</li></ol><details><summary>Answer</summary><p><strong>The teacher must share the student's tokenizer, because it scores the student's token IDs</strong>. In SGLang mode the teacher scores the student's sampled token IDs directly, so the IDs must mean the same tokens to both models. A different architecture is fine; a different tokenizer is not. Megatron mode requires the same architecture.</p></details></section>
+<section><p><strong>Quiz:</strong> In the GLM-5.2 run, 128 trajectories may be in flight, yet only about 90 to 100 requests generate at once. Why, according to the report?</p><ol type="A"><li>The router drops 28 requests per step for load balancing</li><li>Trajectories waiting on a tool call hold their slot without generating</li><li>R3 reserves memory for 28 slots</li><li>The buffer capacity factor of 2.0 caps generation at 100</li></ol><details><summary>Answer</summary><p><strong>Trajectories waiting on a tool call hold their slot without generating</strong>. In agentic RL a trajectory spends time waiting for the sandbox to run a command. It still occupies one of the 128 in-flight slots, but no tokens are being generated for it, so the count of generating requests stays below the cap.</p></details></section>
+<p><a href="/courses/miles/8">← Moving a trillion parameters, and surviving dead engines</a>  ·  <a href="/courses/miles/10">LoRA RL and the multi-LoRA training service →</a></p>
+</main></div>
+  </body>
+</html>

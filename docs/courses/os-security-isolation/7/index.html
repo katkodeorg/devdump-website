@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Dropping privileges correctly, and sudo's Baron Samedit (OS security, privilege and isolation, lesson 7) | DevDump</title>
+    <meta name="description" content="Many daemons need root for a moment at startup: to bind port 22, read a private key or open a log file. After that, the safe move is to become an unprivileged user for good, so that a later bug runs with little power. This is dropping privileges, and it is easy to do half-way. You know real and…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/os-security-isolation/7" />
+    <meta property="og:title" content="Dropping privileges correctly, and sudo's Baron Samedit (OS security, privilege and isolation, lesson 7)" />
+    <meta property="og:description" content="Many daemons need root for a moment at startup: to bind port 22, read a private key or open a log file. After that, the safe move is to become an unprivileged user for good, so that a later bug runs with little power. This is dropping privileges, and it is easy to do half-way. You know real and…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/os-security-isolation/7" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/os-security-isolation.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Dropping privileges correctly, and sudo's Baron Samedit","url":"https://devdump.katkode.com/courses/os-security-isolation/7","isPartOf":{"@type":"Course","name":"OS security, privilege and isolation","url":"https://devdump.katkode.com/courses/os-security-isolation"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/os-security-isolation.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/os-security-isolation">OS security, privilege and isolation</a> · lesson 7 of 17</p><h1>Dropping privileges correctly, and sudo's Baron Samedit</h1>
+<p>Many daemons need root for a moment at startup: to bind port 22, read a private key or open a log file. After that, the safe move is to become an unprivileged user for good, so that a later bug runs with little power. This is <strong>dropping privileges</strong>, and it is easy to do half-way.</p>
+<p>You know real and effective user IDs from linux-for-security. There is a third: the <strong>saved set-user-ID</strong>, a stored copy of the effective UID that lets a process switch its effective UID back later (<code>credentials(7)</code>). If a daemon changes only its effective UID, root is still sitting in the saved slot, and injected code can simply switch back.</p>
+<figure><pre><code>/* VULNERABLE: looks like a drop, is not one */
+seteuid(pw-&gt;pw_uid);     /* only the effective UID changes; saved UID is still 0 */
+setgid(pw-&gt;pw_gid);      /* now fails with EPERM (no longer privileged), unchecked */
+/* supplementary groups are never cleared: root's groups stay attached */
+
+/* FIXED (Linux): groups first, then GIDs, then UIDs, check everything */
+static void drop_to(uid_t uid, gid_t gid)
+{
+    if (setgroups(0, NULL) != 0)       die(&quot;setgroups&quot;);    /* 1. extra groups  */
+    if (setresgid(gid, gid, gid) != 0) die(&quot;setresgid&quot;);    /* 2. real/eff/saved GID */
+    if (setresuid(uid, uid, uid) != 0) die(&quot;setresuid&quot;);    /* 3. real/eff/saved UID */
+    if (setuid(0) != -1)               die(&quot;regained root&quot;);/* 4. prove it is gone   */
+    if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0) die(&quot;no_new_privs&quot;);
+}</code></pre><figcaption>The fixed version compiles cleanly on macOS, given stub declarations for the Linux-only calls setresuid, setresgid and prctl. Order matters because changing GIDs and groups needs privilege that the UID change removes.</figcaption></figure>
+<p>Why the fixed version works:</p>
+<ul><li><strong>Groups, then GID, then UID.</strong> <code>setgroups</code> and <code>setresgid</code> need privilege (<code>CAP_SETGID</code>). Once the UIDs are no longer 0, that privilege is gone, so they must come first. rule POS36-C of the SEI CERT C Coding Standard (from Carnegie Mellon University's Software Engineering Institute) (Observe correct revocation order) says the same.</li><li><strong>All three IDs.</strong> <code>setresuid</code> sets real, effective and saved at once. When all three leave 0, the kernel clears the permitted and effective capability sets too (<code>capabilities(7)</code>).</li><li><strong>Check every return value.</strong> The <code>setresuid(2)</code> page calls omitting the check &quot;a grave security error&quot;; CERT POS37-C requires verifying the drop.</li><li><strong>no_new_privs.</strong> After <code>PR_SET_NO_NEW_PRIVS</code>, <code>execve</code> will never grant privileges again: setuid bits and file capabilities stop working for this process and its children. The flag cannot be unset.</li></ul>
+<figure><p><strong>Animation: Watching the IDs during a correct drop</strong></p><ol><li>The daemon starts as root, binds its port and opens its files.</li><li>Supplementary groups are cleared while the process still has the privilege to do it.</li><li>All three group IDs become the service group 999.</li><li>All three user IDs leave 0, so the kernel also empties the permitted and effective capability sets.</li><li>The self-test asks for root back. It must fail; if it ever succeeds, the program stops instead of running half-dropped.</li><li>No setuid program or file capability can raise this process or its children again.</li></ol></figure>
+<p><strong>Case: Baron Samedit (CVE-2021-3156).</strong> <code>sudo</code> is the opposite of a dropped process: a setuid-root program that must read untrusted input (the caller's arguments) while running as root. On 26 January 2021 the Qualys research team disclosed a heap buffer overflow in it. Any local user could exploit it, with or without a sudoers entry and without knowing a password. The bug was introduced in July 2011 and affected sudo 1.8.2 to 1.8.31p2 and 1.9.0 to 1.9.5p1 in their default configuration (the sudo project lists 1.7.7 to 1.7.10p9 as affected too).</p>
+<p>The mechanism: in shell mode (<code>-s</code> or <code>-i</code>) the sudo front end escapes special characters with backslashes, and the policy plugin removes those escapes again, copying arguments into a heap buffer sized from their lengths. If an argument ends in a single backslash, the copy loop steps over the string's terminating zero byte and keeps copying whatever follows. Normally impossible, because the front end had escaped every backslash; but run as <code>sudoedit -s</code>, the shell flag was set while the escaping step was skipped.</p>
+<figure><p><strong>Animation: Baron Samedit: an unescape loop runs past the end (simplified)</strong></p><ol><li>One argument ends in a lone backslash: A, B, backslash, then the zero byte that ends the string. Other data follows in memory. The buffer was sized for 4 bytes.</li><li>A and B are copied one by one.</li><li>At the backslash, the next byte is not a space, so the loop skips ahead one byte to the terminator and copies it, then advances again: from now points past the end of the string.</li><li>The loop only stops at a zero byte, so it copies X, Y and Z, which were never counted in the buffer size. Bytes land past the end of the heap buffer: an overflow inside a root process.</li><li>The fix: never skip onto the terminator, check the remaining space before every write, and unescape only when a command really runs through a shell.</li></ol></figure>
+<figure><pre><code>/* vulnerable (sudoers.c set_cmnd, as quoted by Qualys) */
+if (ISSET(sudo_mode, MODE_SHELL|MODE_LOGIN_SHELL)) {
+    for (to = user_args, av = NewArgv + 1; (from = *av); av++) {
+        while (*from) {
+            if (from[0] == '\\' &amp;&amp; !isspace((unsigned char)from[1]))
+                from++;                   /* may step onto the final '\0' */
+            *to++ = *from++;              /* ... and then past it */
+        }
+        *to++ = ' ';
+    }
+}
+
+/* fixed (sudo commit 1f863857, released in 1.9.5p2 and 1.8.32) */
+if (ISSET(sudo_mode, MODE_SHELL|MODE_LOGIN_SHELL) &amp;&amp;
+        ISSET(sudo_mode, MODE_RUN)) {     /* only when a command really runs */
+    for (to = user_args, av = NewArgv + 1; (from = *av); av++) {
+        while (*from) {
+            if (from[0] == '\\' &amp;&amp; from[1] != '\0' &amp;&amp;
+                    !isspace((unsigned char)from[1]))
+                from++;                   /* never skip the terminator */
+            if (size - (to - user_args) &lt; 1)
+                return NOT_FOUND_ERROR;   /* bounds check before every write */
+            *to++ = *from++;
+        }
+        ...</code></pre><figcaption>Trimmed from the Qualys advisory and the fix commit by Todd C. Miller, the sudo maintainer (logging calls shortened). Three independent fixes: the shell-mode condition now matches the escaping condition, the loop cannot step onto the terminator, and every write is bounds-checked.</figcaption></figure>
+<p><strong>Defender view.</strong> Patch to sudo 1.9.5p2 or 1.8.32 or a vendor build; the sudo project said there was no workaround. Its advisory gives a safe check: on a vulnerable sudo, <code>sudoedit -s /</code> prompts for a password or prints <code>sudoedit: /: not a regular file</code>; a patched one prints a usage message. The bigger lesson: sudo parsed hostile input as root, before any policy decision. The next lesson shows the design that avoids that. Ubuntu 25.10 also made sudo-rs, a rewrite of sudo in the memory-safe language Rust, its default sudo.</p>
+<section><p><strong>Quiz:</strong> A daemon calls <code>seteuid(1000)</code> after startup and nothing else. An attacker gets code execution in it. What can the attacker do?</p><ol type="A"><li>Nothing more than uid 1000 could</li><li>Load kernel modules, but not read files</li><li>Only read files owned by 1000</li><li>Call seteuid(0) and become root again, because the saved set-user-ID is still 0</li></ol><details><summary>Answer</summary><p><strong>Call seteuid(0) and become root again, because the saved set-user-ID is still 0</strong>. seteuid changes only the effective UID. The saved set-user-ID still holds 0, and an unprivileged process may set its effective UID to its saved one. A real drop changes all three IDs (setresuid) and then checks that setuid(0) fails.</p></details></section>
+<section><p><strong>Quiz:</strong> Why must setresgid come before setresuid when dropping from root?</p><ol type="A"><li>It does not matter</li><li>setresuid resets the groups automatically</li><li>Group IDs are checked first by the kernel</li><li>After the UIDs leave 0 the process loses the capability needed to change GIDs, so a later setresgid would fail and leave root's group in place</li></ol><details><summary>Answer</summary><p><strong>After the UIDs leave 0 the process loses the capability needed to change GIDs, so a later setresgid would fail and leave root's group in place</strong>. Changing GIDs and supplementary groups needs CAP_SETGID. Dropping the UIDs first clears the capabilities, so the group change fails, and if the return value is not checked the process keeps group 0.</p></details></section>
+<p><a href="/courses/os-security-isolation/6">← Linux capabilities: splitting root into pieces</a>  ·  <a href="/courses/os-security-isolation/8">Privilege separation: OpenSSH's design case →</a></p>
+</main></div>
+  </body>
+</html>

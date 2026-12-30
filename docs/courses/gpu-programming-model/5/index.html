@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Cooperating inside a block: shared memory, barriers and clusters (CUDA and Metal programming model: threads, blocks, warps, lesson 5) | DevDump</title>
+    <meta name="description" content="Threads of one block can cooperate because they live on the same SM. Two tools make that possible: - Shared memory: an on-chip scratchpad declared with shared, visible to all threads of the block and alive for the block's lifetime. It is carved out of the same physical storage as the L1 cache (the…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/gpu-programming-model/5" />
+    <meta property="og:title" content="Cooperating inside a block: shared memory, barriers and clusters (CUDA and Metal programming model: threads, blocks, warps, lesson 5)" />
+    <meta property="og:description" content="Threads of one block can cooperate because they live on the same SM. Two tools make that possible: - Shared memory: an on-chip scratchpad declared with shared, visible to all threads of the block and alive for the block's lifetime. It is carved out of the same physical storage as the L1 cache (the…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/gpu-programming-model/5" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/gpu-programming-model.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Cooperating inside a block: shared memory, barriers and clusters","url":"https://devdump.katkode.com/courses/gpu-programming-model/5","isPartOf":{"@type":"Course","name":"CUDA and Metal programming model: threads, blocks, warps","url":"https://devdump.katkode.com/courses/gpu-programming-model"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/gpu-programming-model.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/gpu-programming-model">CUDA and Metal programming model: threads, blocks, warps</a> · lesson 5 of 9</p><h1>Cooperating inside a block: shared memory, barriers and clusters</h1>
+<p>Threads of one block can cooperate because they live on the same SM. Two tools make that possible:</p>
+<ul><li><strong>Shared memory</strong>: an on-chip scratchpad declared with <code>__shared__</code>, visible to all threads of the block and alive for the block's lifetime. It is carved out of the same physical storage as the L1 cache (the SM's own first-level cache) and has much higher bandwidth and lower latency than global memory, the GPU's main DRAM from lesson 1.</li><li><strong><code>__syncthreads()</code></strong>: a block-wide barrier. No thread passes it until every non-exited thread of the block has reached it, and all memory writes before the barrier are visible to all participating threads after it.</li></ul>
+<figure><pre><code>// assumes blockDim.x == 128
+__global__ void blockSum(int* input, int* output)
+{
+    __shared__ int s[128];
+    s[threadIdx.x] = input[blockDim.x * blockIdx.x + threadIdx.x];
+    __syncthreads();                    // every write to s is now visible
+    if (threadIdx.x == 0) {
+        int sum = 0;
+        for (int i = 0; i &lt; blockDim.x; ++i) sum += s[i];
+        output[blockIdx.x] = sum;       // one result per block
+    }
+}</code></pre><figcaption>Adapted from the CUDA guide's __syncthreads example: each thread stages one value, then thread 0 sums the block.</figcaption></figure>
+<section><p><strong>Predict:</strong> Delete the <code>__syncthreads()</code> line. Thread 0 is in warp 0, which may run well ahead of warps 1 to 3. What can thread 0 read?</p><details><summary>Answer</summary><p>Some of <code>s[32..127]</code> may not have been written yet, so thread 0 can add stale or garbage values. This is a <strong>data race</strong>: one thread reads a location while another may still be writing it, and nothing orders the two. Racecheck (lesson 3) reports it as a read-after-write (RAW) or write-after-read (WAR) hazard, depending on which access happened first. The bug is timing dependent: it may pass every test on one GPU and fail on another. Shared memory is not initialized for you.</p></details></section>
+<figure><p><strong>Animation: A data race in shared memory (8-thread toy block)</strong></p><ol><li>Simplified to 8 threads in 2 groups of 4 (think: two warps). Shared memory starts with unknown contents.</li><li>No barrier: the first group has stored its values, the second has not, and thread 0 already starts summing. It reads 1 + 2 + 3 + 4 plus four garbage values.</li><li>With __syncthreads(): nobody passes the barrier until all 8 stores are done, so thread 0 reads every value and gets 36.</li></ol></figure>
+<figure><p><strong>Animation: Warps of one 128-thread block meeting at __syncthreads()</strong></p><ol><li>Illustrative timings: the 4 warps finish their stores at different times because the scheduler interleaves them.</li><li>Early warps wait at the barrier (muted) until the last warp arrives at step 7. Only then does thread 0 in warp 0 start the sum.</li><li>Bug: the barrier sits inside <code>if (threadIdx.x &lt; 64)</code>. Warps 2 and 3 never reach it, so warps 0 and 1 may wait forever. The guide calls this undefined behavior: it may hang or misbehave.</li></ol></figure>
+<aside><strong>Warn:</strong> <p><code>__syncthreads()</code> may appear in conditional code only if the condition evaluates the same way for every thread in the block. Otherwise execution may hang or produce unintended side effects. Hoist the barrier out of the branch.</p></aside>
+<p><strong>Thread block clusters.</strong> Compute capability 9.0 (Hopper) added an optional level between block and grid. A <strong>cluster</strong> groups adjacent blocks of the grid (in 1, 2 or 3 dimensions) and guarantees they are scheduled <em>at the same time</em> on SMs of one <strong>GPC</strong> (graphics processing cluster, a group of SMs). That co-scheduling is what makes cross-block cooperation safe inside a cluster:</p>
+<ul><li><code>cluster.sync()</code> is a barrier across all blocks of the cluster. It comes from Cooperative Groups, CUDA's library for naming a group of threads (a warp, a block, a cluster) and synchronizing it.</li><li><strong>Distributed shared memory</strong> (DSMEM): a block can read, write and do atomic operations (a read-modify-write such as an add done as one indivisible step, so simultaneous updates are not lost) on the shared memory of other blocks in its cluster, via <code>cluster.map_shared_rank()</code>, which takes an address and a block's rank (its index inside the cluster) and returns the matching address in that block's shared memory.</li></ul>
+<p>The maximum <em>portable</em> cluster size, the size guaranteed to launch on every GPU that supports clusters (GPUs or partitions with fewer than 8 SMs allow less), is 8 blocks; H100, NVIDIA's Hopper data-center GPU, allows 16 with an explicit non-portable opt-in. Clusters do not change the grid's dimensions or block indices.</p>
+<figure><pre><code>// compile-time cluster shape: pairs of blocks along x
+__global__ void __cluster_dims__(2, 1, 1) kernel(float* p)
+{
+    namespace cg = cooperative_groups;
+    cg::cluster_group cluster = cg::this_cluster();
+    unsigned rank = cluster.block_rank();   // 0 or 1 inside the pair
+    // ... use shared memory, then make it visible cluster-wide:
+    cluster.sync();
+}
+// host: grid of 4 blocks (a multiple of the cluster size) = 2 clusters
+// kernel&lt;&lt;&lt;4, 32&gt;&gt;&gt;(p);</code></pre><figcaption>Cluster syntax from the guide's language extensions chapter; sizes can also be set at runtime with cudaLaunchKernelEx, the launch call that accepts extra launch attributes such as the cluster size.</figcaption></figure>
+<figure><p><strong>Animation: A grid of 4 blocks launched as 2 clusters of 2</strong></p><ol><li>Same grid as before: 4 blocks. Specifying a cluster size of 2 groups adjacent blocks 0 and 1, and 2 and 3. Block indices are unchanged.</li><li>Each cluster's blocks are launched together on SMs of a single GPC, so they are guaranteed to be running at the same time.</li><li>Inside a cluster, blocks can access each other's shared memory and meet at cluster.sync(). Across clusters (block 1 and block 2) the old rule still holds: no ordering, no waiting.</li></ol></figure>
+<section><p><strong>Quiz:</strong> A kernel uses a 48 KB shared-memory tile and <code>__syncthreads()</code>. A teammate proposes having block 7 read the tile that block 3 just loaded, to save a global memory read. When is that allowed?</p><ol type="A"><li>Always: shared memory is shared by the whole grid</li><li>Never, under any launch configuration</li><li>Only if blocks 3 and 7 are in the same thread block cluster, using distributed shared memory and cluster.sync() on compute capability 9.0 or later</li><li>Only if both blocks call __syncthreads() first</li></ol><details><summary>Answer</summary><p><strong>Only if blocks 3 and 7 are in the same thread block cluster, using distributed shared memory and cluster.sync() on compute capability 9.0 or later</strong>. Ordinary shared memory is private to one block. Clusters (compute capability 9.0 and later) let blocks in the same cluster map each other's shared memory, because the cluster's blocks are co-scheduled. With a portable cluster size of at most 8, blocks 3 and 7 would need a cluster shape that contains both, which a 1D cluster of 8 starting at block 0 does. __syncthreads() never reaches across blocks.</p></details></section>
+<section><p><strong>Quiz:</strong> Which barrier placement is valid?</p><ol type="A"><li><code>if (blockIdx.x % 2 == 0) { __syncthreads(); }</code></li><li><code>if (threadIdx.x % 2 == 0) { __syncthreads(); }</code></li><li><code>if (threadIdx.x &lt; 64) { __syncthreads(); }</code></li><li><code>for (int k = 0; k &lt; threadIdx.x; ++k) __syncthreads();</code></li></ol><details><summary>Answer</summary><p><strong><code>if (blockIdx.x % 2 == 0) { __syncthreads(); }</code></strong>. blockIdx.x is the same for every thread in a block, so the condition is uniform across the block and either all of its threads reach the barrier or none do. The other three depend on threadIdx, so some threads of the block skip or repeat the barrier: undefined behavior.</p></details></section>
+<p><a href="/courses/gpu-programming-model/4">← Warps and SIMT: 32 threads, one instruction, and divergence</a>  ·  <a href="/courses/gpu-programming-model/6">Atomics and parallel reduction: combining results across threads →</a></p>
+</main></div>
+  </body>
+</html>

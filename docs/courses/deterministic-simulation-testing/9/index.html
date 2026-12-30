@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>From failing seed to fix: shrinking, triage and keeping reproductions (Deterministic simulation testing: replayable chaos in distributed code, lesson 9) | DevDump</title>
+    <meta name="description" content="Seed 476 from the lab fails, and replaying it is easy. But its fault schedule holds 42 faults (21 crashes with their restarts), and only some of them matter. Reading a run with 42 faults to find the 4 that cause the bug is slow work. This lesson covers the part of DST that starts after the red…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/deterministic-simulation-testing/9" />
+    <meta property="og:title" content="From failing seed to fix: shrinking, triage and keeping reproductions (Deterministic simulation testing: replayable chaos in distributed code, lesson 9)" />
+    <meta property="og:description" content="Seed 476 from the lab fails, and replaying it is easy. But its fault schedule holds 42 faults (21 crashes with their restarts), and only some of them matter. Reading a run with 42 faults to find the 4 that cause the bug is slow work. This lesson covers the part of DST that starts after the red…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/deterministic-simulation-testing/9" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/deterministic-simulation-testing.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"From failing seed to fix: shrinking, triage and keeping reproductions","url":"https://devdump.katkode.com/courses/deterministic-simulation-testing/9","isPartOf":{"@type":"Course","name":"Deterministic simulation testing: replayable chaos in distributed code","url":"https://devdump.katkode.com/courses/deterministic-simulation-testing"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/deterministic-simulation-testing.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/deterministic-simulation-testing">Deterministic simulation testing: replayable chaos in distributed code</a> · lesson 9 of 9</p><h1>From failing seed to fix: shrinking, triage and keeping reproductions</h1>
+<p>Seed 476 from the lab fails, and replaying it is easy. But its fault schedule holds 42 faults (21 crashes with their restarts), and only some of them matter. Reading a run with 42 faults to find the 4 that cause the bug is slow work. This lesson covers the part of DST that starts after the red light: making the failure small, grouping thousands of failures by cause, and keeping a reproduction that survives the next commit.</p>
+<p><strong>Shrinking</strong> needs the run's inputs to be data. In the lab the fault schedule is drawn up front from its own generator as a plain list such as <code>(139, 'crash', 1)</code>, so the simulator can be rerun with any subset of it while everything else still comes from the seed. The search is <strong>delta debugging</strong> (Zeller and Hildebrandt, 2002), whose minimizing algorithm is called <em>ddmin</em>: split the list into $n$ chunks and test each chunk on its own and each complement (the list minus one chunk); if the failure persists, keep the smaller list; if no removal works, double $n$ and try finer chunks. It stops at a <strong>1-minimal</strong> list, one where removing any single fault makes the failure disappear. Their paper reduced a Mozilla crash from 95 user actions to 3 in 82 test runs.</p>
+<figure><pre><code>from dst_raft import Sim, run_seed
+
+def fails(seed, bugs, sched, want):            # rerun with this schedule only
+    return run_seed(seed, bugs, schedule=sched)[0] == want
+
+def ddmin(seed, bugs, sched, want, log):
+    n = 2
+    while len(sched) &gt;= 2:
+        size = len(sched) // n
+        chunks = [sched[i*size:(i+1)*size] if i &lt; n-1 else sched[i*size:] for i in range(n)]
+        reduced = False
+        for i in range(n):                         # try each complement
+            cand = [f for j, c in enumerate(chunks) if j != i for f in c]
+            ok = fails(seed, bugs, cand, want); log.append((len(cand), ok))
+            if ok:
+                sched, n, reduced = cand, max(n - 1, 2), True
+                break
+        if not reduced:
+            if n &gt;= len(sched): break
+            n = min(len(sched), 2 * n)
+    return sched
+
+full, log = Sim(476, (&quot;votedFor&quot;,)).schedule, []
+small = ddmin(476, (&quot;votedFor&quot;,), list(full), &quot;ElectionSafety&quot;, log)
+print(len(full), &quot;faults -&gt;&quot;, len(small), &quot;in&quot;, len(log), &quot;runs:&quot;, small)</code></pre><figcaption>The lab's shrinker, a compact version of ddmin that tries complements only. <code>fails</code> reruns the seed with a candidate schedule and checks for the same oracle failure. Real output: <code>42 faults -&gt; 4 in 21 runs:</code> and the 4 faults listed below.</figcaption></figure>
+<figure><p><strong>Animation: Shrinking seed 476's fault schedule</strong></p><ol><li>The full schedule: 42 faults. Run 1 removed the first half and the failure vanished; run 2 removed the second half and it still failed.</li><li>Halving again: 21 to 10 at run 4, then 10 to 5 at run 6. Each accepted step kept the ElectionSafety failure.</li><li>Finer chunks: removing 1 of the 5 faults still failed at run 17. Four more runs removed each remaining fault in turn and the failure vanished every time, so 4 faults are 1-minimal. 21 runs in total.</li></ol></figure>
+<p>The 4 survivors read like the bug report: crash n1 at 139 ms, crash n2 at 522 ms, restart n1 at 865 ms, restart n2 at 905 ms. That is the story from the lab, with nothing else in the way. Seed 2171 (bug 2) shrank far less: from 30 faults to 16 in 128 runs, and that 16 is still 1-minimal. The likely reason is that removing a fault changes every later random draw. The network's drops and latencies come from one shared generator, so a run with one crash fewer draws different latencies for every later message, and the precise schedule bug 2 needs usually falls apart. Shrinking works best when each class of decision draws from its own stream, which is why the lab already draws the fault schedule, client request times and each node's timers from separate generators; only the network and the choice of which node receives each client command still share one.</p>
+<p><strong>Triage.</strong> One bug can fail thousands of seeds, and a real suite has several bugs at once. Running the lab's 10,000 seeds with both bugs on (<code>python3 dst_raft.py votedFor oldTermCommit</code>) gave 37 failures in two buckets, keyed by the failing oracle: <code>ElectionSafety</code>, 34 seeds starting at 476, and <code>StateMachineSafety</code>, 3 seeds starting at 2171. Bucket by a <strong>failure signature</strong> (which oracle or assertion fired, and where), investigate one small, early seed per bucket, and count the rest. Signatures are a starting point, not proof: one bug can trip several oracles, and two bugs can trip the same one.</p>
+<figure><p><strong>Animation: From a night of failures to regression tests</strong></p><ol><li>37 of 10,000 seeds fail. Grouping by the oracle that fired gives two buckets, so two investigations, not 37.</li><li>Shrink the smallest seed in each bucket: seed 476's 42 faults become 4.</li><li>Keep the seed and commit for exact replay, and the shrunk schedule as data. Neither survives code changes well, as the next experiment shows.</li><li>The durable artifact is a targeted test that builds the scenario directly through the step function and checks the invariant, independent of timing.</li></ol></figure>
+<p><strong>Keeping reproductions alive.</strong> Lesson 8 showed that a seed replays exactly only on the code that produced it. How fragile is that? In the lab, change the leader's heartbeat interval from 50 ms to 60 ms, leave both bugs in, and rerun the same 10,000 seeds. Bug 1 now fails 42 seeds, but only 7 of the original 34 still fail. Bug 2 fails 3 seeds, none of them the original three. Seed 476 happened to survive the change, but its 4-fault shrunk schedule passed under the new heartbeat. An unrelated tuning change made almost every stored reproduction stop reproducing, with the bugs still present.</p>
+<figure><pre><code>import random
+from dst_raft import Node
+
+def test_vote_survives_restart(bugs):
+    ids = [0, 1, 2]
+    n2 = Node(2, ids, (0, None, ()), random.Random(0), bugs)
+    n2.step(0, (&quot;start&quot;,))
+    outs = n2.step(300, (&quot;timer&quot;, n2.timer_gen))      # n2 times out: term 1, votes for itself
+    durable = [o[1] for o in outs if o[0] == &quot;persist&quot;][-1]
+    n2 = Node(2, ids, durable, random.Random(1), bugs)  # crash, then reboot from disk
+    outs = n2.step(400, (&quot;msg&quot;, (&quot;vote_req&quot;, 1, 1, 0, 0)))  # n1 asks for a vote in term 1
+    granted = [o[2][3] for o in outs if o[0] == &quot;send&quot;][0]
+    return &quot;FAIL: voted twice in term 1&quot; if granted else &quot;pass&quot;
+
+print(&quot;fixed code:&quot;, test_vote_survives_restart(set()))
+print(&quot;votedFor bug:&quot;, test_vote_survives_restart({&quot;votedFor&quot;}))</code></pre><figcaption>A targeted regression test for bug 1, written against the sans-IO step function. Real output: <code>fixed code: pass</code> and <code>votedFor bug: FAIL: voted twice in term 1</code>.</figcaption></figure>
+<p>That test does not depend on timing, latency or the random stream. It builds the exact situation (vote, crash, reboot from durable state, a second request in the same term) and checks the invariant. It fails on the buggy code and passes on the fix, and it will keep meaning the same thing after the heartbeat changes. The sans-IO seam made it a dozen lines. TigerBeetle keeps such cases in <code>replica_test.zig</code>, using the same simulation infrastructure for specific cases that are hard or slow to reach at random.</p>
+<section><p><strong>Quiz:</strong> ddmin shrank seed 476's 42 faults to 4 and reported the result 1-minimal. What does that guarantee?</p><ol type="A"><li>No schedule with fewer than 4 faults can make this seed fail</li><li>Removing any one of the 4 faults makes this failure disappear on this code</li><li>All 4 faults are needed to trigger bug 1 under any seed</li><li>The 4-fault schedule will keep reproducing the bug after unrelated code changes</li></ol><details><summary>Answer</summary><p><strong>Removing any one of the 4 faults makes this failure disappear on this code</strong>. 1-minimal is a local guarantee: ddmin checked that dropping each single remaining fault loses the failure. A different, smaller schedule could still fail, the result says nothing about other seeds, and the heartbeat experiment showed this exact 4-fault schedule passing after a 50 to 60 ms change while bug 1 was still present.</p></details></section>
+<p><strong>Is the search reaching anything?</strong> Conditional coverage counters, FoundationDB's <code>TEST()</code> macro (now called <code>CODE_PROBE</code>) from lesson 6, answer that. The lab counted two conditions over 10,000 swarm seeds. <em>A follower truncated conflicting log entries</em> happened in 2,317 seeds with the correct code. <em>A node rebooted while holding a vote for its current term</em> happened in 5,021 seeds with the correct code and in <strong>zero</strong> with bug 1, because the bug erases the very state the counter looks for. A counter stuck at zero means either the simulation never drives the system there, or the code cannot get there; both deserve a look.</p>
+<p>Antithesis pushes this further. Its documentation describes treating each event in a run, every committed transaction and every injected fault, as a point where a new timeline can start, so one test run becomes a branching tree of timelines it calls a multiverse. Coverage instrumentation sends continuous feedback, and a guidance component steers the search toward new and interesting states instead of starting every run from scratch. Because the environment is deterministic, any branch that finds a bug can be replayed.</p>
+<aside><strong>Key:</strong> <p>A failing seed is the start of the work. Record faults as data so you can shrink them, bucket failures by signature, and turn each diagnosed bug into a targeted test, because a seed stops meaning the same thing as soon as the code changes.</p></aside>
+<section><p><strong>Quiz:</strong> Shrinking seed 2171 stopped at 16 of 30 faults even though most of them look irrelevant. What change to the simulator would most help the shrinker?</p><ol type="A"><li>Draw each class of decision (each node's network traffic, each fault, client requests) from its own generator, so removing one fault perturbs fewer later draws</li><li>Raise the drop rate so failures become more common</li><li>Stop checking Log Matching, so runs are faster</li><li>Use a cryptographic random number generator</li></ol><details><summary>Answer</summary><p><strong>Draw each class of decision (each node's network traffic, each fault, client requests) from its own generator, so removing one fault perturbs fewer later draws</strong>. ddmin assumes that removing an irrelevant fault leaves the rest of the run alone. With one shared generator, removing a crash shifts every later latency and drop, so the failure often vanishes for reasons unrelated to that crash. Separate streams localize the effect. Speed or randomness quality do not address the cause.</p></details></section>
+<p><a href="/courses/deterministic-simulation-testing/8">← Replaying failures, the limits of DST, and who uses it</a>  </p>
+</main></div>
+  </body>
+</html>

@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>JavaScript engines: tiers, shapes and stale assumptions (Browser security internals: architecture, sandboxes and patch gaps, lesson 8) | DevDump</title>
+    <meta name="description" content="Plain idea: a JavaScript engine is a compiler that takes its input from strangers and has to guess the types of everything to run fast. When a guess or a cached decision stays in use after the page has changed the facts, the engine reads one kind of value as another. That is a type confusion.…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/browser-security-internals/8" />
+    <meta property="og:title" content="JavaScript engines: tiers, shapes and stale assumptions (Browser security internals: architecture, sandboxes and patch gaps, lesson 8)" />
+    <meta property="og:description" content="Plain idea: a JavaScript engine is a compiler that takes its input from strangers and has to guess the types of everything to run fast. When a guess or a cached decision stays in use after the page has changed the facts, the engine reads one kind of value as another. That is a type confusion.…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/browser-security-internals/8" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/browser-security-internals.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"JavaScript engines: tiers, shapes and stale assumptions","url":"https://devdump.katkode.com/courses/browser-security-internals/8","isPartOf":{"@type":"Course","name":"Browser security internals: architecture, sandboxes and patch gaps","url":"https://devdump.katkode.com/courses/browser-security-internals"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/browser-security-internals.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/browser-security-internals">Browser security internals: architecture, sandboxes and patch gaps</a> · lesson 8 of 15</p><h1>JavaScript engines: tiers, shapes and stale assumptions</h1>
+<p>Plain idea: a JavaScript engine is a compiler that takes its input from strangers and has to guess the types of everything to run fast. When a guess or a cached decision stays in use after the page has changed the facts, the engine reads one kind of value as another. That is a <strong>type confusion</strong>. CISA's Known Exploited Vulnerabilities catalog (November 2026 edition) lists 41 V8 entries, 20 of them named as type confusions.</p>
+<p>Tiny example: the engine decides &quot;property <code>a</code> lives in slot 0&quot; and is about to write there. Before it writes, page script runs and moves <code>a</code> to slot 1. The engine writes slot 0 anyway, over whatever lives there now.</p>
+<p><strong>Tiers.</strong> V8 runs code in stages, according to the <a href="https://v8.dev/blog/maglev">Maglev announcement</a> (December 2023): every function is first compiled to bytecode and run by <strong>Ignition</strong>, the interpreter; hot functions are turned into machine code by <strong>Sparkplug</strong>, a fast baseline compiler added in 2021; hotter ones by <strong>Maglev</strong>, an optimizing compiler that produces &quot;good enough code, fast enough&quot; (shipped in Chrome M117); and the hottest by <strong>TurboFan</strong>, the optimizing compiler aimed at peak speed. A <strong>JIT</strong> (just-in-time) compiler is one that generates machine code while the program runs, just before it is needed.</p>
+<p><strong>Shapes.</strong> JavaScript objects behave like dictionaries, but V8 gives every object a <strong>hidden class</strong> describing its shape. <a href="https://v8.dev/blog/fast-properties">V8's write-up on fast properties</a> explains that the hidden class maps property names to their positions in the object, giving the engine a fast way to identify an object's shape; objects built the same way share one. Optimized code checks the hidden class once and then reads fields at fixed offsets. Every such check is an assumption the engine must keep true or throw away.</p>
+<p><strong>CVE-2021-30551 (June 2021).</strong> Google's Threat Analysis Group (TAG) found this V8 type confusion exploited on Chrome 91.0.4472.77; <a href="https://chromereleases.googleblog.com/2021/06/stable-channel-update-for-desktop.html">Chrome 91.0.4472.101</a> fixed it on 9 June 2021. TAG's <a href="https://blog.google/threat-analysis-group/how-we-protect-users-0-day-attacks/">account of the campaign</a> says targets were believed to be in Armenia and received one-time links by email; the attackers fingerprinted each visitor before deciding to deliver the exploit. TAG assessed that a commercial surveillance vendor built and sold the exploits, and Citizen Lab (a research lab at the University of Toronto's Munk School) later tied the activity to the spyware vendor Candiru.</p>
+<p>Root cause, from Project Zero's analysis by Sergei Glazunov (not linked here because the page includes trigger code): a DOM object type, <code>HTMLEmbedElement</code>, has a property <em>interceptor</em>, a hook that runs on property access and can run page JavaScript. During a property store V8 consulted the interceptor, the page's script defined the same property on the object meanwhile, and V8 then added a <em>second</em> property with that name, leaving the object corrupted. The fix, V8 commit <a href="https://chromium.googlesource.com/v8/v8/+/f9857fdf743eeb263aec3944259ad811f564291b">Fix handling of interceptors</a> by Igor Sheludko, restarts the lookup after the interceptor so changes made by user code are seen.</p>
+<figure><p><strong>Animation: A toy store whose decision goes stale</strong></p><ol><li>The object's shape (its hidden class, in the toy a dict) says a is a number in slot 0 and b is an object reference in slot 1, pointing at an Array.</li><li>store looks up a: slot 0, kind num. The kind check passes. The decision 'write slot 0' is now made.</li><li>Page code runs in the middle of the store (in V8's case, an interceptor). It swaps the layout: b now lives in slot 0.</li><li>The store writes the number 0x2000 into slot 0, which the shape now says holds b, an object reference.</li><li>Optimized code loads b, sees kind obj, and treats 0x2000 as an object address. A number the page chose is now read as an object: type confusion.</li><li>With the fix (the recheck in the full toy below), the lookup is redone after the callback, as V8's patch restarts its lookup. The write lands in a's new slot and b still points at the Array.</li></ol></figure>
+<figure><pre><code># Toy engine: a shape maps property -&gt; (slot, kind). Slots hold raw
+# numbers; kind says whether the number is a value or a heap address.
+HEAP = {0x1000: &quot;Array(len=2)&quot;, 0x2000: &quot;another object's bytes&quot;}
+
+class Obj:
+    def __init__(self):
+        self.shape = {&quot;a&quot;: (0, &quot;num&quot;), &quot;b&quot;: (1, &quot;obj&quot;)}
+        self.slots = [7, 0x1000]
+
+def relayout(o):              # page script that runs inside the store
+    o.shape = {&quot;b&quot;: (0, &quot;obj&quot;), &quot;a&quot;: (1, &quot;num&quot;)}
+    o.slots = [o.slots[1], o.slots[0]]
+
+def store(o, name, raw, kind, callback, recheck):
+    slot, k = o.shape[name]            # look up and check kind once
+    if k != kind:
+        raise TypeError(&quot;kind mismatch&quot;)
+    callback(o)                        # user code runs here
+    if recheck:                        # the fix: look up again
+        slot, k = o.shape[name]
+        if k != kind:
+            raise TypeError(&quot;kind mismatch&quot;)
+    o.slots[slot] = raw
+
+def load_b(o):                         # optimized code trusts the shape
+    slot, kind = o.shape[&quot;b&quot;]
+    return HEAP.get(o.slots[slot], &quot;?&quot;) if kind == &quot;obj&quot; else o.slots[slot]
+
+for recheck in (False, True):
+    o = Obj()
+    store(o, &quot;a&quot;, 0x2000, &quot;num&quot;, relayout, recheck)
+    print(f&quot;recheck={recheck!s:5} slots={[hex(s) for s in o.slots]} b -&gt; {load_b(o)}&quot;)</code></pre><figcaption>The full toy, with the fix as a recheck flag. Toy model: real engines use maps, descriptors and compiled code, not Python dicts.</figcaption></figure>
+<figure><pre><code>recheck=False slots=['0x2000', '0x7'] b -&gt; another object's bytes
+recheck=True  slots=['0x1000', '0x2000'] b -&gt; Array(len=2)</code></pre><figcaption>Output of python3 l8_interp.py.</figcaption></figure>
+<aside><strong>Key:</strong> <p>The recurring root cause: the engine makes a decision (a slot, a type, &quot;this check is redundant&quot;), then lets user JavaScript run (a getter, a setter, an interceptor, a valueOf call), then acts on the old decision. Fixes either re-validate after any point where user code can run, or make that point impossible.</p></aside>
+<aside><strong>Warn:</strong> <p>Misconception: &quot;rewrite the engine in a memory-safe language and this goes away.&quot; The V8 sandbox post points out that when a compiler is part of the attack surface, a memory-safe implementation language cannot guarantee the code it <em>generates</em> is safe. That is why V8 adds containment (lesson 10) instead of relying on the language alone.</p></aside>
+<section><p><strong>Quiz:</strong> In the toy, which change fixes the bug without slowing every store by much?</p><ol type="A"><li>Look the property up again after the callback has run, and re-check its kind</li><li>Remove the kind check</li><li>Run the callback after the write</li><li>Make slots a tuple</li></ol><details><summary>Answer</summary><p><strong>Look the property up again after the callback has run, and re-check its kind</strong>. Re-validating after user code runs is the fix pattern the V8 patch follows. Running the callback after the write changes behaviour JavaScript relies on, and removing checks makes things worse.</p></details></section>
+<section><p><strong>Quiz:</strong> Why is a V8 type confusion rated High rather than Critical by default?</p><ol type="A"><li>V8 bugs cannot corrupt memory</li><li>Type confusions are never exploited</li><li>Code execution from it stays inside the sandboxed renderer unless another bug escapes</li><li>V8 runs in the browser process</li></ol><details><summary>Answer</summary><p><strong>Code execution from it stays inside the sandboxed renderer unless another bug escapes</strong>. V8 runs in the renderer, so even a fully exploited type confusion gives code execution inside the sandbox, the guideline's High case. It becomes part of a Critical chain only with an escape like those in lesson 6.</p></details></section>
+<p><a href="/courses/browser-security-internals/7">← Extensions: isolated worlds, permissions and Manifest V3</a>  ·  <a href="/courses/browser-security-internals/9">Bounds-check elimination: when the optimizer proves the wrong thing →</a></p>
+</main></div>
+  </body>
+</html>

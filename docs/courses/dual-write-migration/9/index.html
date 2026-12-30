@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Lock-safe DDL in PostgreSQL and MySQL (Online data migration (dual-write and backfill), lesson 9) | DevDump</title>
+    <meta name="description" content="Many schema changes need no copy at all: the database can do them in place, some in milliseconds. But even those have a trap that takes production down. A tiny example on a throwaway PostgreSQL 17 cluster, with a users table of 1,000 rows: - Session 1 opens a transaction, reads users, and then…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/dual-write-migration/9" />
+    <meta property="og:title" content="Lock-safe DDL in PostgreSQL and MySQL (Online data migration (dual-write and backfill), lesson 9)" />
+    <meta property="og:description" content="Many schema changes need no copy at all: the database can do them in place, some in milliseconds. But even those have a trap that takes production down. A tiny example on a throwaway PostgreSQL 17 cluster, with a users table of 1,000 rows: - Session 1 opens a transaction, reads users, and then…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/dual-write-migration/9" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/dual-write-migration.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Lock-safe DDL in PostgreSQL and MySQL","url":"https://devdump.katkode.com/courses/dual-write-migration/9","isPartOf":{"@type":"Course","name":"Online data migration (dual-write and backfill)","url":"https://devdump.katkode.com/courses/dual-write-migration"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/dual-write-migration.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/dual-write-migration">Online data migration (dual-write and backfill)</a> · lesson 9 of 10</p><h1>Lock-safe DDL in PostgreSQL and MySQL</h1>
+<p>Many schema changes need no copy at all: the database can do them in place, some in milliseconds. But even those have a trap that takes production down. A tiny example on a throwaway PostgreSQL 17 cluster, with a <code>users</code> table of 1,000 rows:</p>
+<ul><li>Session 1 opens a transaction, reads <code>users</code>, and then sits idle for 4 seconds, like a request stuck in a slow handler.</li><li>Session 2 runs <code>ALTER TABLE users ADD COLUMN display_name text</code>, a change that only touches the catalog.</li><li>Session 3, an ordinary request, runs <code>SELECT count(*) FROM users</code>.</li></ul>
+<figure><pre><code>-- session 1: begin; select count(*) from users; select pg_sleep(4); commit;
+-- session 2 (0.5 s later): alter table users add column display_name text;
+-- session 3 (1.0 s later): select count(*) from users;
+  pid  | blocked_by | wait_event_type |                       q
+-------+------------+-----------------+-------------------------------------------
+ 23359 | {}         | Timeout         | begin; select count(*) from users; select
+ 23391 | {23359}    | Lock            |  alter table users add column display_name
+ 23410 | {23391}    | Lock            | select count(*) from users
+reader: waited 2.99 s
+DDL: ok after 3.52 s
+
+-- same again, with  set lock_timeout = '200ms';  before the ALTER
+DDL: ERROR:  canceling statement due to lock timeout after 0.27 s
+reader: waited 0.06 s</code></pre><figcaption>Real run: pg_stat_activity with pg_blocking_pids(pid) while all three sessions were open, then the measured waits (timings include starting psql).</figcaption></figure>
+<p>Session 3 waited 2.99 s for a read that takes milliseconds. Here is why. PostgreSQL's ALTER TABLE docs say an <strong>ACCESS EXCLUSIVE</strong> lock is acquired unless a subform says otherwise, and the locking chapter says that mode conflicts with every other mode and is the only one that blocks a plain SELECT. Session 1's read holds an ACCESS SHARE lock until its transaction ends, so the ALTER waits. Session 3's SELECT needs ACCESS SHARE too, which conflicts with the ALTER queued ahead of it, so it waits behind the ALTER: <code>blocked_by</code> shows 3 waiting on 2 and 2 waiting on 1.</p>
+<p>Nikolay Samokhvalov's postgres.ai post describes exactly this: a DDL statement waiting for its lock starts blocking others, even read-only transactions, so any work with the table becomes impossible.</p>
+<figure><p><strong>Animation: The lock queue, measured on one run (seconds)</strong></p><ol><li>Session 1 reads users at t = 0 and keeps its transaction open, holding ACCESS SHARE until it commits at about t = 4.</li><li>At t = 0.5 the ALTER asks for ACCESS EXCLUSIVE and waits in the lock queue.</li><li>At t = 1 a plain SELECT arrives. It conflicts with the queued ALTER, so it waits too: a millisecond read is stuck for about 3 s, and so is every request after it.</li><li>With lock_timeout = 200ms the ALTER gives up after about 0.2 s of waiting and leaves the queue; the SELECT then runs at once. Retry the ALTER later.</li></ol></figure>
+<p>The fix has two parts. First, <strong><code>lock_timeout</code></strong>: the docs define it as aborting any statement that waits longer than the given time to acquire a lock (zero, the default, disables it). Second, <strong>retries</strong>, because a timed-out DDL simply has not happened yet. strong_migrations calls a short lock timeout extremely important for migrations and gives 10 seconds as its example, with a long statement timeout so the migration itself may run; with PgBouncer (a PostgreSQL connection pooler) in transaction mode it says to set both on the database user. The postgres.ai post adds a delay between attempts, with exponential backoff and jitter, so repeated attempts do not keep stalling the workload.</p>
+<figure><pre><code>-- alter.sql
+SET lock_timeout = '200ms';
+ALTER TABLE users ADD COLUMN display_name text;
+
+# retry until the lock is granted (a loop by the PostgreSQL blogger depesz, quoted in the postgres.ai post)
+while true; do date; psql -qX -v ON_ERROR_STOP=1 -f alter.sql &amp;&amp; break; sleep 1; done</code></pre><figcaption>Set a short lock_timeout for the DDL only (the docs advise against setting it in postgresql.conf, since it would affect all sessions), then retry.</figcaption></figure>
+<p>MySQL has the same queue. Its <a href="https://dev.mysql.com/doc/refman/8.4/en/innodb-online-ddl-performance.html">online DDL performance docs</a> say the operation takes a shared upgradeable metadata lock at the start and upgrades it to exclusive, briefly, to commit the new table definition; so it may have to wait for transactions that hold metadata locks on the table, and a pending exclusive metadata lock blocks subsequent transactions on the table. The manual's example mirrors the PostgreSQL run above: an open transaction that read the table, an <code>ALTER TABLE ... ALGORITHM=INPLACE, LOCK=NONE</code> that waits, and a later SELECT stuck behind it. The guard there is <code>lock_wait_timeout</code>, which strong_migrations' MySQL example sets to 10 seconds.</p>
+<p>The second question is how long the lock is <strong>held</strong>. A table rewrite holds ACCESS EXCLUSIVE for the whole rewrite. A rewrite gives the table a new data file, so comparing <code>pg_relation_filenode('users')</code> before and after each statement shows which ones rewrote a 100,000-row table:</p>
+<figure><pre><code>-- users: 100,000 rows; a rewrite gives the table a new file (relfilenode)
+                      step                       | filenode | rewritten
+-------------------------------------------------+----------+-----------
+ start                                           |    16391 |
+ ADD COLUMN plan text DEFAULT 'free'             |    16391 | f
+ ADD COLUMN created_at DEFAULT clock_timestamp() |    16407 | t
+ ALTER fullname TYPE text (from varchar)         |    16407 | f
+ ALTER id TYPE bigint (from int)                 |    16415 | t
+
+create unique index concurrently users_email_key on users(email);
+ERROR:  could not create unique index &quot;users_email_key&quot;
+DETAIL:  Key (email)=(u3333@x.io) is duplicated.
+   indexrelid    | indisvalid
+-----------------+------------
+ users_pkey      | t
+ users_email_key | f
+-- \d users:  &quot;users_email_key&quot; UNIQUE, btree (email) INVALID</code></pre><figcaption>Real run on the scratch cluster. Second half: a unique index built concurrently over duplicate emails.</figcaption></figure>
+<p>The docs explain each line. A column with a <strong>non-volatile default</strong> stores the value in the catalog and needs no rewrite; a <strong>volatile</strong> default such as <code>clock_timestamp()</code> must compute a value per row, so the table and its indexes are rewritten. Changing a column's type normally rewrites the table, except when the old type is binary coercible to the new one, as <code>varchar</code> to <code>text</code> is. <code>int</code> to <code>bigint</code> changes the stored width, so it rewrites. On a large table, do a rewrite as expand and contract instead (new column, backfill, swap reads and writes), or with an online schema change tool that copies and swaps the same way (lesson 8's gh-ost works only for MySQL).</p>
+<p><strong>PostgreSQL tools.</strong> <a href="https://github.com/xataio/pgroll">pgroll</a> automates expand and contract. It serves each schema version as views over the physical tables, so old and new clients run side by side. Starting a migration makes the additive changes; for a breaking change to a column it adds a new column, backfills it, and installs triggers that copy writes between the old and new columns while the migration is active. Completing it, once no client uses the old version, drops the old schema and columns and renames the new ones. <a href="https://github.com/shayonj/pg-osc">pg-osc</a> (pg-online-schema-change) copies and swaps instead, inspired by pg_repack and MySQL's pt-online-schema-change: a trigger records every insert, update and delete in an audit table, the ALTER runs on an empty shadow table, rows are copied and the audit rows replayed, and when about 20 remain it swaps the table names. It needs a primary key and takes ACCESS EXCLUSIVE twice, at setup and at the swap, so the lock queue above still applies.</p>
+<p><strong>Indexes.</strong> A normal <code>CREATE INDEX</code> locks out writes (not reads) until it finishes. <code>CREATE INDEX CONCURRENTLY</code> does not block inserts, updates or deletes, at a price: two table scans, waiting for existing transactions, more total work, and it cannot run inside a transaction block. If it fails, the docs say it leaves an <strong>invalid</strong> index behind that is ignored for queries but still costs update overhead (and if a unique build failed in its second scan, the invalid index keeps enforcing uniqueness). The run above shows it: the build failed on a duplicate email, and <code>indisvalid</code> is false. Recovery is to fix the cause (here, remove the duplicate emails), then drop the index and build it again, or <code>REINDEX INDEX CONCURRENTLY</code>. strong_migrations also points out that Active Record wraps migrations in a transaction, so concurrent builds need <code>disable_ddl_transaction!</code>.</p>
+<p><strong>Constraints.</strong> Adding a CHECK normally scans the whole table under ACCESS EXCLUSIVE, blocking reads and writes; a foreign key takes SHARE ROW EXCLUSIVE on both tables, blocking writes. With <code>NOT VALID</code> the constraint is added without the scan (the ALTER still takes that lock briefly, so keep the lock_timeout) and enforced for new rows only; a later <code>VALIDATE CONSTRAINT</code> checks the old rows under a <strong>SHARE UPDATE EXCLUSIVE</strong> lock, which does not block reads or writes. For a foreign key it also takes a ROW SHARE lock on the referenced table.</p>
+<p><strong>NOT NULL</strong> follows from that. <code>SET NOT NULL</code> normally scans the whole table under ACCESS EXCLUSIVE, but the docs say the scan is skipped if a valid CHECK constraint proves no NULL can exist. The run below confirmed the lock modes with <code>pg_locks</code>.</p>
+<figure><pre><code>ALTER TABLE users ADD CONSTRAINT plan_nn CHECK (plan IS NOT NULL) NOT VALID;  -- instant
+ALTER TABLE users VALIDATE CONSTRAINT plan_nn;   -- scans; held ShareUpdateExclusiveLock
+ALTER TABLE users ALTER COLUMN plan SET NOT NULL; -- scan skipped; AccessExclusiveLock, briefly
+ALTER TABLE users DROP CONSTRAINT plan_nn;</code></pre><figcaption>The four-step NOT NULL recipe (strong_migrations gives the same steps). Lock modes as reported by pg_locks on the scratch cluster (PostgreSQL 17). PostgreSQL 18 and later also accept a not-null constraint added NOT VALID and then validated, skipping the CHECK detour.</figcaption></figure>
+<p><strong>MySQL's algorithms.</strong> InnoDB online DDL runs each operation with <code>ALGORITHM=INSTANT</code>, <code>INPLACE</code> or <code>COPY</code>, and the <a href="https://dev.mysql.com/doc/refman/8.4/en/innodb-online-ddl-operations.html">online DDL operations tables</a> say for each one whether it rebuilds the table and whether concurrent DML is permitted. From the MySQL 8.4 manual: <code>ADD COLUMN</code> can be instant at any position, but a table allows only 64 row versions from instant adds and drops (255 as of MySQL 9.1.0) before it must be rebuilt; renaming a column with the same type is instant; adding a secondary index is in place and permits concurrent DML; changing a column's data type is supported only with <code>ALGORITHM=COPY</code>, which does not permit concurrent DML. That last kind is where gh-ost (lesson 8) is still needed.</p>
+<aside><strong>Key:</strong> <p>Ask two questions of every DDL statement. How long will it <strong>hold</strong> its lock? (Catalog-only change, scan, or rewrite: use defaults, NOT VALID, CONCURRENTLY, INSTANT, or expand and contract to keep it short.) How long may it <strong>wait</strong> for the lock? (Always a short lock_timeout or lock_wait_timeout, with retries.)</p></aside>
+<aside><strong>Warn:</strong> <p>Even a metadata-only ALTER needs the strongest lock for an instant. Without a lock timeout, one idle transaction holding a read on the table can turn that instant into an outage for every query behind it.</p></aside>
+<section><p><strong>Quiz:</strong> On a 500 GB PostgreSQL table, which statement will rewrite the table and hold ACCESS EXCLUSIVE for a long time?</p><ol type="A"><li>ALTER TABLE users ADD COLUMN plan text DEFAULT 'free'</li><li>ALTER TABLE users ALTER COLUMN fullname TYPE text (it was varchar(100))</li><li>ALTER TABLE users VALIDATE CONSTRAINT plan_nn</li><li>ALTER TABLE users ALTER COLUMN id TYPE bigint (it was int)</li></ol><details><summary>Answer</summary><p><strong>ALTER TABLE users ALTER COLUMN id TYPE bigint (it was int)</strong>. int to bigint changes every row's stored size, so the table and its indexes are rewritten, as the filenode check showed. A constant default is stored in the catalog, varchar to text is binary coercible, and VALIDATE scans under SHARE UPDATE EXCLUSIVE, which lets reads and writes continue.</p></details></section>
+<section><p><strong>Quiz:</strong> A migration runs ALTER TABLE without a lock timeout while a reporting query has held a read transaction on the table for 10 minutes. What happens to the app's ordinary SELECTs on that table?</p><ol type="A"><li>They queue behind the waiting ALTER until the report finishes and the ALTER completes</li><li>They run normally, since SELECT takes only ACCESS SHARE</li><li>They read the table without the new column</li><li>They fail immediately with a lock error</li></ol><details><summary>Answer</summary><p><strong>They queue behind the waiting ALTER until the report finishes and the ALTER completes</strong>. The ALTER waits for ACCESS EXCLUSIVE behind the report's ACCESS SHARE, and every later request that conflicts with the queued ALTER waits behind it. A short lock_timeout makes the ALTER give up and leave the queue, so traffic continues and the ALTER is retried.</p></details></section>
+<p><a href="/courses/dual-write-migration/8">← Flipping writes, cutting over and deleting the old path</a>  ·  <a href="/courses/dual-write-migration/10">Moving to another database: copy, catch up, diff, switch, reverse →</a></p>
+</main></div>
+  </body>
+</html>

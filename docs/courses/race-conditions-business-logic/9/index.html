@@ -1,0 +1,184 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Fixing races in the database: atomic updates, locks, constraints (Race conditions and business logic flaws, lesson 9) | DevDump</title>
+    <meta name="description" content="Every case so far kept its shared state in a database, so that is where the fix belongs. This lesson runs the withdrawal race against PostgreSQL 17 (a widely used open-source relational database) with five connections released at the same instant, then fixes it four ways. First, a term. A…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/race-conditions-business-logic/9" />
+    <meta property="og:title" content="Fixing races in the database: atomic updates, locks, constraints (Race conditions and business logic flaws, lesson 9)" />
+    <meta property="og:description" content="Every case so far kept its shared state in a database, so that is where the fix belongs. This lesson runs the withdrawal race against PostgreSQL 17 (a widely used open-source relational database) with five connections released at the same instant, then fixes it four ways. First, a term. A…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/race-conditions-business-logic/9" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/race-conditions-business-logic.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Fixing races in the database: atomic updates, locks, constraints","url":"https://devdump.katkode.com/courses/race-conditions-business-logic/9","isPartOf":{"@type":"Course","name":"Race conditions and business logic flaws","url":"https://devdump.katkode.com/courses/race-conditions-business-logic"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/race-conditions-business-logic.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/race-conditions-business-logic">Race conditions and business logic flaws</a> · lesson 9 of 14</p><h1>Fixing races in the database: atomic updates, locks, constraints</h1>
+<p>Every case so far kept its shared state in a database, so that is where the fix belongs. This lesson runs the withdrawal race against PostgreSQL 17 (a widely used open-source relational database) with five connections released at the same instant, then fixes it four ways.</p>
+<p>First, a term. A <strong>transaction</strong> is a group of statements the database treats as one unit. PostgreSQL's glossary lists the <strong>ACID</strong> properties (Atomicity, Consistency, Isolation, and Durability) that transactions aim for; <strong>atomicity</strong> means &quot;either all its operations complete as a single unit or none do&quot;. The trap is that atomicity is about failure, not about other users: at PostgreSQL's default <strong>isolation level</strong>, Read Committed, each statement &quot;sees a snapshot of the database as of the instant the query begins to run&quot;. A <code>SELECT</code> followed later by an <code>UPDATE</code>, even inside one transaction, leaves a window in which another transaction can read the same old value. Homakov listed &quot;using DB transactions in a wrong way&quot; among the false fixes for exactly this reason.</p>
+<figure><pre><code>import threading, psycopg
+DSN = &quot;host=127.0.0.1 port=55439 user=postgres dbname=postgres&quot;
+
+def reset():
+    with psycopg.connect(DSN, autocommit=True) as c:
+        c.execute(&quot;DROP TABLE IF EXISTS accounts, redemptions&quot;)
+        c.execute(&quot;CREATE TABLE accounts (id int PRIMARY KEY, balance int NOT NULL)&quot;)
+        c.execute(&quot;INSERT INTO accounts VALUES (1, 100)&quot;)
+        c.execute(&quot;CREATE TABLE redemptions (user_id int, code text, UNIQUE (user_id, code))&quot;)
+
+def race(fn, n=5):
+    &quot;&quot;&quot;Run fn on n separate connections, released at the same instant.&quot;&quot;&quot;
+    reset()
+    conns = [psycopg.connect(DSN, autocommit=True) for _ in range(n)]
+    gate, out = threading.Barrier(n), [None] * n
+    def run(i):
+        gate.wait()
+        out[i] = fn(conns[i])
+    ts = [threading.Thread(target=run, args=(i,)) for i in range(n)]
+    for t in ts: t.start()
+    for t in ts: t.join()
+    with psycopg.connect(DSN) as c:
+        bal = c.execute(&quot;SELECT balance FROM accounts&quot;).fetchone()[0]
+    print(f&quot;{fn.__name__:22} {sorted(out)} balance={bal}&quot;)</code></pre><figcaption>The test harness, saved as common.py (psycopg is the PostgreSQL driver for Python): a fresh table holding one account with balance 100, and five connections released together by a barrier.</figcaption></figure>
+<figure><pre><code>import time
+from common import race
+
+def read_then_debit(conn):              # check in the app, debit later
+    with conn.transaction():
+        (bal,) = conn.execute(&quot;SELECT balance FROM accounts WHERE id = 1&quot;).fetchone()
+        if bal &lt; 100:
+            return &quot;refused&quot;
+        time.sleep(0.05)                # the race window, widened for the demo
+        conn.execute(&quot;UPDATE accounts SET balance = balance - 100 WHERE id = 1&quot;)
+        return &quot;paid&quot;
+
+def read_then_overwrite(conn):          # same, but writes the value it computed
+    with conn.transaction():
+        (bal,) = conn.execute(&quot;SELECT balance FROM accounts WHERE id = 1&quot;).fetchone()
+        if bal &lt; 100:
+            return &quot;refused&quot;
+        time.sleep(0.05)
+        conn.execute(&quot;UPDATE accounts SET balance = %s WHERE id = 1&quot;, (bal - 100,))
+        return &quot;paid&quot;
+
+if __name__ == &quot;__main__&quot;:
+    race(read_then_debit)
+    race(read_then_overwrite)</code></pre><figcaption>Two vulnerable withdrawals (vuln.py): the check happens in Python, the write in a later statement.</figcaption></figure>
+<figure><pre><code>read_then_debit        ['paid', 'paid', 'paid', 'paid', 'paid'] balance=-400
+read_then_overwrite    ['paid', 'paid', 'paid', 'paid', 'paid'] balance=0</code></pre><figcaption>Real output (PostgreSQL 17.11). Both pay five times; the second hides it as a lost update.</figcaption></figure>
+<p>Both versions open a transaction, and both fail. Every connection reads 100 before any write, so all five pass the Python <code>if</code>. <code>read_then_debit</code> then subtracts 100 five times (balance -400). <code>read_then_overwrite</code> writes the value it computed (0) five times, so the books balance at 0 while 500 has been paid: the lost update from lesson 5, now in a real database.</p>
+<figure><pre><code>import time
+from common import race
+
+def conditional_update(conn):           # one statement: check and act together
+    cur = conn.execute(&quot;&quot;&quot;UPDATE accounts SET balance = balance - 100
+                          WHERE id = 1 AND balance &gt;= 100&quot;&quot;&quot;)
+    return &quot;paid&quot; if cur.rowcount == 1 else &quot;refused&quot;
+
+def for_update(conn):                   # lock the row, then check and act
+    with conn.transaction():
+        (bal,) = conn.execute(
+            &quot;SELECT balance FROM accounts WHERE id = 1 FOR UPDATE&quot;).fetchone()
+        if bal &lt; 100:
+            return &quot;refused&quot;
+        time.sleep(0.05)
+        conn.execute(&quot;UPDATE accounts SET balance = balance - 100 WHERE id = 1&quot;)
+        return &quot;paid&quot;
+
+if __name__ == &quot;__main__&quot;:
+    race(conditional_update)
+    race(for_update)</code></pre><figcaption>Fix 1, a conditional UPDATE; fix 2, SELECT ... FOR UPDATE (fix_a.py).</figcaption></figure>
+<figure><pre><code>conditional_update     ['paid', 'refused', 'refused', 'refused', 'refused'] balance=0
+for_update             ['paid', 'refused', 'refused', 'refused', 'refused'] balance=0</code></pre><figcaption>Real output. Exactly one withdrawal in both.</figcaption></figure>
+<p><strong>Fix 1, the conditional update</strong>, moves the check into the write: <code>UPDATE ... WHERE id = 1 AND balance &gt;= 100</code>. PostgreSQL's documentation explains why this is safe at Read Committed: a second updater that finds the row being changed &quot;will wait for the first updating transaction to commit or roll back&quot;, then &quot;the search condition of the command (the WHERE clause) is re-evaluated to see if the updated version of the row still matches&quot;. After the first debit the balance is 0, so the condition fails and the row count is 0. The application must check that count.</p>
+<p><strong>Fix 2, the row lock</strong>: <code>SELECT ... FOR UPDATE</code> &quot;causes the rows retrieved by the SELECT statement to be locked as though for update&quot;, so other transactions that try to lock or update them &quot;will be blocked until the current transaction ends&quot;, then see the new value. This is the <strong>pessimistic lock</strong> Homakov recommended: pessimistic because it assumes a conflict and blocks first. Use it when the decision needs logic that one UPDATE cannot express.</p>
+<figure><p><strong>Animation: SELECT ... FOR UPDATE: the second transaction waits, then sees 0</strong></p><ol><li>T1 locks the account row with SELECT ... FOR UPDATE and reads 100. It now holds the row until it commits.</li><li>T2 asks for the same lock and is blocked. Unlike the vulnerable version, it has not read anything yet, so it cannot decide on a stale value.</li><li>T1 debits and commits. The lock is released and the row now holds 0.</li><li>T2 gets the lock, reads the committed 0, fails the check and refuses. One payout, balance 0, which is what the real run printed.</li></ol></figure>
+<figure><pre><code>import time
+from psycopg import errors
+from common import race
+
+def unique_redeem(conn):                # the constraint is the check
+    try:
+        conn.execute(&quot;INSERT INTO redemptions VALUES (7, 'TEN-OFF')&quot;)
+        return &quot;applied&quot;
+    except errors.UniqueViolation:
+        return &quot;duplicate&quot;
+
+def serializable(conn):                 # the database detects the conflict
+    try:
+        with conn.transaction():
+            conn.execute(&quot;SET TRANSACTION ISOLATION LEVEL SERIALIZABLE&quot;)
+            (bal,) = conn.execute(&quot;SELECT balance FROM accounts WHERE id = 1&quot;).fetchone()
+            if bal &lt; 100:
+                return &quot;refused&quot;
+            time.sleep(0.05)
+            conn.execute(&quot;UPDATE accounts SET balance = %s WHERE id = 1&quot;, (bal - 100,))
+            return &quot;paid&quot;
+    except errors.SerializationFailure:  # SQLSTATE 40001: retry from the start
+        return &quot;retry&quot;
+
+if __name__ == &quot;__main__&quot;:
+    race(unique_redeem)
+    race(serializable)</code></pre><figcaption>Fix 3, a UNIQUE constraint for one-per-user actions; fix 4, SERIALIZABLE isolation.</figcaption></figure>
+<figure><pre><code>unique_redeem          ['applied', 'duplicate', 'duplicate', 'duplicate', 'duplicate'] balance=100
+serializable           ['paid', 'retry', 'retry', 'retry', 'retry'] balance=0</code></pre><figcaption>Real output. The balance stays 100 in the first run because redeeming does not touch it.</figcaption></figure>
+<p><strong>Fix 3, a uniqueness constraint</strong>, turns &quot;has this user redeemed this code?&quot; into a rule the database enforces on insert: <code>UNIQUE (user_id, code)</code>. Only one of five parallel inserts can create the row; the others fail with a unique violation, which the app reports as already used. Grant the discount only after the insert succeeds.</p>
+<p><strong>Fix 4, SERIALIZABLE isolation</strong>, keeps the vulnerable code shape but asks the database to make concurrent transactions behave as if they ran one at a time. PostgreSQL does this by aborting the losers with a serialization failure, SQLSTATE (the standard SQL error code) <code>40001</code>. Its documentation is explicit that applications &quot;must be prepared to retry transactions due to serialization failures&quot; and should &quot;retry the whole transaction from the beginning&quot;. Here a retry would read 0 and refuse.</p>
+<figure><pre><code>import psycopg
+from psycopg import errors
+import common
+from vuln import read_then_debit
+
+def reset_with_check():                 # same tables, plus a CHECK constraint
+    with psycopg.connect(common.DSN, autocommit=True) as c:
+        c.execute(&quot;DROP TABLE IF EXISTS accounts, redemptions&quot;)
+        c.execute(&quot;&quot;&quot;CREATE TABLE accounts (id int PRIMARY KEY,
+                     balance int NOT NULL CHECK (balance &gt;= 0))&quot;&quot;&quot;)
+        c.execute(&quot;INSERT INTO accounts VALUES (1, 100)&quot;)
+common.reset = reset_with_check
+
+def debit_with_check(conn):
+    try:
+        return read_then_debit(conn)
+    except errors.CheckViolation:
+        return &quot;rejected&quot;
+
+if __name__ == &quot;__main__&quot;:
+    common.race(debit_with_check)</code></pre><figcaption>Defence in depth: the vulnerable read_then_debit again, now with CHECK (balance &gt;= 0) on the column.</figcaption></figure>
+<figure><pre><code>debit_with_check       ['paid', 'rejected', 'rejected', 'rejected', 'rejected'] balance=0</code></pre><figcaption>Real output. The vulnerable code still races, but the database refuses every debit that would go below zero.</figcaption></figure>
+<p>The OWASP cheat sheet's pattern table, plus what this lesson ran:</p>
+<ul><li>Read-modify-write on one row: <code>SELECT ... FOR UPDATE</code> then <code>UPDATE</code>, in one transaction.</li><li>Conditional decrement: <code>UPDATE ... WHERE value &gt;= amount</code> and check the affected row count.</li><li>One-per-user bonus: a unique constraint on (user_id, bonus_type).</li><li>Consistency across several rows: a serializable transaction with retry logic.</li><li>Whole-row edit without a lock: <strong>optimistic locking</strong>, <code>UPDATE ... SET version = version + 1 WHERE id = 1 AND version = &lt;version read&gt;</code>; 0 rows means someone else won, so re-read and retry. Many ORMs offer it as a version column.</li></ul>
+<p>Kettle's defence list adds the design rules: make sensitive state changes atomic &quot;by using the datastore's concurrency features&quot;, use integrity features like uniqueness constraints as defence in depth, never use one storage layer (the session) to secure another (the database), and remember that an ORM (object-relational mapper, a library that maps database rows to objects) that hides transactions takes on full responsibility for them.</p>
+<aside><strong>Key:</strong> <p>Put the check inside the write, or lock before you read, or let a constraint say no. Then make the database refuse the bad end state too (CHECK, UNIQUE), so a race you missed fails loudly instead of paying out.</p></aside>
+<aside><strong>Warn:</strong> <p>&quot;It is in a transaction&quot; is not a race fix by itself. At Read Committed, a SELECT then an UPDATE in one transaction still race. You need a lock, a conditional write, a constraint, or SERIALIZABLE with retries.</p></aside>
+<p><strong>Defender view.</strong> <em>Prevent</em>: one of the four patterns on every check-then-act that guards value or access, plus CHECK and UNIQUE constraints as backstops. <em>Detect</em>: constraint violations and serialization failures in the database log are a useful signal: a burst of unique violations on the redemptions table means someone is racing the coupon. <em>Respond</em>: if an endpoint has been raced, query for rows that break the invariant (duplicate grants, negative or mismatched balances, lesson 14) before and after the fix.</p>
+<section><p><strong>Quiz:</strong> Which statement correctly stops five parallel withdrawals of 100 from a balance of 100 at PostgreSQL's default isolation level?</p><ol type="A"><li>SELECT balance in one statement, check it in Python, then UPDATE balance = balance - 100, all in one transaction</li><li>UPDATE accounts SET balance = balance - 100 WHERE id = 1 AND balance &gt;= 100, then check the affected row count</li><li>UPDATE accounts SET balance = :computed_value WHERE id = 1, with the value computed in Python</li><li>Running the SELECT twice to make sure the balance is still 100</li></ol><details><summary>Answer</summary><p><strong>UPDATE accounts SET balance = balance - 100 WHERE id = 1 AND balance &gt;= 100, then check the affected row count</strong>. The conditional UPDATE re-evaluates its WHERE clause after waiting for a concurrent updater, so only one debit matches. Checking in Python and then debiting is the vulnerable read_then_debit; writing a value computed in Python is the lost update; reading twice does not close the window.</p></details></section>
+<section><p><strong>Quiz:</strong> An app uses SERIALIZABLE isolation and logs SQLSTATE 40001 errors but returns them to users as &quot;transfer failed&quot;. What is missing?</p><ol type="A"><li>Nothing, a failed transfer is the safe outcome</li><li>A switch back to Read Committed</li><li>A retry of the whole transaction from the beginning, as PostgreSQL's documentation requires</li><li>A FOR UPDATE on every SELECT</li></ol><details><summary>Answer</summary><p><strong>A retry of the whole transaction from the beginning, as PostgreSQL's documentation requires</strong>. Serialization failures are expected under SERIALIZABLE; the database aborted one transaction to keep the result consistent. Retrying the whole transaction gives honest users their transfer (and a racing duplicate a correct refusal). Returning the error is safe but makes ordinary concurrent use fail.</p></details></section>
+<p><a href="/courses/race-conditions-business-logic/8">← Case: Flexcoin and Poloniex, the bitcoin banks that raced (2014)</a>  ·  <a href="/courses/race-conditions-business-logic/10">Idempotency keys: safe retries, and what they do not stop →</a></p>
+</main></div>
+  </body>
+</html>

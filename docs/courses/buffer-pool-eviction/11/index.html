@@ -1,0 +1,348 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Lab: simulate replacement policies on a trace (Buffer pools and page eviction: CLOCK, LRU-K, 2Q, ARC and S3-FIFO, lesson 11) | DevDump</title>
+    <meta name="description" content="Every comparison in this course so far was a hand trace or a chart you could not rerun. In this lab you build the simulator: nine policies and Belady's MIN behind one interface, three synthetic traces, and miss-ratio curves. It needs only Python 3 and the standard library. Put the policy classes…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/buffer-pool-eviction/11" />
+    <meta property="og:title" content="Lab: simulate replacement policies on a trace (Buffer pools and page eviction: CLOCK, LRU-K, 2Q, ARC and S3-FIFO, lesson 11)" />
+    <meta property="og:description" content="Every comparison in this course so far was a hand trace or a chart you could not rerun. In this lab you build the simulator: nine policies and Belady's MIN behind one interface, three synthetic traces, and miss-ratio curves. It needs only Python 3 and the standard library. Put the policy classes…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/buffer-pool-eviction/11" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/buffer-pool-eviction.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Lab: simulate replacement policies on a trace","url":"https://devdump.katkode.com/courses/buffer-pool-eviction/11","isPartOf":{"@type":"Course","name":"Buffer pools and page eviction: CLOCK, LRU-K, 2Q, ARC and S3-FIFO","url":"https://devdump.katkode.com/courses/buffer-pool-eviction"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/buffer-pool-eviction.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/buffer-pool-eviction">Buffer pools and page eviction: CLOCK, LRU-K, 2Q, ARC and S3-FIFO</a> · lesson 11 of 11</p><h1>Lab: simulate replacement policies on a trace</h1>
+<p>Every comparison in this course so far was a hand trace or a chart you could not rerun. In this lab you build the simulator: nine policies and Belady's MIN behind one interface, three synthetic traces, and miss-ratio curves. It needs only Python 3 and the standard library. Put the policy classes in <code>policies.py</code> and the driver in <code>lab.py</code>.</p>
+<p>The interface is one method: <code>policy.access(page)</code> returns <code>True</code> on a hit and updates the policy's state. A policy holds at most <code>c</code> pages; it has no pins and no dirty pages, which keeps the comparison about replacement alone. Every number below is real output from these files, from one run.</p>
+<figure><pre><code>&quot;&quot;&quot;Page replacement policies behind one interface: p.access(page) -&gt; True on hit.&quot;&quot;&quot;
+from collections import OrderedDict, deque
+
+
+class LRU:
+    def __init__(s, c): s.c, s.d = c, OrderedDict()
+    def access(s, x):
+        if x in s.d:
+            s.d.move_to_end(x); return True
+        if len(s.d) &gt;= s.c: s.d.popitem(last=False)
+        s.d[x] = 1; return False
+
+
+class Clock:
+    &quot;&quot;&quot;GCLOCK: cap=1 is CLOCK with one bit; cap=5 is PostgreSQL-style clock-sweep.&quot;&quot;&quot;
+    def __init__(s, c, cap=1):
+        s.c, s.cap, s.fr, s.cnt, s.pos, s.hand = c, cap, [], [], {}, 0
+    def access(s, x):
+        if x in s.pos:
+            i = s.pos[x]; s.cnt[i] = min(s.cnt[i] + 1, s.cap); return True
+        if len(s.fr) &lt; s.c:               # free frame
+            s.pos[x] = len(s.fr); s.fr.append(x); s.cnt.append(1); return False
+        while s.cnt[s.hand] &gt; 0:          # second chance(s)
+            s.cnt[s.hand] -= 1; s.hand = (s.hand + 1) % s.c
+        i = s.hand; del s.pos[s.fr[i]]
+        s.fr[i], s.cnt[i], s.pos[x] = x, 1, i
+        s.hand = (s.hand + 1) % s.c; return False
+
+
+def run(policy, trace):
+    return sum(policy.access(x) for x in trace)</code></pre><figcaption>policies.py, part 1: LRU, CLOCK and clock-sweep (one class with a usage-count cap) and the run helper. Clock follows lesson 3: a load sets the count to 1, a hit adds 1 up to the cap.</figcaption></figure>
+<figure><pre><code>class LRU2:
+    &quot;&quot;&quot;LRU-K with K=2, unlimited history (simplification), LRU tie-break at infinity.&quot;&quot;&quot;
+    def __init__(s, c): s.c, s.res, s.h, s.t = c, set(), {}, 0
+    def access(s, x):
+        s.t += 1; hit = x in s.res
+        if not hit:
+            if len(s.res) &gt;= s.c:
+                inf = [p for p in s.res if len(s.h[p]) &lt; 2]
+                v = (min(inf, key=lambda p: s.h[p][-1]) if inf
+                     else min(s.res, key=lambda p: s.h[p][-2]))
+                s.res.remove(v)
+            s.res.add(x)
+        s.h.setdefault(x, []).append(s.t); s.h[x] = s.h[x][-2:]
+        return hit
+
+
+class TwoQ:
+    &quot;&quot;&quot;Full 2Q (Johnson and Shasha 1994): A1in FIFO, A1out ghost ids, Am LRU.&quot;&quot;&quot;
+    def __init__(s, c, kin=None, kout=None):
+        s.c = c; s.kin = kin if kin is not None else max(1, c // 4)
+        s.kout = kout if kout is not None else max(1, c // 2)
+        s.a1in, s.a1out, s.am = OrderedDict(), OrderedDict(), OrderedDict()
+    def _reclaim(s):
+        if len(s.a1in) + len(s.am) &lt; s.c: return
+        if len(s.a1in) &gt; s.kin or not s.am:
+            y, _ = s.a1in.popitem(last=False); s.a1out[y] = 1
+            if len(s.a1out) &gt; s.kout: s.a1out.popitem(last=False)
+        else:
+            s.am.popitem(last=False)
+    def access(s, x):
+        if x in s.am: s.am.move_to_end(x); return True
+        if x in s.a1in: return True       # correlated: do nothing
+        s._reclaim()
+        if x in s.a1out: del s.a1out[x]; s.am[x] = 1
+        else: s.a1in[x] = 1
+        return False</code></pre><figcaption>Part 2: LRU-2 with unlimited history (a simplification of lesson 6, no correlated or retained periods) and full 2Q with Kin = 25% and Kout = 50% of the pool by default, as in lesson 7.</figcaption></figure>
+<figure><pre><code>class ARC:
+    &quot;&quot;&quot;ARC (Megiddo and Modha, FAST 2003), following Figure 4 of the paper.&quot;&quot;&quot;
+    def __init__(s, c):
+        s.c, s.p = c, 0.0
+        s.t1, s.t2, s.b1, s.b2 = OrderedDict(), OrderedDict(), OrderedDict(), OrderedDict()
+    def _replace(s, x):
+        if s.t1 and ((x in s.b2 and len(s.t1) == s.p) or len(s.t1) &gt; s.p):
+            y, _ = s.t1.popitem(last=False); s.b1[y] = 1
+        else:
+            y, _ = s.t2.popitem(last=False); s.b2[y] = 1
+    def access(s, x):
+        if x in s.t1: del s.t1[x]; s.t2[x] = 1; return True       # Case I
+        if x in s.t2: s.t2.move_to_end(x); return True
+        if x in s.b1:                                              # Case II
+            d = 1 if len(s.b1) &gt;= len(s.b2) else len(s.b2) / len(s.b1)
+            s.p = min(s.p + d, s.c); s._replace(x)
+            del s.b1[x]; s.t2[x] = 1; return False
+        if x in s.b2:                                              # Case III
+            d = 1 if len(s.b2) &gt;= len(s.b1) else len(s.b1) / len(s.b2)
+            s.p = max(s.p - d, 0); s._replace(x)
+            del s.b2[x]; s.t2[x] = 1; return False
+        l1 = len(s.t1) + len(s.b1)                                 # Case IV
+        if l1 == s.c:
+            if len(s.t1) &lt; s.c: s.b1.popitem(last=False); s._replace(x)
+            else: s.t1.popitem(last=False)
+        else:
+            tot = l1 + len(s.t2) + len(s.b2)
+            if tot &gt;= s.c:
+                if tot == 2 * s.c: s.b2.popitem(last=False)
+                s._replace(x)
+        s.t1[x] = 1; return False</code></pre><figcaption>Part 3: ARC, case by case from Figure 4 of the paper (lesson 8).</figcaption></figure>
+<figure><pre><code>class LIRS:
+    &quot;&quot;&quot;LIRS (Jiang and Zhang 2002): stack S of recency, list Q of resident HIR blocks.&quot;&quot;&quot;
+    def __init__(s, c, hir_frac=0.01):
+        s.c = c; s.lhirs = max(1, int(c * hir_frac)); s.llirs = c - s.lhirs
+        s.S, s.Q = OrderedDict(), OrderedDict()   # S: last = top (most recent)
+        s.lir, s.res = set(), set()
+    def _prune(s):
+        while s.S:
+            b = next(iter(s.S))
+            if b in s.lir: break
+            del s.S[b]
+    def _demote_bottom(s):
+        b = next(iter(s.S)); s.lir.discard(b); del s.S[b]; s.Q[b] = 1; s._prune()
+    def access(s, x):
+        if x in s.lir:                       # LIR hit
+            bottom = next(iter(s.S)) == x
+            s.S.move_to_end(x)
+            if bottom: s._prune()
+            return True
+        if x in s.res:                       # resident HIR hit
+            if x in s.S:
+                s.S.move_to_end(x); del s.Q[x]; s.lir.add(x); s._demote_bottom()
+            else:
+                s.S[x] = 1; s.Q.move_to_end(x)
+            return True
+        # miss
+        if len(s.res) &gt;= s.c:
+            v, _ = s.Q.popitem(last=False); s.res.discard(v)   # stays in S if there
+        s.res.add(x)
+        if len(s.lir) &lt; s.llirs:
+            s.S[x] = 1; s.S.move_to_end(x); s.lir.add(x); return False
+        if x in s.S:                         # non-resident HIR with small IRR
+            s.S.move_to_end(x); s.lir.add(x); s._demote_bottom()
+        else:
+            s.S[x] = 1; s.Q[x] = 1
+        return False</code></pre><figcaption>Part 4: LIRS with 1% of frames (at least 1) for resident HIR blocks. Simplification: the stack S is not bounded, so non-resident entries can accumulate.</figcaption></figure>
+<figure><pre><code>class S3FIFO:
+    &quot;&quot;&quot;S3-FIFO (Yang et al., SOSP 2023), Algorithm 1: S is 10%, G holds as many ids as M.&quot;&quot;&quot;
+    def __init__(s, c, small=0.1):
+        s.c = c; s.sc = max(1, int(c * small)); s.mc = c - s.sc
+        s.S, s.M, s.G, s.f = deque(), deque(), OrderedDict(), {}
+    def _evict_m(s):
+        while s.M:
+            t = s.M.pop()
+            if s.f[t] &gt; 0: s.f[t] -= 1; s.M.appendleft(t)
+            else: del s.f[t]; return
+    def _evict_s(s):
+        while s.S:
+            t = s.S.pop()
+            if s.f[t] &gt; 1:
+                s.M.appendleft(t); s.f[t] = 0
+                if len(s.M) &gt; s.mc: s._evict_m()
+            else:
+                del s.f[t]; s.G[t] = 1
+                if len(s.G) &gt; s.mc: s.G.popitem(last=False)
+                return
+    def access(s, x):
+        if x in s.f: s.f[x] = min(s.f[x] + 1, 3); return True
+        while len(s.S) + len(s.M) &gt;= s.c:
+            if len(s.S) &gt;= s.sc: s._evict_s()
+            else: s._evict_m()
+        if x in s.G: del s.G[x]; s.M.appendleft(x)
+        else: s.S.appendleft(x)
+        s.f[x] = 0; return False</code></pre><figcaption>Part 5: S3-FIFO from Algorithm 1 of the paper (lesson 9). The 'freq &gt; 1' test when leaving S follows the paper's pseudo-code.</figcaption></figure>
+<figure><pre><code>class SIEVE:
+    &quot;&quot;&quot;SIEVE (Zhang et al., NSDI 2024), Algorithm 1. List index 0 = head (newest).&quot;&quot;&quot;
+    def __init__(s, c): s.c, s.q, s.vis, s.hand = c, [], {}, None
+    def access(s, x):
+        if x in s.vis: s.vis[x] = 1; return True
+        if len(s.q) &gt;= s.c:
+            i = len(s.q) - 1 if s.hand is None else s.hand
+            while s.vis[s.q[i]]:
+                s.vis[s.q[i]] = 0; i = i - 1 if i &gt; 0 else len(s.q) - 1
+            v = s.q.pop(i); del s.vis[v]
+            s.hand = i - 1 if i &gt; 0 else None    # hand moves toward the head
+            if s.hand is not None: s.hand += 1   # account for insert at head below
+        s.q.insert(0, x); s.vis[x] = 0; return False
+
+
+def opt_hits(trace, c):
+    &quot;&quot;&quot;Belady's MIN: on a miss evict the resident page used furthest in the future.&quot;&quot;&quot;
+    nxt, last = [0] * len(trace), {}
+    for i in range(len(trace) - 1, -1, -1):
+        nxt[i] = last.get(trace[i], float('inf')); last[trace[i]] = i
+    res, hits = {}, 0
+    for i, x in enumerate(trace):
+        if x in res: hits += 1
+        elif len(res) &gt;= c:
+            v = max(res, key=res.get); del res[v]
+        res[x] = nxt[i]
+    return hits</code></pre><figcaption>Part 6: SIEVE from Algorithm 1 of its paper, and Belady's MIN, which precomputes each reference's next use (needs the whole trace up front).</figcaption></figure>
+<figure><pre><code>import random, bisect, itertools, sys, time
+from policies import LRU, Clock, LRU2, TwoQ, ARC, LIRS, S3FIFO, SIEVE, opt_hits, run
+
+def zipf_trace(n_pages, n_refs, alpha, seed=1):
+    rng = random.Random(seed)
+    w = [1 / (k ** alpha) for k in range(1, n_pages + 1)]
+    cum = list(itertools.accumulate(w))
+    perm = list(range(n_pages)); rng.shuffle(perm)     # popular pages scattered
+    return [perm[bisect.bisect(cum, rng.random() * cum[-1])] for _ in range(n_refs)]
+
+def scan_trace(seed=1):             # hot set of 600 plus 10% cold, then a scan
+    rng, cold, t = random.Random(seed), 10**6, []
+    for i in range(60000):
+        if i % 20000 == 10000:      # every 20,000 refs a 6,000-page scan starts
+            t += [10**8 + i * 10 + j for j in range(6000)]
+        if rng.random() &lt; 0.1: cold += 1; t.append(cold)
+        else: t.append(rng.randrange(600))
+    return t
+
+def loop_trace(n_pages, laps): return list(range(n_pages)) * laps</code></pre><figcaption>lab.py, part 1: three trace generators. Zipf with exponent 0.9, the hot-set-plus-scan model of lesson 5 at 10x scale, and a loop.</figcaption></figure>
+<figure><pre><code>POLICIES = {'LRU': LRU, 'CLOCK': Clock, 'Clock-sweep': lambda c: Clock(c, cap=5),
+            'LRU-2': LRU2, '2Q': TwoQ, 'ARC': ARC, 'LIRS': LIRS,
+            'S3-FIFO': S3FIFO, 'SIEVE': SIEVE}
+
+def mrc(trace, sizes):
+    print(f&quot;{'policy':12s}&quot; + ''.join(f&quot;{c:&gt;7d}&quot; for c in sizes))
+    for name, make in POLICIES.items():
+        row = [1 - run(make(c), trace) / len(trace) for c in sizes]
+        print(f&quot;{name:12s}&quot; + ''.join(f&quot;{m:7.3f}&quot; for m in row))
+    row = [1 - opt_hits(trace, c) / len(trace) for c in sizes]
+    print(f&quot;{'OPT':12s}&quot; + ''.join(f&quot;{m:7.3f}&quot; for m in row))
+
+if __name__ == '__main__':
+    which = sys.argv[1]; t0 = time.time()
+    if which == 'zipf': mrc(zipf_trace(10000, 100000, 0.9), [100, 200, 400, 800, 1600])
+    if which == 'loop': mrc(loop_trace(1000, 20), [500, 900, 1000, 1100])
+    if which == 'scan': mrc(scan_trace(), [200, 400, 600, 800, 1000])
+    print(f&quot;({time.time() - t0:.0f} s)&quot;, file=sys.stderr)</code></pre><figcaption>lab.py, part 2: the miss-ratio table. Run python3 lab.py zipf, loop or scan; each run took from a few seconds to under a minute.</figcaption></figure>
+<p>First check the simulator against the hand traces. On A B C D A E B F A G with 4 frames, LRU, CLOCK and clock-sweep must give 2 hits and MIN 3 (lessons 3 and 4); LRU-2 on A B A B C D E A B with 3 frames must give 4 against LRU's 2 (lesson 6); 2Q with Kin = 1 and Kout = 2 must give 1 on lesson 7's string. The loop of 5 on 4 frames must give LRU 0, LIRS 6 and MIN 8 (lessons 5 and 8). The same file also regenerates lesson 5's scan chart.</p>
+<figure><pre><code>$ python3 check.py
+LRU 2; CLOCK 2; sweep 2; LRU2 2; 2Q 2; ARC 2; LIRS 3; S3 2; SIEVE 2; OPT 3
+lru2 ex 4 2
+2q ex 1 0
+LRU 0; CLOCK 0; sweep 0; LRU2 0; 2Q 3; ARC 0; LIRS 6; S3 3; SIEVE 0; OPT 8
+
+$ python3 scan_shown.py        # lesson 5's chart, now reproducible
+LRU          before  99.7%  during scan  67.3%
+CLOCK        before  98.1%  during scan  61.7%
+Clock-sweep  before 100.0%  during scan  75.0%
+LRU-2        before 100.0%  during scan 100.0%
+2Q           before 100.0%  during scan 100.0%</code></pre><figcaption>Real output. check.py runs the hand-traced strings through policies.py; scan_shown.py is the script printed in lesson 5.</figcaption></figure>
+<figure><pre><code>$ python3 lab.py zipf      # 10,000 pages, 100,000 refs, alpha 0.9  (9 s)
+policy          100    200    400    800   1600
+LRU           0.737  0.659  0.572  0.476  0.371
+CLOCK         0.749  0.671  0.585  0.489  0.382
+Clock-sweep   0.730  0.651  0.564  0.467  0.362
+LRU-2         0.638  0.567  0.493  0.413  0.324
+2Q            0.637  0.567  0.495  0.418  0.336
+ARC           0.624  0.554  0.484  0.408  0.327
+LIRS          0.640  0.569  0.496  0.416  0.328
+S3-FIFO       0.615  0.547  0.474  0.399  0.319
+SIEVE         0.613  0.548  0.481  0.406  0.321
+OPT           0.527  0.450  0.371  0.289  0.210</code></pre><figcaption>Real output: miss ratio (misses / references) by cache size on a Zipf trace. 9,280 distinct pages appear, so 0.093 of the miss ratio at every size is first uses that no policy can avoid.</figcaption></figure>
+<figure><p><strong>Animation: Miss ratio at one cache size, three traces (simulated)</strong></p><ol><li>Zipf, 400 frames (4% of the pages): 2Q, ARC, LIRS, S3-FIFO and SIEVE beat LRU's 57.2% by 7.6 to 9.8 points; clock-sweep gains under 1. MIN's 37.1% is another 10 points below the best online policy.</li><li>Loop over 1,000 pages, 900 frames: LRU, clock-sweep, ARC and SIEVE miss every reference. LIRS (15.4%) nearly matches MIN (14.5%); 2Q (25.5%) and S3-FIFO (27.1%) also escape the cliff.</li><li>Hot set of 600 pages plus three 6,000-page scans, 600 frames: LRU 45.3%, clock-sweep 44.0%; ARC (31.9%) and SIEVE (32.2%) sit near MIN's 31.6% floor of first-time misses.</li></ol></figure>
+<figure><pre><code>$ python3 lab.py loop      # pages 0..999 in order, 20 laps
+policy          500    900   1000   1100
+LRU           1.000  1.000  0.050  0.050
+CLOCK         1.000  1.000  0.050  0.050
+Clock-sweep   1.000  1.000  0.050  0.050
+LRU-2         1.000  1.000  0.050  0.050
+2Q            1.000  0.255  0.050  0.050
+ARC           1.000  1.000  0.050  0.050
+LIRS          0.530  0.154  0.050  0.050
+S3-FIFO       1.000  0.271  0.050  0.050
+SIEVE         1.000  1.000  0.050  0.050
+OPT           0.525  0.145  0.050  0.050
+
+$ python3 lab.py scan      # hot set 600 + 10% cold, three 6,000-page scans
+policy          200    400    600    800   1000
+LRU           0.797  0.611  0.453  0.360  0.340
+Clock-sweep   0.797  0.608  0.440  0.344  0.339
+2Q            0.778  0.581  0.419  0.324  0.324
+ARC           0.774  0.546  0.319  0.316  0.316
+S3-FIFO       0.774  0.559  0.368  0.317  0.316
+OPT           0.528  0.387  0.316  0.316  0.316
+(CLOCK, LRU-2, LIRS and SIEVE rows omitted here; see the text)</code></pre><figcaption>Real output for the loop and scan traces (some rows of the scan table trimmed for length; CLOCK 0.474, LRU-2 0.319, LIRS 0.325 and SIEVE 0.322 at 600 frames).</figcaption></figure>
+<p>What the tables say. No policy wins everywhere: the shape of the workload decides. On Zipf the gains are steady but modest, and MIN stays far ahead because a skewed workload has many one-time pages that only knowledge of the future can skip. On loops, the policies that judge pages by reuse distance (LIRS) or that make new pages prove themselves (2Q, S3-FIFO) keep most of the loop; LRU-like policies get nothing below 1,000 frames and everything at or above it, the cliff from lesson 4. On scans, almost every scan-resistant policy approaches the floor once the 600-page hot set fits. SIEVE does well on this synthetic scan even though its paper warns it is not scan-resistant on real block traces, a reminder that a synthetic trace is a test of mechanisms, not a benchmark.</p>
+<section><p><strong>Predict:</strong> Change the loop trace to 1,100 pages and keep 1,000 frames. Which rows of the loop table change from 0.05 to 1.000, and what happens to LIRS?</p><details><summary>Answer</summary><p>LRU, CLOCK, clock-sweep, LRU-2, ARC and SIEVE jump to 1.000: every reuse distance (1,100) is now above the cache size. The rest keep most of the loop resident and cycle the excess through a small queue. Running <code>mrc(loop_trace(1100, 20), [1000])</code> gives 2Q 0.240, S3-FIFO 0.255, LIRS 0.145 and MIN 0.136. If your numbers disagree, look for a bug in the policy, not in the theory.</p></details></section>
+<p>Now the real thing. On a throwaway PostgreSQL 17 cluster with <code>shared_buffers = 16MB</code> (2,048 buffers), a 177-page table <code>hot</code> is scanned six times so its buffers reach usage count 5. Then a 5,883-page table <code>big</code> is read twice: once by a sequential scan, which uses the bulk-read ring because the table is larger than a quarter of the pool, and once through an index scan, which uses the normal strategy. Finally, after a restart and the same warm-up, <code>UPDATE big SET pad = upper(pad)</code> dirties every page of big.</p>
+<figure><pre><code>-- throwaway cluster: initdb -D ./data; start with
+--   -c shared_buffers=16MB -c fsync=off -c autovacuum=off
+-- and SET max_parallel_workers_per_gather = 0 in the session
+CREATE EXTENSION pg_buffercache;
+CREATE TABLE hot (id int PRIMARY KEY, pad text);       -- 177 pages
+INSERT INTO hot SELECT g, repeat('h', 200) FROM generate_series(1, 6000) g;
+CREATE TABLE big (id int PRIMARY KEY, pad text);       -- 5883 pages
+INSERT INTO big SELECT g, repeat('b', 200) FROM generate_series(1, 200000) g;
+VACUUM ANALYZE hot; VACUUM ANALYZE big; CHECKPOINT;
+-- restart the server, then: run this 6 times to warm the hot set
+SELECT count(pad) FROM hot;
+-- phase 2: a sequential scan of big (uses the bulk-read ring)
+SELECT count(pad) FROM big;
+-- phase 3: the same pages through an index scan (normal strategy)
+SET enable_seqscan = off; SET enable_bitmapscan = off;
+SELECT count(pad) FROM big WHERE id &gt; 0;
+-- after each phase:
+SELECT c.relname, count(*) AS buffers, round(avg(b.usagecount), 2) AS avg_usage,
+       sum((b.usagecount = 5)::int) AS at_5, sum(b.isdirty::int) AS dirty
+FROM pg_buffercache b JOIN pg_class c ON b.relfilenode = pg_relation_filenode(c.oid)
+WHERE c.relname IN ('hot', 'big') GROUP BY c.relname ORDER BY c.relname;</code></pre><figcaption>The experiment, run on PostgreSQL 17.11 in a private data directory, then deleted. Parallel workers were disabled so one backend did each scan; effective_io_concurrency was 0, the macOS default. Measured twice with the same counts.</figcaption></figure>
+<figure><p><strong>Animation: Buffers held by each table in a 2,048-buffer pool (measured)</strong></p><ol><li>After 6 scans of hot: all 177 of its pages are cached, every one with usage count 5. big has not been read.</li><li>After SELECT count(pad) FROM big, a sequential scan that read all 5,883 pages: big holds only 32 buffers (the 256 KB ring at 8 KB each), all with usage count 1. hot still has 177 buffers, all at usage count 5.</li><li>After reading the same pages through an index scan, which uses the normal clock-sweep strategy: big holds 1,874 buffers (average usage 0.59) and hot holds none. Same pages, different strategy, and the hot set is gone.</li><li>Separate run, same warm-up, then UPDATE big SET pad = upper(pad): big holds 1,801 buffers, all dirty, and hot none. Dirtied ring buffers leave the ring, and new row versions go to new pages through the normal strategy (big grows to 11,765 pages).</li></ol></figure>
+<section><p><strong>Quiz:</strong> In the PostgreSQL run, why did the sequential scan of big leave exactly 32 of its buffers in the pool?</p><ol type="A"><li>PostgreSQL caches only the last 32 pages of any table</li><li>The pool had only 32 free buffers</li><li>The bgwriter evicted all other pages of big</li><li>The scan used a bulk-read ring of 256 KB, which is 32 buffers of 8 KB, and recycled it for all 5,883 pages</li></ol><details><summary>Answer</summary><p><strong>The scan used a bulk-read ring of 256 KB, which is 32 buffers of 8 KB, and recycled it for all 5,883 pages</strong>. A table larger than a quarter of shared_buffers is scanned with the bulk-read strategy. The ring is 256 KB (32 buffers here, below the 1/8 of shared_buffers cap of 256), and pins through a ring raise usage counts only to 1, so the scan recycles its own buffers and never takes the hot table's.</p></details></section>
+<aside><strong>Tip:</strong> <p>Extend the lab: add the lesson 6 correlated reference period to LRU2, add TinyLFU admission in front of LRU with a count-min sketch, sample the Zipf trace with SHARDS (keep pages with hash mod 1000 &lt; 10 and scale distances by 100), or record a real trace from pg_buffercache snapshots and replay it.</p></aside>
+<p><a href="/courses/buffer-pool-eviction/10">← Writing pages back and sizing the pool</a>  </p>
+</main></div>
+  </body>
+</html>

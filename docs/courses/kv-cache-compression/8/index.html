@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Build and test it: quantize real keys, then evict on a needle test (KV cache compression and quantization, lesson 8) | DevDump</title>
+    <meta name="description" content="Time to see real KV tensors. Everything here runs on a laptop CPU in a fresh virtual environment (pip install torch transformers kvpress, tested with torch 2.15, transformers 5.2 and kvpress 0.5.5, with OMPNUMTHREADS=2). The model is SmolLM2-360M-Instruct, a small model with the Llama…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/kv-cache-compression/8" />
+    <meta property="og:title" content="Build and test it: quantize real keys, then evict on a needle test (KV cache compression and quantization, lesson 8)" />
+    <meta property="og:description" content="Time to see real KV tensors. Everything here runs on a laptop CPU in a fresh virtual environment (pip install torch transformers kvpress, tested with torch 2.15, transformers 5.2 and kvpress 0.5.5, with OMPNUMTHREADS=2). The model is SmolLM2-360M-Instruct, a small model with the Llama…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/kv-cache-compression/8" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/kv-cache-compression.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Build and test it: quantize real keys, then evict on a needle test","url":"https://devdump.katkode.com/courses/kv-cache-compression/8","isPartOf":{"@type":"Course","name":"KV cache compression and quantization","url":"https://devdump.katkode.com/courses/kv-cache-compression"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/kv-cache-compression.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/kv-cache-compression">KV cache compression and quantization</a> · lesson 8 of 8</p><h1>Build and test it: quantize real keys, then evict on a needle test</h1>
+<p>Time to see real KV tensors. Everything here runs on a laptop CPU in a fresh virtual environment (<code>pip install torch transformers kvpress</code>, tested with torch 2.15, transformers 5.2 and kvpress 0.5.5, with <code>OMP_NUM_THREADS=2</code>). The model is <strong>SmolLM2-360M-Instruct</strong>, a small model with the Llama architecture: 32 layers, 15 query heads sharing 5 KV heads (GQA with groups of 3), head size 64, RoPE base 100,000. Part 1 pulls one layer's keys and values out of the cache and quantizes them the lesson 3 way. Part 2 runs eviction methods on a needle test.</p>
+<figure><pre><code>import torch
+from transformers import AutoTokenizer, AutoModelForCausalLM
+from transformers.models.llama.modeling_llama import apply_rotary_pos_emb
+torch.set_num_threads(2)
+M = &quot;HuggingFaceTB/SmolLM2-360M-Instruct&quot;  # Llama architecture, GQA 15 q / 5 kv heads
+tok = AutoTokenizer.from_pretrained(M)
+model = AutoModelForCausalLM.from_pretrained(M, dtype=torch.float32).eval()
+ids = tok(open(&quot;paragraph.txt&quot;).read(), return_tensors=&quot;pt&quot;).input_ids[:, :256]
+cap = {}  # pre-RoPE q and k, caught at the projection outputs
+for L, layer in enumerate(model.model.layers):
+    for n in (&quot;q&quot;, &quot;k&quot;):
+        getattr(layer.self_attn, n + &quot;_proj&quot;).register_forward_hook(
+            lambda m, i, o, key=(n, L): cap.__setitem__(key, o.detach()))
+with torch.no_grad():
+    out = model(ids, use_cache=True)
+T, hd = ids.shape[1], 64
+cos, sin = model.model.rotary_emb(cap[&quot;k&quot;, 0], torch.arange(T)[None])
+def heads(x, n): return x.view(1, T, n, hd).transpose(1, 2)
+L = 2
+k_pre = heads(cap[&quot;k&quot;, L], 5)
+q_post, k_rot = apply_rotary_pos_emb(heads(cap[&quot;q&quot;, L], 15), k_pre, cos, sin)
+k_post = out.past_key_values.layers[L].keys      # what the HF cache stores
+v = out.past_key_values.layers[L].values
+print(&quot;cache keys are post-RoPE:&quot;, torch.allclose(k_post, k_rot, atol=1e-4))
+mag = k_pre[0, 0].abs().amax(0)                  # per-channel max |k|, KV head 0
+top = mag.argsort(descending=True)[:4].tolist()
+print(&quot;top channels&quot;, top, &quot;max |k|&quot;, [round(mag[c].item(), 1) for c in top],
+      &quot;median&quot;, round(mag.median().item(), 2))</code></pre><figcaption>Part 1a: run 256 tokens of a paragraph, catch pre-RoPE queries and keys at the q_proj and k_proj outputs, and read post-RoPE keys and values from the Hugging Face cache (layer 2).</figcaption></figure>
+<p>Two details matter. Hugging Face caches keys <strong>after</strong> RoPE, so to get pre-RoPE keys you hook the key projection (<code>k_proj</code>) and rotate them yourself with the model's own <code>rotary_emb</code>; the script checks that rotating its hooked keys reproduces the cache exactly. And in this layout RoPE rotates channel $i$ together with channel $i + 32$, not with its neighbor, at a rate of $100000^{-2i/64}$ radians per token: about 1 for pair 0 but only 0.00025 for pair 23.</p>
+<figure><pre><code>def quant(x, bits=2, axis=&quot;token&quot;, g=32):       # x: [tokens, channels]
+    y = x if axis == &quot;token&quot; else x.T
+    y = y.reshape(y.shape[0], -1, g)
+    lo, hi = y.amin(-1, keepdim=True), y.amax(-1, keepdim=True)
+    s = (hi - lo).clamp(min=1e-8) / (2**bits - 1)
+    y = (torch.round((y - lo) / s) * s + lo).reshape(x.T.shape if axis != &quot;token&quot; else x.shape)
+    return y if axis == &quot;token&quot; else y.T
+def rope(k): return apply_rotary_pos_emb(k[None, None], k[None, None], cos, sin)[1][0, 0]
+mask = torch.ones(T, T).triu(1).bool()  # causal
+def attn(q, k, v):
+    w = (q @ k.T / hd**0.5).masked_fill(mask, -1e9).softmax(-1)
+    return w @ v
+def report(h):
+    Kpre, Kpost, V = k_pre[0, h], k_post[0, h], v[0, h]
+    Q = q_post[0, 3*h:3*h+3]  # 3 query heads share KV head h
+    ref = [attn(q, Kpost, V) for q in Q]
+    def err(K, Vv=V):
+        return sum(((attn(q, K, Vv) - r).norm(dim=-1) / r.norm(dim=-1))[-64:].mean()
+                   for q, r in zip(Q, ref)).item() / 3
+    rows = {&quot;keys per-token, post-RoPE&quot;: quant(Kpost, axis=&quot;token&quot;),
+            &quot;keys per-channel, post-RoPE&quot;: quant(Kpost, axis=&quot;channel&quot;),
+            &quot;keys per-channel, pre-RoPE&quot;: rope(quant(Kpre, axis=&quot;channel&quot;))}
+    for name, K in rows.items():
+        print(f&quot;{name:28s} MSE {((K - Kpost)**2).mean():.3f}  out err {err(K):.3f}&quot;)
+    for ax in (&quot;token&quot;, &quot;channel&quot;):
+        print(f&quot;{'values per-' + ax:28s} MSE {((quant(V, axis=ax) - V)**2).mean():.4f}&quot;
+              f&quot;  out err {err(Kpost, quant(V, axis=ax)):.3f}&quot;)
+report(0)</code></pre><figcaption>Part 1b: asymmetric 2-bit quantization with groups of 32 (32 channels of one token, or 32 tokens of one channel), then MSE and the attention-output error for the 3 query heads of KV head 0, averaged over the last 64 query positions.</figcaption></figure>
+<figure><pre><code>cache keys are post-RoPE: True
+top channels [55, 53, 48, 61] max |k| [20.0, 6.2, 6.2, 5.8] median 2.95
+keys per-token, post-RoPE    MSE 2.357  out err 0.889
+keys per-channel, post-RoPE  MSE 0.111  out err 0.275
+keys per-channel, pre-RoPE   MSE 0.070  out err 0.249
+values per-token             MSE 0.0191  out err 0.335
+values per-channel           MSE 0.0171  out err 0.411</code></pre><figcaption>Output of a real run on CPU (deterministic: no sampling) on a 256-token English paragraph. The exact numbers depend on the paragraph you feed it, so yours will differ.</figcaption></figure>
+<figure><p><strong>Animation: Real keys, layer 2, KV head 0: 9 positions x 12 channels</strong></p><ol><li>Pre-RoPE keys. Channel c55 sits near 17 for every token while the median channel's largest magnitude is 2.95: the fixed outlier channel KIVI describes.</li><li>Per-token groups are 32 channels of one token; the group holding c32 to c63 contains c55, so its step is about 20 / 3 and its small channels collapse: key MSE 2.36 vs 0.111 per-channel, 21x worse.</li><li>Post-RoPE keys (what the cache stores). c55 barely moves: its partner c23 is in a slow pair. Fast channels change: c0 now swings from -0.7 to 1.0 instead of staying negative.</li></ol></figure>
+<p>Read the numbers against the earlier lessons. Per-channel key groups beat per-token ones by 21x in MSE here, and across all 160 KV heads of the model (same paragraph, same function) the mean key MSE was 1.14 per-token against 0.173 per-channel post-RoPE and 0.133 pre-RoPE. Pre-RoPE helped in this layer (0.111 to 0.070) but only by a median of 1.26x per head, up to 3.2x: the big outlier channel sits in a slow-rotating pair, so RoPE hardly widens its range, while the fast pairs do widen (c0's range over the 256 tokens grows from 2.4 to 5.3). How much pre-RoPE quantization buys depends on the model and layer; KVQuant's 0.82 perplexity gain was measured on LLaMA-7B. Values tell the lesson 3 story on a smaller scale: similar MSE either way (0.019 vs 0.017), yet per-token values gave the lower output error (0.335 vs 0.411).</p>
+<section><p><strong>Quiz:</strong> On another model your per-channel 2-bit key MSE is 5x higher on post-RoPE keys than on pre-RoPE keys of the same layer. Which lesson explains the gap, and what is the fix?</p><ol type="A"><li>Lesson 3: switch keys to per-token groups</li><li>Lesson 4: RoPE rotates channel pairs by position, widening per-channel ranges; quantize before RoPE and rotate after dequantizing</li><li>Lesson 5: keep the first 4 tokens as attention sinks</li><li>Lesson 7: use SnapKV to drop the noisy tokens</li></ol><details><summary>Answer</summary><p><strong>Lesson 4: RoPE rotates channel pairs by position, widening per-channel ranges; quantize before RoPE and rotate after dequantizing</strong>. Per-channel groups work when each channel has a steady range across tokens. RoPE mixes each pair by a position-dependent angle, so fast-rotating pairs swing widely after rotation. KVQuant caches pre-RoPE keys and reapplies RoPE in a fused kernel on read; per-token keys would be far worse.</p></details></section>
+<p>Part 2 uses <strong>kvpress</strong>, NVIDIA's library of KV cache compression methods (&quot;presses&quot;) for Hugging Face models. A press hooks every attention layer, scores the prompt's cached entries during prefill, and drops the lowest-scoring fraction, its <code>compression_ratio</code>. <code>StreamingLLMPress</code> keeps 4 sink tokens and the most recent ones; <code>ObservedAttentionPress</code> keeps the entries that received the most attention during prefill, averaged over the queries that could see each entry, so old tokens get no head start (the H2O idea; it needs eager attention, as lesson 5 explained); <code>SnapKVPress</code> scores from the last <code>window_size</code> queries (64 by default), smooths with average pooling (kernel 5) rather than lesson 7's max pooling, and averages over each GQA group. The test is the passkey format Quest used: a 5-digit key hidden at a chosen depth in about 2,000 tokens of repeated filler. kvpress's pipeline compresses the context <strong>before</strong> the question is appended, unless you put the question inside the context yourself.</p>
+<figure><pre><code>import random, re, sys, time, json, torch
+from transformers import pipeline
+from kvpress import StreamingLLMPress, SnapKVPress, ObservedAttentionPress
+torch.set_num_threads(2)
+pipe = pipeline(&quot;kv-press-text-generation&quot;, model=&quot;HuggingFaceTB/SmolLM2-360M-Instruct&quot;,
+                dtype=torch.float32, model_kwargs={&quot;attn_implementation&quot;: &quot;eager&quot;})
+FILL = &quot;The grass is green. The sky is blue. The sun is yellow. Here we go. There and back again. &quot;
+def haystack(key, depth, n=80):
+    lines = [FILL] * n
+    lines.insert(int(depth * n), f&quot;The pass key is {key}. Remember it. {key} is the pass key. &quot;)
+    return (&quot;There is important information hidden inside a lot of irrelevant text. &quot;
+            &quot;Find it and memorize it. &quot; + &quot;&quot;.join(lines))
+Q = &quot;What is the pass key? Answer with the number only.&quot;
+def trial(press, key, depth, aware):
+    ctx = haystack(key, depth)
+    if aware:   # question is part of the compressed prompt (SnapKV paper setting)
+        out = pipe(ctx + &quot;\n&quot; + Q, press=press, max_new_tokens=16)
+    else:       # kvpress default: compress the context before the question arrives
+        out = pipe(ctx, question=Q, press=press, max_new_tokens=16)
+    found = re.findall(r&quot;\d+&quot;, out[&quot;answer&quot;])   # first number in the answer must be the key
+    return bool(found) and found[0] == str(key)</code></pre><figcaption>Part 2a: the needle test. An answer counts only if its first number is the key.</figcaption></figure>
+<figure><pre><code># continues the script above
+random.seed(0)
+keys = [random.randint(10000, 99999) for _ in range(10)]
+depths = [0.1, 0.3, 0.5, 0.7, 0.9]
+configs = [(&quot;full&quot;, None, False), (&quot;full, question in prompt&quot;, None, True)]
+for r in (0.25, 0.5, 0.75):
+    configs += [(f&quot;StreamingLLM {r}&quot;, StreamingLLMPress(compression_ratio=r), False),
+                (f&quot;H2O-style observed {r}&quot;, ObservedAttentionPress(compression_ratio=r), False),
+                (f&quot;SnapKV {r}&quot;, SnapKVPress(compression_ratio=r), False),
+                (f&quot;SnapKV {r}, question in prompt&quot;, SnapKVPress(compression_ratio=r), True)]
+res = {}
+for name, press, aware in configs:
+    row = [sum(trial(press, k, d, aware) for k in keys) for d in depths]
+    res[name] = row
+    print(f&quot;{name:34s}&quot;, row, sum(row), &quot;/50&quot;, flush=True)
+json.dump(res, open(&quot;needle_results.json&quot;, &quot;w&quot;), indent=1)
+
+from transformers import DynamicCache
+class FP8Cache(DynamicCache):            # emulates vLLM kv_cache_dtype=&quot;fp8&quot; with scale 1.0
+    def update(self, k, v, layer_idx, cache_kwargs=None):
+        f8 = lambda x: x.to(torch.float8_e4m3fn).to(x.dtype)   # round to E4M3, store back
+        return super().update(f8(k), f8(v), layer_idx, cache_kwargs)
+def trial_fp8(key, depth):
+    out = pipe(haystack(key, depth), question=Q, cache=FP8Cache(), max_new_tokens=16)
+    found = re.findall(r&quot;\d+&quot;, out[&quot;answer&quot;])
+    return bool(found) and found[0] == str(key)</code></pre><figcaption>Part 2b: 10 keys x 5 depths per setting, plus an FP8 E4M3 cache emulated on CPU (round on write, scale 1.0, as vLLM uses without calibration). Window-16 bars: SnapKVPress(compression_ratio=r, window_size=16) with the question in the prompt. FP8 bar: trial_fp8 on the same keys and depths.</figcaption></figure>
+<figure><p><strong>Animation: This run: passkey accuracy (%), 50 trials per bar, SmolLM2-360M</strong></p><ol><li>This run, 25% of the prompt cache removed. Full and FP8 caches: 100%. StreamingLLM 80%, H2O-style 66%, SnapKV with the default 64-query window 0% without the question and 28% with it; with a 16-query window over the question, 100%.</li><li>This run, 50% removed: StreamingLLM 60%, H2O-style 58%, SnapKV window 64 still 0% and 18%, SnapKV with a 16-query window on the question 100%.</li><li>This run, 75% removed: StreamingLLM 20% (only needles at depth 0.9 survive), H2O-style 40%, SnapKV window 64 at 0% and 4%, SnapKV window 16 with the question 98%.</li></ol></figure>
+<p>The depth breakdown of this run (10 trials per depth) explains each bar. StreamingLLM's misses are exactly the needles in the span it deletes, the oldest tokens after the 4 sinks: depth 0.1 at 25% removed, 0.1 and 0.3 at 50%, everything but 0.9 at 75%. The H2O-style press also loses the early needles first (0 of 10 at depth 0.1 even at 25%), because, as lesson 5 warned, it scores from prefill attention that the passkey never earned. SnapKV with no question failed at every depth, even depth 0.9. A diagnostic hook on one trial (depth 0.5, 25% removed) showed it kept 92% of the key's digit entries averaged over all heads, but only 38% in layer 0, and one missing digit is enough for the model to answer &quot;42&quot;.</p>
+<p>The fix was the window, not the method. With the question inside the prompt, the default 64-query window is mostly filler, whose queries look at earlier copies of the same filler, so the vote for the key stays low (28% at best in this run). Shrinking the window to 16 queries, essentially the 13-token question, made SnapKV near perfect even with 75% of the cache gone; the SnapKV paper's own needle runs use a window of 16. The price is reuse: a cache compressed around one question cannot serve a different follow-up question or be shared as a prefix across users, so question-agnostic compression, kvpress's default, is still worth solving. FP8 changed nothing at this scale. On a GPU you would run the same harness against vLLM with <code>kv_cache_dtype=&quot;fp8&quot;</code> (lesson 4's code), and the vLLM docs publish no accuracy table, so that measurement is yours to make.</p>
+<aside><strong>Warn:</strong> <p>These numbers are one run: one small model, one synthetic task, a 2K-token prompt and 50 trials per bar, so other keys or filler can move a bar by several points. They show failure modes, not rankings: repeated filler is unusually easy for StreamingLLM and unusually hard for windowed voting. Rerun the harness on your own prompts, lengths and model before choosing a method.</p></aside>
+<aside><strong>Key:</strong> <p>Question-aware compression works when the scoring queries are the question. Question-agnostic compression has to guess, and eviction cannot undo a wrong guess. Measure accuracy by needle depth, not only on average.</p></aside>
+<section><p><strong>Quiz:</strong> You deploy SnapKV for a RAG service and accuracy is poor on facts buried in the documents. Your harness shows that compression runs before the user's question is appended, with a 64-token observation window. What is the most direct fix?</p><ol type="A"><li>Switch to StreamingLLM</li><li>Lower compression_ratio to 0.1 and keep the 64-token window</li><li>Compress after the question is in the prompt, with an observation window about the question's length</li><li>Quantize the cache to FP8 instead</li></ol><details><summary>Answer</summary><p><strong>Compress after the question is in the prompt, with an observation window about the question's length</strong>. In the lab's run (50 trials per setting), SnapKV without the question scored 0% at every ratio, and a 64-query window diluted by filler reached at most 28%; a 16-query window over the question reached 98% to 100% even at 75% removed. StreamingLLM drops old documents by position, and FP8 does not reduce the token count.</p></details></section>
+<p><a href="/courses/kv-cache-compression/7">← Compressing long prompts (SnapKV, PyramidKV) and choosing a recipe</a>  </p>
+</main></div>
+  </body>
+</html>

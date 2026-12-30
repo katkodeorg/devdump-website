@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Running WebSocket servers in production (Real-time multiplayer networking: WebSockets and state sync, lesson 10) | DevDump</title>
+    <meta name="description" content="A tiny example first. A server sends a 2 KB patch 20 times a second, 40 KB/s, to a phone whose link only drains 30 KB/s. TCP will not drop anything, so the extra 10 KB/s piles up in the server's socket buffers. After 10 seconds 100 KB is queued, and the newest patch waits behind it: the player now…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/realtime-multiplayer-networking/10" />
+    <meta property="og:title" content="Running WebSocket servers in production (Real-time multiplayer networking: WebSockets and state sync, lesson 10)" />
+    <meta property="og:description" content="A tiny example first. A server sends a 2 KB patch 20 times a second, 40 KB/s, to a phone whose link only drains 30 KB/s. TCP will not drop anything, so the extra 10 KB/s piles up in the server's socket buffers. After 10 seconds 100 KB is queued, and the newest patch waits behind it: the player now…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/realtime-multiplayer-networking/10" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/realtime-multiplayer-networking.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Running WebSocket servers in production","url":"https://devdump.katkode.com/courses/realtime-multiplayer-networking/10","isPartOf":{"@type":"Course","name":"Real-time multiplayer networking: WebSockets and state sync","url":"https://devdump.katkode.com/courses/realtime-multiplayer-networking"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/realtime-multiplayer-networking.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/realtime-multiplayer-networking">Real-time multiplayer networking: WebSockets and state sync</a> · lesson 10 of 11</p><h1>Running WebSocket servers in production</h1>
+<p>A tiny example first. A server sends a 2 KB patch 20 times a second, 40 KB/s, to a phone whose link only drains 30 KB/s. TCP will not drop anything, so the extra 10 KB/s piles up in the server's socket buffers. After 10 seconds 100 KB is queued, and the newest patch waits behind it: the player now sees the world about 100 / 30 = 3.3 s late, and it keeps getting worse. Nothing crashed, yet the game is unplayable for that player, and the server is spending memory on data that is already stale.</p>
+<p>This is the <strong>slow consumer</strong> problem, and the fix is <strong>backpressure</strong>: noticing that a receiver cannot keep up and changing what you send. The prerequisite epoll-event-loops course stopped reading from a client whose output buffer passed a high-water mark; for game state there is a better option, because newer state makes older state worthless.</p>
+<figure><p><strong>Animation: How stale the newest patch is when a client cannot keep up</strong></p><ol><li>Simplified model: queued bytes grow at (send - drain) per second, and the newest patch waits queued / drain seconds. At 40 vs 30 KB/s that is 3.3 s after 10 s and 10 s after 30 s.</li><li>Coalescing keeps at most one 2 KB message in flight, so the newest state is always about 2 / 30 = 0.07 s old, however long the link stays slow. That holds only if the kernel's own send buffer is kept small too, with a socket option such as SO_SNDBUF or TCP_NOTSENT_LOWAT, or stale patches still queue below the application.</li><li>When the link recovers (drain 50 KB/s), the queued curve stops at zero: nothing is wrong. The danger is only the slow phase.</li></ol></figure>
+<p>For <strong>game state</strong>, never queue stale snapshots: newer state supersedes older state. Skip patches while the socket is backed up and send the latest state once it drains. With delta patches that needs care, because the client must still apply changes in order: either send a full state after skipping, or a delta against what the client last received. In Node, <code>socket.write()</code> returns false once the stream's buffer is full, <code>writableNeedDrain</code> reports it, and the <a href="https://nodejs.org/api/stream.html#event-drain"><code>'drain'</code> event</a> says when to resume.</p>
+<p>In the browser the same information is <a href="https://developer.mozilla.org/en-US/docs/Web/API/WebSocket/bufferedAmount"><code>WebSocket.bufferedAmount</code></a>: bytes queued by <code>send()</code> but not yet transmitted. MDN notes it does not reset when the connection closes, so a client that keeps calling <code>send()</code> on a dead socket sees it climb. Clients that stay behind for too long should be disconnected.</p>
+<figure><pre><code>// Node server: never queue stale game state behind a slow socket
+function sendPatch(client, buildPatch) {
+  if (client.sock.writableNeedDrain) {   // write buffer past highWaterMark
+    client.dirty = true;                 // remember that something changed
+    return;                              // and skip this patch
+  }
+  const msg = client.dirty
+    ? buildFullState(client)             // missed patches: resync in one message
+    : buildPatch(client);
+  client.dirty = false;
+  client.sock.write(msg);
+}
+// sock.write() returns false once its buffer passes the highWaterMark;
+// 'drain' fires when writing can resume.</code></pre><figcaption>Sketch of patch coalescing for one client over a Node socket (not run here). The lab in lesson 11 writes unconditionally, which is fine on 127.0.0.1.</figcaption></figure>
+<p><strong>Liveness.</strong> A TCP connection can die silently: the README of <a href="https://github.com/websockets/ws">ws</a>, the Node.js WebSocket library that Colyseus' transport is built on, gives pulling the network cable as the example, after which neither side learns anything until it next sends. So servers ping. The README's heartbeat pings every client every 30 s and terminates any that did not answer the previous ping; Colyseus' <a href="https://docs.colyseus.io/server/transport/ws">WebSocket transport</a> defaults to a ping every 3000 ms and disconnects after 2 unanswered pings.</p>
+<p>Pings also keep proxies happy. nginx's <a href="https://nginx.org/en/docs/http/websocket.html">WebSocket proxying docs</a> state that by default the connection is closed if the proxied server sends nothing for 60 seconds; you can raise <code>proxy_read_timeout</code> or, as the docs suggest, have the server send periodic ping frames. A turn-based game or a quiet chat room hits this limit easily.</p>
+<p><strong>Reconnect and resync.</strong> Mobile clients drop constantly: network switches, tunnels, app switches. Colyseus separates an unexpected drop from a deliberate leave. In <code>onDrop</code> (any non-consented close, such as abnormal closure 1006, which lesson 1 noted is never sent on the wire) the room can call <code>allowReconnection(client, 30)</code> to hold the player's seat for 30 seconds; the client SDK retries with exponential backoff, or rejoins later with a stored reconnection token. On success the server sends a <strong>full state snapshot</strong>, because the client missed an unknown number of patches, and the session id, auth data and StateView are preserved while the token is new. If the window expires, <code>onLeave</code> runs and the seat is freed. See the <a href="https://docs.colyseus.io/room/reconnection">Colyseus reconnection docs</a>.</p>
+<figure><p><strong>Animation: Dropping and rejoining a room</strong></p><ol><li>Patches flow normally, then the phone switches from Wi-Fi to cellular and the TCP connection dies without a close frame.</li><li>The server sees an abnormal closure (1006: no close frame) and calls onDrop. It marks the player disconnected and holds the seat for 30 s.</li><li>The client retries with backoff on the new network, presenting its reconnection token.</li><li>The server accepts, sends the full current state rather than the patches the client missed, and normal patches resume. A fresh token is issued for the next drop.</li></ol></figure>
+<p><strong>Scaling out.</strong> A room's state lives in one process's memory, so every player of that room must connect to that same process. Colyseus' scalability docs spell this out: each room belongs to one process, and clients connect directly to the process that created it. Joining takes two requests: any process can reserve a seat, coordinating through a shared Presence and Driver (Redis, via pub/sub), and then the client opens its WebSocket to the room's own public address. A round-robin load balancer may route the first request, never the second: that is <strong>sticky routing</strong> for games.</p>
+<p>Capacity, from lesson 7: a 16-player room with 60 quantized moving entities at 20 patches per second uploads 150 KB/s. A 1 Gbit/s network card carries 125,000,000 B/s, so bandwidth allows about 813 such rooms (about 13,000 players). If one room's tick costs 2 ms of CPU (an assumed figure: measure yours), 20 ticks per second use 4% of a core, so a core holds 25 rooms at 100% or about 12 with 50% headroom. A 16-core machine then runs about 200 rooms: CPU, not bandwidth, sets the limit.</p>
+<p><strong>Compression.</strong> permessage-deflate (<a href="https://www.rfc-editor.org/rfc/rfc7692">RFC 7692</a>) is negotiated during the handshake and compresses each message with DEFLATE, marking compressed messages with the RSV1 header bit. Endpoints may keep the LZ77 sliding window (up to $2^{15}$ bytes, 32 KiB) between messages, <em>context takeover</em>, for a better ratio, or negotiate <code>no_context_takeover</code> to save memory. zlib's <a href="https://github.com/madler/zlib/blob/develop/zconf.h">zconf.h</a> puts default deflate memory at 256 KB plus 32 KB for inflate, per connection with a retained context: roughly 2.7 GiB for 10,000 connections.</p>
+<p>The ws README calls the extension a significant overhead in performance and memory and leaves it disabled on the server by default; Colyseus also defaults <code>perMessageDeflate</code> to false. The measurement below shows why: it shrinks verbose JSON a lot and dense binary patches not at all. RFC 7692 also warns about combining history-based compression with encryption (the CRIME attack: an attacker who can inject text next to a secret learns it from the compressed size).</p>
+<figure><pre><code>import json, random, struct, zlib
+random.seed(1)
+N, PATCHES = 60, 100
+pos = [[random.uniform(0, 1000), random.uniform(0, 1000)] for _ in range(N)]
+q = lambda v: round(min(max(v, 0), 1000) / 1000 * 65535)   # 16-bit, 0..1000 m
+
+def patches():
+    for _ in range(PATCHES):
+        for p in pos: p[0] += random.uniform(-1, 1); p[1] += random.uniform(-1, 1)
+        js = json.dumps([{&quot;id&quot;: i, &quot;x&quot;: round(x, 2), &quot;y&quot;: round(y, 2)} for i, (x, y) in enumerate(pos)]).encode()
+        bi = b&quot;&quot;.join(struct.pack(&quot;&gt;BHH&quot;, i, q(x), q(y)) for i, (x, y) in enumerate(pos))
+        yield js, bi
+
+def deflate(msgs, takeover):
+    total, c = 0, None
+    for m in msgs:
+        if c is None or not takeover:
+            c = zlib.compressobj(6, zlib.DEFLATED, -15)  # raw deflate, 32 KiB window
+        out = c.compress(m) + c.flush(zlib.Z_SYNC_FLUSH)
+        total += len(out) - 4                          # RFC 7692 strips 00 00 ff ff
+    return total / len(msgs)
+
+js, bi = zip(*patches())
+for name, msgs in ((&quot;json&quot;, js), (&quot;binary&quot;, bi)):
+    raw = sum(map(len, msgs)) / len(msgs)
+    print(f&quot;{name:6} raw {raw:7.1f} B  deflate fresh {deflate(msgs, False):7.1f} B&quot;
+          f&quot;  with context takeover {deflate(msgs, True):7.1f} B&quot;)
+
+# output:
+# json   raw  2244.2 B  deflate fresh   673.7 B  with context takeover   475.7 B
+# binary raw   300.0 B  deflate fresh   306.0 B  with context takeover   301.9 B</code></pre><figcaption>60 entities over 100 patches: deflate cuts JSON to 30% (fresh context) or 21% (context takeover) of its size, while 5-byte binary records grow slightly. Run with Python 3 zlib.</figcaption></figure>
+<p><strong>Security.</strong> RFC 6455 section 10.2: a server meant only for certain sites SHOULD check the <code>Origin</code> header in the handshake and answer 403 Forbidden for unexpected origins. That stops a script on someone else's web page from opening a WebSocket to your server inside a logged-in user's browser, where cookies would be attached automatically. Origin is not authentication, though: section 10.1 notes that non-browser clients can send any Origin they like. So authenticate in the handshake (a token or session checked before upgrading), cap message sizes (Colyseus' default <code>maxPayload</code> is 4096 bytes), rate-limit, and validate every input. The Colyseus input docs give concrete cases: an int8 movement axis arriving as 127 is a speed hack, and a float arriving as NaN can poison every calculation it touches.</p>
+<p>Two pointers to finish. Non-game real-time apps such as collaborative editors face a different problem, merging concurrent edits rather than simulating, and use CRDTs (conflict-free replicated data types, whose concurrent updates merge to the same result) or operational transformation; the consistency-models course introduces CRDTs. And WebSockets need not use their own TCP connection: <a href="https://www.rfc-editor.org/rfc/rfc8441">RFC 8441</a> runs one over a single stream of an HTTP/2 connection using Extended CONNECT, and <a href="https://www.rfc-editor.org/rfc/rfc9220">RFC 9220</a> does the same over HTTP/3. Event loops for many sockets are covered in the prerequisite epoll-event-loops course, and measuring latency percentiles correctly in tail-latency-coordinated-omission.</p>
+<aside><strong>Warn:</strong> <p>A server that buffers without limit for slow clients turns one bad phone connection into rising memory for everyone. Bound per-client queues (including the kernel's send buffer), coalesce state, and disconnect clients that stay behind.</p></aside>
+<aside><strong>Key:</strong> <p>Production WebSocket servers live on four habits: coalesce state instead of queueing it, ping to detect dead peers and keep proxies open, give dropped players a bounded window and a full resync, and route every player of a room to the one process that owns it.</p></aside>
+<section><p><strong>Quiz:</strong> A turn-based game behind nginx loses connections whenever both players think for more than a minute. What is the cleanest fix?</p><ol type="A"><li>Enable permessage-deflate</li><li>Send each move twice</li><li>Have the server send WebSocket pings more often than every 60 s (or raise proxy_read_timeout)</li><li>Switch to WebTransport datagrams</li></ol><details><summary>Answer</summary><p><strong>Have the server send WebSocket pings more often than every 60 s (or raise proxy_read_timeout)</strong>. nginx closes a proxied WebSocket that carries no data for 60 s by default. Periodic pings reset that timer, as the nginx docs suggest; raising proxy_read_timeout also works. Compression and duplicate moves do nothing for an idle link.</p></details></section>
+<section><p><strong>Quiz:</strong> A spectator on a slow link falls 5 seconds behind live action in a state-sync game. Which response is best?</p><ol type="A"><li>Queue every patch so none is lost</li><li>Skip patches while the socket is backed up, then send the latest full state</li><li>Increase the server's TCP send buffer</li><li>Lower the patch rate for every client in the room</li></ol><details><summary>Answer</summary><p><strong>Skip patches while the socket is backed up, then send the latest full state</strong>. State supersedes state, so old patches are worthless; skipping and resyncing keeps the newest view fresh. A bigger buffer only lets the backlog (and the delay) grow larger, and slowing everyone punishes healthy clients.</p></details></section>
+<section><p><strong>Quiz:</strong> A WebSocket game server checks that <code>Origin</code> is its own site and otherwise rejects the handshake. What does this protect against?</p><ol type="A"><li>All cheating clients</li><li>Packet sniffing on public Wi-Fi</li><li>Replay of old WebSocket frames</li><li>Other websites' scripts opening sockets from a victim's browser; it does not stop custom clients, which can send any Origin</li></ol><details><summary>Answer</summary><p><strong>Other websites' scripts opening sockets from a victim's browser; it does not stop custom clients, which can send any Origin</strong>. RFC 6455 section 10.2 describes Origin checks against untrusted scripts running in a trusted browser. Section 10.1 warns that non-browser clients can fake Origin, so authentication and input validation are still required. TLS (wss://) is what protects against sniffing.</p></details></section>
+<p><a href="/courses/realtime-multiplayer-networking/9">← Interest management and packet budgets: only what each client needs</a>  ·  <a href="/courses/realtime-multiplayer-networking/11">Lab: build a tiny game server and break it with latency and loss →</a></p>
+</main></div>
+  </body>
+</html>

@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Multi-turn agentic rollouts: tools, servers and token-in, token-out (RL post-training infrastructure at scale, lesson 9) | DevDump</title>
+    <meta name="description" content="So far a rollout was one long generation. An agentic rollout interleaves generation with tools: the model writes 600 tokens and a code call, a sandbox runs it for 8 seconds, the output is appended, the model writes again. While the sandbox runs, that trajectory has nothing for the GPU. The…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/rl-infra-at-scale/9" />
+    <meta property="og:title" content="Multi-turn agentic rollouts: tools, servers and token-in, token-out (RL post-training infrastructure at scale, lesson 9)" />
+    <meta property="og:description" content="So far a rollout was one long generation. An agentic rollout interleaves generation with tools: the model writes 600 tokens and a code call, a sandbox runs it for 8 seconds, the output is appended, the model writes again. While the sandbox runs, that trajectory has nothing for the GPU. The…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/rl-infra-at-scale/9" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/rl-infra-at-scale.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Multi-turn agentic rollouts: tools, servers and token-in, token-out","url":"https://devdump.katkode.com/courses/rl-infra-at-scale/9","isPartOf":{"@type":"Course","name":"RL post-training infrastructure at scale","url":"https://devdump.katkode.com/courses/rl-infra-at-scale"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/rl-infra-at-scale.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/rl-infra-at-scale">RL post-training infrastructure at scale</a> · lesson 9 of 9</p><h1>Multi-turn agentic rollouts: tools, servers and token-in, token-out</h1>
+<p>So far a rollout was one long generation. An agentic rollout interleaves generation with tools: the model writes 600 tokens and a code call, a sandbox runs it for 8 seconds, the output is appended, the model writes again. While the sandbox runs, that trajectory has nothing for the GPU. The agentic-rl-environments course covers what the environment does and how the loss treats tool text; this lesson covers the infrastructure that keeps GPUs busy and the token ids exact.</p>
+<p>A toy model, generated by a seeded script: 16 trajectories, 3 turns each. Each turn decodes 150 to 1500 tokens at 20 ms per step (3 to 30 s), and after turns 1 and 2 a tool call takes 1 to 20 s. As in lesson 3, decode step time is assumed not to depend on how many sequences run. Two schedulers:</p>
+<ul><li><strong>Batch per turn</strong>: decode turn 1 for all 16, wait for the slowest, run all tool calls, wait for the slowest, and so on.</li><li><strong>Independent coroutines</strong>: each trajectory runs its own loop against an inference server with continuous batching, which takes any sequence that is ready.</li></ul>
+<section><p><strong>Predict:</strong> Under batch per turn the turns take 30, 27 and 29 s of decoding and the tool phases 19 and 20 s. The longest single trajectory needs 87 s end to end. How long does each scheduler take, and how busy is the GPU?</p><details><summary>Answer</summary><p>Batch per turn: 30 + 19 + 27 + 20 + 29 = <strong>125 s</strong>, and the GPU decodes for 86 s of it, <strong>68.8%</strong>; during each tool phase no sequence is decoding. Independent coroutines: every trajectory proceeds as soon as its own tool returns, so the batch ends when the longest trajectory does, <strong>87 s</strong>, 30% sooner, and some sequence is almost always decoding.</p></details></section>
+<figure><p><strong>Animation: Three of the 16 trajectories under both schedulers (toy model)</strong></p><ol><li>Batch per turn: each turn starts only when every trajectory's previous step is done. Gaps are waiting; during tool phases the GPU has nothing to decode (125 s, 68.8% busy).</li><li>Independent coroutines: each trajectory alternates on its own clock. Trajectory 11 finishes at 33 s; the batch ends at 87 s and the GPU almost always has someone to decode.</li></ol></figure>
+<figure><pre><code>import asyncio, random, time
+random.seed(7)
+N, TURNS, SCALE = 16, 3, 0.01   # 1 simulated second = 10 ms
+dec = [[round(random.randint(150, 1500) * 0.02) for _ in range(TURNS)] for _ in range(N)]
+tool = [[random.randint(1, 20) for _ in range(TURNS - 1)] for _ in range(N)]
+
+async def generate(i, k):        # server call; continuous batching assumed
+    await asyncio.sleep(dec[i][k] * SCALE)
+
+async def run_tool(i, k):        # sandbox or web call, no GPU
+    await asyncio.sleep(tool[i][k] * SCALE)
+
+async def batch_per_turn():
+    for k in range(TURNS):
+        await asyncio.gather(*(generate(i, k) for i in range(N)))
+        if k &lt; TURNS - 1:
+            await asyncio.gather(*(run_tool(i, k) for i in range(N)))
+
+async def agent_loop(i):         # one coroutine per trajectory
+    for k in range(TURNS):
+        await generate(i, k)
+        if k &lt; TURNS - 1:
+            await run_tool(i, k)
+
+async def independent():
+    await asyncio.gather(*(agent_loop(i) for i in range(N)))
+
+for name, fn in [(&quot;batch per turn&quot;, batch_per_turn), (&quot;independent&quot;, independent)]:
+    t0 = time.perf_counter(); asyncio.run(fn())
+    print(f&quot;{name}: {(time.perf_counter() - t0) / SCALE:.0f} simulated s&quot;)</code></pre><figcaption>Runs as is with Python's asyncio, time scaled so 1 simulated second is 10 ms. Output: batch per turn: 126 simulated s, independent: 88 simulated s (the extra second is event-loop overhead over the model's 125 and 87).</figcaption></figure>
+<p>Real systems split this into <strong>clients and servers</strong>. Agent loops are clients: cheap CPU coroutines that call tools and keep the conversation. Inference engines are servers. In verl, an <code>AgentLoop</code> per prompt calls <code>LLMServerClient.generate</code>, which sends the first turn to the server with the fewest requests and every later turn of the same request id to the <em>same</em> server (a sticky session). Stickiness matters because that server already holds the conversation's prefix in its KV cache, so with prefix caching only the new tool output and the next turn need prefill (the paged-attention-prefix-caching course explains the cache). <a href="https://arxiv.org/abs/2508.03680">Agent Lightning</a> goes further: the trainer exposes an OpenAI-like endpoint per task, and the agent runs anywhere, without GPUs, while the endpoint still records the token ids the trainer needs.</p>
+<figure><p><strong>Animation: Server-based rollout for agents</strong></p><ol><li>Turn 1 of conversation 7 goes to the least-loaded server. Server 1 now holds its prefix in KV cache.</li><li>Turn 2 of conversation 7 returns to server 1 (sticky), so only the tool output and new tokens need prefill. Other conversations keep server 2 busy.</li><li>Tools run in their own pools. Kimi K2 deploys heavy environments as dedicated services that scale independently and runs many concurrent rollouts to hide slow interactions.</li><li>Finished trajectories go to the trainer as exact token ids with a loss mask. Long ones can be paused and resumed in the next iteration (K2 uses partial rollouts here too).</li></ol></figure>
+<p><strong>Token-in, token-out.</strong> Most agent frameworks call an LLM through a chat API: messages in, text out. That is fine for serving and wrong for training. verl's agent-loop docs report that the token ids from re-applying the chat template to the final messages may not equal the ids actually sampled, for two reasons. A tool parser rewrites content: it lifts the text inside <code>&lt;tool_call&gt;</code> tags into a structured field, and encoding the edited message does not reproduce the original tokens. And decode then encode is not reversible: in the Agent-R1 report verl links, the model sampled <code>&lt;</code>, <code>think</code>, <code>&gt;</code> as three tokens and re-encoding the text produced <code>&lt;th</code>, <code>ink</code>, <code>&gt;</code>. The trainer would then compute logprobs for tokens the policy never sampled. verl observed that applying the chat template to the final history kept PPO from converging even in single-turn training, so its servers take prompt token ids and return response token ids.</p>
+<figure><p><strong>Animation: One trajectory as the trainer must see it (toy tokens and ids)</strong></p><ol><li>Prompt, a tool call, the tool's output, then the answer: one sequence. The ids are invented for the toy.</li><li>Each token has an author. Prompt and tool output were written by the environment; the rest was sampled by the policy.</li><li>The loss mask is 1 on sampled tokens and 0 on prompt and tool tokens (verl's response_mask). The model still reads tool tokens as context.</li><li>The model sampled &quot;1&quot; then &quot;2&quot; (ids 16, 17). Re-encoding the text could produce a single token &quot;12&quot; instead: every later position shifts and the trainer scores a token the policy never chose.</li></ol></figure>
+<p>Tool tokens get mask 0 because the policy did not choose them: training on them would push the model to predict tool output instead of improving its own actions (the agentic-rl-environments course, lesson 2, goes deeper). Here the point is plumbing: the client keeps prompt ids, response ids and a response mask in step with what the server returned, turn by turn, along with the engine's logprobs for each sampled token. Those logprobs are the behavior policy for lesson 8's corrections, and they matter more in multi-turn runs, where a trajectory can span many minutes, partial rollouts and weight versions.</p>
+<aside><strong>Key:</strong> <p>Agentic rollouts move the bottleneck from decode length to tool latency. Run each trajectory as its own coroutine against continuous-batching servers, route a conversation's turns to the same server, scale tools as separate services, and pass exact token ids and logprobs to the trainer.</p></aside>
+<aside><strong>Warn:</strong> <p>A common misconception is that storing the chat transcript is enough, because the trainer can tokenize it again. Tokenizing is not the inverse of sampling: the policy may have sampled a non-canonical split, and tool parsers edit messages. Train on the ids the engine returned.</p></aside>
+<section><p><strong>Quiz:</strong> A multi-turn trainer stores each conversation as chat messages and re-applies the chat template to build training tokens. Why can this silently make training off-policy?</p><ol type="A"><li>The chat template adds a system prompt, which doubles the loss</li><li>The re-encoded ids can differ from the sampled ids (parser edits, non-canonical splits, special tokens), so the loss scores tokens the policy never produced</li><li>Chat templates cannot represent tool calls</li><li>Re-tokenizing is too slow for training</li></ol><details><summary>Answer</summary><p><strong>The re-encoded ids can differ from the sampled ids (parser edits, non-canonical splits, special tokens), so the loss scores tokens the policy never produced</strong>. The gradient should raise or lower the probability of choices the policy actually made. If the ids differ, logprobs and masks refer to a different sequence, and the importance ratios compare two policies on tokens neither sampled. verl saw PPO fail to converge this way, hence token-in, token-out APIs.</p></details></section>
+<section><p><strong>Quiz:</strong> In the toy model, tool waits grow from 1 to 20 s to 10 to 60 s. Which change keeps the inference GPUs busiest?</p><ol type="A"><li>Batch per turn with a larger batch</li><li>A tighter maximum response length</li><li>Move tools onto the GPU servers</li><li>Run many more concurrent trajectories as independent coroutines, so some are always decoding while others wait on tools</li></ol><details><summary>Answer</summary><p><strong>Run many more concurrent trajectories as independent coroutines, so some are always decoding while others wait on tools</strong>. With independent loops, GPU idleness comes only from too few trajectories being ready to decode. More concurrent trajectories fill the gaps, which is what Kimi K2 does with a large number of concurrent rollouts; batch per turn keeps a global idle phase for every tool round.</p></details></section>
+<p><a href="/courses/rl-infra-at-scale/8">← Training-inference mismatch: same weights, different logprobs</a>  </p>
+</main></div>
+  </body>
+</html>

@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>VADs and malfind: finding code that has no file (Memory forensics, lesson 8) | DevDump</title>
+    <meta name="description" content="The kernel tracks every range of a process's user memory with a VAD (virtual address descriptor), kept in a tree per process. Each VAD records start and end addresses, whether the range is private (allocated by the process) or a mapped file, and its initial protection. Protection is one of the…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/memory-forensics/8" />
+    <meta property="og:title" content="VADs and malfind: finding code that has no file (Memory forensics, lesson 8)" />
+    <meta property="og:description" content="The kernel tracks every range of a process's user memory with a VAD (virtual address descriptor), kept in a tree per process. Each VAD records start and end addresses, whether the range is private (allocated by the process) or a mapped file, and its initial protection. Protection is one of the…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/memory-forensics/8" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/memory-forensics.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"VADs and malfind: finding code that has no file","url":"https://devdump.katkode.com/courses/memory-forensics/8","isPartOf":{"@type":"Course","name":"Memory forensics","url":"https://devdump.katkode.com/courses/memory-forensics"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/memory-forensics.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/memory-forensics">Memory forensics</a> · lesson 8 of 16</p><h1>VADs and malfind: finding code that has no file</h1>
+<p>The kernel tracks every range of a process's user memory with a <strong>VAD</strong> (virtual address descriptor), kept in a tree per process. Each VAD records start and end addresses, whether the range is private (allocated by the process) or a mapped file, and its initial protection.</p>
+<p>Protection is one of the <a href="https://learn.microsoft.com/en-us/windows/win32/memory/memory-protection-constants">memory protection constants</a>: <code>PAGE_READONLY</code>, <code>PAGE_READWRITE</code>, <code>PAGE_EXECUTE_READ</code>, <code>PAGE_EXECUTE_READWRITE</code> and so on. Normal code comes from mapped image files (EXEs and DLLs), which Windows maps with <code>PAGE_EXECUTE_WRITECOPY</code>.</p>
+<p>Tiny example: a 4 KB private region, executable and writable, not backed by any file. Legitimate programs rarely need that. Injected code usually does.</p>
+<p><code>windows.malware.malfind</code> (formerly <code>windows.malfind</code>), per its documentation, lists process memory ranges that potentially contain injected code. Reading its source, the rule for each VAD is:</p>
+<ol><li>The protection must include EXECUTE and WRITE. (Newer versions also flag an EXECUTE-only region whose pages are marked dirty, meaning written after mapping.)</li><li>Then either the VAD is private memory with the short VAD tag <code>VadS</code>, or it is mapped memory whose protection is not <code>PAGE_EXECUTE_WRITECOPY</code>.</li><li>Skip it if it is all zeros or entirely paged out.</li><li>Print the first 64 bytes as hex and disassembly, and add a note if they start with <code>MZ</code> (a PE header).</li></ol>
+<figure><p><strong>Animation: malfind's decision for one VAD (simplified from the source)</strong></p><ol><li>Lab 0, explorer.exe, VAD 0x3FE0000 to 0x3FE1FFF (two pages). Read its protection.</li><li>EXECUTE and WRITE are both present, so the first test passes and the function continues.</li><li>Private memory with tag VadS: it is not backed by any file.</li><li>Not empty, so malfind reports it with its first 64 bytes.</li><li>Result: a hit. The bytes are short repeating instructions, not a PE. Real output; the region is benign as far as we know, which is the next point.</li></ol></figure>
+<figure><pre><code>PID  Process         Start VPN  End VPN    Tag   Protection
+324  explorer.exe    0x2f20000  0x2f20fff  VadS  PAGE_EXECUTE_READWRITE
+324  explorer.exe    0x3fe0000  0x3fe1fff  VadS  PAGE_EXECUTE_READWRITE
+1292 SearchFilterHo  0x710000   0x74ffff   VadS  PAGE_EXECUTE_READWRITE
+
+0x3fe0000: b0 00 eb 70 b0 01 eb 6c b0 02 eb 68 b0 03 eb 64 ...</code></pre><figcaption>Real windows.malfind output on the clean Lab 0 image, shortened. Three hits, no MZ header, no known-bad code.</figcaption></figure>
+<p>Three hits on a clean machine. That is normal: just-in-time compilers, small code stubs (&quot;trampolines&quot;) that programs create at run time, and some heaps are legitimately executable and writable. malfind is a list of places to look, not a list of infections.</p>
+<p>Triage each hit:</p>
+<ul><li><strong>What is at the start?</strong> An <code>MZ</code> header, or a jump into an otherwise empty region, is far more suspicious than padding or data.</li><li><strong>How big is it, and does it fit the process?</strong> A 4 KB stub in explorer is common; a 300 KB private executable region in notepad is not.</li><li><strong>Dump and scan it</strong>: extract the region and apply the malware course's YARA rules and static analysis.</li><li><strong>Who touched it?</strong> Look for threads starting inside it (next lesson) and for other processes holding handles with write access to this one.</li><li><strong>Compare with a baseline</strong> image of the same build.</li></ul>
+<aside><strong>Warn:</strong> <p>A clean malfind proves little too. Code injected into an EXECUTE_READ region with a properly mapped file, or code that hides its pages while sleeping (lesson 12), will not match these rules. Use malfind with the other views, never alone.</p></aside>
+<section><p><strong>Quiz:</strong> malfind reports a 1 MB private PAGE_EXECUTE_READWRITE region in notepad.exe whose first bytes are MZ. Which is the best next step?</p><ol type="A"><li>Ignore it; malfind always has false positives</li><li>Dump the region, scan it with YARA and parse it as a PE, and check for threads starting inside it</li><li>Delete notepad.exe from the disk image</li><li>Re-acquire memory until the region disappears</li></ol><details><summary>Answer</summary><p><strong>Dump the region, scan it with YARA and parse it as a PE, and check for threads starting inside it</strong>. A large executable private region starting with a PE header inside a simple program is a strong lead. Extract it and analyse it; threads starting there would confirm it runs.</p></details></section>
+<section><p><strong>Quiz:</strong> Why are code regions from normally loaded DLLs not reported by malfind?</p><ol type="A"><li>Because DLLs are never executable</li><li>Because malfind only scans the kernel</li><li>Because the loader encrypts DLLs in memory</li><li>They are mapped image files with PAGE_EXECUTE_WRITECOPY protection, which malfind's rule excludes</li></ol><details><summary>Answer</summary><p><strong>They are mapped image files with PAGE_EXECUTE_WRITECOPY protection, which malfind's rule excludes</strong>. Image mappings get EXECUTE_WRITECOPY. malfind wants private executable memory or a mapping with some other protection, which normal loading does not create.</p></details></section>
+<p><a href="/courses/memory-forensics/7">← Know normal: the process tree, command lines and the PEB</a>  ·  <a href="/courses/memory-forensics/9">Hollowing, reflective loading and how memory gives them away →</a></p>
+</main></div>
+  </body>
+</html>

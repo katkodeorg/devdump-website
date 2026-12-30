@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Memory virtualization: shadow page tables, EPT/NPT and the 2D walk (Virtualization and hypervisor security, lesson 3) | DevDump</title>
+    <meta name="description" content="Plain idea: a guest kernel thinks it owns physical memory starting at address 0. It does not; the host gave it some pages scattered around real RAM. So there are three kinds of address: - Guest virtual (gVA): what guest programs use. - Guest physical (gPA): what the guest kernel believes is…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/virtualization-hypervisor-security/3" />
+    <meta property="og:title" content="Memory virtualization: shadow page tables, EPT/NPT and the 2D walk (Virtualization and hypervisor security, lesson 3)" />
+    <meta property="og:description" content="Plain idea: a guest kernel thinks it owns physical memory starting at address 0. It does not; the host gave it some pages scattered around real RAM. So there are three kinds of address: - Guest virtual (gVA): what guest programs use. - Guest physical (gPA): what the guest kernel believes is…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/virtualization-hypervisor-security/3" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/virtualization-hypervisor-security.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Memory virtualization: shadow page tables, EPT/NPT and the 2D walk","url":"https://devdump.katkode.com/courses/virtualization-hypervisor-security/3","isPartOf":{"@type":"Course","name":"Virtualization and hypervisor security","url":"https://devdump.katkode.com/courses/virtualization-hypervisor-security"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/virtualization-hypervisor-security.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/virtualization-hypervisor-security">Virtualization and hypervisor security</a> · lesson 3 of 16</p><h1>Memory virtualization: shadow page tables, EPT/NPT and the 2D walk</h1>
+<p>Plain idea: a guest kernel thinks it owns physical memory starting at address 0. It does not; the host gave it some pages scattered around real RAM. So there are three kinds of address:</p>
+<ul><li><strong>Guest virtual (gVA)</strong>: what guest programs use.</li><li><strong>Guest physical (gPA)</strong>: what the guest kernel believes is physical memory.</li><li><strong>Host physical (hPA)</strong>: real RAM.</li></ul>
+<p>The guest's own page tables map gVA to gPA. Something must map gPA to hPA, and that something is the memory wall between VMs: if a guest can ever make a gPA resolve to a page it was not given, it can read or write another VM or the hypervisor.</p>
+<p><strong>Shadow page tables</strong> were the software answer. The hypervisor builds a hidden table that maps gVA straight to hPA and installs it in the real CPU. As Ravi Bhargava and colleagues at AMD describe in their 2008 paper at ASPLOS (a conference on architectural support for programming languages and operating systems), &quot;the hypervisor must intervene in every attempt by the guest to install or update a page table&quot;. That is slow, and every intervention is guest-driven input to complex hypervisor code.</p>
+<p><strong>Nested paging</strong> is the hardware answer: Intel calls it <strong>EPT</strong> (extended page tables), AMD <strong>NPT</strong> (nested page tables). The guest keeps full control of its own page tables; the CPU walks a second table set, owned by the hypervisor, for every guest-physical address. Per the SDM, each EPT entry carries permission bits (bit 0 read, bit 1 write, bit 2 execute), and &quot;attempts at disallowed accesses are called EPT violations and cause VM exits&quot; (basic exit reason 48).</p>
+<p><strong>The cost: a two-dimensional walk.</strong> Every guest page table is itself in guest-physical memory, so before the CPU can read a guest table entry, it must translate that entry's gPA through EPT. Bhargava et al.: &quot;A single four-level guest table walk invokes the nested page walker five times, once for each guest page entry ... and once for the final translation of the guest physical address of the datum itself.&quot; With 4 guest levels and 4 nested levels that is up to 24 memory references for one TLB miss, against 4 natively.</p>
+<figure><pre><code class="language-latex">\text{refs}(n, m) = (n+1)(m+1) - 1 \qquad \text{refs}(4,4) = 5 \times 5 - 1 = 24</code></pre><figcaption>n guest levels, m nested levels: n+1 nested walks of m reads each, plus the n guest entries.</figcaption></figure>
+<figure><p><strong>Animation: The 24 steps of a 2D page walk (order from Bhargava et al.)</strong></p><ol><li>Row gL4: before reading the top guest table entry, the CPU walks all four nested levels to find where that guest table really is (steps 1 to 4), then reads it (step 5).</li><li>Rows gL3 to gL1 repeat the pattern: four nested reads, then one guest entry. Every guest level costs five references.</li><li>Row gPA: the final guest-physical address of the data needs one more nested walk, steps 21 to 24. Bhargava's step 24 is {nL1, gPA}. The data access itself (0 here) is not counted.</li><li>Column nL1 ends each nested walk. If any EPT entry on a nested walk is missing or lacks the needed permission, the access is an EPT violation and a VM exit.</li></ol></figure>
+<figure><pre><code># Toy two-dimensional walk: 16-bit addresses, 4 KiB pages, 2-level tables.
+# Each table index is 2 bits here (real x86-64: 9 bits per level, 4 levels).
+R, W, X = 1, 2, 4
+host_mem = {}                       # host physical address: table entry
+refs = []                           # every memory read the &quot;hardware&quot; makes
+
+def read(hpa, why):
+    refs.append(why)
+    return host_mem.get(hpa)
+
+def ept_walk(gpa, need, eptp=0x1000):
+    &quot;&quot;&quot;guest-physical to host-physical, checking R/W/X like EPT does&quot;&quot;&quot;
+    table = eptp
+    for level, shift in ((2, 14), (1, 12)):
+        idx = (gpa &gt;&gt; shift) &amp; 0x3
+        entry = read(table + idx * 8, f&quot;EPT L{level} for gPA {gpa:#06x}&quot;)
+        if entry is None or not (entry[1] &amp; need) == need:
+            raise PermissionError(f&quot;EPT violation (exit 48) at gPA {gpa:#06x}&quot;)
+        table = entry[0]
+    return table | (gpa &amp; 0xFFF)
+
+def guest_walk(gva, guest_cr3):
+    table_gpa = guest_cr3
+    for level, shift in ((2, 14), (1, 12)):
+        idx = (gva &gt;&gt; shift) &amp; 0x3
+        entry_hpa = ept_walk(table_gpa + idx * 8, R)   # each guest table read</code></pre><figcaption>A toy 2D walk with 16-bit addresses and 2-level tables, so the whole walk fits on screen. EPT entries carry R/W/X bits like the real thing (part 1: walks).</figcaption></figure>
+<figure><pre><code>        entry = read(entry_hpa, f&quot;guest L{level}&quot;)     # needs an EPT walk first
+        table_gpa = entry
+    return ept_walk(table_gpa | (gva &amp; 0xFFF), R)      # and so does the data
+
+# EPT: gPA 0x0000-0x3FFF (guest RAM) maps to host 0x8000-0xBFFF.
+host_mem[0x1000] = (0x2000, R | W | X)                 # EPT L2[0]
+for i in range(4):
+    host_mem[0x2000 + i * 8] = (0x8000 + i * 0x1000, R | W | X)  # EPT L1[i]
+# Guest page tables live in guest RAM: L2 at gPA 0x0000, L1 at gPA 0x1000.
+host_mem[0x8000] = 0x1000                              # guest L2[0] points to L1
+host_mem[0x9000 + 3 * 8] = 0x2000                      # guest L1[3] points to the data page
+
+hpa = guest_walk(0x3ABC, guest_cr3=0x0000)
+print(f&quot;gVA 0x3abc maps to hPA {hpa:#06x} after {len(refs)} memory references&quot;)
+for r in refs: print(&quot;  &quot;, r)
+n, m = 4, 4
+print(&quot;x86-64 worst case:&quot;, (n + 1) * (m + 1) - 1, &quot;references&quot;)
+try:
+    ept_walk(0x5000, R)
+except PermissionError as e:
+    print(e)</code></pre><figcaption>Part 2: the hypervisor's EPT maps guest RAM gPA 0x0000-0x3FFF to host 0x8000-0xBFFF; the guest's own tables live inside that RAM.</figcaption></figure>
+<figure><pre><code>$ python3 l3_ept.py
+gVA 0x3abc maps to hPA 0xaabc after 8 memory references
+   EPT L2 for gPA 0x0000
+   EPT L1 for gPA 0x0000
+   guest L2
+   EPT L2 for gPA 0x1018
+   EPT L1 for gPA 0x1018
+   guest L1
+   EPT L2 for gPA 0x2abc
+   EPT L1 for gPA 0x2abc
+x86-64 worst case: 24 references
+EPT violation (exit 48) at gPA 0x5000</code></pre></figure>
+<p>With 2 guest levels and 2 nested levels the formula gives $3 \times 3 - 1 = 8$, and the trace shows exactly 8 reads. The last line is the security property: gPA 0x5000 is outside what the hypervisor mapped, so the access is an EPT violation, not a read of someone else's memory. The guest controls its own tables completely and still cannot name a host page the hypervisor did not give it.</p>
+<p><strong>Where the wall breaks.</strong> It breaks in the software that <em>builds</em> these tables: a hypervisor that maps the wrong page, keeps a mapping after freeing a page, or (for Xen's paravirtualised guests, lesson 9) wrongly trusts page tables the guest wrote itself. It can also be bypassed by devices doing DMA, which do not use EPT at all. That is the next lesson.</p>
+<section><p><strong>Predict:</strong> A CPU supports 5-level paging for both the guest and the nested tables. Before reading on, use the formula: how many memory references can one TLB miss cost?</p><details><summary>Answer</summary><p>$(5+1)(5+1) - 1 = 35$. This is why hypervisors back guest memory with large pages (fewer nested levels) and why CPUs cache intermediate translations; Bhargava et al. measured 15 to 38 percent better guest performance from extending the page walk cache to the nested dimension.</p></details></section>
+<section><p><strong>Quiz:</strong> Why can a guest kernel with complete control of its own page tables still not map host memory that belongs to another VM?</p><ol type="A"><li>Guest page tables are read-only to the guest</li><li>The CPU encrypts each VM's memory with its own key</li><li>Shadow page tables check each guest write</li><li>Every guest-physical address it produces is translated again through EPT/NPT, which only the hypervisor writes</li></ol><details><summary>Answer</summary><p><strong>Every guest-physical address it produces is translated again through EPT/NPT, which only the hypervisor writes</strong>. With nested paging, the guest's tables only produce guest-physical addresses. The hypervisor-owned second stage decides which host pages those can reach. Encryption is a confidential-computing feature (lesson 14), not the basis of ordinary isolation.</p></details></section>
+<p><a href="/courses/virtualization-hypervisor-security/2">← VT-x and AMD-V: VM entries, VM exits and the control structure</a>  ·  <a href="/courses/virtualization-hypervisor-security/4">I/O virtualization: emulation, virtio, passthrough and the IOMMU →</a></p>
+</main></div>
+  </body>
+</html>

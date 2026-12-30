@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Keeping object storage off the hot read path (Object storage-backed databases: S3-native and tiered storage, lesson 7) | DevDump</title>
+    <meta name="description" content="Writes can hide S3 latency behind batching, but a read must answer one specific question now. If every read paid 100 to 200 ms, nobody would use these systems. So every design puts a cache hierarchy in front of S3: memory, then local NVMe SSD, then sometimes a caching tier of other nodes, and only…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/object-storage-databases/7" />
+    <meta property="og:title" content="Keeping object storage off the hot read path (Object storage-backed databases: S3-native and tiered storage, lesson 7)" />
+    <meta property="og:description" content="Writes can hide S3 latency behind batching, but a read must answer one specific question now. If every read paid 100 to 200 ms, nobody would use these systems. So every design puts a cache hierarchy in front of S3: memory, then local NVMe SSD, then sometimes a caching tier of other nodes, and only…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/object-storage-databases/7" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/object-storage-databases.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Keeping object storage off the hot read path","url":"https://devdump.katkode.com/courses/object-storage-databases/7","isPartOf":{"@type":"Course","name":"Object storage-backed databases: S3-native and tiered storage","url":"https://devdump.katkode.com/courses/object-storage-databases"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/object-storage-databases.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/object-storage-databases">Object storage-backed databases: S3-native and tiered storage</a> · lesson 7 of 10</p><h1>Keeping object storage off the hot read path</h1>
+<p>Writes can hide S3 latency behind batching, but a read must answer one specific question now. If every read paid 100 to 200 ms, nobody would use these systems. So every design puts a <strong>cache hierarchy</strong> in front of S3: memory, then local NVMe SSD, then sometimes a caching tier of other nodes, and only on a full miss, object storage. The question is how good the hit rate must be.</p>
+<figure><pre><code class="language-latex">\mathbb{E}[t] = h\, t_{\text{hit}} + (1-h)\, t_{\text{miss}}</code></pre><figcaption>h is the cache hit rate. Simplified model for this lesson: a hit costs 1 ms and a miss (one S3 GET) costs 150 ms.</figcaption></figure>
+<figure><p><strong>Animation: Expected read latency versus cache hit rate</strong></p><ol><li>With a 1 ms hit and a 150 ms miss, a 90% hit rate gives 15.9 ms on average. Misses are 10% of reads but contribute 15 of those ms.</li><li>At 99% the average is 2.49 ms. Going from 90% to 99% cuts latency more than 6 times: the curve is steepest near h = 1.</li><li>Raise the miss latency to 300 ms (a slow tail GET). The whole line steepens; only a very high hit rate keeps the average low.</li></ol></figure>
+<p>LSM trees make this worse. A point lookup may check every sorted run that could hold the key. With 5 runs and the key in the last one, five sequential GETs cost 750 ms in our model. <strong>Bloom filters</strong>, kept in the cache, let the reader skip runs that surely lack the key. At a 1% false-positive rate the expected number of GETs is $1 + 4 \times 0.01 = 1.04$, about 156 ms: one GET for the run that really holds the key, plus the other 4 runs, each of whose filters wrongly says maybe with probability 0.01. And 1.04 x 150 ms is 156 ms. Readers also fetch only the needed blocks with byte-range GETs, which the S3 docs recommend for large objects.</p>
+<figure><p><strong>Animation: One LSM point lookup on S3, 5 sorted runs (model)</strong></p><ol><li>Without filters, a key in the oldest run costs a GET per run: 5 x 150 = 750 ms.</li><li>Cached Bloom filters rule out runs without the key, so on average 1.04 GETs: 156 ms.</li><li>If the data block is also cached, the lookup never touches S3: about 1 ms in this model. Cache filters and index blocks first; they are small and every read needs them.</li></ol></figure>
+<p>Caches work best when the same node sees the same data again. A common way to arrange that is <strong>consistent hashing</strong>: hash both the data and the nodes onto one ring and give each piece of data to the next node around the ring, so adding or removing a node moves only the data next to it instead of reshuffling everything.</p>
+<aside><strong>Tip:</strong> <p>Route repeat reads to the node whose cache already holds the data. WarpStream assigns file ranges to Agents with consistent hashing inside each Availability Zone, so each chunk is fetched from S3 about once per zone. turbopuffer routes a namespace's queries (a namespace is one separate index) to the same node; its docs report a cold first vector query at p50 (the median) 874 ms and cached queries at p50 14 ms, and suggest a pre-flight query to warm the cache.</p></aside>
+<p>Some misses always remain, so the next question is how to make each GET cheap and fast. Durner, Leis and Neumann measured S3 from EC2 for analytics (VLDB 2023). For small requests the <strong>time to first byte</strong> dominates; for large ones the bandwidth of a single request does, and they observed single-request bandwidth topping out near 95 MiB/s, with a median around 55 to 60 MiB/s. They fit a simple model from their medians: a base latency of about 30 ms plus about 20 ms per MiB transferred.</p>
+<figure><pre><code class="language-latex">t(s) \approx 30\ \text{ms} + s \times 20\ \tfrac{\text{ms}}{\text{MiB}}, \qquad \text{requests in flight} = \text{throughput} \times \frac{t(s)}{s}</code></pre><figcaption>s is the request size. The second formula is Little's law: to sustain a throughput you must keep throughput times latency worth of bytes in flight, divided into requests of size s.</figcaption></figure>
+<figure><p><strong>Animation: Throughput of one GET versus its size (Durner et al. model)</strong></p><ol><li>A 64 KiB GET takes about 31 ms, almost all of it waiting for the first byte, so it moves only 2 MiB/s. Small requests waste the connection.</li><li>At 16 MiB the same model gives 350 ms and 45.7 MiB/s, close to the 50 MiB/s ceiling set by 20 ms per MiB. Beyond that, bigger requests barely help.</li><li>Drag the base latency. A slower first byte pushes the knee to larger sizes. The paper found 8 to 16 MiB requests cost-throughput optimal for analytics on S3.</li></ol></figure>
+<p>Size also sets the bill, because S3 Standard charges per request, not per byte, for reads inside a region (Express One Zone adds a per-GB charge, lesson 10). Reading 1 GiB as 64 KiB ranges is 16,384 GETs, USD 0.0066 at USD 0.0004 per 1,000 (us-east-1, 2026-11-29); as 16 MiB ranges it is 64 GETs, USD 0.000026. And one request is slow, so fast scans need many at once: to fill a 100 Gbit/s link (11,921 MiB/s) with 16 MiB requests of 350 ms, the model needs 11,921 x 0.35 / 16 = about 261 in flight. The paper reports that saturating such an instance takes about 200 to 250 concurrent requests.</p>
+<p>The last problem is the <strong>tail</strong>. Durner et al. saw that a typical 16 MiB GET finished in under 600 ms, yet a few percent had not finished by then, and some requests were lost without notice. AWS's guidance for latency-sensitive applications is to track and aggressively retry slow requests on a new connection: for fixed-size requests, identify and retry the slowest 1 percent. Sending a second copy of a slow request and taking whichever answers first is called <strong>hedging</strong>. (Why tails form under load, and hedging's general rules such as the load it adds to busy servers, are covered in the tail latency course.)</p>
+<figure><pre><code>import random, statistics
+random.seed(7)
+def one_get():
+    t = 350 * random.lognormvariate(0, 0.25)   # typical 16 MiB GET, ms
+    if random.random() &lt; 0.03:                  # synthetic: 3% of requests stall
+        t += random.uniform(2000, 10000)
+    return t
+def pct(xs, p): xs = sorted(xs); return xs[int(p / 100 * (len(xs) - 1))]
+N = 200_000
+plain = [one_get() for _ in range(N)]
+hedged, extra = [], 0
+for t in plain:
+    if t &gt; 600:                                 # not done at 600 ms: send a second GET
+        extra += 1
+        t = min(t, 600 + one_get())
+    hedged.append(t)
+for name, xs in ((&quot;plain&quot;, plain), (&quot;hedged&quot;, hedged)):
+    print(name, &quot; &quot;.join(f&quot;p{p}={pct(xs, p):.0f}&quot; for p in (50, 95, 99, 99.9)), f&quot;mean={statistics.mean(xs):.0f}&quot;)
+print(f&quot;extra GETs: {100 * extra / N:.1f}%&quot;)</code></pre><figcaption>A synthetic latency model, not a measurement: medians follow the Durner model for 16 MiB, plus an assumed 3% of requests that stall for 2 to 10 s. Requests not done at 600 ms get one hedge.</figcaption></figure>
+<p>Real output of that script:</p>
+<pre><code>plain p50=354 p95=581 p99=7580 p99.9=10088 mean=538
+hedged p50=354 p95=581 p99=993 p99.9=1250 mean=383
+extra GETs: 4.4%</code></pre>
+<p>The median does not move, but p99 falls from 7.6 s to under 1 s for 4.4% more GET requests, which at USD 0.0004 per 1,000 (us-east-1, 2026-11-29) is almost free. That matches the paper's conclusion that hedging slow S3 requests adds no significant cost. The threshold matters: in the same script, hedging at the median (354 ms) sends 49.9% extra GETs, 11 times as many as hedging at 600 ms, and cuts p99 only from 993 to 752 ms. Only hedging at time zero, sending every request twice, doubles the bill.</p>
+<p>Hybrid designs go one step further and keep object storage off the query path entirely: Neon's compute asks a pageserver for pages and never reads S3 itself. Lesson 8 studies that design next to Amazon Aurora.</p>
+<section><p><strong>Quiz:</strong> A scan issues fixed-size 16 MiB GETs. Which hedging policy fits AWS's guidance and keeps cost low?</p><ol type="A"><li>Send every GET twice and keep the first answer</li><li>Never hedge; rely on the SDK's exponential backoff for 503 errors</li><li>Re-issue only requests still unfinished past a high percentile of normal latency, such as the slowest 1 percent, on a new connection</li><li>Wait 30 seconds, then re-issue every unfinished request</li></ol><details><summary>Answer</summary><p><strong>Re-issue only requests still unfinished past a high percentile of normal latency, such as the slowest 1 percent, on a new connection</strong>. Duplicating every request doubles GETs and load. Backoff on 503 handles throttling, not a stalled request that never errors. Waiting 30 s leaves the tail in place. AWS suggests retrying the slowest 1 percent of fixed-size requests on a fresh connection, and in the simulation hedging at 600 ms cut p99 from 7.6 s to under 1 s for 4.4% extra GETs.</p></details></section>
+<section><p><strong>Quiz:</strong> A service runs at a 99% cache hit rate. During a deploy, all nodes restart with empty caches. What do users see, and what is the best mitigation?</p><ol type="A"><li>Nothing, S3 is fast enough</li><li>Writes fail until caches refill</li><li>A latency spike toward S3 GET latency until caches warm; pre-warm hot data and roll restarts so routing keeps most caches warm</li><li>Stale reads, because caches were cleared</li></ol><details><summary>Answer</summary><p><strong>A latency spike toward S3 GET latency until caches warm; pre-warm hot data and roll restarts so routing keeps most caches warm</strong>. With h near 0 every read is a miss, so latency jumps from about 2.5 ms toward 150 ms in our model. Data is never stale or lost, since S3 holds it. Rolling restarts and pre-warming the hottest objects keep the hit rate high while nodes come back.</p></details></section>
+<p><a href="/courses/object-storage-databases/6">← Open table formats: Iceberg and Delta Lake commit protocols</a>  ·  <a href="/courses/object-storage-databases/8">Disaggregated OLTP storage: Aurora's log and Neon's branches →</a></p>
+</main></div>
+  </body>
+</html>

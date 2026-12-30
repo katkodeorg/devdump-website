@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Pod lifecycle: init containers, sidecars, shutdown and disruptions (Containers and Kubernetes: namespaces, cgroups and scheduling, lesson 12) | DevDump</title>
+    <meta name="description" content="A Deployment rolls out a new version, every new pod passes readiness, and the error dashboard still shows a burst of HTTP 502s during the rollout. Lesson 6 explained how new pods come up. This lesson is about how old pods go away, which is where those errors come from, and about the other ways…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/containers-kubernetes/12" />
+    <meta property="og:title" content="Pod lifecycle: init containers, sidecars, shutdown and disruptions (Containers and Kubernetes: namespaces, cgroups and scheduling, lesson 12)" />
+    <meta property="og:description" content="A Deployment rolls out a new version, every new pod passes readiness, and the error dashboard still shows a burst of HTTP 502s during the rollout. Lesson 6 explained how new pods come up. This lesson is about how old pods go away, which is where those errors come from, and about the other ways…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/containers-kubernetes/12" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/containers-kubernetes.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Pod lifecycle: init containers, sidecars, shutdown and disruptions","url":"https://devdump.katkode.com/courses/containers-kubernetes/12","isPartOf":{"@type":"Course","name":"Containers and Kubernetes: namespaces, cgroups and scheduling","url":"https://devdump.katkode.com/courses/containers-kubernetes"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/containers-kubernetes.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/containers-kubernetes">Containers and Kubernetes: namespaces, cgroups and scheduling</a> · lesson 12 of 15</p><h1>Pod lifecycle: init containers, sidecars, shutdown and disruptions</h1>
+<p>A Deployment rolls out a new version, every new pod passes readiness, and the error dashboard still shows a burst of HTTP 502s during the rollout. Lesson 6 explained how new pods come up. This lesson is about how old pods go away, which is where those errors come from, and about the other ways pods are removed: drains, evictions and voluntary disruptions.</p>
+<p>First the vocabulary from the <a href="https://kubernetes.io/docs/concepts/workloads/pods/pod-lifecycle/">pod lifecycle</a> page. A pod's <strong>phase</strong> is one of Pending, Running (bound, containers created, at least one running), Succeeded, Failed or Unknown (the node cannot be reached). Each container separately is <strong>Waiting</strong>, <strong>Running</strong> or <strong>Terminated</strong>, and a Terminated container records a reason, an exit code and start and finish times.</p>
+<p>Pods can run containers before the main ones. <strong>Init containers</strong> run one at a time, in order, and each must complete successfully before the next starts; the app containers start only after all of them. That suits one-off preparation such as a schema migration.</p>
+<p>A <strong>native sidecar</strong> is an init container with <code>restartPolicy: Always</code> (<a href="https://kubernetes.io/docs/concepts/workloads/pods/sidecar-containers/">sidecar containers</a>, stable since v1.33). It starts in its place in the init order, but the kubelet moves on to the next init container once the sidecar has started rather than finished, and it keeps running for the pod's whole life. If it has a readiness probe, that counts toward the pod's readiness. On termination the kubelet waits for the main containers to stop, then stops sidecars in the reverse of their order in the spec, so a log shipper outlives the app it serves.</p>
+<figure><pre><code># a pod template using every lifecycle field in this lesson
+spec:
+  terminationGracePeriodSeconds: 30        # the default, shown for clarity
+  initContainers:
+  - name: migrate                          # runs to completion, in order
+    image: registry.example/app:2.4
+    command: [&quot;/app/migrate&quot;, &quot;--to=latest&quot;]
+  - name: log-shipper                      # a native sidecar:
+    image: registry.example/shipper:1.9    # an init container that
+    restartPolicy: Always                  # keeps running
+  containers:
+  - name: app
+    image: registry.example/app:2.4
+    lifecycle:
+      preStop:
+        sleep: { seconds: 5 }              # let endpoint removal propagate
+    readinessProbe:
+      httpGet: { path: /ready, port: 8080 }
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata: { name: app-pdb }
+spec:
+  minAvailable: 2                          # or maxUnavailable: 1
+  selector: { matchLabels: { app: app } }
+</code></pre><figcaption>Field names from the Kubernetes docs on init containers, sidecar containers, lifecycle hooks and disruption budgets; images are placeholders.</figcaption></figure>
+<p>Now the shutdown. The <a href="https://kubernetes.io/docs/concepts/workloads/pods/pod-termination/">pod termination</a> flow, for a delete with the default 30 s grace period:</p>
+<ol><li>The API server records the pod as terminating with its deadline; kubectl shows Terminating.</li><li>The kubelet sees it and runs any <strong>preStop</strong> hook. The grace period countdown has already started, so the hook's time comes out of the 30 s (<a href="https://kubernetes.io/docs/concepts/containers/container-lifecycle-hooks/">lifecycle hooks</a>).</li><li>The runtime sends <strong>SIGTERM</strong> to process 1 in each container, or the image's STOPSIGNAL if it sets one.</li><li><strong>At the same time</strong>, the control plane marks the pod's endpoints as terminating, which makes them not ready, and kube-proxy on every node updates its rules.</li><li>When the grace period expires, remaining processes get <strong>SIGKILL</strong> and the pod object is removed.</li></ol>
+<p>Step 4 runs in parallel with steps 2 and 3, and nothing makes the app wait for it.</p>
+<figure><p><strong>Animation: Why an instant exit drops connections, and what preStop buys</strong></p><ol><li>Simplified model with one assumed number: other nodes' kube-proxy rules stop sending to this pod 2 s after the delete. Real delay depends on cluster size and load. The app exits 0.3 s after SIGTERM.</li><li>From 0.3 s to 2 s, other nodes still DNAT new connections to this pod's IP, but nothing is listening: each one fails, which a proxy in front reports as 502. The app did nothing wrong except leave first.</li><li>With a 5 s preStop sleep, SIGTERM arrives only at 5 s. By then every node's rules exclude the pod, so no new connection reaches it, and the app finishes in-flight work and exits at about 5.3 s.</li><li>The cost is 5 s of extra shutdown per pod, well inside the 30 s grace period that already counts the hook. Without the sleep the same app needs no code change to lose requests.</li></ol></figure>
+<section><p><strong>Predict:</strong> An app runs as pid 1 in its container and never installs a SIGTERM handler. The pod has the default grace period and no preStop hook. What happens when the pod is deleted, and what does the rollout feel like?</p><details><summary>Answer</summary><p>Lesson 1's rule decides it: inside a pid namespace, init receives only signals it has a handler for, so the SIGTERM is simply dropped. The app keeps running until the <strong>30 s</strong> grace period ends, then the runtime sends SIGKILL, which cannot be ignored.</p>
+<p>Every old pod therefore takes 30 s to die, which slows each step of a rolling update, and the app never gets a chance to finish requests or close connections cleanly. The fixes are a SIGTERM handler, or a small init process as pid 1 that forwards signals.</p></details></section>
+<p>Rollouts are one way pods disappear. The <a href="https://kubernetes.io/docs/concepts/workloads/pods/disruptions/">disruptions</a> page sorts the rest. <strong>Involuntary</strong> disruptions are failures nobody chose: hardware failure, a deleted VM, a kernel panic, a network partition, or eviction because the node ran out of resources. <strong>Voluntary</strong> ones are deliberate: deleting a Deployment or a pod, updating a template, and above all draining a node for maintenance or scale-down.</p>
+<p>A <strong>PodDisruptionBudget</strong> limits how many pods of an application voluntary disruptions may take down at once, with <code>minAvailable</code> or <code>maxUnavailable</code>. It works only through the <a href="https://kubernetes.io/docs/concepts/scheduling-eviction/api-eviction/">Eviction API</a>: <code>kubectl drain</code> evicts each pod, the API server answers 429 Too Many Requests when an eviction would break a budget, and drain retries until it succeeds or times out. Deleting pods directly bypasses budgets. Involuntary disruptions cannot be prevented by a budget but do count against it, and rolling updates are not limited by it.</p>
+<figure><p><strong>Animation: Draining two nodes under minAvailable 2 (the docs' example)</strong></p><ol><li>Three replicas, one per node, and a PDB requiring at least 2 available. pod-d and pod-e do not exist yet.</li><li>Drain node-1: evicting pod-a leaves 2 available, so it is allowed. The Deployment creates pod-d, which lands on node-2 because node-1 is cordoned.</li><li>Until pod-d is Ready only 2 pods are available, so draining node-2 or node-3 now would block. Once pod-d is Ready there are 3 again.</li><li>Drain node-2: evicting pod-b is allowed, but evicting pod-d is refused with 429, because that would leave only pod-c. The replacement pod-e has no node with room and stays Pending.</li><li>The drain is stuck by design: the budget is protecting the service. Adding a node lets pod-e schedule and become Ready, after which pod-d can be evicted and the drain completes.</li></ol></figure>
+<p>Two more workload kinds complete the set. A <strong>Job</strong> runs one or more pods to carry out a task and then stop; its controller creates the pods and marks the Job finished when the work is done (<a href="https://kubernetes.io/docs/concepts/architecture/controller/">controllers</a>). A <strong>DaemonSet</strong> ensures that all, or some, nodes run a copy of a pod, adding one as nodes join (<a href="https://kubernetes.io/docs/concepts/workloads/controllers/daemonset/">DaemonSet</a>); node agents such as log collectors and CNI plugins run this way. Recall from lesson 8 that DaemonSet pods tolerate the not-ready and unreachable taints with no time limit, so node problems never evict them.</p>
+<aside><strong>Warn:</strong> <p>Rollout 502 checklist. Does the app handle SIGTERM by finishing in-flight requests? Does a short preStop sleep cover the time endpoint removal takes to reach every node? Is the grace period longer than the sleep plus the drain? Is there a PDB, so a drain cannot take every replica at once?</p></aside>
+<section><p><strong>Quiz:</strong> A service's pods handle SIGTERM correctly: they stop accepting, finish in-flight requests, and exit in under a second. Rollouts still produce a short burst of 502s from the load balancer. Which addition most directly removes them?</p><ol type="A"><li>Raise terminationGracePeriodSeconds from 30 to 120</li><li>A liveness probe that fails during shutdown</li><li>Setting maxUnavailable to 0 in a PodDisruptionBudget</li><li>A preStop sleep of a few seconds, so the pod keeps serving until endpoint removal has propagated</li></ol><details><summary>Answer</summary><p><strong>A preStop sleep of a few seconds, so the pod keeps serving until endpoint removal has propagated</strong>. Endpoint removal and SIGTERM start together. A fast-exiting pod leaves before every node has stopped routing new connections to it, and those connections fail. A preStop sleep delays SIGTERM until the rules have caught up. A longer grace period alone changes nothing because the app exits early anyway, liveness only restarts containers, and PDBs do not limit rolling updates.</p></details></section>
+<section><p><strong>Quiz:</strong> A 3-replica database has a PDB with minAvailable 3. An administrator runs kubectl drain on a node hosting one replica. What happens?</p><ol type="A"><li>The pod is deleted, because drain uses delete rather than eviction</li><li>Drain keeps retrying: every eviction would violate the budget, so it blocks until timeout or until the budget changes</li><li>The PDB is ignored for drains and applies only to the scheduler</li><li>The replica is moved live to another node without stopping</li></ol><details><summary>Answer</summary><p><strong>Drain keeps retrying: every eviction would violate the budget, so it blocks until timeout or until the budget changes</strong>. drain calls the Eviction API, which refuses with 429 whenever an eviction would leave fewer than minAvailable pods, and drain retries until a configurable timeout. With minAvailable equal to the replica count no voluntary eviction can ever succeed, which is a classic way to make nodes impossible to drain. Kubernetes never live-migrates pods.</p></details></section>
+<p><a href="/courses/containers-kubernetes/11">← Pod networking and how a Service routes: CNI, kube-proxy, Gateway</a>  ·  <a href="/courses/containers-kubernetes/13">State in a disposable world: volumes, PersistentVolumes, StatefulSets →</a></p>
+</main></div>
+  </body>
+</html>

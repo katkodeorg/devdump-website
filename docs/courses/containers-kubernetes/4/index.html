@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Build it: a container from scratch, then the runtime stack (Containers and Kubernetes: namespaces, cgroups and scheduling, lesson 4) | DevDump</title>
+    <meta name="description" content="Lessons 1 to 3 handed you the parts separately: namespaces narrow what a process sees, an image supplies a root filesystem, and cgroup files cap what it uses. Nothing yet shows that they add up to a container. So build one by hand, then look at the programs that do the same thing for you. The…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/containers-kubernetes/4" />
+    <meta property="og:title" content="Build it: a container from scratch, then the runtime stack (Containers and Kubernetes: namespaces, cgroups and scheduling, lesson 4)" />
+    <meta property="og:description" content="Lessons 1 to 3 handed you the parts separately: namespaces narrow what a process sees, an image supplies a root filesystem, and cgroup files cap what it uses. Nothing yet shows that they add up to a container. So build one by hand, then look at the programs that do the same thing for you. The…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/containers-kubernetes/4" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/containers-kubernetes.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Build it: a container from scratch, then the runtime stack","url":"https://devdump.katkode.com/courses/containers-kubernetes/4","isPartOf":{"@type":"Course","name":"Containers and Kubernetes: namespaces, cgroups and scheduling","url":"https://devdump.katkode.com/courses/containers-kubernetes"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/containers-kubernetes.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/containers-kubernetes">Containers and Kubernetes: namespaces, cgroups and scheduling</a> · lesson 4 of 15</p><h1>Build it: a container from scratch, then the runtime stack</h1>
+<p>Lessons 1 to 3 handed you the parts separately: namespaces narrow what a process sees, an image supplies a root filesystem, and cgroup files cap what it uses. Nothing yet shows that they add up to a container. So build one by hand, then look at the programs that do the same thing for you.</p>
+<p>The target is small and checkable: a shell whose <code>ps</code> lists only itself and its children, whose hostname is <code>ctr1</code>, whose <code>/</code> is an unpacked Alpine root filesystem, and which may use at most half a CPU, 256 MiB of memory and 64 processes. If each of those holds, the claim that a container is just a configured process has been demonstrated rather than asserted.</p>
+<figure><pre><code># needs a Linux VM with cgroup v2; run as root
+mkdir -p /tmp/ctr/rootfs
+tar -C /tmp/ctr/rootfs -xf alpine-minirootfs.tar.gz  # any small rootfs
+
+# 1. a cgroup with limits, and this shell inside it
+echo '+cpu +memory +pids' &gt; /sys/fs/cgroup/cgroup.subtree_control
+mkdir /sys/fs/cgroup/ctr
+echo '50000 100000' &gt; /sys/fs/cgroup/ctr/cpu.max      # half a CPU
+echo 268435456      &gt; /sys/fs/cgroup/ctr/memory.max   # 256 MiB
+echo 64             &gt; /sys/fs/cgroup/ctr/pids.max
+echo $             &gt; /sys/fs/cgroup/ctr/cgroup.procs # children inherit it
+
+# 2. new namespaces; --fork so the child becomes pid 1
+unshare --pid --mount --uts --ipc --net --fork /bin/sh
+
+# 3. inside the new namespaces
+mount --bind /tmp/ctr/rootfs /tmp/ctr/rootfs  # new root must be a mount
+cd /tmp/ctr/rootfs &amp;&amp; mkdir -p old_root
+pivot_root . old_root                         # swap the root mount
+cd / &amp;&amp; umount -l /old_root &amp;&amp; rmdir /old_root
+mount -t proc proc /proc                      # a /proc for this pid ns
+hostname ctr1
+exec /bin/sh
+
+# 4. check: inside the new shell, then from a host terminal
+ps                       # only this tree, and sh is pid 1
+readlink /proc/self/ns/pid; readlink /proc/self/ns/net   # differ from the host's
+cat /sys/fs/cgroup/ctr/cpu.stat /sys/fs/cgroup/ctr/pids.current  # on the host
+</code></pre><figcaption>Run it as root on a Linux VM with cgroup v2. Commands follow unshare(1), pivot_root(2) and the cgroup v2 documentation.</figcaption></figure>
+<p>Every line has a reason you have already met.</p>
+<ul><li><strong>cgroup first.</strong> A child inherits its parent's cgroup, so putting the shell in <code>ctr</code> before <code>unshare</code> puts everything it starts there too.</li><li><strong><code>--fork</code>.</strong> <code>unshare(2)</code> with a new pid namespace does not move the caller; its <em>first child</em> becomes pid 1 of the new namespace (<a href="https://man7.org/linux/man-pages/man7/pid_namespaces.7.html">pid_namespaces(7)</a>).</li><li><strong>The bind mount.</strong> <a href="https://man7.org/linux/man-pages/man2/pivot_root.2.html">pivot_root(2)</a> requires <code>new_root</code> to be a mount point, and a plain directory becomes one by bind mounting it onto itself. It also refuses shared mount propagation; unshare(1) already makes the new mount namespace private by default.</li><li><strong>Detach the old root.</strong> After the pivot the host's whole filesystem still hangs at <code>/old_root</code>. Unmounting it is what actually seals the view.</li><li><strong>A fresh <code>/proc</code>.</strong> <code>ps</code> reads <code>/proc</code>. The host's proc mount left with the old root, so the Alpine tree's <code>/proc</code> is an empty directory until a proc instance for the new pid namespace is mounted on it.</li></ul>
+<figure><p><strong>Animation: Which views are new after each step</strong></p><ol><li>Before anything: an ordinary root shell. Every view is the host's and nothing caps its CPU or memory.</li><li>Step 1 wrote cpu.max, memory.max and pids.max and moved the shell into the cgroup. Only the limits changed; the shell still sees every host process, file and interface.</li><li>Step 2: unshare gives the child fresh pid, mount, uts, ipc and net namespaces. The mount namespace is a private copy, so / and /proc still show the host.</li><li>Step 3a: pivot_root swaps the root mount and the old root is detached, taking the host's /proc mount with it. Now / is the Alpine tree, whose /proc is an empty directory, so ps would list nothing yet.</li><li>Step 3b: a fresh proc mount describes the new pid namespace, so ps shows only this tree. The hostname write stays inside the uts namespace. That is the whole container.</li></ol></figure>
+<figure><pre><code>#define _GNU_SOURCE
+#include &lt;sched.h&gt;
+#include &lt;stdio.h&gt;
+#include &lt;stdlib.h&gt;
+#include &lt;sys/mount.h&gt;
+#include &lt;sys/syscall.h&gt;
+#include &lt;sys/wait.h&gt;
+#include &lt;unistd.h&gt;
+
+static void die(const char *what) { perror(what); exit(1); }
+
+int main(int argc, char **argv) {           /* argv[1]: unpacked rootfs */
+    if (argc &lt; 2) return 2;
+    if (unshare(CLONE_NEWPID | CLONE_NEWNS | CLONE_NEWUTS |
+                CLONE_NEWIPC | CLONE_NEWNET) == -1) die(&quot;unshare&quot;);
+    pid_t pid = fork();                     /* first child is pid 1 */
+    if (pid == -1) die(&quot;fork&quot;);
+    if (pid &gt; 0) { waitpid(pid, NULL, 0); return 0; }
+
+    if (mount(NULL, &quot;/&quot;, NULL, MS_REC | MS_PRIVATE, NULL)) die(&quot;private&quot;);
+    if (mount(argv[1], argv[1], NULL, MS_BIND | MS_REC, NULL)) die(&quot;bind&quot;);
+    if (chdir(argv[1])) die(&quot;chdir rootfs&quot;);
+    if (syscall(SYS_pivot_root, &quot;.&quot;, &quot;.&quot;)) die(&quot;pivot_root&quot;);
+    if (umount2(&quot;.&quot;, MNT_DETACH)) die(&quot;detach old root&quot;);
+    if (chdir(&quot;/&quot;)) die(&quot;chdir /&quot;);
+    if (mount(&quot;proc&quot;, &quot;/proc&quot;, &quot;proc&quot;, 0, NULL)) die(&quot;mount /proc&quot;);
+    if (sethostname(&quot;ctr1&quot;, 4)) die(&quot;sethostname&quot;);
+
+    char *const sh[] = { &quot;/bin/sh&quot;, NULL };
+    execv(sh[0], sh);
+    die(&quot;execv&quot;);
+}
+</code></pre><figcaption>The namespace and mount steps as system calls, using the pivot_root(&quot;.&quot;, &quot;.&quot;) sequence from pivot_root(2). Syntax-checked against a stub header. The cgroup step is the same file writes as above.</figcaption></figure>
+<p>Nobody types those lines in production, because the <a href="https://github.com/opencontainers/runtime-spec/blob/main/runtime.md">OCI runtime specification</a> turns them into data. A <strong>bundle</strong> is a directory holding a root filesystem and a <code>config.json</code>. The config's <code>root</code> names the filesystem (with a <code>readonly</code> flag), <code>mounts</code> lists <code>/proc</code> and friends, <code>linux.namespaces</code> lists the namespace types, <code>linux.resources</code> holds the cgroup limits, and <code>process</code> holds the program, its environment, user and capabilities.</p>
+<p>Besides querying state, the spec defines four operations. <strong>create</strong> builds the environment from the config and applies everything except the user's program. <strong>start</strong> runs that program. <strong>kill</strong> sends a signal, and <strong>delete</strong> undoes what create built. <a href="https://github.com/opencontainers/runc">runc</a>, the reference runtime, exposes them as commands, and its <code>runc spec</code> writes a template config. Its README points out why create and start are separate: the network stack is commonly set up after create but before start.</p>
+<figure><pre><code># the same container through the OCI runtime (from runc's README)
+mkdir -p /mycontainer/rootfs &amp;&amp; cd /mycontainer
+tar -C rootfs -xf alpine-minirootfs.tar.gz
+runc spec                    # writes a template config.json
+# create/start run detached: set &quot;terminal&quot;: false and non-interactive args
+runc create mycontainerid    # namespaces, mounts, cgroup: all but the program
+runc list                    # status: created
+runc start mycontainerid     # now process.args runs
+runc kill mycontainerid KILL
+runc delete mycontainerid
+
+# the parts of config.json that match the hand-built steps
+&quot;root&quot;:     { &quot;path&quot;: &quot;rootfs&quot;, &quot;readonly&quot;: true },
+&quot;hostname&quot;: &quot;ctr1&quot;,
+&quot;process&quot;:  { &quot;terminal&quot;: false, &quot;args&quot;: [&quot;sleep&quot;, &quot;60&quot;], &quot;capabilities&quot;: {...} },
+&quot;mounts&quot;:   [ { &quot;destination&quot;: &quot;/proc&quot;, &quot;type&quot;: &quot;proc&quot;, &quot;source&quot;: &quot;proc&quot; }, ... ],
+&quot;linux&quot;: {
+  &quot;namespaces&quot;: [ {&quot;type&quot;: &quot;pid&quot;}, {&quot;type&quot;: &quot;network&quot;}, {&quot;type&quot;: &quot;ipc&quot;},
+                  {&quot;type&quot;: &quot;uts&quot;}, {&quot;type&quot;: &quot;mount&quot;}, {&quot;type&quot;: &quot;cgroup&quot;} ],
+  &quot;resources&quot;:  { &quot;cpu&quot;: {&quot;quota&quot;: 50000, &quot;period&quot;: 100000},
+                  &quot;memory&quot;: {&quot;limit&quot;: 268435456}, &quot;pids&quot;: {&quot;limit&quot;: 64} }
+}
+</code></pre><figcaption>Commands from runc's README; field names from the OCI runtime and Linux configuration specs, values matching the hand-built container. Elided parts are marked with dots.</figcaption></figure>
+<p>Kubernetes never calls runc itself. The <strong>kubelet</strong>, the Kubernetes agent on every node that runs its pods (lesson 6), is a gRPC (Google's remote procedure call framework) client of a <strong>CRI</strong> runtime (Container Runtime Interface), such as containerd or CRI-O, over the endpoint set by <code>--container-runtime-endpoint</code> (<a href="https://kubernetes.io/docs/concepts/architecture/cri/">CRI</a>). The CRI API has calls such as <code>RunPodSandbox</code>, which creates the pod-level sandbox whose namespaces the pod's containers will share, <code>PullImage</code>, <code>CreateContainer</code> and <code>StartContainer</code>.</p>
+<p>containerd does not launch containers directly either. Its <a href="https://github.com/containerd/containerd/blob/main/docs/runtime-v2.md">runtime v2</a> design starts a <strong>shim</strong> process, <code>containerd-shim-runc-v2</code> for runc, which takes commands from containerd and runs runc to create and start the container. containerd itself pulls the image and uses a snapshotter to lay out the layers from lesson 2, which is where the overlay mount comes from. The shim groups one pod's containers and reports each exit status back up.</p>
+<figure><p><strong>Animation: From the kubelet to a running process</strong></p><ol><li>The kubelet asks the CRI runtime for a pod sandbox over gRPC. The sandbox owns the namespaces, notably the network namespace, that the pod's containers will join.</li><li>Image and container: containerd pulls the layers, unpacks them with a snapshotter (lesson 2), and writes an OCI bundle with config.json for this container.</li><li>containerd starts (or reuses) the pod's shim and hands it the task. The shim invokes runc, which performs the create operation: namespaces, mounts, cgroup, everything but the program.</li><li>StartContainer reaches runc start, and the user's program begins. runc's job is done; the shim stays next to the container and will report its exit status to containerd.</li><li>When the program exits, the shim returns its status to containerd, and the kubelet learns it through the CRI. That is where the exit codes and restart counts shown by kubectl come from.</li></ol></figure>
+<aside><strong>Warn:</strong> <p>The hand-built shell runs as real root with every capability. Runtimes fence it at this same create step: dropped capabilities (runc's template keeps three), a seccomp filter (a system call allowlist), a Linux Security Module profile (such as SELinux or AppArmor), <code>root.readonly</code>, and a user namespace mapping root inside to an unprivileged user outside (<code>runc spec --rootless</code>; <code>hostUsers: false</code> in a pod). container-kubernetes-security and os-security-isolation cover how they work.</p></aside>
+<aside><strong>Key:</strong> <p>A container is a cgroup, a set of namespaces, a pivoted root and an exec, in that order. The OCI config is that list written as data, runc executes it, a shim parents the result, and the kubelet only ever talks to the CRI runtime above them.</p></aside>
+<section><p><strong>Quiz:</strong> You run <code>unshare --pid --mount --fork /bin/sh</code> without --mount-proc and without pivoting the root. The new shell is pid 1 of its namespace, yet <code>ps</code> lists hundreds of host processes. What explains it?</p><ol type="A"><li>The pid namespace was never created, because unshare needs --mount-proc to create one</li><li>ps asks the kernel directly, and the kernel ignores pid namespaces for root</li><li>The cgroup was not entered, so the kernel shows all processes</li><li>ps reads /proc, and the only /proc mounted still describes the host's pid namespace</li></ol><details><summary>Answer</summary><p><strong>ps reads /proc, and the only /proc mounted still describes the host's pid namespace</strong>. The pid namespace exists (the shell is pid 1), but ps builds its list by reading /proc, and the procfs mounted there was created for the host's pid namespace. Mounting a fresh proc instance from inside the namespace fixes the view; --mount-proc does exactly that. In the hand-built steps the host's /proc leaves with the old root, so skipping the proc mount there gives an empty /proc and ps lists nothing.</p></details></section>
+<section><p><strong>Quiz:</strong> An orchestrator must attach a network interface to a container before its program starts. Where in the OCI lifecycle does that fit?</p><ol type="A"><li>Before create, because create builds the network namespace from scratch and would discard any interface</li><li>After start, because the program must create the network namespace itself</li><li>Between create and start: create has built the namespaces but has not run process.args yet</li><li>It cannot: OCI runtimes forbid changes to a created container</li></ol><details><summary>Answer</summary><p><strong>Between create and start: create has built the namespaces but has not run process.args yet</strong>. create must apply every config property except running the user's program, and start runs the program. The gap between them is exactly where a caller can configure the already created network namespace, and runc's README names network setup as the common use. In Kubernetes the CRI runtime wires up the pod sandbox's network through a CNI plugin (lesson 11).</p></details></section>
+<p><a href="/courses/containers-kubernetes/3">← cgroup v2: cpu.max throttling and memory.max kills</a>  ·  <a href="/courses/containers-kubernetes/5">Container networking on one host: veth, bridges and published ports →</a></p>
+</main></div>
+  </body>
+</html>

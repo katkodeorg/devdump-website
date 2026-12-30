@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Safe wrappers over unsafe code: split_at_mut and soundness (C and Rust: from malloc and free to ownership and unsafe, lesson 5) | DevDump</title>
+    <meta name="description" content="Most unsafe code exists to build a safe abstraction: a function or type with a safe API whose implementation uses a few unsafe operations the checker cannot verify. Vec, String, splitatmut and the standard library's locks all work this way." />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/c-and-rust/5" />
+    <meta property="og:title" content="Safe wrappers over unsafe code: split_at_mut and soundness (C and Rust: from malloc and free to ownership and unsafe, lesson 5)" />
+    <meta property="og:description" content="Most unsafe code exists to build a safe abstraction: a function or type with a safe API whose implementation uses a few unsafe operations the checker cannot verify. Vec, String, splitatmut and the standard library's locks all work this way." />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/c-and-rust/5" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/c-and-rust.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Safe wrappers over unsafe code: split_at_mut and soundness","url":"https://devdump.katkode.com/courses/c-and-rust/5","isPartOf":{"@type":"Course","name":"C and Rust: from malloc and free to ownership and unsafe","url":"https://devdump.katkode.com/courses/c-and-rust"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/c-and-rust.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/c-and-rust">C and Rust: from malloc and free to ownership and unsafe</a> · lesson 5 of 8</p><h1>Safe wrappers over unsafe code: split_at_mut and soundness</h1>
+<p>Most unsafe code exists to build a <strong>safe abstraction</strong>: a function or type with a safe API whose implementation uses a few unsafe operations the checker cannot verify. <code>Vec</code>, <code>String</code>, <code>split_at_mut</code> and the standard library's locks all work this way.</p>
+<p>The Rust Book's example: split one mutable slice into two mutable halves. The obvious safe version, <code>(&amp;mut values[..mid], &amp;mut values[mid..])</code>, is rejected with E0499 (cannot borrow <code>*values</code> as mutable more than once). The checker sees two <code>&amp;mut</code> borrows of the same slice; it does not reason that the index ranges are disjoint.</p>
+<figure><pre><code>use std::slice;
+
+fn split_at_mut(values: &amp;mut [i32], mid: usize) -&gt; (&amp;mut [i32], &amp;mut [i32]) {
+    let len = values.len();
+    let ptr = values.as_mut_ptr();
+    assert!(mid &lt;= len);
+    unsafe {
+        (
+            slice::from_raw_parts_mut(ptr, mid),
+            slice::from_raw_parts_mut(ptr.add(mid), len - mid),
+        )
+    }
+}</code></pre><figcaption>Rust Book Listing 20-6. The function is not marked unsafe, so any safe code may call it.</figcaption></figure>
+<figure><p><strong>Animation: split_at_mut: two disjoint mutable halves from one pointer</strong></p><ol><li><code>v = vec![1, 2, 3, 4, 5, 6]</code>, len 6. Cells 6 to 9 are memory past the buffer that v does not own.</li><li><code>as_mut_ptr()</code> yields a <code>*mut i32</code> to element 0. <code>assert!(mid &lt;= len)</code> checks 3 &lt;= 6 before any unsafe code runs.</li><li><code>from_raw_parts_mut(ptr, 3)</code> builds the left slice over indices 0 to 2.</li><li><code>ptr.add(3)</code> and length 6 - 3 = 3 build the right slice over indices 3 to 5. The two ranges do not overlap, so two <code>&amp;mut</code> are sound.</li><li>Callers use them like any slices: <code>left[0] = 10; right[0] = 40;</code> leaves v as [10, 2, 3, 40, 5, 6]. The caller never wrote unsafe.</li><li>Delete the assert and call with mid = 8 in a release build: left claims 8 elements (2 past the end); right starts at index 8 with length 6 - 8, which a 64-bit usize wraps to 2^64 - 2 = 18446744073709551614. Both slices are invalid: undefined behavior.</li></ol></figure>
+<section><p><strong>Predict:</strong> Remove <code>assert!(mid &lt;= len)</code> and call <code>split_at_mut(&amp;mut v, 8)</code> on the 6-element vector. What happens in a debug build versus a release build?</p><details><summary>Answer</summary><p><strong>Debug:</strong> the subtraction <code>len - mid</code> is <code>6 - 8</code> on <code>usize</code>, which panics with <em>attempt to subtract with overflow</em>. Luck, not design: the overflow check fired before the bad slice was used.</p>
+<p><strong>Release (-O):</strong> overflow checks are off, so <code>6 - 8</code> wraps to 18446744073709551614. Our run printed <code>8 18446744073709551614</code> as the two lengths. Both slices point at memory v does not own. That is undefined behavior reachable from safe code, which makes the function <strong>unsound</strong>.</p></details></section>
+<p>The Rust Reference defines the bar: unsafe code is <strong>sound</strong> if no safe code that calls it can trigger undefined behavior; otherwise it is <strong>unsound</strong>. The <code>assert!</code> is not decoration. It is the proof that every pointer built inside the unsafe block stays in bounds.</p>
+<figure><p><strong>Animation: One safe-code edit makes the unsafe block unsound</strong></p><ol><li>Example from the Rustonomicon, the official guide to unsafe Rust. With the original <code>&lt;</code>, index(4) fails the test 4 &lt; 4 and returns None, so the unchecked read only runs for idx 0 to 3: sound.</li><li>Someone edits only the safe comparison to <code>&lt;=</code>. Now 4 &lt;= 4 is true and control enters the unsafe block.</li><li><code>get_unchecked(4)</code> reads one byte past the array: undefined behavior. A debug build caught it with a standard library precondition check; an optimized build died on a trap instruction, one planted to crash the program on purpose.</li></ol></figure>
+<p>The lesson from that example is that safety is <strong>non-local</strong>: the unsafe block's correctness depends on state set up by ordinary safe code around it. The Rustonomicon makes the same point with a hand-written <code>Vec { ptr, len, cap }</code>: <code>push</code> writes at <code>ptr.add(len)</code> assuming <code>cap</code> matches the allocation. A 100% safe private method that does <code>self.cap += 1</code> breaks that assumption. Lesson 6 builds that Vec end to end.</p>
+<p>The fix is <strong>privacy</strong>. If <code>cap</code> is a private field, only code in the same module (and its child modules) can touch it, so the audit boundary is the module, not the whole program.</p>
+<aside><strong>Key:</strong> <p>Audit unsafe code at the module boundary. Keep fields that unsafe code trusts private, check every invariant before the unsafe block (as <code>assert!(mid &lt;= len)</code> does), and write a SAFETY comment that names the invariant.</p></aside>
+<p><strong>Miri</strong> is the official tool for finding undefined behavior in unsafe code. The name is short for MIR interpreter: MIR is the mid-level intermediate representation rustc lowers your code to, and Miri executes it step by step while tracking every allocation and pointer. It interprets your program or test suite and flags violations such as dangling pointers, out-of-bounds access and aliasing rule breaks. It needs the nightly toolchain, the daily development build of the compiler that ships experimental components like Miri; <code>rustup</code>, Rust's toolchain installer, adds it (<code>rustup +nightly component add miri</code>, then <code>cargo +nightly miri test</code>).</p>
+<aside><strong>Warn:</strong> <p>A clean Miri run is evidence, not proof. Miri is dynamic: it only checks the paths your tests execute, and the Book notes it does not cover every way code can be unsound. Combine it with tests that hit the edge cases, such as mid = len and mid = len + 1.</p></aside>
+<section><p><strong>Quiz:</strong> Which change can make a sound module containing a hand-written <code>Vec</code> unsound, without touching any unsafe block?</p><ol type="A"><li>Adding a private method that returns <code>self.len</code></li><li>Adding a <code>pub fn set_cap(&amp;mut self, c: usize)</code> that assigns <code>self.cap = c</code></li><li>Renaming the <code>push</code> method</li><li>Adding a test that pushes 1000 elements</li></ol><details><summary>Answer</summary><p><strong>Adding a <code>pub fn set_cap(&amp;mut self, c: usize)</code> that assigns <code>self.cap = c</code></strong>. The unsafe code in <code>push</code> trusts <code>cap</code> to match the real allocation. A public setter lets any safe caller break that invariant and make <code>push</code> write out of bounds. Reading <code>len</code> cannot break anything, and tests do not change the code's soundness.</p></details></section>
+<section><p><strong>Quiz:</strong> Your unsafe-backed parser passes <code>cargo miri test</code> with no errors. What can you conclude?</p><ol type="A"><li>The parser can never cause undefined behavior</li><li>The inputs your tests ran did not trigger any UB that Miri detects</li><li>The parser is safe to mark <code>Sync</code></li><li>The borrow checker has verified the unsafe blocks</li></ol><details><summary>Answer</summary><p><strong>The inputs your tests ran did not trigger any UB that Miri detects</strong>. Miri checks the executions it actually performs. Untested inputs, and kinds of unsoundness Miri does not model, can still hide bugs. It raises confidence; it does not prove soundness.</p></details></section>
+<p><a href="/courses/c-and-rust/4">← unsafe: five extra powers, same borrow checker</a>  ·  <a href="/courses/c-and-rust/6">Build a safe type on unsafe: a minimal Vec from scratch →</a></p>
+</main></div>
+  </body>
+</html>

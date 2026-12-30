@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Polling, caching and data quality in production (Transit feeds: GTFS Schedule and GTFS Realtime, lesson 7) | DevDump</title>
+    <meta name="description" content="A GTFS Realtime feed is published at a URL and consumers fetch it over HTTP again and again, which is polling. Feeds are often split by entity type, and best practices explicitly cover separate TripUpdate and VehiclePosition feeds. MobilityData's best practices set expectations on both sides: -…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/gtfs-realtime/7" />
+    <meta property="og:title" content="Polling, caching and data quality in production (Transit feeds: GTFS Schedule and GTFS Realtime, lesson 7)" />
+    <meta property="og:description" content="A GTFS Realtime feed is published at a URL and consumers fetch it over HTTP again and again, which is polling. Feeds are often split by entity type, and best practices explicitly cover separate TripUpdate and VehiclePosition feeds. MobilityData's best practices set expectations on both sides: -…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/gtfs-realtime/7" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/gtfs-realtime.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Polling, caching and data quality in production","url":"https://devdump.katkode.com/courses/gtfs-realtime/7","isPartOf":{"@type":"Course","name":"Transit feeds: GTFS Schedule and GTFS Realtime","url":"https://devdump.katkode.com/courses/gtfs-realtime"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/gtfs-realtime.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/gtfs-realtime">Transit feeds: GTFS Schedule and GTFS Realtime</a> · lesson 7 of 10</p><h1>Polling, caching and data quality in production</h1>
+<p>A GTFS Realtime feed is published at a URL and consumers fetch it over HTTP again and again, which is polling. Feeds are often split by entity type, and best practices explicitly cover separate TripUpdate and VehiclePosition feeds. MobilityData's best practices set expectations on both sides:</p>
+<ul><li>Producers should refresh at least every 30 seconds, or whenever the content changes, and update the header timestamp even when nothing changed.</li><li>Data in the feed should be no older than 90 seconds for TripUpdates and VehiclePositions, and 10 minutes for Alerts.</li><li>Servers should set the Last-Modified response header, the time the content last changed, so consumers can echo it back in an <strong>If-Modified-Since</strong> request header and get a cheap 304 Not Modified answer with no body when nothing changed.</li><li>The header timestamp should never decrease between successive feed iterations.</li></ul>
+<figure><p><strong>Animation: Polling a TripUpdates feed with conditional requests</strong></p><ol><li>The agency's automatic vehicle location (AVL) system, which tracks its buses, usually by GPS, feeds the producer, which rebuilds the FULL_DATASET message and stamps a new header timestamp.</li><li>First fetch: a plain GET returns 200 with the protobuf body and a Last-Modified header. Parse it and remember Last-Modified.</li><li>Next poll: send If-Modified-Since. Nothing changed, so the server answers 304 with no body, saving bandwidth for both sides.</li><li>New data arrives, the producer republishes. The next conditional GET gets 200 and a newer header timestamp.</li><li>Behind a load balancer, a different replica may serve older content. If a header timestamp goes backwards, keep the newer state and ignore the older message.</li></ol></figure>
+<figure><pre><code>import time, requests
+from google.transit import gtfs_realtime_pb2 as rt
+
+URL = &quot;https://example.org/gtfs-rt/tripupdates&quot;   # your agency's feed
+last_modified, last_ts, state = None, 0, {}
+
+while True:
+    headers = {&quot;If-Modified-Since&quot;: last_modified} if last_modified else {}
+    r = requests.get(URL, headers=headers, timeout=10)
+    if r.status_code == 200:
+        feed = rt.FeedMessage()
+        feed.ParseFromString(r.content)
+        ts = feed.header.timestamp
+        if ts &gt;= last_ts:                       # never go backwards
+            last_ts = ts
+            last_modified = r.headers.get(&quot;Last-Modified&quot;)
+            state = {}                          # FULL_DATASET: replace, do not merge
+            for e in feed.entity:
+                if e.HasField(&quot;trip_update&quot;):
+                    d = e.trip_update.trip
+                    state[(d.trip_id, d.start_date)] = e.trip_update
+    time.sleep(30)</code></pre><figcaption>A minimal poller: conditional GET, monotonic header timestamp check, full replacement of state, keyed by (trip_id, start_date). Production code also needs retries, backoff and error logging.</figcaption></figure>
+<p>How stale can a displayed prediction get? Follow one vehicle reading. It can spend up to L seconds, the producer's lag, being processed; then wait up to R seconds, the producer's refresh interval, for the next published message; then wait up to one poll interval before your poller downloads it. In the worst case all three waits are at their maximum, so they add up.</p>
+<figure><p><strong>Animation: Worst-case age of a prediction you display</strong></p><ol><li>Simplified model: worst-case age = producer lag + producer refresh + your poll interval, ignoring network time. With R = 30 s and L = 10 s, polling every 30 s gives 70 s.</li><li>Polling every 60 s pushes the worst case to 100 s, past the 90 s best-practice ceiling for TripUpdates and VehiclePositions.</li><li>If the producer refreshes every 10 s, a 60 s poll gives 80 s. Your poll interval only helps up to a point: below the producer's refresh you mostly fetch identical data.</li></ol></figure>
+<figure><p><strong>Animation: Requests per day per feed at different poll intervals</strong></p><ol><li>86400 seconds per day divided by the interval. Polling every 10 s is 8640 requests a day for one feed; three feeds triple it.</li></ol></figure>
+<p>Caching has two sides. On the network side, conditional requests make polling cheap. On the data side, store the latest FULL_DATASET message as the whole truth, and keep a precomputed index of the static feed: <code>stop_times</code> grouped by trip_id and sorted by stop_sequence, plus the active service_ids per date. Joining a realtime update then costs a dictionary lookup instead of a scan.</p>
+<p>The static feed changes too. Best practices say a published GTFS dataset should be valid for at least the next 7 days, ideally 30, and changes within 7 days should go out through realtime. The optional <code>FeedHeader.feed_version</code> names the <code>feed_info.feed_version</code> (lesson 1) a realtime feed was built against, which the next paragraph uses.</p>
+<p>The minimal poller above has two gaps. First, the static feed rolls over: when the agency publishes a new zip, trip_ids can change and every join fails until you reload. Reload when <code>FeedHeader.feed_version</code> is present and differs from the <code>feed_info.feed_version</code> you loaded, or when the share of unmatched trip_ids crosses a threshold. Second, servers push back. RFC 6585 defines <strong>429 Too Many Requests</strong> for rate limiting, optionally with a <code>Retry-After</code> header saying how long to wait, and overloaded servers return 5xx errors.</p>
+<p>Back off exponentially, with <strong>full jitter</strong>: after n + 1 failures in a row (n counts from 0), sleep a random time between 0 and min(cap, base x 2^n). Jitter spreads clients out so they do not retry in lockstep. In the simulation in AWS's Architecture Blog post, jittered backoff cut the number of calls by more than half with 100 contending clients, compared with plain exponential backoff.</p>
+<figure><pre><code>import random, time, requests
+from google.transit import gtfs_realtime_pb2 as rt
+
+def backoff(attempt, base=2, cap=120):
+    return random.uniform(0, min(cap, base * 2 ** attempt))
+
+def poll(url, load_static, interval=30, max_miss=0.05):
+    static = load_static()   # has .version and .trips
+    last_mod, last_ts, attempt, state = None, 0, 0, {}
+    while True:
+        try:
+            r = requests.get(url, timeout=10,
+                headers={&quot;If-Modified-Since&quot;: last_mod} if last_mod else {})
+        except requests.RequestException: r = None
+        if r is None or r.status_code == 429 or r.status_code &gt;= 500:
+            wait = backoff(attempt); attempt += 1
+            ra = r.headers.get(&quot;Retry-After&quot;, &quot;&quot;) if r is not None else &quot;&quot;
+            time.sleep(max(wait, int(ra)) if ra.isdigit() else wait)
+            continue
+        attempt = 0
+        if r.status_code == 200:
+            feed = rt.FeedMessage(); feed.ParseFromString(r.content); h = feed.header
+            if h.timestamp &gt;= last_ts:
+                last_ts, last_mod = h.timestamp, r.headers.get(&quot;Last-Modified&quot;)
+                tus = [e.trip_update for e in feed.entity if e.HasField(&quot;trip_update&quot;)]
+                miss = sum(t.trip.trip_id not in static.trips for t in tus) / max(1, len(tus))
+                fv = h.feed_version if h.HasField(&quot;feed_version&quot;) else None
+                if (fv and fv != static.version) or miss &gt; max_miss:
+                    static = load_static()   # reload the zip first
+                state = {(t.trip.trip_id, t.trip.start_date): t for t in tus}
+        time.sleep(interval)</code></pre><figcaption>The poller with full-jitter backoff, Retry-After, and a static reload on feed_version change or too many unmatched trips. backoff() implements full jitter.</figcaption></figure>
+<figure><pre><code># output: local test server answering 200, 429 (Retry-After: 5), 503, 200 with feed_version 2026-07-08b, 304
+load_static -&gt; 2026-07-01a
+server: 200 If-Modified-Since=None
+sleep 30.0 s
+server: 429 If-Modified-Since=Mon, 06 Jul 2026 13:10:00 GMT
+sleep 5.0 s
+server: 503 If-Modified-Since=Mon, 06 Jul 2026 13:10:00 GMT
+sleep 3.4 s
+server: 200 If-Modified-Since=Mon, 06 Jul 2026 13:10:00 GMT
+load_static -&gt; 2026-07-08b
+sleep 30.0 s
+server: 304 If-Modified-Since=Mon, 06 Jul 2026 13:10:00 GMT
+sleep 30.0 s</code></pre><figcaption>Run against a local test server with sleep() replaced by a print, random.seed(1). The 429 waits the full Retry-After; the 503 waits a jittered 3.4 s; the new feed_version triggers one reload.</figcaption></figure>
+<p>Common data quality problems, all from the reference or best practices:</p>
+<ol><li><strong>trip_id not found</strong> in the static feed: the realtime feed was built against a newer or older schedule. Check feed_version, refresh the zip, count unmatched updates.</li><li><strong>Missing start_date</strong>: late trips collide with the next day's instance.</li><li><strong>Unset fields read as zeros</strong>: a missing delay looks like &quot;on time&quot;. Always check presence.</li><li><strong>Non-monotonic times</strong>: predicted arrivals should increase from stop to stop; departure should not precede arrival.</li><li><strong>Stale data</strong>: header timestamp keeps updating but vehicle timestamps are old. Compare <code>VehiclePosition.timestamp</code> with now.</li><li><strong>Mismatched IDs between feeds</strong>: a VehiclePosition with vehicle A on trip 4 should pair with a TripUpdate saying the same.</li><li><strong>Positions off the route</strong>: best practices expect a vehicle within 200 m of its trip's shape unless a DETOUR alert applies.</li><li><strong>Past updates dropped early</strong>: a bus that passed a stop ahead of schedule should keep its update until the scheduled time, or consumers fall back to the schedule.</li></ol>
+<aside><strong>Tip:</strong> <p>Validate before you trust. The canonical GTFS Schedule Validator checks a static feed against the spec and best practices (lesson 9 imitates a few of its rules), and checking your own metrics (share of TripUpdates whose trip_id matches, share of stop predictions that decrease, age of vehicle timestamps) catches most problems in a few lines. Lesson 10 computes them on a stream.</p></aside>
+<aside><strong>Warn:</strong> <p>A common bug is merging realtime messages instead of replacing state. With FULL_DATASET, a trip missing from the newest message must lose its prediction. Merging keeps stale predictions alive for trips that already finished or were dropped by the producer.</p></aside>
+<section><p><strong>Quiz:</strong> Your poller sees header timestamps 08:10:30, then 08:10:00, then 08:11:00 from a feed behind a load balancer. What should it do with the 08:10:00 message?</p><ol type="A"><li>Apply it, because the newest download always wins</li><li>Merge it with the 08:10:30 message entity by entity</li><li>Ignore it and keep the 08:10:30 state, since the timestamp went backwards</li><li>Stop polling, the feed is broken</li></ol><details><summary>Answer</summary><p><strong>Ignore it and keep the 08:10:30 state, since the timestamp went backwards</strong>. Best practices say the header timestamp should not decrease, and describe exactly this load balancer case. Keeping the newest state by timestamp avoids flicker between replicas.</p></details></section>
+<section><p><strong>Quiz:</strong> Producer refresh is 30 s and lag is 10 s. You want displayed TripUpdate data never older than the 90 s guideline under the simplified model. What is the longest poll interval that works?</p><ol type="A"><li>30 s</li><li>50 s</li><li>60 s</li><li>90 s</li></ol><details><summary>Answer</summary><p><strong>50 s</strong>. Worst-case age = L + R + poll = 10 + 30 + poll must be at most 90, so poll is at most 50 s. At 60 s the worst case is 100 s. The model ignores network time, so real systems leave some margin.</p></details></section>
+<p><a href="/courses/gtfs-realtime/6">← From vehicle positions to arrival predictions</a>  ·  <a href="/courses/gtfs-realtime/8">Journey planning over GTFS: Connection Scan and RAPTOR →</a></p>
+</main></div>
+  </body>
+</html>

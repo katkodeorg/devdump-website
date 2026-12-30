@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Shared memory between processes: MAP_SHARED, shm_open and memfd (System calls and mmap, lesson 7) | DevDump</title>
+    <meta name="description" content="A parent wants a counter its child can update. An ordinary variable will not do: after fork the child's writes go to its own copy-on-write pages, as the last lesson showed, and the parent never sees them. The same is true of a MAPPRIVATE mapping. The fix is one flag. mmap(2) says memory mapped by…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/system-calls-mmap/7" />
+    <meta property="og:title" content="Shared memory between processes: MAP_SHARED, shm_open and memfd (System calls and mmap, lesson 7)" />
+    <meta property="og:description" content="A parent wants a counter its child can update. An ordinary variable will not do: after fork the child's writes go to its own copy-on-write pages, as the last lesson showed, and the parent never sees them. The same is true of a MAPPRIVATE mapping. The fix is one flag. mmap(2) says memory mapped by…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/system-calls-mmap/7" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/system-calls-mmap.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Shared memory between processes: MAP_SHARED, shm_open and memfd","url":"https://devdump.katkode.com/courses/system-calls-mmap/7","isPartOf":{"@type":"Course","name":"System calls and mmap","url":"https://devdump.katkode.com/courses/system-calls-mmap"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/system-calls-mmap.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/system-calls-mmap">System calls and mmap</a> · lesson 7 of 9</p><h1>Shared memory between processes: MAP_SHARED, shm_open and memfd</h1>
+<p>A parent wants a counter its child can update. An ordinary variable will not do: after <code>fork</code> the child's writes go to its own copy-on-write pages, as the last lesson showed, and the parent never sees them. The same is true of a <code>MAP_PRIVATE</code> mapping.</p>
+<p>The fix is one flag. mmap(2) says memory mapped by <code>mmap</code> is preserved across <code>fork</code> with the same attributes, and that <code>MAP_SHARED</code> updates are visible to other processes mapping the same region. So map the counter with <code>MAP_SHARED | MAP_ANONYMOUS</code> <em>before</em> forking: both page tables then point at the same physical page, and a store by either process is a store to that page. This is <strong>shared memory</strong>, the fastest way for processes to exchange data: no system call per message, no copy.</p>
+<figure><p><strong>Animation: Three ways to put the same pages in two processes</strong></p><ol><li>The goal: page table entries in two processes that point at the same physical pages. Then a store by A is immediately a load result for B.</li><li>Related processes: map MAP_SHARED | MAP_ANONYMOUS, then fork. The child inherits the mapping with the same attributes, so it shares the pages instead of copying them.</li><li>Unrelated processes, by name: shm_open creates an object in a memory-only file system (tmpfs, usually at /dev/shm). Each process opens the same name, sets its size with ftruncate, and maps it MAP_SHARED.</li><li>Without any name: memfd_create returns a descriptor for an anonymous file in RAM. Pass it on (inherit it across fork, or send it over a UNIX domain socket, a local socket that can carry descriptors) and both map it.</li></ol></figure>
+<p>The two named and descriptor-based routes in more detail:</p>
+<ul><li><strong>POSIX shared memory</strong> (<a href="https://man7.org/linux/man-pages/man7/shm_overview.7.html">shm_overview(7)</a>): <code>shm_open</code> creates or opens an object and returns a file descriptor, much like <code>open</code>. A new object has length zero, so set its size with <code>ftruncate</code>, then <code>mmap</code> it. On Linux the objects live in a tmpfs file system, normally mounted at <code>/dev/shm</code>, and they persist until the system shuts down or until every process has unmapped the object and it has been removed with <code>shm_unlink</code>.</li><li><strong>memfd</strong> (<a href="https://man7.org/linux/man-pages/man2/memfd_create.2.html">memfd_create(2)</a>): creates an anonymous file that lives in RAM and is freed when the last reference goes away. It also starts at size zero. The man page lists three ways to give it to a second process: inherit it across <code>fork</code>, send the descriptor over a UNIX domain socket, or open <code>/proc/PID/fd/N</code>.</li></ul>
+<p>Sharing pages shares bytes, nothing more. shm_overview(7) says processes typically must synchronize access, for example with POSIX semaphores. The danger is subtle: the compiler and the CPU may reorder ordinary loads and stores, so another process can see a &quot;message ready&quot; flag before it sees the message.</p>
+<p>C11 atomics fix this with ordering rules (<a href="https://en.cppreference.com/w/c/atomic/memory_order">memory_order</a>). A <strong>release</strong> store publishes: every write before it in this thread becomes visible to a thread that does an <strong>acquire</strong> load of the same variable and reads the stored value. On x86 the hardware already gives release and acquire ordering for most operations, so they only stop compiler reordering; on ARM they emit special instructions. Do processes count as threads here? The C++ standard recommends (but does not require) that lock-free atomics also be <em>address-free</em>, usable between processes through shared memory (<a href="https://en.cppreference.com/w/cpp/atomic/atomic/is_lock_free">is_lock_free</a>). The ring below relies on that, so check <code>atomic_is_lock_free</code> on your platform.</p>
+<figure><p><strong>Animation: An 8-slot ring buffer in a shared page, 10 messages</strong></p><ol><li>One shared page holds head (next slot to write), tail (next slot to read) and 8 slots. Both start at 0, so the ring is empty: head equals tail.</li><li>The producer writes 100, 200, ..., 800 into slots 0 to 7, each followed by a release store of head. head = 8, tail = 0: head minus tail is 8, so the ring is full and the producer spins.</li><li>The consumer acquire-loads head, sees 8, and reads slots 0, 1 and 2 (100, 200, 300), release-storing tail after each read (1, then 2, then 3). Three slots are free again.</li><li>The producer writes into slot head mod 8: with head 8 the 9th message (900) lands in slot 0, with head 9 the 10th (1000) lands in slot 1. head = 10.</li><li>The consumer drains the rest: 400 to 800, then 900 and 1000. tail = 10 = head, empty again. Sum: 100 + 200 + ... + 1000 = 5,500. This is one possible interleaving; the code is correct for all of them.</li></ol></figure>
+<figure><pre><code>#include &lt;stdatomic.h&gt;
+#include &lt;stdio.h&gt;
+#include &lt;sys/mman.h&gt;
+#include &lt;sys/wait.h&gt;
+#include &lt;unistd.h&gt;
+#define N 8
+#define LD(x, o) atomic_load_explicit(&amp;(x), memory_order_##o)
+#define ST(x, v) atomic_store_explicit(&amp;(x), (v), memory_order_release)
+
+struct ring { _Atomic unsigned head, tail; int slot[N]; };
+
+int main(void) {
+    struct ring *r = mmap(NULL, sizeof *r, PROT_READ | PROT_WRITE,
+                          MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    if (r == MAP_FAILED) { perror(&quot;mmap&quot;); return 1; }
+    if (fork() == 0) {                          /* consumer */
+        long sum = 0;
+        for (int got = 0; got &lt; 10; got++) {
+            unsigned t = LD(r-&gt;tail, relaxed);
+            while (LD(r-&gt;head, acquire) == t) ;      /* empty: spin */
+            sum += r-&gt;slot[t % N];
+            ST(r-&gt;tail, t + 1);                      /* free the slot */
+        }
+        printf(&quot;consumer: sum of 10 messages = %ld\n&quot;, sum);
+        return 0;
+    }
+    for (int i = 1; i &lt;= 10; i++) {             /* producer */
+        unsigned h = LD(r-&gt;head, relaxed);
+        while (h - LD(r-&gt;tail, acquire) == N) ;     /* full: spin */
+        r-&gt;slot[h % N] = i * 100;                    /* plain store */
+        ST(r-&gt;head, h + 1);                          /* publish it */
+    }
+    wait(NULL);
+    printf(&quot;producer: head = %u, tail = %u\n&quot;, LD(r-&gt;head, relaxed),
+           LD(r-&gt;tail, relaxed));
+    return 0;
+}
+/* macOS (Apple Silicon), two runs, identical:
+consumer: sum of 10 messages = 5500
+producer: head = 10, tail = 10 */</code></pre><figcaption>ring.c: a single-producer, single-consumer ring in a MAP_SHARED | MAP_ANONYMOUS page shared across fork. The slot write is a plain store; the release store of head publishes it.</figcaption></figure>
+<section><p><strong>Predict:</strong> Suppose <code>head</code> and <code>tail</code> were plain <code>unsigned</code> instead of <code>_Atomic</code>, with the same logic. What could go wrong?</p><details><summary>Answer</summary><p>Two things. The compiler may keep <code>head</code> in a register inside <code>while (head == t) ;</code>, so the consumer spins forever on a stale copy. And the compiler (or, on ARM, the CPU) may make the store to <code>head</code> visible before the store to the slot, so the consumer reads a slot that does not hold the message yet. The release store on <code>head</code> and the acquire load in the consumer forbid exactly that reordering.</p></details></section>
+<p>No <code>msync</code> appears anywhere, and none is needed. <code>msync</code> is about the <em>file</em>: it controls when changes are written back to the backing file. Visibility between processes is immediate because they share physical pages, whether the pages are anonymous, in <code>/dev/shm</code> or in a memfd. A <code>MAP_SHARED</code> mapping of a regular file is also a shared region, one whose contents outlive the processes; making those writes durable on disk is where <code>msync</code> comes back in.</p>
+<aside><strong>Warn:</strong> <p>The ring spins while it waits, burning a whole CPU. Real shared-memory queues sleep when empty or full, for example on a POSIX semaphore placed in the shared region, as shm_overview(7) suggests, and use spinning at most for a short time first.</p></aside>
+<aside><strong>Key:</strong> <p>To share writable memory, both processes need <code>MAP_SHARED</code> mappings of the same pages: anonymous before <code>fork</code>, a <code>shm_open</code> name, or a memfd descriptor. Then order the accesses with release and acquire atomics or a lock; the mapping itself guarantees no ordering at all.</p></aside>
+<section><p><strong>Quiz:</strong> A parent wants to read a result its child writes after fork. Which setup makes the child's write visible to the parent?</p><ol type="A"><li>malloc a buffer before fork</li><li>mmap with MAP_PRIVATE | MAP_ANONYMOUS before fork</li><li>mmap with MAP_SHARED | MAP_ANONYMOUS in the child after fork</li><li>mmap with MAP_SHARED | MAP_ANONYMOUS before fork</li></ol><details><summary>Answer</summary><p><strong>mmap with MAP_SHARED | MAP_ANONYMOUS before fork</strong>. Only a shared mapping that exists before fork is inherited by the child with the same attributes, so both point at the same pages. malloc memory and MAP_PRIVATE mappings are copy-on-write after fork, so the child's write lands in its own copy. A mapping created in the child after fork exists only in the child.</p></details></section>
+<section><p><strong>Quiz:</strong> Two unrelated programs, a camera daemon and a viewer, must share a 64 MiB frame buffer. The daemon should not leave a name in /dev/shm that another user could open. Which approach fits?</p><ol type="A"><li>memfd_create in the daemon, then send the descriptor to the viewer over a UNIX domain socket</li><li>MAP_SHARED | MAP_ANONYMOUS in the daemon; the viewer maps the same address</li><li>shm_open with a random name, never unlinked</li><li>Write frames to a pipe; pipes are shared memory</li></ol><details><summary>Answer</summary><p><strong>memfd_create in the daemon, then send the descriptor to the viewer over a UNIX domain socket</strong>. A memfd has no name in a shared directory like /dev/shm; to map it, a process must be given the descriptor or be allowed to open the daemon's /proc entry for it, and memfd_create(2) lists passing it over a UNIX domain socket as one way to share it. Create it with MFD_ALLOW_SEALING and add F_SEAL_SHRINK with fcntl, or the viewer could shrink the file and the daemon would get SIGBUS when it touches the missing pages. An anonymous mapping is reachable only through fork. A shm_open name is visible in /dev/shm until unlinked. A pipe copies every byte through the kernel.</p></details></section>
+<p><a href="/courses/system-calls-mmap/6">← MAP_SHARED, MAP_PRIVATE and copy-on-write</a>  ·  <a href="/courses/system-calls-mmap/8">Watching and restricting system calls: strace, faults and seccomp →</a></p>
+</main></div>
+  </body>
+</html>

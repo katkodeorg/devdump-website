@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Timeouts, streaming, circuit breakers and failover (Calling LLM APIs at scale: concurrency, rate limits, retries, caching, lesson 5) | DevDump</title>
+    <meta name="description" content="Lesson 1's code wraps every call in asyncio.timeout(60). Picture two calls. One asks for a 3,000-token report; at an illustrative 40 output tokens per second it needs 75 s of honest work, so the timeout kills it at 60 s and a retry pays for it again. The other hit a dead connection and will never…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/async-batching-caching/5" />
+    <meta property="og:title" content="Timeouts, streaming, circuit breakers and failover (Calling LLM APIs at scale: concurrency, rate limits, retries, caching, lesson 5)" />
+    <meta property="og:description" content="Lesson 1's code wraps every call in asyncio.timeout(60). Picture two calls. One asks for a 3,000-token report; at an illustrative 40 output tokens per second it needs 75 s of honest work, so the timeout kills it at 60 s and a retry pays for it again. The other hit a dead connection and will never…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/async-batching-caching/5" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/async-batching-caching.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Timeouts, streaming, circuit breakers and failover","url":"https://devdump.katkode.com/courses/async-batching-caching/5","isPartOf":{"@type":"Course","name":"Calling LLM APIs at scale: concurrency, rate limits, retries, caching","url":"https://devdump.katkode.com/courses/async-batching-caching"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/async-batching-caching.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/async-batching-caching">Calling LLM APIs at scale: concurrency, rate limits, retries, caching</a> · lesson 5 of 10</p><h1>Timeouts, streaming, circuit breakers and failover</h1>
+<p>Lesson 1's code wraps every call in <code>asyncio.timeout(60)</code>. Picture two calls. One asks for a 3,000-token report; at an illustrative 40 output tokens per second it needs 75 s of honest work, so the timeout kills it at 60 s and a retry pays for it again. The other hit a dead connection and will never answer; it holds a permit for the full 60 s. One total timeout is too short for the first and too long for the second.</p>
+<p>The fix is to time different things separately, and for long outputs to stream so that progress is visible.</p>
+<p>HTTP clients distinguish several timeouts. The httpx docs define four: <strong>connect</strong> (establishing the socket), <strong>read</strong> (the longest wait for the next chunk of the response), <strong>write</strong> (the longest wait to send a chunk) and <strong>pool</strong> (waiting for a free connection from the pool); by default httpx raises after 5 s of network inactivity. On top of those sits a <strong>total deadline</strong> for the whole call, which <code>asyncio.timeout</code> gives you.</p>
+<p>AWS's Builders' Library article on timeouts, retries and backoff recommends setting a connection timeout and a request timeout on every remote call, choosing the value from the downstream latency distribution: pick an acceptable rate of false timeouts, such as 0.1 percent, and use that percentile, p99.9 (the latency that 99.9 percent of calls beat), plus a reasonable worst-case network latency for clients across the internet. For LLM calls that percentile depends on output length, so size the deadline from <code>max_tokens</code>, not from a typical short call.</p>
+<p>Anthropic's errors guide recommends streaming or the Message Batches API for long-running requests, especially those over 10 minutes, and warns against a large <code>max_tokens</code> without streaming because some networks drop idle connections. Its SDK checks that a non-streaming request is not expected to exceed a 10-minute timeout and sets TCP keep-alive.</p>
+<p>With <strong>streaming</strong>, the response arrives as server-sent events (SSE): <code>message_start</code>, content deltas, <code>message_stop</code>, with <code>ping</code> events possibly in between. Two health signals appear: <strong>time to first token</strong> (TTFT) and the <strong>gap between events</strong>. A read timeout of, say, 30 s between events catches a stall within 30 s whatever the total length. Errors can also arrive <em>inside</em> a stream that already returned 200, for example an <code>overloaded_error</code> event; the Anthropic SDK does not retry those, and OpenAI's guide says not to replay automatically after consuming output.</p>
+<figure><pre><code>import asyncio
+
+async def consume(stream_lines, idle=30.0, deadline=900.0):
+    # stream_lines: an async iterator of SSE lines from your client
+    it = stream_lines.__aiter__()
+    events = 0
+    async with asyncio.timeout(deadline):        # whole call
+        while True:
+            try:
+                line = await asyncio.wait_for(it.__anext__(), idle)
+            except StopAsyncIteration:
+                return events                     # stream ended
+            if line.startswith(b'event: content_block_delta'):
+                events += 1</code></pre><figcaption>A total deadline plus an idle timeout between events. Both raise TimeoutError. The lab version reads lines from a raw socket against the mock's /v1/stream endpoint.</figcaption></figure>
+<figure><p><strong>Animation: Measured: which timeout fires on a long stream and a stalled one</strong></p><ol><li>Mock stream: first token at 0.25 s, then a delta every 0.05 s, 60 deltas in all (time-scaled). A total timeout of 1.0 s kills a healthy stream after 15 deltas.</li><li>Same stream with an idle timeout of 0.5 s between events and a 30 s deadline: no gap exceeds 0.5 s, so all 60 deltas arrive and the call completes at 3.32 s.</li><li>A stream that stalls for 9 s after 5 deltas: the idle timeout fires at 0.97 s instead of waiting for the deadline. The client can retry now rather than 30 s later.</li></ol></figure>
+<p>Timeouts handle one slow call. A provider that is down for minutes needs a different tool. Martin Fowler describes the <strong>circuit breaker</strong>: wrap the protected call in an object that counts failures. While <strong>closed</strong>, calls pass through. When failures reach a threshold the breaker <strong>opens</strong> and every call fails immediately without touching the network. After a reset timeout it becomes <strong>half-open</strong> and lets one trial call through: success closes it, failure opens it again. Fowler's example uses a failure threshold of 5.</p>
+<figure><p><strong>Animation: Circuit breaker states</strong></p><ol><li>Closed: every call goes to the provider and successes reset the failure count to zero.</li><li>Five failures in a row: the breaker opens. Calls now fail in microseconds, so callers stop holding permits and the sick provider stops receiving traffic.</li><li>After the reset timeout, half-open: exactly one trial call is allowed through while the others keep failing fast.</li><li>The trial succeeds and the breaker closes; had it failed, the breaker would reopen and restart the reset timer.</li></ol></figure>
+<figure><pre><code>import time
+
+class CircuitOpen(Exception): pass
+
+class CircuitBreaker:
+    def __init__(self, threshold=5, reset_timeout=30.0):
+        self.threshold, self.reset_timeout = threshold, reset_timeout
+        self.failures, self.opened_at, self.trial = 0, None, False
+
+    def state(self):
+        if self.opened_at is None: return 'closed'
+        if time.monotonic() - self.opened_at &gt;= self.reset_timeout:
+            return 'half_open'
+        return 'open'
+
+    async def call(self, fn):
+        st = self.state()
+        if st == 'open' or (st == 'half_open' and self.trial):
+            raise CircuitOpen()                 # fail fast
+        if st == 'half_open': self.trial = True # one trial call
+        try:
+            res = await fn()
+        except BaseException:               # cancelled trials too
+            self.failures += 1; self.trial = False
+            if self.failures &gt;= self.threshold or st == 'half_open':
+                self.opened_at = time.monotonic()
+            raise
+        self.failures, self.opened_at, self.trial = 0, None, False
+        return res</code></pre><figcaption>Run in the lab with threshold 5 and reset_timeout 0.5 s (time-scaled). Counting consecutive failures is the simplest policy; production breakers often use a failure rate over a time window.</figcaption></figure>
+<p>Behind an open breaker you can <strong>fail over</strong> to a second model or provider. Lesson 6 covers when to do it, how to route, health-check and hedge, and what the switch costs: different outputs and request shapes, cold caches, the fallback's own rate limits and paying twice for one request.</p>
+<p>AWS's article adds a caution: circuit breakers introduce modal behavior that is hard to test and can add time to recovery; AWS limits retries locally with a token bucket instead. Breakers suit a hard outage with a fallback; budgets suit partial overload.</p>
+<p><strong>Retry budgets</strong> cap how much an outage can multiply traffic. The SRE book uses two: a per-request budget of at most three attempts (1 try plus 2 retries), and a per-client budget that allows a retry only while retries are below 10 percent of requests. In its worst case, when a backend rejects nearly everything, retries grow load to just under 3X with the per-request budget alone and to about 1.1X with both. AWS's article shows why layers matter: AWS calls it &quot;three retries at each layer&quot; but counts 3 tries per layer (first three, then nine), so five layers multiply load on the bottom one by 243 ($3^5$). In this course's convention that is 2 retries per layer; with 3 retries (4 tries) five layers give $4^5$ = 1,024, as in lesson 4's 4 x 4 x 4. Retry at one point in the stack. Retry storms that keep a system down after the trigger is gone, called metastable failures, are taught in depth in the root-cause-analysis course.</p>
+<figure><p><strong>Animation: Measured: a 3 s outage at 100 logical requests per second</strong></p><ol><li>Calls reaching provider A during its outage (every call returns 503 from t = 1 s to 4 s). About 300 logical requests arrived; in this run three retries each sent 518 (482 to 518 over three runs), the budget 342, the breaker 39.</li><li>Requests that finally failed, out of 600. Retries rescue requests that outlast the outage (111 to 120 failed over three runs, versus 302), the budget alone rescues few (301), and the breaker with a healthy fallback rescued all 600: B served 334.</li></ol></figure>
+<p>The lab ran each policy for 6 s against two mock providers on 127.0.0.1, sending 100 logical requests per second with a semaphore of 16 and full-jitter backoff (base 0.1 s, cap 1.6 s); &quot;3 retries&quot; means 1 try plus up to 3 retries, at most 4 tries, as in lesson 4. Counts are from one run; reruns moved them by a few percent. The numbers show the tradeoff, not a winner: per-request retries buy success after a short outage by nearly doubling load on a sick provider; a budget protects the provider but gives up on most requests; only a fallback both protects the provider and serves the users, and only if the fallback is healthy and acceptable.</p>
+<aside><strong>Warn:</strong> <p>Before retrying, check what the server says about retrying. Anthropic's errors guide says its SDK follows an <code>x-should-retry</code> header when present (true or false), and that a 500 should be retried only if that header is not <code>false</code>. Without the SDK, honor <code>x-should-retry</code> and <code>retry-after</code> yourself.</p></aside>
+<section><p><strong>Quiz:</strong> A streaming call is configured with connect timeout 10 s, idle (read) timeout 30 s between events, and a total deadline of 600 s. The first token arrives after 2 s, then the stream sends nothing for 90 s. What happens?</p><ol type="A"><li>The connect timeout fires, because the server stopped responding</li><li>Nothing until 600 s, because the stream is still open</li><li>The idle timeout fires about 32 s after the request started (30 s after the last event)</li><li>The call succeeds, because a stream that produced a token cannot time out</li></ol><details><summary>Answer</summary><p><strong>The idle timeout fires about 32 s after the request started (30 s after the last event)</strong>. The connection was established, so connect is done. The read timeout limits the gap between chunks: 30 s after the last event at 2 s, it raises. That is the point of an idle timeout: a stall is detected in 30 s, not at the 600 s deadline, and the total deadline still protects against a stream that trickles forever.</p></details></section>
+<section><p><strong>Quiz:</strong> Your job sends 50 requests per second to one provider. It goes down for 5 minutes. Each call already retries up to 3 times with jitter, and you have a second provider whose outputs pass your validators. What do you add?</p><ol type="A"><li>A circuit breaker on the first provider that fails over to the second while open</li><li>More retries per call, since the outage will end eventually</li><li>A longer total timeout, so calls wait out the outage</li><li>Remove jitter, so retries line up with the recovery</li></ol><details><summary>Answer</summary><p><strong>A circuit breaker on the first provider that fails over to the second while open</strong>. More retries multiply load on a provider that is down (the lab measured 482 to 518 calls during a 3 s outage from about 300 requests). Longer timeouts just hold permits. A breaker stops sending to the dead provider within a few failures and the fallback serves users; the half-open trial detects recovery.</p></details></section>
+<p><a href="/courses/async-batching-caching/4">← Retries that do not stampede: backoff, jitter and Retry-After</a>  ·  <a href="/courses/async-batching-caching/6">Provider failover: when to switch, hedged requests, what it costs →</a></p>
+</main></div>
+  </body>
+</html>

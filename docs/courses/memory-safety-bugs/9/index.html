@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Use-after-free and double free: dangling pointers (Memory safety bugs: overflows, use-after-free and friends, lesson 9) | DevDump</title>
+    <meta name="description" content="A use-after-free (UAF, CWE-416) is a temporal bug: the program frees a block, keeps a pointer to it, and uses that pointer later. CWE calls such a pointer a dangling pointer: one that no longer points to valid memory. The problem is not that freed memory disappears. It is that the allocator reuses…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/memory-safety-bugs/9" />
+    <meta property="og:title" content="Use-after-free and double free: dangling pointers (Memory safety bugs: overflows, use-after-free and friends, lesson 9)" />
+    <meta property="og:description" content="A use-after-free (UAF, CWE-416) is a temporal bug: the program frees a block, keeps a pointer to it, and uses that pointer later. CWE calls such a pointer a dangling pointer: one that no longer points to valid memory. The problem is not that freed memory disappears. It is that the allocator reuses…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/memory-safety-bugs/9" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/memory-safety-bugs.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Use-after-free and double free: dangling pointers","url":"https://devdump.katkode.com/courses/memory-safety-bugs/9","isPartOf":{"@type":"Course","name":"Memory safety bugs: overflows, use-after-free and friends","url":"https://devdump.katkode.com/courses/memory-safety-bugs"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/memory-safety-bugs.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/memory-safety-bugs">Memory safety bugs: overflows, use-after-free and friends</a> · lesson 9 of 13</p><h1>Use-after-free and double free: dangling pointers</h1>
+<p>A <strong>use-after-free</strong> (UAF, CWE-416) is a temporal bug: the program frees a block, keeps a pointer to it, and uses that pointer later. CWE calls such a pointer a <strong>dangling pointer</strong>: one that no longer points to valid memory. The problem is not that freed memory disappears. It is that the allocator <em>reuses</em> it. The next allocation of a similar size often gets the very same address, so the old pointer and the new owner share memory, and each corrupts what the other reads.</p>
+<figure><pre><code>#include &lt;stdio.h&gt;
+#include &lt;stdlib.h&gt;
+#include &lt;string.h&gt;
+
+struct session { int is_admin; char user[12]; };
+
+int main(void) {
+    struct session *s = malloc(sizeof *s);
+    s-&gt;is_admin = 0;
+    strcpy(s-&gt;user, &quot;ana&quot;);
+    free(s);                              /* logout: memory goes back */
+
+    char *note = malloc(16);              /* same size: may reuse it */
+    memset(note, 'A', 16);                /* attacker-chosen bytes */
+
+    printf(&quot;same block? %s\n&quot;, (void *)note == (void *)s ? &quot;yes&quot; : &quot;no&quot;);
+    printf(&quot;admin=%d\n&quot;, s-&gt;is_admin);    /* dangling pointer read */
+    free(note);
+    return 0;
+}</code></pre><figcaption>Vulnerable: s is freed at logout but still used afterwards. The note allocated next is the same size.</figcaption></figure>
+<figure><p><strong>Animation: Following the dangling pointer</strong></p><ol><li>The session gets a 16-byte block.</li><li>It is filled in.</li><li>free(s) returns block X to the allocator, but s still holds its address.</li><li>A new 16-byte request. The allocator reuses block X.</li><li>The note's owner writes 16 'A' bytes into block X.</li><li>Reading through the stale s sees the note's bytes as is_admin.</li></ol></figure>
+<figure><p><strong>Animation: A dangling pointer meets a new owner</strong></p><ol><li>malloc gives the session a 16-byte block. s points to it: is_admin = 0, user &quot;ana&quot;.</li><li>free(s): the block goes back to the allocator. s still holds the address. It is now a dangling pointer.</li><li>malloc(16) for the note returns the same block. In one run the program printed &quot;same block? yes&quot;.</li><li>The note's owner fills it with 'A' (0x41), as an attacker-supplied message would.</li><li>Reading is_admin through s now reads 0x41414141 = 1094795585, which is non-zero, so true. One run printed admin=1094795585.</li></ol></figure>
+<figure><pre><code>==41503==ERROR: AddressSanitizer: heap-use-after-free on address 0x6020000000d0
+READ of size 4 at 0x6020000000d0 thread T0
+    #0 in main uaf_vuln.c:17
+freed by thread T0 here:
+    #0 in free
+    #1 in main uaf_vuln.c:11
+previously allocated by thread T0 here:
+    #0 in malloc
+    #1 in main uaf_vuln.c:8</code></pre><figcaption>AddressSanitizer output (trimmed). It delays reuse of freed memory, so it can tell you the bad read, where the block was freed and where it was allocated.</figcaption></figure>
+<figure><pre><code>#include &lt;stdio.h&gt;
+#include &lt;stdlib.h&gt;
+#include &lt;string.h&gt;
+
+struct session { int is_admin; char user[12]; };
+
+static void session_end(struct session **sp) {
+    free(*sp);
+    *sp = NULL;                 /* no dangling copy left behind */
+}
+
+int main(void) {
+    struct session *s = malloc(sizeof *s);
+    if (!s) return 1;
+    s-&gt;is_admin = 0;
+    strcpy(s-&gt;user, &quot;ana&quot;);
+    session_end(&amp;s);
+
+    char *note = malloc(16);
+    if (!note) return 1;
+    memset(note, 'A', 16);
+
+    if (s != NULL)              /* the check now means something */
+        printf(&quot;admin=%d\n&quot;, s-&gt;is_admin);
+    else
+        puts(&quot;no session&quot;);
+    free(note);
+    return 0;
+}</code></pre><figcaption>Fixed: freeing goes through a helper that also clears the caller's pointer, so the later check sees NULL instead of a stale address.</figcaption></figure>
+<p>Why the fix works, and its limits: after <code>session_end(&amp;s)</code>, <code>s</code> is NULL, so the code can tell that the session is gone, and an accidental use crashes on address 0 instead of reading someone else's data. Dereferencing NULL is a bug class of its own (CWE-476, <em>NULL Pointer Dereference</em>, in the 2025 CWE Top 25): in an ordinary program it is a crash, a denial of service, which is why the fixed code checks <code>s != NULL</code> before every use. But setting one pointer to NULL does not clear <em>other copies</em> of it. Real UAFs usually involve a second pointer elsewhere: in a list, a callback, or another thread. The lasting fix is a clear owner for every object, with everything else borrowing it only while the owner keeps it alive.</p>
+<p>A <strong>double free</strong> (CWE-415) is freeing the same block twice, usually once on an error path and once in cleanup. CWE explains that it can corrupt the allocator's internal lists, and can even make two later <code>malloc</code> calls return the same pointer, which recreates the shared-memory situation of a UAF.</p>
+<figure><pre><code>#include &lt;stdlib.h&gt;
+#include &lt;string.h&gt;
+
+int main(int argc, char **argv) {
+    (void)argv;
+    char *buf = malloc(32);
+    if (!buf) return 1;
+    strcpy(buf, &quot;draft&quot;);
+    if (argc &gt; 1) free(buf);    /* error path frees ... */
+    free(buf);                  /* ... and so does cleanup: double free */
+    return 0;
+}
+
+/* with an argument, AddressSanitizer: attempting double-free
+   without ASan: the macOS allocator detected it and aborted */</code></pre><figcaption>Vulnerable: the error path and the cleanup path both free buf.</figcaption></figure>
+<figure><pre><code>#include &lt;stdlib.h&gt;
+#include &lt;string.h&gt;
+
+int main(int argc, char **argv) {
+    (void)argv;
+    char *buf = malloc(32);
+    if (!buf) return 1;
+    strcpy(buf, &quot;draft&quot;);
+    if (argc &gt; 1) { free(buf); buf = NULL; }
+    free(buf);                  /* free(NULL) does nothing */
+    return 0;
+}</code></pre><figcaption>Fixed: after freeing, set the pointer to NULL. free(NULL) is defined to do nothing, so the cleanup line is now harmless.</figcaption></figure>
+<p><strong>Real case: Chrome CVE-2019-13720.</strong> Anton Ivanov and Alexey Kulaev of the security company Kaspersky found this use-after-free being exploited as a zero-day (recall: a bug attackers use before a fix exists). Google's Project Zero, its team of vulnerability researchers, published a root cause analysis (RCA). The bug was in WebAudio, the browser's audio-processing feature, in Blink, Chrome's rendering engine. Two threads (paths of execution running at the same time in one program, sharing its memory) used the same <code>ConvolverNode</code> object. A lock lets only one thread at a time run the code it guards. The audio thread ran <code>Process()</code> while holding a lock, but the main thread's <code>SetBuffer(null)</code> freed the <code>reverb_</code> member <em>without</em> taking that lock. The audio thread could then use the freed object. Chrome 78.0.3904.87 fixed it on 31 October 2019. The attackers paired it with a Windows privilege-escalation bug, CVE-2019-1458.</p>
+<figure><p><strong>Animation: CVE-2019-13720: two threads, one object</strong></p><ol><li>The audio rendering thread takes the lock and starts Process(), which uses reverb_.</li><li>Meanwhile JavaScript sets convolver.buffer = null. SetBuffer runs on the main thread and frees reverb_, without taking the lock.</li><li>Process() keeps using reverb_ after it was freed: a use-after-free caused by missing synchronization.</li><li>The RCA names the root cause: SetBuffer lacked the lock. Taking process_lock_ before freeing makes the free wait until Process() is done.</li></ol></figure>
+<aside><strong>Tip:</strong> <p>Defender view. <strong>Prevent</strong>: one owner per object, NULL after free, locks around objects shared by threads. <strong>Detect</strong>: AddressSanitizer in tests and fuzzing finds UAFs reliably, and ThreadSanitizer finds data races like the one behind the Chrome bug; in production, crashes inside the allocator are a signal. Project Zero then ran <em>variant analysis</em> (searching for similar bugs) with CodeQL, a code query tool; GitHub Security Lab later published more WebAudio use-after-frees. <strong>Respond</strong>: browsers patch by automatic update, so make sure updates are not blocked.</p></aside>
+<aside><strong>Key:</strong> <p>Chromium reports that about 70 percent of its high-severity security bugs are memory safety problems, and that half of those are use-after-free. Lifetimes are the hardest promise to keep by hand in a large C++ program.</p></aside>
+<section><p><strong>Quiz:</strong> After <code>free(p); p = NULL;</code> the program still crashes with a use-after-free. What is the most likely reason?</p><ol type="A"><li>Another variable, such as an entry in a list, still holds a copy of the old address</li><li>free(NULL) is undefined, so the cleanup line is the real bug</li><li>p = NULL only takes effect when the function returns</li><li>AddressSanitizer is reporting a false alarm</li></ol><details><summary>Answer</summary><p><strong>Another variable, such as an entry in a list, still holds a copy of the old address</strong>. Clearing p only clears that one variable. Any other copy of the pointer still dangles. That is why real UAFs are usually ownership or synchronization bugs, as in the Chrome case, rather than a forgotten NULL.</p></details></section>
+<section><p><strong>Quiz:</strong> In CVE-2019-13720, which change removes the bug?</p><ol type="A"><li>Set reverb_ to null right after freeing it in SetBuffer</li><li>Make reverb_ a global so it is never freed early</li><li>Take the same lock in SetBuffer that Process() holds, before freeing reverb_</li><li>Check in Process() whether reverb_ is null before each use, without a lock</li></ol><details><summary>Answer</summary><p><strong>Take the same lock in SetBuffer that Process() holds, before freeing reverb_</strong>. The two threads disagreed about who may touch reverb_ and when. With both sides holding process_lock_, the free cannot happen while Process() is using the object. Nulling the pointer or checking it without the lock still leaves a window where one thread frees while the other is mid-use.</p></details></section>
+<p><a href="/courses/memory-safety-bugs/8">← Integer overflow and signedness: when the size math lies</a>  ·  <a href="/courses/memory-safety-bugs/10">Uninitialized memory and type confusion →</a></p>
+</main></div>
+  </body>
+</html>

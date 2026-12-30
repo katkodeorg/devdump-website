@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Build it: a LoRA layer from scratch, then the same run with PEFT (LoRA, QLoRA and parameter-efficient fine-tuning, lesson 4) | DevDump</title>
+    <meta name="description" content="So far LoRA has been arithmetic on paper. This lesson writes it as code and trains it. The model is TinyStories-1M, a 3.7M-parameter GPT-Neo model that Eldan and Li trained on simple short stories, small enough to fine-tune on a laptop CPU in seconds. It has 8 layers, and each attention projection…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/lora-peft/4" />
+    <meta property="og:title" content="Build it: a LoRA layer from scratch, then the same run with PEFT (LoRA, QLoRA and parameter-efficient fine-tuning, lesson 4)" />
+    <meta property="og:description" content="So far LoRA has been arithmetic on paper. This lesson writes it as code and trains it. The model is TinyStories-1M, a 3.7M-parameter GPT-Neo model that Eldan and Li trained on simple short stories, small enough to fine-tune on a laptop CPU in seconds. It has 8 layers, and each attention projection…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/lora-peft/4" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/lora-peft.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Build it: a LoRA layer from scratch, then the same run with PEFT","url":"https://devdump.katkode.com/courses/lora-peft/4","isPartOf":{"@type":"Course","name":"LoRA, QLoRA and parameter-efficient fine-tuning","url":"https://devdump.katkode.com/courses/lora-peft"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/lora-peft.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/lora-peft">LoRA, QLoRA and parameter-efficient fine-tuning</a> · lesson 4 of 8</p><h1>Build it: a LoRA layer from scratch, then the same run with PEFT</h1>
+<p>So far LoRA has been arithmetic on paper. This lesson writes it as code and trains it. The model is <a href="https://huggingface.co/roneneldan/TinyStories-1M">TinyStories-1M</a>, a 3.7M-parameter GPT-Neo model that Eldan and Li trained on simple short stories, small enough to fine-tune on a laptop CPU in seconds. It has 8 layers, and each attention projection is a 64 by 64 matrix. First a LoRA layer in about 30 lines of PyTorch, then the same run with Hugging Face PEFT and TRL (Transformer Reinforcement Learning, Hugging Face's library of fine-tuning trainers, from supervised fine-tuning to DPO), then a check that the two agree.</p>
+<figure><pre><code>import math, torch, torch.nn as nn
+
+class LoRALinear(nn.Module):
+    def __init__(self, base: nn.Linear, r=8, alpha=16, dropout=0.05):
+        super().__init__()
+        self.base = base.requires_grad_(False)          # frozen W0 (and bias)
+        self.A = nn.Parameter(torch.empty(r, base.in_features))
+        self.B = nn.Parameter(torch.zeros(base.out_features, r))
+        nn.init.kaiming_uniform_(self.A, a=math.sqrt(5))  # as nn.Linear and PEFT
+        self.drop = nn.Dropout(dropout)
+        self.scaling = alpha / r
+        self.merged = False
+
+    def forward(self, x):
+        out = self.base(x)
+        if not self.merged:
+            out = out + self.scaling * (self.drop(x) @ self.A.T @ self.B.T)
+        return out
+
+    @torch.no_grad()
+    def merge(self):
+        if not self.merged:
+            self.base.weight += self.scaling * self.B @ self.A
+            self.merged = True
+
+    @torch.no_grad()
+    def unmerge(self):
+        if self.merged:
+            self.base.weight -= self.scaling * self.B @ self.A
+            self.merged = False</code></pre><figcaption>A complete LoRA layer. It wraps an existing nn.Linear, freezes it, and adds the two factors. Dropout is applied only to the input of the low-rank path, as in PEFT.</figcaption></figure>
+<p>Each line maps to the earlier lessons. B starts at zero, so the wrapped layer starts exactly at the pretrained one. A uses <code>kaiming_uniform_</code> with <code>a=sqrt(5)</code>, which is how PyTorch initializes <code>nn.Linear</code> and how PEFT initializes A: uniform between minus and plus $1/\sqrt{k}$. <strong>lora_dropout</strong> randomly zeroes entries of the input to the A path during training; it never touches the frozen path. <code>merge()</code> folds $s\,BA$ into the base weight and sets a flag so the forward pass stops adding the update a second time; <code>unmerge()</code> subtracts it again.</p>
+<figure><p><strong>Animation: Forward and backward through one LoRA layer, x = [1, 2, 0, -1]</strong></p><ol><li>The 4 by 4 example from lesson 2 with s = alpha/r = 2. A squeezes x to one number.</li><li>B spreads it back out and the scaled update is added to the frozen path: the same h as before.</li><li>Backward. Take g = [1, 0, -1, 0.5] as the gradient arriving at h. B's gradient is s times g times z.</li><li>The gradient reaching z is s times B transposed times g = 2 x 0.875. A's gradient is that times x.</li><li>At initialization B = 0: A's gradient is exactly zero, B's is unchanged. Only B moves on step one, as lesson 2 predicted.</li></ol></figure>
+<p>Now train it. The task is a stated toy: generated sentences such as &quot;Zoe has 9 cats. Zoe gives 6 to Tom. Now Zoe has 3 cats and Tom has 6.&quot;, with names, objects and numbers drawn by a seeded random generator, 400 for training and 100 different ones held out. The base model has never seen this template. We wrap q_proj and v_proj in every layer with r = 8, alpha = 16 and dropout 0.05, freeze everything else, and train 300 steps of 16 sentences with AdamW at a constant learning rate of 2e-3, one process on 2 CPU threads. Two numbers are tracked on the held-out set: the loss, and how often the model's top next token after &quot;Now Zoe has&quot; is the correct difference.</p>
+<figure><pre><code>model = AutoModelForCausalLM.from_pretrained(&quot;roneneldan/TinyStories-1M&quot;)
+model.requires_grad_(False)                        # freeze all pretrained weights
+for blk in model.transformer.h:                    # 8 layers
+    att = blk.attn.attention
+    att.q_proj = LoRALinear(att.q_proj, r=8, alpha=16)
+    att.v_proj = LoRALinear(att.v_proj, r=8, alpha=16)
+params = [p for p in model.parameters() if p.requires_grad]
+opt = torch.optim.AdamW(params, lr=2e-3)
+for step in range(300):
+    idx = torch.randint(len(train), (16,), generator=g)
+    enc, labels = batch([train[i] for i in idx])  # padding gets label -100
+    loss = model(**enc, labels=labels).loss
+    loss.backward(); opt.step(); opt.zero_grad()
+for blk in model.transformer.h:
+    blk.attn.attention.q_proj.merge(); blk.attn.attention.v_proj.merge()</code></pre><figcaption>Real run output: trainable 16,384 of 3,762,368 (0.44%). Held-out loss 5.808 before, 0.548 after; answer accuracy 0.00 before, 0.31 after; 10 s. After merge() the logits move by at most 9.8e-05, float32 rounding.</figcaption></figure>
+<p>The adapter has 16 adapted matrices x r(d + k) = 16 x 8 x 128 = 16,384 numbers, and with them the held-out loss falls from 5.81 to 0.55: the model now writes the template almost perfectly. The subtraction itself is only partly learned (31% correct, up from 0), which is about what to expect from a 3.7M-parameter model in 300 steps; the point here is the mechanism, not the score.</p>
+<p>The same run with the libraries. In PEFT, <code>LoraConfig</code> holds exactly the choices our class took as arguments: <code>r</code>, <code>lora_alpha</code>, <code>lora_dropout</code>, and <code>target_modules</code>, the names of the layers to wrap. <code>get_peft_model</code> finds those layers and wraps each one much as our loop did. TRL's <code>SFTTrainer</code> runs the supervised fine-tuning loop, here on a dataset with one <code>text</code> field. <code>save_pretrained</code> writes only the adapter: its weights and a small config naming the base model, rank, alpha and targets. Everything not targeted stays frozen; if a task adds new tokens, list the embedding and output layers in <code>modules_to_save</code> so PEFT trains and saves full copies of them.</p>
+<figure><pre><code>config = LoraConfig(r=8, lora_alpha=16, lora_dropout=0.05,
+                    target_modules=[&quot;q_proj&quot;, &quot;v_proj&quot;], task_type=&quot;CAUSAL_LM&quot;)
+model = get_peft_model(model, config)
+model.print_trainable_parameters()
+# trainable params: 16,384 || all params: 3,762,368 || trainable%: 0.4355
+args = SFTConfig(output_dir=&quot;out-peft&quot;, max_steps=300, per_device_train_batch_size=16,
+                 learning_rate=2e-3, lr_scheduler_type=&quot;constant&quot;, logging_steps=100,
+                 save_strategy=&quot;no&quot;, report_to=[], use_cpu=True, seed=0)
+trainer = SFTTrainer(model=model, args=args, processing_class=tok,
+                     train_dataset=Dataset.from_dict({&quot;text&quot;: train}))
+trainer.train()                     # 66 s on 2 CPU threads
+model.save_pretrained(&quot;adapter&quot;)
+# adapter_config.json          1127 bytes
+# adapter_model.safetensors   69760 bytes</code></pre><figcaption>Real run, peft 0.22, trl 1.18. Same LoRA setup. SFTConfig's defaults add autocast (matmuls in bfloat16, a 16-bit float from lesson 5; even on CPU), gradient checkpointing, no weight decay and an end token. Adapter file: 16,384 float32 numbers (65,536 bytes) plus a header; the model is 15 MB.</figcaption></figure>
+<figure><p><strong>Animation: Same adapter, built two ways (real runs on CPU)</strong></p><ol><li>Trainable parameters: 16,384 both ways, because both wrap q_proj and v_proj in 8 layers at r = 8.</li></ol></figure>
+<figure><pre><code>base = AutoModelForCausalLM.from_pretrained(&quot;roneneldan/TinyStories-1M&quot;)
+model = PeftModel.from_pretrained(base, &quot;adapter&quot;).eval()
+with model.disable_adapter():
+    report(model)   # eval loss 5.808, answer accuracy 0.00
+report(model)       # eval loss 0.533, answer accuracy 0.29
+with torch.no_grad():
+    unmerged = model(**enc).logits
+    merged = model.merge_and_unload()(**enc).logits
+print((unmerged - merged)[mask].abs().max())   # 1.0e-04</code></pre><figcaption>Real output, in a fresh process. With the adapter disabled the loss is exactly the untrained base's 5.808, so the base weights were never touched. merge_and_unload gives the same logits as the unmerged model to within 1e-4 on every real token.</figcaption></figure>
+<figure><p><strong>Animation: Held-out loss on 100 unseen sentences</strong></p><ol><li>The base model has never seen the template: loss 5.808.</li><li>Both adapters bring it to about 0.54. They differ slightly (0.548, 0.533) because dropout masks, batch order and the trainer's defaults (bfloat16 autocast, an added end token, no weight decay) differ, not because the method does.</li></ol></figure>
+<aside><strong>Warn:</strong> <p><code>unmerge()</code> subtracts the <em>current</em> $s\,BA$, so if training continued after <code>merge()</code> it no longer restores W0: merge once, after training. Verify a merge as it ships: reload on a fresh base and compare logits, as above. Right after SFTTrainer, in-process unmerged and merged logits differ by 2 to 8: the model is in train mode, so lora_dropout is on (call <code>model.eval()</code>), and its forward still runs under the trainer's bf16 autocast, while <code>merge_and_unload</code> returns the inner float32 model.</p></aside>
+<aside><strong>Key:</strong> <p>A LoRA layer is a frozen linear layer plus <code>s * B(A(dropout(x)))</code>, with B = 0 at the start. PEFT's <code>LoraConfig</code> and <code>get_peft_model</code> do exactly this; the adapter file holds only A and B, and merging gives the same outputs as the unmerged model up to rounding.</p></aside>
+<section><p><strong>Quiz:</strong> A teammate's LoRALinear has no merged flag: forward always returns <code>base(x) + s * B(A(x))</code>. They call <code>merge()</code> before serving. What does the served layer compute?</p><ol type="A"><li>W0x + 2sBAx: the update is counted twice, once in the weight and once in the adapter path</li><li>W0x + sBAx, exactly as during training</li><li>W0x only, because merge() zeroes A and B</li><li>An error, because the merged weight no longer matches A and B in shape</li></ol><details><summary>Answer</summary><p><strong>W0x + 2sBAx: the update is counted twice, once in the weight and once in the adapter path</strong>. merge() already added sBA into the base weight, so base(x) returns (W0 + sBA)x. Without the flag the adapter path adds sBAx again. That is why both our class and PEFT skip the low-rank path once a layer is merged.</p></details></section>
+<section><p><strong>Quiz:</strong> On TinyStories-1M (8 layers, 64 by 64 attention projections), you switch to r = 4 on all four attention projections: q, k, v and out_proj. How many trainable parameters does the adapter have?</p><ol type="A"><li>8,192</li><li>32,768</li><li>65,536</li><li>16,384</li></ol><details><summary>Answer</summary><p><strong>16,384</strong>. 8 layers x 4 matrices x r(d + k) = 8 x 4 x 4 x 128 = 16,384, the same as r = 8 on two matrices. The count depends on rank times the number of adapted matrices, so halving r while doubling the targets leaves it unchanged.</p></details></section>
+<p><a href="/courses/lora-peft/3">← Counting parameters, choosing targets, merging for free inference</a>  ·  <a href="/courses/lora-peft/5">QLoRA: fine-tuning on top of a 4-bit base model →</a></p>
+</main></div>
+  </body>
+</html>

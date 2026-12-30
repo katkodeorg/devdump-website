@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>When a system call blocks: sleeping, short counts and EINTR (System calls and mmap, lesson 3) | DevDump</title>
+    <meta name="description" content="So far every call returned at once. Now take a pipe, a one-way byte channel the kernel keeps in memory: one process writes into one end and another reads from the other (pipe(7)). A program calls read(p, buf, 16) on a pipe nobody has written to yet. There is nothing to return, and pipe(7) says the…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/system-calls-mmap/3" />
+    <meta property="og:title" content="When a system call blocks: sleeping, short counts and EINTR (System calls and mmap, lesson 3)" />
+    <meta property="og:description" content="So far every call returned at once. Now take a pipe, a one-way byte channel the kernel keeps in memory: one process writes into one end and another reads from the other (pipe(7)). A program calls read(p, buf, 16) on a pipe nobody has written to yet. There is nothing to return, and pipe(7) says the…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/system-calls-mmap/3" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/system-calls-mmap.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"When a system call blocks: sleeping, short counts and EINTR","url":"https://devdump.katkode.com/courses/system-calls-mmap/3","isPartOf":{"@type":"Course","name":"System calls and mmap","url":"https://devdump.katkode.com/courses/system-calls-mmap"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/system-calls-mmap.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/system-calls-mmap">System calls and mmap</a> · lesson 3 of 9</p><h1>When a system call blocks: sleeping, short counts and EINTR</h1>
+<p>So far every call returned at once. Now take a <strong>pipe</strong>, a one-way byte channel the kernel keeps in memory: one process writes into one end and another reads from the other (<a href="https://man7.org/linux/man-pages/man7/pipe.7.html">pipe(7)</a>). A program calls <code>read(p, buf, 16)</code> on a pipe nobody has written to yet. There is nothing to return, and pipe(7) says the read blocks until data is available.</p>
+<p>To <strong>block</strong> means the call does not return yet. Inside the kernel the thread is marked as sleeping and the scheduler runs something else on the CPU: the Blocked state from OS basics. Linux calls the usual kind an <em>interruptible</em> sleep (<code>TASK_INTERRUPTIBLE</code>), because either the awaited event or a signal can end it (<a href="https://lwn.net/Articles/288056/">LWN</a>). When a writer adds data, the kernel wakes the reader, which finishes the <code>read</code> inside the kernel and returns.</p>
+<p>A <strong>signal</strong> is a small asynchronous notice the kernel delivers to a process: SIGALRM when a timer set with <code>alarm</code> expires, SIGINT for Ctrl-C, SIGSEGV for an invalid memory access (<a href="https://man7.org/linux/man-pages/man7/signal.7.html">signal(7)</a>). Each signal has a default action, often to kill the process. A program can instead install a <strong>handler</strong>, an ordinary function the kernel runs in one of the process's threads when the signal arrives, with <a href="https://man7.org/linux/man-pages/man2/sigaction.2.html">sigaction(2)</a>. When the handler returns, the interrupted code carries on.</p>
+<p>So what happens to a call that was asleep when the handler ran? signal(7) gives two outcomes: the call is restarted automatically after the handler returns, or it fails with the error <code>EINTR</code> (interrupted). Which one depends on the call and on whether the handler was installed with the flag <code>SA_RESTART</code>.</p>
+<figure><p><strong>Animation: A read on an empty pipe, interrupted by SIGALRM</strong></p><ol><li>Two copies of the same program: plain installs the handler without flags, restart with SA_RESTART. Each calls read on an empty pipe and sleeps. A child process will write 2 bytes at t = 2 s; an alarm fires SIGALRM at t = 1 s.</li><li>At 1 s SIGALRM arrives. The kernel wakes each sleeping reader and runs its handler. The read has transferred nothing yet.</li><li>Without SA_RESTART the read returns -1 with errno EINTR as soon as the handler is done. With SA_RESTART the kernel reissues the same read, which goes back to sleep.</li><li>At 2 s the child writes. The restarted read wakes and returns 2 bytes. The program without SA_RESTART returned a second earlier with nothing and must decide for itself whether to retry.</li></ol></figure>
+<figure><pre><code>#include &lt;errno.h&gt;
+#include &lt;signal.h&gt;
+#include &lt;stdio.h&gt;
+#include &lt;string.h&gt;
+#include &lt;time.h&gt;
+#include &lt;unistd.h&gt;
+
+static void on_alarm(int sig) { (void)sig; }   /* just interrupt */
+
+int main(int argc, char **argv) {
+    int restart = argc &gt; 1;                 /* any argument: SA_RESTART */
+    struct sigaction sa = {0};
+    sa.sa_handler = on_alarm;
+    sa.sa_flags = restart ? SA_RESTART : 0;
+    sigaction(SIGALRM, &amp;sa, NULL);
+
+    int p[2];
+    pipe(p);
+    if (fork() == 0) {                      /* child: write after 2 s */
+        sleep(2);
+        write(p[1], &quot;hi&quot;, 2);
+        _exit(0);
+    }
+    alarm(1);                               /* SIGALRM after 1 s */
+    struct timespec t0, t1;
+    clock_gettime(CLOCK_MONOTONIC, &amp;t0);
+    char buf[16];
+    ssize_t n = read(p[0], buf, sizeof buf);    /* empty pipe: sleeps */
+    clock_gettime(CLOCK_MONOTONIC, &amp;t1);
+    double s = (t1.tv_sec - t0.tv_sec) + (t1.tv_nsec - t0.tv_nsec) / 1e9;
+    if (n &lt; 0) printf(&quot;after %.1f s: read = -1, errno = %s\n&quot;, s, strerror(errno));
+    else       printf(&quot;after %.1f s: read = %zd bytes\n&quot;, s, n);
+    return 0;
+}
+
+/* On macOS (Apple Silicon), same POSIX rules:
+$ ./eintr
+after 1.0 s: read = -1, errno = Interrupted system call
+$ ./eintr restart
+after 2.0 s: read = 2 bytes */</code></pre><figcaption>eintr.c: the program in the figure. Any command-line argument installs the handler with SA_RESTART. The output was produced on macOS, which follows the same POSIX rule as Linux for this case.</figcaption></figure>
+<p>The Linux rules, from signal(7):</p>
+<ul><li><code>read</code>, <code>write</code>, <code>readv</code> and <code>writev</code> on <strong>slow</strong> devices, those that can block for an unbounded time (a terminal, a pipe, a socket), are restarted under <code>SA_RESTART</code> and fail with <code>EINTR</code> without it. A local disk is not a slow device, so disk I/O is not interrupted by signals.</li><li>Some calls are <strong>never</strong> restarted, whatever the flag: <code>epoll_wait</code>, <code>poll</code>, <code>select</code>, <code>nanosleep</code>, <code>pause</code>, and socket calls on which a timeout (<code>SO_RCVTIMEO</code>) has been set. They always fail with <code>EINTR</code>.</li></ul>
+<p>The mechanism is visible in the kernel. The pipe code returns an internal code, <code>ERESTARTSYS</code>, that programs never see. On the way out to the handler, the x86 signal code (<a href="https://github.com/torvalds/linux/blob/master/arch/x86/kernel/signal.c">signal.c</a>) turns it into <code>-EINTR</code> unless the handler has <code>SA_RESTART</code>; if it does, the code reloads the syscall number into <code>rax</code> and moves the saved instruction pointer back 2 bytes, the length of the <code>syscall</code> instruction, so the same call runs again.</p>
+<figure><pre><code>read(0, 0x7ffff72cf5cf, 1)              = ? ERESTARTSYS (To be restarted)
+--- SIGALRM {si_signo=SIGALRM, si_code=SI_KERNEL} ---
+rt_sigreturn({mask=[]})                 = 0
+read(0, &quot;&quot;, 1)                          = 0</code></pre><figcaption>Example output printed in strace(1): a read interrupted by SIGALRM and then restarted. rt_sigreturn is the system call that ends a handler and resumes the interrupted code (sigreturn(2)).</figcaption></figure>
+<p>The second surprise is the <strong>short count</strong>. <code>read</code> and <code>write</code> return how many bytes they actually moved, which may be fewer than you asked for. <a href="https://man7.org/linux/man-pages/man2/read.2.html">read(2)</a> says this is not an error: fewer bytes may be available right now (near end of file, or from a pipe or terminal), or the call was interrupted by a signal. <a href="https://man7.org/linux/man-pages/man2/write.2.html">write(2)</a> lists the same signal case. The kernel's pipe code (<a href="https://github.com/torvalds/linux/blob/master/fs/pipe.c">fs/pipe.c</a>) shows the exact rule for a blocking write: copy what fits, sleep until a reader makes room, and if a signal is pending, return the count already copied. Only when nothing was copied does the call become <code>EINTR</code> or a restart.</p>
+<p>A pipe holds 65,536 bytes by default on Linux (16 pages of 4 KiB, per pipe(7)), so a large write to a busy pipe is exactly where this happens.</p>
+<figure><p><strong>Animation: write_all: a 10,000-byte write into a nearly full pipe</strong></p><ol><li>Simplified model: the pipe holds 65,536 bytes and already has 59,536 queued, so 6,000 bytes are free. We must write 10,000 bytes, and SIGALRM fires now and then (handler without SA_RESTART).</li><li>Call 1: write(fd, buf, 10000). The kernel copies the 6,000 bytes that fit, then sleeps waiting for room. A SIGALRM arrives; bytes were already copied, so write returns 6000, a short count.</li><li>No error, so advance: done = 6000. A single write() would have silently dropped the last 4,000 bytes here.</li><li>Call 2: write(fd, buf + 6000, 4000). The pipe is still full, so the call sleeps at once; another SIGALRM arrives before a single byte is copied. Result: -1 with errno EINTR. Retry.</li><li>Call 3: the reader has drained the pipe, so all 4,000 remaining bytes fit. write returns 4000 and done reaches 10000.</li><li>Three write calls for one logical write: 6,000 + EINTR + 4,000. The exact pattern depends on timing, but the loop is correct for every pattern.</li></ol></figure>
+<figure><pre><code>/* write_all() as traced above, plus counters */
+static void tick(int s) { (void)s; }
+
+int main(void) {
+    int p[2]; pipe(p);
+    if (fork() == 0) {                       /* child: slow reader */
+        close(p[1]); char b[4096]; ssize_t n; long tot = 0;
+        while ((n = read(p[0], b, sizeof b)) &gt; 0) { tot += n; usleep(50); }
+        printf(&quot;reader got %ld bytes\n&quot;, tot); fflush(stdout); _exit(0);
+    }
+    close(p[0]);
+    struct sigaction sa = {0};
+    sa.sa_handler = tick;                    /* no SA_RESTART */
+    sigaction(SIGALRM, &amp;sa, NULL);
+    struct itimerval it = {{0, 1000}, {0, 1000}};   /* SIGALRM every 1 ms */
+    setitimer(ITIMER_REAL, &amp;it, NULL);
+
+    static char buf[1 &lt;&lt; 20];                /* 1 MiB */
+    ssize_t r = write_all(p[1], buf, sizeof buf);
+    printf(&quot;write_all returned %zd: %ld calls, %ld short, %ld EINTR\n&quot;,
+           r, calls, shorts, eintrs);
+    close(p[1]); wait(NULL);
+    return 0;
+}
+
+/* Three runs on macOS (Apple Silicon):
+write_all returned 1048576: 18 calls, 17 short, 0 EINTR
+reader got 1048576 bytes
+write_all returned 1048576: 17 calls, 16 short, 0 EINTR
+reader got 1048576 bytes
+write_all returned 1048576: 16 calls, 15 short, 0 EINTR
+reader got 1048576 bytes */</code></pre><figcaption>A real run of write_all: 1 MiB into a pipe drained by a slow child, while an interval timer (setitimer) sends SIGALRM every millisecond. Includes and the counter variables are omitted. Counts vary from run to run; every run delivered all 1,048,576 bytes.</figcaption></figure>
+<p>The third case is a <strong>non-blocking</strong> descriptor. With the <code>O_NONBLOCK</code> flag set (via <code>fcntl</code>), a call that would have to sleep fails at once with <code>EAGAIN</code>; for sockets the error may be <code>EWOULDBLOCK</code>, and read(2) says to check both. Event loops rely on this: they ask the kernel which descriptors are ready (with <code>epoll_wait</code>) and then read until <code>EAGAIN</code>. Non-blocking writes are short too: pipe(7) says a non-blocking write of more than <code>PIPE_BUF</code> bytes (4096 on Linux) to a pipe with some free room writes from 1 to n bytes.</p>
+<aside><strong>Warn:</strong> <p>Retrying <code>EINTR</code> is right for <code>read</code> and <code>write</code>. For calls with a timeout (<code>poll</code>, <code>epoll_wait</code>, <code>nanosleep</code>), retrying with the original timeout restarts the clock, so a steady stream of signals could stretch the wait without limit. Recompute the time left before retrying. Some languages loop for you: Python 3.5 and later retries calls interrupted by a signal (PEP 475), and Rust's <code>write_all</code> retries on <code>EINTR</code> and short writes. A <code>write</code> to a pipe or socket whose reader has gone raises SIGPIPE, which kills the process by default; servers ignore it and handle the <code>EPIPE</code> error instead.</p></aside>
+<aside><strong>Key:</strong> <p>Every <code>read</code> and <code>write</code> may block, move fewer bytes than asked, or fail with <code>EINTR</code> or <code>EAGAIN</code>. Loop until all bytes are moved, retry on <code>EINTR</code>, and treat <code>EAGAIN</code> as &quot;wait until the descriptor is ready&quot;.</p></aside>
+<section><p><strong>Quiz:</strong> A server sends a 1 MB response with <code>if (write(sock, buf, 1000000) == -1) die();</code> on a non-blocking socket. Clients sometimes receive truncated responses but the server logs no error. Why?</p><ol type="A"><li>The kernel splits large writes into packets and some packets are lost</li><li>write returned -1 with EAGAIN, which die() ignored</li><li>write returned a short count, fewer than 1,000,000 bytes, and the code never sent the rest</li><li>Sockets need fsync before the data is sent</li></ol><details><summary>Answer</summary><p><strong>write returned a short count, fewer than 1,000,000 bytes, and the code never sent the rest</strong>. A non-blocking socket accepts only what fits in its send buffer and returns that count. The check only catches -1, so the rest of the buffer is silently never sent. The fix is a write_all style loop that advances by the returned count and waits for writability (for example with epoll) on EAGAIN. TCP itself retransmits lost packets, so loss is not the cause.</p></details></section>
+<section><p><strong>Quiz:</strong> A handler for SIGCHLD is installed with SA_RESTART. Which blocked call can still fail with EINTR when SIGCHLD arrives?</p><ol type="A"><li>read on a pipe</li><li>epoll_wait</li><li>waitpid</li><li>write on a socket with no timeout set</li></ol><details><summary>Answer</summary><p><strong>epoll_wait</strong>. signal(7) lists epoll_wait, poll and select among the calls that are never restarted, regardless of SA_RESTART. read and write on pipes and sockets, and waitpid, are restarted when the handler has SA_RESTART. Event loops therefore always check for EINTR after epoll_wait.</p></details></section>
+<p><a href="/courses/system-calls-mmap/2">← What a system call costs, and how to make fewer of them</a>  ·  <a href="/courses/system-calls-mmap/4">mmap: putting a file into your address space →</a></p>
+</main></div>
+  </body>
+</html>

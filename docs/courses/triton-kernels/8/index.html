@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Debugging: the interpreter, device_print and the compiled IR (Triton kernels: block-level GPU programming, lesson 8) | DevDump</title>
+    <meta name="description" content="A Triton bug rarely crashes. Lesson 3's softmax with other=0.0 runs, returns numbers and passes any test that uses power-of-two rows. You need three tools: run the kernel somewhere you can step through it, check values from inside it, and see what the compiler produced. The first tool also answers…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/triton-kernels/8" />
+    <meta property="og:title" content="Debugging: the interpreter, device_print and the compiled IR (Triton kernels: block-level GPU programming, lesson 8)" />
+    <meta property="og:description" content="A Triton bug rarely crashes. Lesson 3's softmax with other=0.0 runs, returns numbers and passes any test that uses power-of-two rows. You need three tools: run the kernel somewhere you can step through it, check values from inside it, and see what the compiler produced. The first tool also answers…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/triton-kernels/8" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/triton-kernels.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Debugging: the interpreter, device_print and the compiled IR","url":"https://devdump.katkode.com/courses/triton-kernels/8","isPartOf":{"@type":"Course","name":"Triton kernels: block-level GPU programming","url":"https://devdump.katkode.com/courses/triton-kernels"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/triton-kernels.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/triton-kernels">Triton kernels: block-level GPU programming</a> · lesson 8 of 9</p><h1>Debugging: the interpreter, device_print and the compiled IR</h1>
+<p>A Triton bug rarely crashes. Lesson 3's softmax with <code>other=0.0</code> runs, returns numbers and passes any test that uses power-of-two rows. You need three tools: run the kernel somewhere you can step through it, check values from inside it, and see what the compiler produced.</p>
+<p>The first tool also answers a practical question. Triton's README lists Linux as the supported platform and NVIDIA GPUs of compute capability 8.0 and newer or AMD GPUs with ROCm 6.2 and newer as supported hardware (CPUs are under development). Without one, you can still run every kernel in this course.</p>
+<p><strong>The interpreter.</strong> Set <code>TRITON_INTERPRET=1</code> and kernels skip compilation entirely. The debugging guide says each program instance is simulated <strong>sequentially</strong>, one operation at a time, with NumPy equivalents of Triton's operations. Ordinary Python <code>print(tensor)</code> and <code>pdb</code> breakpoints work inside the kernel. The Triton-Puzzles exercise set is built on this: its README says the puzzles do not need a GPU because they use the interpreter.</p>
+<figure><pre><code># Run on any Linux machine, no GPU needed:
+#   TRITON_INTERPRET=1 TRITON_DEBUG=1 python debug_softmax.py
+import torch, triton, triton.language as tl
+
+@triton.jit
+def softmax_rows(out_ptr, in_ptr, n_cols, BLOCK: tl.constexpr):
+    row = tl.program_id(0)
+    col = tl.arange(0, BLOCK)
+    mask = col &lt; n_cols
+    x = tl.load(in_ptr + row * n_cols + col, mask=mask, other=0.0)  # bug: needs -inf
+    print(&quot;row max&quot;, tl.max(x, axis=0))         # interpreter: plain Python print works
+    num = tl.exp(x - tl.max(x, axis=0))
+    y = num / tl.sum(num, axis=0)
+    total = tl.sum(tl.where(mask, y, 0.0), axis=0)
+    tl.device_assert(tl.abs(total - 1.0) &lt; 1e-3, &quot;row does not sum to 1&quot;)
+    tl.store(out_ptr + row * n_cols + col, y, mask=mask)
+
+x = torch.tensor([[2.0, 1.0, 0.5, 3.0, -1.0], [-2.0, -1.0, -3.0, -0.5, -4.0]])
+y = torch.empty_like(x)                         # CPU tensors are fine in the interpreter
+softmax_rows[(2,)](y, x, 5, BLOCK=8)</code></pre><figcaption>Lesson 3's other= bug, caught in the interpreter. The next figure's values are computed without Triton. They come from a small NumPy block emulator that mirrors the interpreter's rules.</figcaption></figure>
+<figure><p><strong>Animation: Row [-2, -1, -3, -0.5, -4] with other=0.0 vs -inf</strong></p><ol><li>With other=0.0 the 3 padding lanes load 0. For an all-negative row, 0 beats every real value, so tl.max returns 0 instead of the true max -0.5.</li><li>Each padding lane becomes exp(0 - 0) = 1, so the 3 padding lanes lift the real lanes' sum, 1.178, to 4.178. The 5 real outputs sum to 0.2819, so the assert fails here too, but the interpreter run stops earlier, at program 0, whose row sums to 0.9148.</li><li>Fixed with other=-inf: padding contributes exp(-inf) = 0, the max is -0.5, and the row sums to 1. Values from the NumPy emulator; the interpreter computes the same math.</li></ol></figure>
+<aside><strong>Warn:</strong> <p>The interpreter can hide bugs a GPU exposes. Its source fills masked lanes with 0 when <code>other=</code> is missing, so a forgotten <code>other=</code> in a sum looks correct on CPU but reads undefined values on a GPU. Programs run one at a time, so races and lock bugs never show, and <code>tl.debug_barrier</code> does nothing. The guide adds that it does not support bfloat16 or indirect loads (a pointer loaded from memory). While debugging, try <code>other=float(&quot;nan&quot;)</code> so leaked lanes poison a sum.</p></aside>
+<p><strong>Printing and asserting.</strong> The debugging guide lists four operations. <code>tl.static_print</code> and <code>tl.static_assert</code> run at compile time, so they see constexpr values and block shapes (for example <code>tl.static_print(f&quot;BLOCK_SIZE={BLOCK_SIZE}&quot;)</code>). <code>tl.device_print</code> and <code>tl.device_assert</code> run on the device for every program; Python's <code>print</code> and <code>assert</code> inside a kernel map to them. <code>device_assert</code> only does anything when <code>TRITON_DEBUG=1</code>. On CUDA, prints go through a buffer of limited size, so huge prints can be dropped.</p>
+<section><p><strong>Quiz:</strong> A kernel compiled with BLOCK_SIZE=1000 fails with an error about tl.arange. Which tool shows you the BLOCK_SIZE the compiler received, before any GPU work runs?</p><ol type="A"><li>tl.device_print, since it prints every program's values</li><li>tl.device_assert with TRITON_DEBUG=1</li><li>compute-sanitizer</li><li>tl.static_print, which runs during compilation and can print constexpr values</li></ol><details><summary>Answer</summary><p><strong>tl.static_print, which runs during compilation and can print constexpr values</strong>. BLOCK_SIZE is a constexpr, known at compile time, and the arange error is raised during compilation, so device-side tools never run. static_print prints while the kernel is compiled. (1000 is not a power of two, which tl.arange requires.)</p></details></section>
+<p><strong>Seeing what the compiler made.</strong> A launch returns the compiled kernel, and its <code>asm</code> dictionary holds the text of each compilation stage. The NVIDIA backend defines five: <code>ttir</code>, <code>ttgir</code>, <code>llir</code>, <code>ptx</code> and <code>cubin</code>. Reading <code>ttgir</code> is how you check that your <code>num_warps</code>, <code>num_stages</code> and <code>tl.dot</code> choices did what you expected, without a profiler. If you need to set those layouts yourself, the docs describe <a href="https://triton-lang.org/main/gluon/index.html">Gluon</a> as Triton's lower-level GPU programming model, exposing layouts, shared memory and warp specialization directly.</p>
+<figure><p><strong>Animation: What the compiler makes: one asm entry per stage</strong></p><ol><li>The decorated function is parsed into Triton IR (ttir): operations on whole blocks such as load, dot and reduce, with no threads yet. Passes here inline calls, simplify and unroll loops.</li><li>ttgir is where your launch settings enter: conversion takes num_warps and 32 threads per warp, and gives every tensor a layout saying which thread holds which element. Coalescing, tensor-core selection and num_stages pipelining run here.</li><li>The NVIDIA backend then lowers to LLVM IR, emits PTX, NVIDIA's virtual instruction set, and runs ptxas to produce the cubin. Register counts (n_regs) are only known after this last step.</li></ol></figure>
+<figure><pre><code>k = add_kernel[grid](x, y, out, n, BLOCK_SIZE=1024)  # a launch returns the compiled kernel
+print(list(k.asm.keys()))      # on NVIDIA includes 'ttir', 'ttgir', 'llir', 'ptx', 'cubin'
+print(k.asm[&quot;ttgir&quot;])          # every tensor type carries its layout encoding
+print(k.n_regs, k.n_spills)    # registers per thread and spills, from the loaded binary
+print(k.metadata.shared)       # shared memory bytes per program
+
+# IR before every MLIR pass, for one kernel only:
+#   MLIR_ENABLE_DUMP=add_kernel python vadd.py
+# every stage written to files, bypassing the cache:
+#   TRITON_ALWAYS_COMPILE=1 TRITON_KERNEL_DUMP=1 TRITON_DUMP_DIR=./dump python vadd.py</code></pre><figcaption>Inspecting a compiled kernel. The environment variables come from Triton's README; if a dump stays empty, the README suggests clearing the cache in ~/.triton/cache.</figcaption></figure>
+<aside><strong>Tip:</strong> <p>On an NVIDIA GPU, prepend <code>compute-sanitizer</code> to the command to catch out-of-bounds accesses and races; the gpu-programming-model course shows how to read its reports. The debugging guide also points to triton-viz for visualizing a kernel's memory accesses on any machine, and to FpSan (<code>TRITON_INSTRUMENTATION_MODE=fpsan</code>), a compiler mode for comparing a kernel against a reference kernel that does not apply in interpreter mode.</p></aside>
+<aside><strong>Key:</strong> <p>Debug in the interpreter first: it is the fastest loop and needs no GPU. Then confirm on a GPU, because the interpreter fills masked lanes with zeros and runs programs one at a time, which hides exactly the undefined-lane and race bugs that hurt most.</p></aside>
+<section><p><strong>Quiz:</strong> A layer-norm backward with the tutorial's lock passes every test in TRITON_INTERPRET=1, but on a GPU dw is occasionally wrong. The lock release was accidentally placed before the stores. Why did the interpreter not catch it?</p><ol type="A"><li>Because the interpreter runs programs one after another, so no two programs ever hold or wait for a lock at the same time</li><li>Because the interpreter does not support atomics</li><li>Because the interpreter uses float64</li><li>Because device_assert is disabled by default</li></ol><details><summary>Answer</summary><p><strong>Because the interpreter runs programs one after another, so no two programs ever hold or wait for a lock at the same time</strong>. Each program instance runs to completion before the next starts, so a release that comes too early can never let another program in mid-update. On a GPU, programs run concurrently and a second program can read the partial buffer before the first program's stores land.</p></details></section>
+<p><a href="/courses/triton-kernels/7">← Autotuning, num_warps, num_stages and when to use Triton</a>  ·  <a href="/courses/triton-kernels/9">Shipping a kernel: autograd, torch.compile and custom ops →</a></p>
+</main></div>
+  </body>
+</html>

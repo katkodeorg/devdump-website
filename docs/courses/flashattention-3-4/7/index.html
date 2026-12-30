@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>FlashAttention-4 math tricks: software exp2, conditional rescaling (FlashAttention-3 and FlashAttention-4, lesson 7) | DevDump</title>
+    <meta name="description" content="The last lesson's roofline left the exponential unit tied with the tensor cores at 1024 cycles per tile. FlashAttention-4 attacks it from two sides: compute some of the exponentials on other units, and skip work that only exists to keep exponentials small. A tiny example of the second: in lesson…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/flashattention-3-4/7" />
+    <meta property="og:title" content="FlashAttention-4 math tricks: software exp2, conditional rescaling (FlashAttention-3 and FlashAttention-4, lesson 7)" />
+    <meta property="og:description" content="The last lesson's roofline left the exponential unit tied with the tensor cores at 1024 cycles per tile. FlashAttention-4 attacks it from two sides: compute some of the exponentials on other units, and skip work that only exists to keep exponentials small. A tiny example of the second: in lesson…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/flashattention-3-4/7" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/flashattention-3-4.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"FlashAttention-4 math tricks: software exp2, conditional rescaling","url":"https://devdump.katkode.com/courses/flashattention-3-4/7","isPartOf":{"@type":"Course","name":"FlashAttention-3 and FlashAttention-4","url":"https://devdump.katkode.com/courses/flashattention-3-4"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/flashattention-3-4.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/flashattention-3-4">FlashAttention-3 and FlashAttention-4</a> · lesson 7 of 9</p><h1>FlashAttention-4 math tricks: software exp2, conditional rescaling</h1>
+<p>The last lesson's roofline left the exponential unit tied with the tensor cores at 1024 cycles per tile. FlashAttention-4 attacks it from two sides: compute some of the exponentials on other units, and skip work that only exists to keep exponentials small. A tiny example of the second: in lesson 1's row, block 3 did not raise the max, so its correction factor was exactly 1 and a rescale would have been wasted work. This lesson covers both tricks, with a script that reproduces the paper's accuracy numbers on a CPU.</p>
+<p><strong>Software exponential.</strong> The hardware exponential unit computes powers of 2, so kernels compute $e^x$ as $2^{x \log_2 e}$ (because $e = 2^{\log_2 e}$), and FlashAttention-4 evaluates some of those $2^x$ on the FMA units, which would otherwise idle, in parallel with MUFU. It uses what the paper calls Cody-Waite range reduction (from William Cody and William Waite's 1980 manual on computing elementary functions): shrink the input to a small range where a short polynomial is accurate.</p>
+<p>Here that is $2^x = 2^{\lfloor x \rfloor} \cdot 2^{x - \lfloor x \rfloor}$. A float is stored as a mantissa times a power of 2, so the integer part just becomes exponent bits, and only the fractional part, in $[0, 1)$, needs a degree-3 polynomial, evaluated with Horner's method: start from $c_3$, then three times multiply by $f$ and add the next coefficient ($c_2$, then $c_1$, then $c_0$), one FMA per step. The coefficients come from the Sollya tool, which computes polynomial approximations of functions with small maximum error over a range.</p>
+<figure><p><strong>Animation: Emulated 2^x for the score s - m = -2</strong></p><ol><li>The score $-2$ from lesson 1 (block 1's 1 minus max 3) becomes $x = -2 \log_2 e = -2.8854$, so we want $2^x = e^{-2} = 0.135335$.</li><li>Range reduction: $n = -3$ and $f = 0.1146$, so only $2^f$ on $[0, 1)$ needs a polynomial.</li><li>Three fused multiply-adds evaluate the polynomial. Coefficients rounded to 4 digits here; the code uses full FP32 values.</li><li>Putting $n$ into the exponent gives 0.135346, a relative error of $8.2 \times 10^{-5}$, far below BF16's own rounding step of about $3.9 \times 10^{-3}$ ($2^{-8}$, half of the $2^{-7}$ relative spacing that 7 mantissa bits give).</li></ol></figure>
+<p>The paper measures the degree-3 polynomial at a maximum relative error of $8.8 \times 10^{-5}$ in FP32, about 600x worse than MUFU, but after rounding to BF16 the two are indistinguishable (within 1 BF16 ulp, unit in the last place, one step between adjacent BF16 values, on 99% of inputs). Emulation costs registers and latency, so only 10 to 25% of each row is emulated; the rest still uses <code>MUFU.EX2</code>, the MUFU instruction for $2^x$. The repo's tuning table sets this split per configuration.</p>
+<figure><pre><code>import numpy as np
+from ml_dtypes import bfloat16
+f32 = np.float32
+# degree-3 coefficients from flash_attn/cute/utils.py (POLY_EX2[3])
+c1, c2, c3 = f32(0.695146143436431884765625), f32(0.227564394474029541015625), f32(0.077119089663028717041015625)
+
+def exp2_emulated(x):
+    x = np.maximum(x.astype(f32), f32(-127))
+    n = np.floor(x)                      # integer part
+    f = x - n                            # fractional part in [0, 1)
+    p = ((c3 * f + c2) * f + c1) * f + f32(1)   # Horner: 3 multiply-adds
+    return np.ldexp(p, n.astype(np.int32))      # n goes into the exponent
+
+x = np.random.default_rng(0).uniform(0, 1, 4_000_000).astype(f32)
+exact = np.exp2(x.astype(np.float64))
+approx = exp2_emulated(x)
+rel = np.abs(approx - exact) / exact
+print(f&quot;FP32 max rel err {rel.max():.3g}, mean {rel.mean():.3g}&quot;)
+
+bf_exact = exact.astype(bfloat16).astype(np.float64)    # ideal BF16 result
+bf_approx = approx.astype(bfloat16).astype(np.float64)
+rel_bf = np.abs(bf_approx - exact) / exact
+print(f&quot;BF16 max rel err {rel_bf.max():.3g}, mean {rel_bf.mean():.3g}&quot;)
+ulp = 2.0 ** (np.floor(np.log2(exact)) - 7)              # BF16 spacing here
+print(&quot;same BF16 value as ideal:&quot;, f&quot;{np.mean(bf_approx == bf_exact):.2%}&quot;)
+print(&quot;within 1 BF16 ulp:&quot;, f&quot;{np.mean(np.abs(bf_approx - bf_exact) &lt;= ulp):.2%}&quot;)
+x = np.float32(-2 * np.log2(np.e))
+print(exp2_emulated(np.array([x]))[0], np.exp(-2.0))</code></pre><figcaption>Runs on CPU (NumPy and ml_dtypes). Output: <code>FP32 max rel err 8.77e-05, mean 5.43e-05</code>, <code>BF16 max rel err 0.0039, mean 0.00141</code>, <code>same BF16 value as ideal: 99.01%</code>, <code>within 1 BF16 ulp: 100.00%</code>, then <code>0.135347 0.1353352832366127</code>.</figcaption></figure>
+<p>The FP32 and BF16 numbers match the degree-3 row of the paper's accuracy table ($8.77 \times 10^{-5}$ and $5.43 \times 10^{-5}$ before rounding, $3.90 \times 10^{-3}$ and $1.41 \times 10^{-3}$ after). The paper compares against the hardware <code>MUFU.EX2</code>; without a GPU, this script compares against the exactly rounded BF16 value instead: 99.01% of inputs round to the same BF16 number, and every input is within one BF16 step of it. That is the sense in which a polynomial 600x less accurate in FP32 is as good as hardware for BF16 attention. With full coefficients $e^{-2}$ comes out as 0.135347 (the trace above used 4-digit coefficients). NumPy rounds after each multiply and each add, while the GPU uses fused multiply-adds, so last bits can differ slightly.</p>
+<p><strong>Conditional rescaling.</strong> Rescaling $O$ is only needed when the max grows, and a little slack is harmless as long as the final division uses consistent statistics. FlashAttention-4 rescales only when the max jumps by more than a threshold $\tau$; otherwise it keeps the old max. The code tracks the max in base-2 exponents, so a jump of $\Delta$ in the scores is $\Delta \log_2 e$ there, and it sets $\tau = 8$ in these log2 units (a factor of $2^8 = 256$) for 16-bit inputs and 0 for FP8, and the decision is made per warp to avoid divergence (if the threads of one warp took different branches, the warp would run both paths one after the other).</p>
+<figure><pre><code class="language-latex">O_j = \begin{cases} e^{m_{j-1}-m_j}\, O_{j-1} + e^{S_j - m_j} V_j &amp; \text{if } m_j - m_{j-1} &gt; \tau \\ O_{j-1} + e^{S_j - m_{j-1}} V_j &amp; \text{otherwise} \end{cases}</code></pre><figcaption>From the FlashAttention-4 paper (the code compares the jump in log2 units). In words: if the max grew by more than $\tau$, rescale as in plain online softmax; otherwise leave $O$ as it is and take the new block's exponentials against the old max.</figcaption></figure>
+<p><strong>Why skipping is exact.</strong> Call $\tilde m$ whatever reference the kernel is currently subtracting. Every term added to $l$ and $O$ is $e^{s - \tilde m}$, so $l = e^{-\tilde m}\sum_k e^{s_k}$ and $O = e^{-\tilde m}\sum_k e^{s_k} v_k$ over the keys seen so far. When the kernel does move the reference, it multiplies $l$ and $O$ by the same factor, so the two always share one $e^{-\tilde m}$, and it cancels in $O/l$; the saved log-sum-exp is $\tilde m + \log l$ for the same reason. The true max was never needed for correctness. The threshold only bounds how big an unnormalized weight can get: if the reference lags the true max by at most $\tau$ (in log2 units, as the code measures it), every weight is at most $2^{\tau}$.</p>
+<figure><pre><code class="language-latex">\frac{O}{l} = \frac{e^{-\tilde m}\sum_k e^{s_k} v_k}{e^{-\tilde m}\sum_k e^{s_k}} = \frac{\sum_k e^{s_k} v_k}{\sum_k e^{s_k}}</code></pre><figcaption>Any common reference $\tilde m$ cancels. The max matters only for range: it keeps $e^{s - \tilde m}$ from overflowing the type that $P$ is stored in.</figcaption></figure>
+<section><p><strong>Predict:</strong> Rerun the lesson 1 example with this rule. Block 2 raises the max from 3 to 5, a jump of $2 \log_2 e = 2.885$ in log2 units. Does FlashAttention-4 rescale, and is the final answer still 42.347?</p><details><summary>Answer</summary><p><strong>No rescale, same answer.</strong> $2.885 &lt; 8$, so the kernel keeps $m = 3$. Block 2's weights become $e^{2-3} = 0.3679$ and $e^{5-3} = 7.389$ (bigger than 1, which is fine), block 3's are 0.0821 and 2.7183. Then $l = 11.6926$ and $O = 495.15$, and $O/l = 42.347$, exactly as before. Zero rescale operations instead of one.</p></details></section>
+<figure><p><strong>Animation: Lesson 1 example with conditional rescaling (tau = 8)</strong></p><ol><li>Block 1 is identical to plain online softmax: $m = 3$, $l = 1.1353$, $O = 21.353$.</li><li>Block 2's max is 5, a jump of 2.885 log2 units, below 8. No rescale: weights are taken against $m = 3$, so the 5 gives $e^{2} = 7.389$. $l = 8.8923$, $O = 327.95$.</li><li>Block 3 adds 0.0821 and 2.7183: $l = 11.693$, $O = 495.15$. Dividing gives 42.347, the exact answer. Values up to $2^8$ larger than usual are why $\tau$ must keep $P$ inside the input type's range.</li></ol></figure>
+<aside><strong>Warn:</strong> <p>Misconception: &quot;the final division by $l$ fixes any scaling.&quot; It cancels a factor shared by $O$ and $l$, but not a weight that was clipped when $P$ was cast to a 16-bit or 8-bit type before $PV$. That is why $\tau$ is bounded by the type's range.</p></aside>
+<p>The code makes that range budget explicit. $P$ is cast to the input type before $PV$, and in log2 units the largest value of each type is about 16.0 for FP16 ($\log_2 65504$), 128 for BF16 and 8.81 for FP8 e4m3 ($\log_2 448$). The FP8 path also multiplies $P$ by $2^8$ (an offset of 8): $P$ lies in $(0, 1]$, which would leave FP8's values above 1 unused, so the offset spends them on small probabilities instead. The rule the code asserts is offset $+\ \tau &lt;$ log2 of the type's max. FP16 uses offset 0 and $\tau = 8$ ($8 &lt; 16.0$); FP8 uses offset 8 and $\tau = 0$ ($8 &lt; 8.81$). A source comment says what goes wrong past the limit: the top probabilities saturate at the type's max while the FP32 denominator still counts them in full, which shrinks the output.</p>
+<section><p><strong>Quiz:</strong> Why does FlashAttention-4 emulate only 10 to 25% of exponentials in software instead of all of them?</p><ol type="A"><li>The polynomial is too inaccurate for more than a quarter of the row</li><li>Emulation uses extra registers, register bandwidth and latency; doing all of them would cause spills and leave MUFU idle</li><li>FMA units can only process one row in four</li><li>MUFU is faster than the FMA units for every input</li></ol><details><summary>Answer</summary><p><strong>Emulation uses extra registers, register bandwidth and latency; doing all of them would cause spills and leave MUFU idle</strong>. The goal is to split the work between two units that can run in parallel. The paper says full emulation would raise register pressure and could cause spills that cancel the gain, so the fraction is tuned to the MMA-to-exp ratio of each tile shape. Accuracy is not the limit: after BF16 rounding the polynomial matches hardware.</p></details></section>
+<section><p><strong>Quiz:</strong> You add an FP8 path to a FlashAttention-4-style kernel. It already multiplies $P$ by $2^8$ before casting to e4m3 (largest value 448). Which rescale threshold $\tau$, in log2 units, is safe?</p><ol type="A"><li>Any $\tau$, because the final division by $l$ corrects everything</li><li>$\tau = 8$, the same as for FP16</li><li>$\tau = 0$: the offset already uses 8 of the 8.81 log2 units FP8 has</li><li>$\tau = 16$, since FP8 needs larger weights to avoid underflow</li></ol><details><summary>Answer</summary><p><strong>$\tau = 0$: the offset already uses 8 of the 8.81 log2 units FP8 has</strong>. Weights can reach $2^{\text{offset} + \tau}$ before the cast. With offset 8, any $\tau \ge 0.81$ lets the largest probabilities exceed 448 and saturate, while the FP32 sum $l$ still counts them in full, so the output shrinks. The division by $l$ cannot undo a value that was clipped before $PV$. FP16, with offset 0 and a max near $2^{16}$, has room for $\tau = 8$.</p></details></section>
+<p><a href="/courses/flashattention-3-4/6">← FlashAttention-4 forward: when the exponential is the bottleneck</a>  ·  <a href="/courses/flashattention-3-4/8">FlashAttention-4 backward, determinism and scheduling →</a></p>
+</main></div>
+  </body>
+</html>

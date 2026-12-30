@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Networking at scale: buffer rings, multishot, bundles and zero copy (io_uring: asynchronous I/O through shared rings, lesson 7) | DevDump</title>
+    <meta name="description" content="The echo server of lesson 5 gives every connection its own 16 KiB buffer, because a completion-based recv must name its buffer when it is submitted. That is fine for 10 clients. For 100,000 mostly idle connections it is $100{,}000 \times 16\text{ KiB} = 1{,}638{,}400{,}000$ bytes, about 1,562.5…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/io-uring/7" />
+    <meta property="og:title" content="Networking at scale: buffer rings, multishot, bundles and zero copy (io_uring: asynchronous I/O through shared rings, lesson 7)" />
+    <meta property="og:description" content="The echo server of lesson 5 gives every connection its own 16 KiB buffer, because a completion-based recv must name its buffer when it is submitted. That is fine for 10 clients. For 100,000 mostly idle connections it is $100{,}000 \times 16\text{ KiB} = 1{,}638{,}400{,}000$ bytes, about 1,562.5…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/io-uring/7" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/io-uring.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Networking at scale: buffer rings, multishot, bundles and zero copy","url":"https://devdump.katkode.com/courses/io-uring/7","isPartOf":{"@type":"Course","name":"io_uring: asynchronous I/O through shared rings","url":"https://devdump.katkode.com/courses/io-uring"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/io-uring.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/io-uring">io_uring: asynchronous I/O through shared rings</a> · lesson 7 of 9</p><h1>Networking at scale: buffer rings, multishot, bundles and zero copy</h1>
+<p>The echo server of lesson 5 gives every connection its own 16 KiB buffer, because a completion-based recv must name its buffer when it is submitted. That is fine for 10 clients. For 100,000 mostly idle connections it is $100{,}000 \times 16\text{ KiB} = 1{,}638{,}400{,}000$ bytes, about 1,562.5 MiB, sitting in recvs that are waiting for data that may not come for minutes.</p>
+<p>A readiness loop never had this problem: epoll said a socket was readable, and only then did the program pick a buffer. The liburing networking guide names this as the reason io_uring added <strong>provided buffers</strong>: let the kernel pick the buffer at the moment data arrives.</p>
+<p><strong>Two ideas fix this.</strong> With <strong>provided buffer rings</strong> the app registers a pool (a buffer group), sets <code>IOSQE_BUFFER_SELECT</code>, and the kernel picks a buffer only when data actually arrives, reporting its id in the CQE.</p>
+<p><strong>Multishot</strong> requests post many CQEs from one SQE. One multishot accept yields a CQE per new connection; one multishot recv yields a CQE per arrival. <code>IORING_CQE_F_MORE</code> on a CQE means the request is still armed; a CQE without it means it ended (error, cancel, or buffers exhausted) and must be resubmitted.</p>
+<figure><p><strong>Animation: Receive memory for 100,000 connections, 16 KiB buffers</strong></p><ol><li>One buffer per pending recv: 100,000 x 16 KiB = 1,562.5 MiB, almost all of it idle.</li><li>A shared pool of 1,024 x 16 KiB = 16 MiB, about 98 times less. It is enough as long as at most 1,024 receives hold data the app has not yet handed back.</li></ol></figure>
+<p>A <strong>buffer ring</strong> is a third ring, shared like the SQ and CQ. The app is the producer: it writes buffer descriptors (address, length, a 16-bit <strong>buffer id</strong> or bid) and advances the tail. The kernel is the consumer: it takes the buffer at the head when a request needs one. Each ring belongs to a <strong>buffer group</strong> id (bgid), and an SQE names the group, not a buffer.</p>
+<p>io_uring_provided_buffers(7) gives the rules: the entry count is a power of two up to 32,768, buffer ids are 16 bits, the chosen bid comes back in the upper 16 bits of <code>cqe-&gt;flags</code> with <code>IORING_CQE_F_BUFFER</code> set, and a request that finds the ring empty fails with <code>-ENOBUFS</code>. The older interface that added buffers with <code>IORING_OP_PROVIDE_BUFFERS</code> SQEs still exists, but the ring version replaces it.</p>
+<figure><pre><code>#define NBUFS 1024                /* power of two, &lt;= 32768 */
+#define BUFSZ 16384
+#define BGID  1
+static struct io_uring_buf_ring *br;
+static char *pool;                /* 16 MiB */
+
+static int setup_pool(void) {
+    int err;
+    br = io_uring_setup_buf_ring(&amp;ring, NBUFS, BGID, 0, &amp;err);
+    if (!br) return err;
+    pool = malloc((size_t)NBUFS * BUFSZ);
+    for (int bid = 0; bid &lt; NBUFS; bid++)
+        io_uring_buf_ring_add(br, pool + (size_t)bid * BUFSZ, BUFSZ, bid,
+                              io_uring_buf_ring_mask(NBUFS), bid);
+    io_uring_buf_ring_advance(br, NBUFS);   /* publish all */
+    return 0;
+}
+
+static void arm_recv(int fd) {              /* once per conn */
+    struct io_uring_sqe *sqe = io_uring_get_sqe(&amp;ring);
+    io_uring_prep_recv_multishot(sqe, fd, NULL, 0, 0);
+    io_uring_sqe_set_flags(sqe, IOSQE_BUFFER_SELECT);
+    sqe-&gt;buf_group = BGID;
+    io_uring_sqe_set_data(sqe, (void *)(long)fd);
+}
+
+static void on_recv(struct io_uring_cqe *cqe) {
+    int fd = (int)(long)io_uring_cqe_get_data(cqe);
+    if (cqe-&gt;res &gt; 0) {
+        int bid = cqe-&gt;flags &gt;&gt; IORING_CQE_BUFFER_SHIFT;
+        char *p = pool + (size_t)bid * BUFSZ;
+        on_data(fd, p, cqe-&gt;res);           /* use, then return */
+        io_uring_buf_ring_add(br, p, BUFSZ, bid,
+                              io_uring_buf_ring_mask(NBUFS), 0);
+        io_uring_buf_ring_advance(br, 1);
+    }
+    if (!(cqe-&gt;flags &amp; IORING_CQE_F_MORE)) {   /* it ended */
+        if (cqe-&gt;res == -ENOBUFS || cqe-&gt;res &gt; 0) arm_recv(fd);
+        else close_conn(fd);                   /* EOF or error */
+    }
+}</code></pre><figcaption>A 1,024-buffer pool and a multishot recv that draws from it, using liburing's helpers. Linux only and not run here; syntax-checked with clang against a stub of the liburing declarations.</figcaption></figure>
+<figure><p><strong>Animation: Multishot recv drawing from a provided buffer ring</strong></p><ol><li>The app registers a 4-entry buffer ring (buffer group 1) holding buffers b0 to b3, and submits one multishot recv per connection with IOSQE_BUFFER_SELECT. No buffer is tied to any connection yet.</li><li>Data arrives on connection 7. Only now does the kernel pick a buffer (b0). The CQE has res = bytes, IORING_CQE_F_BUFFER with buffer id 0 in the upper 16 bits of flags, and IORING_CQE_F_MORE.</li><li>Connection 9 then connection 7 again: b1 and b2 are consumed, one CQE each. Still a single SQE per connection, because F_MORE means the recv stays armed.</li><li>The app finishes with b0's data and adds b0 back to the ring. Ownership of a buffer passes to the kernel when added and back to the app when its CQE is posted.</li><li>Two more arrivals take b3 and b0. Then connection 9 gets data with the ring empty: its recv fails with -ENOBUFS and that CQE has no F_MORE, so the multishot recv has ended and must be re-armed after replenishing.</li></ol></figure>
+<p><strong>When the pool runs dry.</strong> <code>-ENOBUFS</code> ends a multishot recv, so the next bytes on that socket wait until the app re-arms it. It happens when buffers come back more slowly than data arrives: a burst on many connections, or an app that holds buffers while it waits on something else. The man page and the networking guide give the remedies:</p>
+<ul><li>Return each buffer as soon as its data is consumed (copy out what you must keep). <code>io_uring_buf_ring_cq_advance</code> returns buffers and advances the CQ in one step.</li><li>Size the pool for the burst, not the average, and size the CQ too: one multishot request can post many CQEs.</li><li>Keep two or more groups and switch to the next when one runs dry, re-arming on it while you refill the first.</li><li>With <code>IOU_PBUF_RING_INC</code> a large buffer is consumed in pieces across completions (<code>IORING_CQE_F_BUF_MORE</code> says it is not finished).</li></ul>
+<section><p><strong>Quiz:</strong> A multishot recv posts a CQE with <code>res = -ENOBUFS</code> and no <code>IORING_CQE_F_MORE</code> flag. What should the server do?</p><ol type="A"><li>Nothing: the recv stays armed and retries automatically</li><li>Close the socket, since ENOBUFS means the peer disconnected</li><li>Increase the SQ size</li><li>Return buffers to the provided buffer ring, then submit a new multishot recv for that socket</li></ol><details><summary>Answer</summary><p><strong>Return buffers to the provided buffer ring, then submit a new multishot recv for that socket</strong>. The missing <code>F_MORE</code> says the multishot request has terminated, here because the buffer group ran dry. Replenish the ring (the app must keep returning consumed buffers) and re-arm the recv. The connection itself is fine.</p></details></section>
+<p><strong>Ordering and bundles.</strong> io_uring(7) warns that more than one outstanding recv, or more than one outstanding send, on one TCP socket is generally unsafe: the kernel may run them out of order when poll arming is involved, and the bytes of a stream would be scrambled. A single multishot recv per socket is safe, because one request delivers the data in order.</p>
+<p>A <strong>bundle</strong> (<code>IORING_RECVSEND_BUNDLE</code> in the SQE's <code>ioprio</code>) lets one recv or send move data through several provided buffers in one trip through the network stack. The CQE's <code>res</code> is the total byte count and its bid is the <strong>first</strong> buffer; the rest follow contiguously in ring order. The CQE does not say how many, so the app keeps its own cached head per ring and walks forward until <code>res</code> bytes are accounted for.</p>
+<figure><p><strong>Animation: One bundle recv of 40 KiB through 16 KiB buffers</strong></p><ol><li>The app's cached head is 2: buffers b2 to b7 are available in the ring. 40,960 bytes are waiting on the socket.</li><li>One bundle recv fills b2 (16,384), b3 (16,384) and part of b4 (8,192). One CQE: res = 40960, bid = 2 in the flags.</li><li>The app walks from bid 2: 16,384 + 16,384 + 8,192 = 40,960, so the bundle was 3 buffers. It moves its cached head to 5 and hands b2 to b4 back when done.</li></ol></figure>
+<p><strong>Upgrading the echo server.</strong> Replace the one-shot accept with <code>io_uring_prep_multishot_accept</code> (since 5.19) and the per-connection recv with one multishot recv from the pool (since 6.0). Count SQEs for a connection that echoes 100 messages: before, 1 accept + 101 recvs (the last one returns 0) + 100 sends + 1 close = 203. After, the accept is shared by every connection, one multishot recv lasts the whole connection, and the sends and close remain: 102.</p>
+<p>Sends still take one SQE each, and only one may be outstanding per socket. Sends can also use provided buffers and bundles: queue outgoing chunks in a group and one send request keeps sending from it in order, which the send man page says prevents reordering without manual serialization.</p>
+<figure><p><strong>Animation: SQEs for one connection that echoes 100 messages</strong></p><ol><li>One-shot requests: 1 accept, 101 recvs, 100 sends, 1 close = 203 SQEs. Counted from the code, not measured.</li><li>Multishot accept and multishot recv with a buffer ring: 0 (shared accept) + 1 + 100 + 1 = 102. The recv side drops from 101 SQEs to 1.</li></ol></figure>
+<p><strong>Zero-copy send.</strong> A normal send copies your bytes into kernel socket buffers, after which your buffer is free. <code>IORING_OP_SEND_ZC</code> (<code>io_uring_prep_send_zc</code>, since 6.0) instead lets the network stack send from your pages, so the buffer stays in use until the data has left, which for TCP can mean waiting for the peer to acknowledge it.</p>
+<p>So one request usually posts <strong>two</strong> CQEs with the same <code>user_data</code>. The first is the send result (bytes sent, or an error) with <code>IORING_CQE_F_MORE</code>. The second, flagged <code>IORING_CQE_F_NOTIF</code> with <code>res</code> 0, says the memory may be reused. io_uring_enter(2) stresses that the notification is only about buffer lifetime, not delivery, and that even a failed send may produce one: check <code>F_MORE</code>, not the result. Zero copy is not guaranteed; the kernel may copy (<code>IORING_SEND_ZC_REPORT_USAGE</code> reports it) or return <code>-EOPNOTSUPP</code>.</p>
+<figure><p><strong>Animation: A 64 KiB zero-copy send and its two CQEs</strong></p><ol><li>The app submits SEND_ZC for a 64 KiB buffer. From now on the kernel may read those pages at any time.</li><li>The data is queued for transmission from the app's pages. The first CQE reports res = 65536 with F_MORE: the send is done, a notification will follow.</li><li>Once the stack no longer needs the pages (for TCP, after the ACKs), it drops its references. Then the second CQE arrives: F_NOTIF, res 0. Now the buffer may be rewritten.</li></ol></figure>
+<p>With <code>io_uring_prep_send_zc_fixed</code> the bytes come from a registered buffer (lesson 6), so the pages are already pinned and the per-send pinning cost disappears. Whether zero copy pays depends on message size and path; sendfile, splice, <code>MSG_ZEROCOPY</code> and their break-even points are in the optional zero-copy-io course.</p>
+<p><strong>Zero-copy receive (zcrx)</strong> goes further: payloads land directly in app memory. The <a href="https://docs.kernel.org/networking/iou-zcrx.html">kernel documentation</a> lists what it needs. The NIC must split headers from data, so headers go to kernel memory for the normal TCP stack and payloads go to a registered user area. Flow steering and RSS (receive side scaling: the NIC hashing flows onto queues) must send only the chosen flows to the receive queue given to io_uring. The ring needs <code>IORING_SETUP_SINGLE_ISSUER</code>, <code>IORING_SETUP_DEFER_TASKRUN</code> (lesson 8) and 32-byte CQEs (<code>CQE32</code> or, newer, <code>CQE_MIXED</code>), because each <code>IORING_OP_RECV_ZC</code> completion carries an extra offset into the area. The app returns consumed chunks through a separate refill ring.</p>
+<aside><strong>Key:</strong> <p>For many connections: one multishot accept, one multishot recv per socket drawing from a shared buffer ring, prompt buffer return, a CQ sized for bursts, and at most one send in flight per socket (or a send bundle). Zero-copy send and receive only change who owns the bytes and when: the notification or refill ring tells you when memory is yours again.</p></aside>
+<section><p><strong>Quiz:</strong> A server keeps two multishot recvs armed on each TCP socket, so data is never left waiting while one is being re-armed. What does io_uring(7) warn about this?</p><ol type="A"><li>Nothing: multishot requests are always delivered in order</li><li>It doubles CQ usage but is otherwise fine</li><li>Two outstanding recvs on one stream socket may run out of order, so the app can see the byte stream's pieces swapped</li><li>The second recv will always fail with -EBUSY</li></ol><details><summary>Answer</summary><p><strong>Two outstanding recvs on one stream socket may run out of order, so the app can see the byte stream's pieces swapped</strong>. The man page says it is generally unsafe to have more than one outstanding recv (or send) on a stream socket, because poll arming and other background activity can reorder them. One multishot recv per socket already stays armed; the gap only appears when it ends, and the fix is a deep enough buffer pool, not a second recv.</p></details></section>
+<section><p><strong>Quiz:</strong> After <code>io_uring_prep_send_zc</code>, the first CQE says <code>res = 65536</code> with <code>IORING_CQE_F_MORE</code>. The app immediately writes the next message into the same buffer. What is the risk?</p><ol type="A"><li>None: res = 65536 means every byte was sent and acknowledged</li><li>The kernel may still send from those pages (for example a retransmission), so the peer can receive the new bytes in place of the old ones; wait for the F_NOTIF CQE</li><li>The second CQE will report -EFAULT</li><li>The send is cancelled and the first CQE is revoked</li></ol><details><summary>Answer</summary><p><strong>The kernel may still send from those pages (for example a retransmission), so the peer can receive the new bytes in place of the old ones; wait for the F_NOTIF CQE</strong>. The first CQE reports the send operation; the pages are still referenced by the network stack until the notification CQE (<code>IORING_CQE_F_NOTIF</code>). Only then may the buffer be modified. That is the whole price of not copying.</p></details></section>
+<p><a href="/courses/io-uring/6">← Registered files and buffers, SQPOLL, and the security cost</a>  ·  <a href="/courses/io-uring/8">Who runs completions: task_work, io-wq and one ring per thread →</a></p>
+</main></div>
+  </body>
+</html>

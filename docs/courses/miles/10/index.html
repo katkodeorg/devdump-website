@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>LoRA RL and the multi-LoRA training service (Miles: production RL post-training forked from slime, lesson 10) | DevDump</title>
+    <meta name="description" content="Full-parameter RL moves every weight to the rollout engines at every update. For Qwen3-4B that is 4,022,468,096 parameters, 8.04 GB in BF16. A rank-32 LoRA adapter on every attention and MLP projection of the same model has 66,060,288 parameters, 1.64% of it: about 132 MB per update, 61 times…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/miles/10" />
+    <meta property="og:title" content="LoRA RL and the multi-LoRA training service (Miles: production RL post-training forked from slime, lesson 10)" />
+    <meta property="og:description" content="Full-parameter RL moves every weight to the rollout engines at every update. For Qwen3-4B that is 4,022,468,096 parameters, 8.04 GB in BF16. A rank-32 LoRA adapter on every attention and MLP projection of the same model has 66,060,288 parameters, 1.64% of it: about 132 MB per update, 61 times…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/miles/10" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/miles.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"LoRA RL and the multi-LoRA training service","url":"https://devdump.katkode.com/courses/miles/10","isPartOf":{"@type":"Course","name":"Miles: production RL post-training forked from slime","url":"https://devdump.katkode.com/courses/miles"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/miles.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/miles">Miles: production RL post-training forked from slime</a> · lesson 10 of 10</p><h1>LoRA RL and the multi-LoRA training service</h1>
+<p>Full-parameter RL moves every weight to the rollout engines at every update. For Qwen3-4B that is 4,022,468,096 parameters, 8.04 GB in BF16. A rank-32 LoRA adapter on every attention and MLP projection of the same model has 66,060,288 parameters, 1.64% of it: about 132 MB per update, 61 times less.</p>
+<p>LoRA in one sentence: the base weight stays frozen and a low-rank product of two small matrices, A (r x in) and B (out x r), is learned and added to it, scaled by alpha over r, so an adapted matrix costs r(in + out) parameters. Miles makes that adapter the unit of work: the trainer updates it, the weight-update path moves it, and SGLang serves the newest copy while the base stays resident on every engine.</p>
+<figure><pre><code># Qwen3-4B, from its config.json
+L, h, inter, nq, nkv, hd, vocab = 36, 2560, 9728, 32, 8, 128, 151936
+proj = {&quot;q&quot;: (h, nq*hd), &quot;k&quot;: (h, nkv*hd), &quot;v&quot;: (h, nkv*hd), &quot;o&quot;: (nq*hd, h),
+        &quot;gate&quot;: (h, inter), &quot;up&quot;: (h, inter), &quot;down&quot;: (inter, h)}
+linear = L * sum(i*o for i, o in proj.values())
+norms = L * (2*h + 2*hd) + h        # layer norms, q/k norms, final norm
+total = linear + vocab*h + norms    # tied embeddings counted once
+r = 32
+lora = L * sum(r*(i + o) for i, o in proj.values())
+print(f&quot;model {total:,} params, {2*total:,} bf16 bytes&quot;)
+print(f&quot;adapter {lora:,} params, {2*lora:,} bytes, {lora/total:.2%}&quot;)
+print(f&quot;full sync / adapter sync = {total/lora:.0f}x&quot;)
+
+# model 4,022,468,096 params, 8,044,936,192 bf16 bytes
+# adapter 66,060,288 params, 132,120,576 bytes, 1.64%
+# full sync / adapter sync = 61x</code></pre><figcaption>The model total matches the 8,044,936,192-byte total_size in Qwen3-4B's safetensors index exactly. Adapter bytes assume 2 bytes per value.</figcaption></figure>
+<p>Miles trains the adapter in Megatron, either through Megatron-Bridge's PEFT (<code>--megatron-to-hf-mode bridge</code>) or Miles's native raw-mode plugin, or in torchtitan; FSDP does not implement LoRA training. At each weight-update boundary (every rollout by default, <code>--update-weights-interval</code>) Miles exports only the LoRA tensors, with no merge into the base: colocated jobs hand them over through local tensor IPC, disaggregated jobs broadcast them over NCCL (<code>--update-weight-transfer-mode broadcast</code>). P2P and disk-delta do not carry adapters. Rollout requests pick the live adapter by name with <code>lora_path</code>, and the session server attaches <code>lora_path=miles_lora</code> to every agentic turn, or multi-turn episodes would keep sampling the frozen base.</p>
+<figure><p><strong>Animation: A LoRA weight update: only the adapter moves</strong></p><ol><li>The trainer holds the frozen base once and updates only the adapter matrices, so optimizer state shrinks to the adapter's parameters.</li><li>Colocated: trainer and engine share a GPU, so adapter tensors pass through inter-process communication and nothing crosses the network.</li><li>Disaggregated: the same adapter tensors are broadcast over NCCL to remote engines. For Qwen3-4B rank 32 that is about 132 MB instead of 8.04 GB.</li><li>Requests name the adapter. The base is never re-sent, so an engine may even serve an FP8 base while the adapter stays unquantized.</li></ol></figure>
+<p>Whether a model supports LoRA is a <strong>three-way contract</strong>, not an allowlist: Megatron-Bridge (or a model-specific provider) must build and wrap the training model, Miles must map and export the selected module names, and SGLang must allocate and apply the same adapter modules. A checkpoint whose names look familiar can still fail on its expert, linear-attention or model-specific projections, so start from a validated recipe. The quick-start flags: <code>--lora-rank 32 --lora-alpha 32 --lora-dropout 0.0 --target-modules all-linear --megatron-to-hf-mode bridge</code>. Rank 0, the default, disables LoRA; recipes use alpha equal to rank or twice it, and <code>--check-lora-weight-equal</code> verifies every synced adapter tensor with SHA-256.</p>
+<p><strong>Multi-LoRA</strong> turns a Miles deployment into a training service. Many clients each fine-tune their own adapter on one frozen base through the <a href="https://thinkingmachines.ai/tinker/">Tinker</a> API, using the official <code>tinker</code> SDK. The client owns the loop: data, sampling, rewards and the schedule of <code>forward_backward</code> and <code>optim_step</code> calls. Miles owns the GPUs. <code>create_model</code> gives each client one of <code>--multi-lora-n-adapters</code> slots, each up to <code>--lora-rank</code>. Each model has its own command queue; the scheduler packs datums (Tinker's name for one training example) from every model running the same operation and loss into one trainer forward pass, up to a token budget, routing each datum to its own slot. Gradients accumulate per adapter until that client calls <code>optim_step</code>, each adapter has its own FP32 optimizer state, and a failure ends training for that model only.</p>
+<p>Sampling is <strong>versioned</strong>. <code>save_weights_for_sampler</code> writes an immutable adapter snapshot to shared storage; sampling engines load the base once and load an adapter version from disk when a request names it. An in-flight sample against version 1 is never disturbed when version 2 is saved, and since the base is never re-synced, engines may serve a quantized base while the trainer holds BF16. Training and sampling must use separate GPUs: each adapter's gradients stay in GPU buffers between calls, so multi-LoRA rejects <code>--colocate</code> and <code>--offload-train</code>. It also needs pipeline parallel size 1, and the gateway accepts only the one exact <code>tinker</code> SDK version it pins (0.39.2 at the time of writing).</p>
+<figure><p><strong>Animation: Two tenants sharing one base model (simplified)</strong></p><ol><li>Both tenants call forward_backward. The scheduler packs their datums into one trainer pass, each routed to its own adapter slot.</li><li>A calls optim_step; only A's adapter steps. B's gradients keep accumulating until B decides to step.</li><li>A saves for sampling. The gateway writes an immutable snapshot, A version 1, to shared storage.</li><li>A samples with version 1. The engine loads that version from storage on demand; the base it holds never changes.</li><li>A trains on and saves version 2 while version 1 samples are still running. New requests name v2; in-flight v1 requests finish on the weights they started with.</li></ol></figure>
+<section><p><strong>Quiz:</strong> Why does the multi-LoRA service register every saved adapter as an immutable, versioned name instead of overwriting one adapter slot on the engines?</p><ol type="A"><li>Because SGLang cannot unload adapters once loaded</li><li>To save disk space on shared storage</li><li>So sampling that started on one version finishes on those exact weights while the tenant keeps training and saving newer versions</li><li>Because Tinker clients can only sample once per adapter</li></ol><details><summary>Answer</summary><p><strong>So sampling that started on one version finishes on those exact weights while the tenant keeps training and saving newer versions</strong>. Clients sample asynchronously while they keep training. If a save overwrote the live adapter, an in-flight trajectory could switch weights mid-generation, and its tokens would come from no single policy. Versioned, immutable snapshots keep each sample's behavior policy well defined.</p></details></section>
+<section><p><strong>Quiz:</strong> A colleague launches a multi-LoRA gateway with --colocate to save GPUs, and separately asks for P2P transfer in a single-LoRA disaggregated run. What happens?</p><ol type="A"><li>Both work; LoRA sync is transport-agnostic</li><li>Multi-LoRA works colocated, but P2P is rejected</li><li>Both are rejected only on AMD GPUs</li><li>Multi-LoRA rejects --colocate because adapter gradients stay in GPU buffers between calls, and single-LoRA sync uses NCCL broadcast since P2P and disk-delta do not carry adapters</li></ol><details><summary>Answer</summary><p><strong>Multi-LoRA rejects --colocate because adapter gradients stay in GPU buffers between calls, and single-LoRA sync uses NCCL broadcast since P2P and disk-delta do not carry adapters</strong>. The multi-LoRA page lists separate training and sampling GPUs as a hard constraint (no --colocate, no --offload-train). The LoRA page says the P2P/RDMA and disk-delta modes do not support LoRA; disaggregated single-LoRA uses --update-weight-transfer-mode broadcast.</p></details></section>
+<aside><strong>Key:</strong> <p>In LoRA RL the adapter is what moves: about 1 to 2% of the bytes for a rank-32 all-linear adapter, synced by IPC or NCCL broadcast with no merge. Multi-LoRA extends that to many tenants, with client-owned loops, packed cross-tenant passes and immutable adapter versions for sampling.</p></aside>
+<p><a href="/courses/miles/9">← Beyond GRPO: distillation, exact alignment and a 744B run</a>  </p>
+</main></div>
+  </body>
+</html>

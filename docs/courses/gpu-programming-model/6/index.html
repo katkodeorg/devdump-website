@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Atomics and parallel reduction: combining results across threads (CUDA and Metal programming model: threads, blocks, warps, lesson 6) | DevDump</title>
+    <meta name="description" content="Every kernel so far had each thread write its own output element. Many real computations instead combine values from many threads into one: a sum, a maximum, a loss, the normalizer of a softmax. Combining many values into one with an associative operation is a reduction. Start with the obvious…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/gpu-programming-model/6" />
+    <meta property="og:title" content="Atomics and parallel reduction: combining results across threads (CUDA and Metal programming model: threads, blocks, warps, lesson 6)" />
+    <meta property="og:description" content="Every kernel so far had each thread write its own output element. Many real computations instead combine values from many threads into one: a sum, a maximum, a loss, the normalizer of a softmax. Combining many values into one with an associative operation is a reduction. Start with the obvious…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/gpu-programming-model/6" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/gpu-programming-model.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Atomics and parallel reduction: combining results across threads","url":"https://devdump.katkode.com/courses/gpu-programming-model/6","isPartOf":{"@type":"Course","name":"CUDA and Metal programming model: threads, blocks, warps","url":"https://devdump.katkode.com/courses/gpu-programming-model"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/gpu-programming-model.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/gpu-programming-model">CUDA and Metal programming model: threads, blocks, warps</a> · lesson 6 of 9</p><h1>Atomics and parallel reduction: combining results across threads</h1>
+<p>Every kernel so far had each thread write its own output element. Many real computations instead combine values from many threads into one: a sum, a maximum, a loss, the normalizer of a softmax. Combining many values into one with an associative operation is a <strong>reduction</strong>. Start with the obvious version: every thread adds its element into one global variable with <code>*sum += x[i]</code>.</p>
+<figure><pre><code>__global__ void sumRacy(const int* x, int* sum, int n)
+{
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i &lt; n) *sum += x[i];          // load, add, store: three steps, not one
+}
+
+__global__ void sumAtomic(const int* x, int* sum, int n)
+{
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i &lt; n) atomicAdd(sum, x[i]);  // one indivisible read-modify-write
+}</code></pre><figcaption>The racy sum and the atomic fix. Syntax-checked with clang against a stub header; not run on an NVIDIA GPU.</figcaption></figure>
+<section><p><strong>Predict:</strong> Launch <code>sumRacy</code> over 8 elements that each hold 1, with <code>*sum</code> starting at 0. What can <code>*sum</code> end up as?</p><details><summary>Answer</summary><p>Anything from 1 to 8. <code>*sum += x[i]</code> is three steps: load the old value, add, store. Two threads that both load before either stores each write old + 1, and one update vanishes: a <strong>lost update</strong>. CUDA does not order the threads of a grid, and the guide adds that when several threads of a warp write one location with a non-atomic instruction, which write lands last is undefined.</p></details></section>
+<figure><p><strong>Animation: A lost update, then the same two adds with atomicAdd</strong></p><ol><li>Simplified two-thread view, sum starts at 0. Thread A loads sum and gets 0.</li><li>Before A stores, thread B also loads sum and gets 0. Both now hold the same stale value.</li><li>A stores 0 + 5.</li><li>B stores 0 + 3 over it. The right answer is 8; A's update is lost. This interleaving is legal, so the bug comes and goes with timing.</li><li>Reset sum to 0 and use atomicAdd: load, add and store happen as one indivisible step, and the call returns the old value. A's atomicAdd(5) returns 0.</li><li>B's atomicAdd takes its turn after A's, sees 5 and leaves 8. Atomics to one address are serialized in an undefined order, but none is lost.</li></ol></figure>
+<p><strong>Fix 1: atomics.</strong> <code>atomicAdd(address, val)</code> reads the old value at a global or shared memory address, computes old + val and stores it back in one atomic transaction, then returns the old value. It exists for <code>int</code>, <code>unsigned</code>, <code>unsigned long long</code>, <code>float</code>, <code>double</code> and half-precision types. The guide spells out the price: when many threads of a warp atomically update one global address, every update happens, but they are serialized, in an undefined order. A million threads hitting one counter take turns. Plain <code>atomicAdd</code> is atomic across the whole device with relaxed memory ordering, meaning it guarantees atomicity but orders no other memory accesses; what relaxed means in general is the subject of the <em>Memory ordering</em> course. The guide now recommends libcu++'s atomics, such as <code>cuda::atomic_ref</code>, which state scope and ordering explicitly, for new code.</p>
+<p><strong>On real hardware.</strong> We ran the same experiment on an Apple GPU in <strong>Metal</strong>, Apple's GPU API (lesson 9), where a thread block is a <strong>threadgroup</strong> and a warp a <strong>SIMD-group</strong>: 65,536 threads (256 threadgroups of 256) each incremented one <code>device uint</code> (a buffer in GPU-visible memory), once with a plain read, add and write and once with <code>atomic_fetch_add_explicit</code>, Metal's atomic add, which accepts only <code>memory_order_relaxed</code>. The plain version kept 1 of the 65,536 increments in every trial, so the final count was 1 each time. Beyond the race, the MSL spec says plain device memory is by default coherent only within a threadgroup, so one threadgroup's stores need not be visible to another's loads at all. The atomic version was exact every time.</p>
+<figure><pre><code>kernel void racy_count(device uint* c [[buffer(0)]],
+                       uint i [[thread_position_in_grid]]) {
+    c[0] = c[0] + 1;                       // plain read, add, write: not atomic
+}
+kernel void atomic_count(device atomic_uint* c [[buffer(0)]],
+                         uint i [[thread_position_in_grid]]) {
+    atomic_fetch_add_explicit(c, 1u, memory_order_relaxed);
+}
+
+// output, 65,536 threads in threadgroups of 256:
+// trial 1: 65536 increments, plain += gives 1, atomic gives 65536
+// trial 2: 65536 increments, plain += gives 1, atomic gives 65536
+// trial 3: 65536 increments, plain += gives 1, atomic gives 65536</code></pre><figcaption>Metal kernels and real output from one Apple GPU, three trials, via a small Swift host that compiles the MSL at run time.</figcaption></figure>
+<p><strong>Fix 2: reduce inside each block first.</strong> Threads of one block can cooperate through shared memory and <code>__syncthreads()</code> (lesson 5), so let each block combine its own elements into one partial sum, then have one thread per block issue a single <code>atomicAdd</code>. A grid of 4,096 blocks then makes 4,096 updates to the contended address instead of a million.</p>
+<p>Mark Harris's <em>Optimizing Parallel Reduction in CUDA</em> builds the in-block part as a <strong>tree</strong>: each step adds pairs of values in parallel, halving the count, so $n$ values need $\log_2 n$ steps and $n - 1$ additions in total, the same work as a serial loop. Harris walks through seven versions; the first four change only the addressing and how inputs are loaded, not the arithmetic, and that alone decides much of the speed.</p>
+<figure><p><strong>Animation: Version 1, interleaved addressing: Harris's 8 values</strong></p><ol><li>Simplified to one block of 8 threads, thread t holding sdata[t]. These are the values in Harris's slides; their sum is 25.</li><li>Stride 1: <code>if (tid % 2 == 0) sdata[tid] += sdata[tid + 1]</code>. Threads 0, 2, 4 and 6 add their right neighbor; the odd threads sit out.</li><li>Stride 2: only threads with tid % 4 == 0 (0 and 4) work, each adding a partial sum 2 slots away.</li><li>Stride 4: thread 0 adds sdata[4] and holds 25 after 3 steps. In a 128-thread block the busy threads are spread out, so all 4 warps diverge in each of the first 5 steps.</li></ol></figure>
+<figure><pre><code>// version 1: interleaved addressing (divergent warps)
+for (unsigned s = 1; s &lt; blockDim.x; s *= 2) {
+    if (tid % (2 * s) == 0) sdata[tid] += sdata[tid + s];
+    __syncthreads();
+}
+// version 2: strided index (no divergence, bank conflicts)
+for (unsigned s = 1; s &lt; blockDim.x; s *= 2) {
+    unsigned index = 2 * s * tid;
+    if (index &lt; blockDim.x) sdata[index] += sdata[index + s];
+    __syncthreads();
+}
+// version 3: sequential addressing (conflict free)
+for (unsigned s = blockDim.x / 2; s &gt; 0; s &gt;&gt;= 1) {
+    if (tid &lt; s) sdata[tid] += sdata[tid + s];
+    __syncthreads();
+}</code></pre><figcaption>The inner loops of Harris's versions 1 to 3 (banks and bank conflicts are explained just below) (sdata is the block's shared array, tid = threadIdx.x). Syntax-checked with clang against a stub header; not run on an NVIDIA GPU.</figcaption></figure>
+<p>Version 2 gives the work to the <em>first</em> threads instead. At stride 1, threads 0 to 63 of a 128-thread block are busy, filling warps 0 and 1 completely while warps 2 and 3 skip the step, so no warp diverges until fewer than 32 threads are left. But thread t now touches <code>sdata[2*s*t]</code>. Shared memory is split into 32 <strong>banks</strong>, successive 32-bit words in successive banks, and lanes of one warp that hit different words in the same bank take turns: a <strong>bank conflict</strong>. At stride 1 lanes 0 and 16 hit words 0 and 32, both in bank 0, a 2-way conflict; at stride 2 it is 4-way. In a 128-thread block it then stays at 4-way or less, because fewer threads remain active; larger blocks reach 8-way and beyond (bank mechanics are in the <em>GPU memory hierarchy and coalescing</em> course).</p>
+<p>Version 3, <strong>sequential addressing</strong>, starts with the stride at half the block and halves it each step: thread t adds <code>sdata[t + s]</code> into <code>sdata[t]</code>, so a warp reads 32 consecutive words, one per bank, and the active threads stay packed at the front.</p>
+<figure><p><strong>Animation: Version 3, sequential addressing, and version 4's first add</strong></p><ol><li>Same 8 values. Sequential addressing starts with stride s = blockDim.x / 2 = 4.</li><li>s = 4: threads 0 to 3 each add the value 4 slots up: 3+4, 1+1, 7+6, 0+3. The busy threads are contiguous, and so are the addresses.</li><li>s = 2: threads 0 and 1 add 13 and 3 onto 7 and 2.</li><li>s = 1: thread 0 adds 5 onto 20 and holds 25, the same total as version 1 in the same 3 steps.</li><li>Version 4: in step s = 4 half the threads idled. Instead launch 4 threads that each add two inputs while loading: x[t] + x[t + 4] gives 7, 2, 13, 3 directly, half the threads for the same work.</li></ol></figure>
+<figure><p><strong>Animation: Harris's published times: 4M ints on a G80, 128-thread blocks</strong></p><ol><li>Measured by Harris on NVIDIA's G80 (not run here). The first four versions change only addressing and loading, and the time falls from 8.054 ms to 0.965 ms, 8.34x.</li><li>Versions 5 and 6 unroll the last warp and drop its barriers by assuming lockstep, which lesson 4 showed is no longer safe; lesson 7 does it with shuffles. Version 7 sums many inputs per thread: 0.268 ms, 30x version 1.</li></ol></figure>
+<p><strong>Where the barrier goes.</strong> Every level reads partial sums that other threads wrote in the level before, so each level ends with <code>__syncthreads()</code>. It must sit <em>outside</em> the <code>if (tid &lt; s)</code>: threads with nothing to add this level still have to arrive, because a barrier that only some threads of the block reach is undefined behavior (lesson 5). The <code>if</code> decides who adds; the barrier is for everyone.</p>
+<figure><pre><code>// one block of 256 threads reduces 512 inputs; one atomicAdd per block
+__global__ void blockReduce(const int* x, int* sum, int n)
+{
+    __shared__ int s[256];
+    unsigned tid = threadIdx.x;
+    unsigned i = blockIdx.x * (blockDim.x * 2) + tid;
+    int v = 0;                                        // first add during load
+    if (i &lt; n) v = x[i];
+    if (i + blockDim.x &lt; n) v += x[i + blockDim.x];
+    s[tid] = v;
+    __syncthreads();
+    for (unsigned st = blockDim.x / 2; st &gt; 0; st &gt;&gt;= 1) {   // sequential addressing
+        if (tid &lt; st) s[tid] += s[tid + st];
+        __syncthreads();                              // outside the if: every thread reaches it
+    }
+    if (tid == 0) atomicAdd(sum, s[0]);               // combine blocks
+}
+// host: blockReduce&lt;&lt;&lt;(n + 511) / 512, 256&gt;&gt;&gt;(dX, dSum, n);  dSum zeroed first</code></pre><figcaption>Versions 3 and 4 combined, with bounds checks so any n works and one atomicAdd per block to combine blocks. Syntax-checked with clang against a stub header; not run on an NVIDIA GPU.</figcaption></figure>
+<p><strong>In Metal.</strong> The same kernel uses threadgroup memory, <code>threadgroup_barrier(mem_flags::mem_threadgroup)</code> and <code>atomic_fetch_add_explicit(out, v, memory_order_relaxed)</code> on a <code>device atomic_int*</code>. We ran exactly that, sequential addressing in 256-thread threadgroups, on an Apple GPU over $2^{20}$ integers: the GPU result matched the CPU sum (-5) using 4,096 atomics, one per threadgroup.</p>
+<aside><strong>Warn:</strong> <p>Changing the tree changes the order of the additions, and floating-point addition is not associative, so a float sum can differ in its last bits between versions, block sizes, or runs that combine blocks with atomics in arrival order. Integer sums are exact. Why that matters for inference, and how to build bitwise-reproducible kernels, is the subject of the <em>Deterministic inference</em> course.</p></aside>
+<section><p><strong>Quiz:</strong> In version 3, a teammate moves <code>__syncthreads()</code> inside the <code>if (tid &lt; s)</code> so that idle threads skip the wait. What happens?</p><ol type="A"><li>It is faster and still correct, since idle threads have nothing to wait for</li><li>It breaks only when blockDim.x is not a power of two</li><li>The compiler hoists the barrier out of the if automatically</li><li>Undefined behavior: the condition differs across the block, so the barrier is reached by only some threads; it can hang or let threads read partial sums that are not written yet</li></ol><details><summary>Answer</summary><p><strong>Undefined behavior: the condition differs across the block, so the barrier is reached by only some threads; it can hang or let threads read partial sums that are not written yet</strong>. A barrier in conditional code is allowed only when the condition is the same for every thread of the block. tid &lt; s is true for some threads and false for others, so the guide calls this undefined: some hardware hangs, some lets the active threads race ahead. Keep the if for the add and the barrier for everyone.</p></details></section>
+<section><p><strong>Quiz:</strong> A kernel sums a million floats with one atomicAdd per thread on a single address, and it is slow. Which change removes most of the contention and still gives the full sum?</p><ol type="A"><li>Reduce within each block in shared memory, then one atomicAdd per block</li><li>Replace atomicAdd with atomicAdd_block</li><li>Copy the sum back with cudaMemcpy more often</li><li>Use larger blocks so the atomics run in parallel</li></ol><details><summary>Answer</summary><p><strong>Reduce within each block in shared memory, then one atomicAdd per block</strong>. Updates to one address are serialized however you launch, so the fix is to issue fewer of them: one per block cuts a million updates to a few thousand. atomicAdd_block is only atomic among threads of the same block, so updates from different blocks could still be lost. Block size and copies do not change how many updates hit the address.</p></details></section>
+<p><a href="/courses/gpu-programming-model/5">← Cooperating inside a block: shared memory, barriers and clusters</a>  ·  <a href="/courses/gpu-programming-model/7">Warp-level primitives: shuffles, votes and the active mask →</a></p>
+</main></div>
+  </body>
+</html>

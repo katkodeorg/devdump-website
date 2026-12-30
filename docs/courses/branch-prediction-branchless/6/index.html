@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Lab: control what the compiler emits, then verify the result (Branch prediction and branchless code, lesson 6) | DevDump</title>
+    <meta name="description" content="Lesson 5 gave you the techniques. This lab uses them the way you would in a real codebase: decide what the compiler should emit, make it emit that, then confirm it. A naive reproduction of the sorted versus shuffled experiment usually shows no difference, because at -O2 modern compilers remove the…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/branch-prediction-branchless/6" />
+    <meta property="og:title" content="Lab: control what the compiler emits, then verify the result (Branch prediction and branchless code, lesson 6)" />
+    <meta property="og:description" content="Lesson 5 gave you the techniques. This lab uses them the way you would in a real codebase: decide what the compiler should emit, make it emit that, then confirm it. A naive reproduction of the sorted versus shuffled experiment usually shows no difference, because at -O2 modern compilers remove the…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/branch-prediction-branchless/6" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/branch-prediction-branchless.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Lab: control what the compiler emits, then verify the result","url":"https://devdump.katkode.com/courses/branch-prediction-branchless/6","isPartOf":{"@type":"Course","name":"Branch prediction and branchless code","url":"https://devdump.katkode.com/courses/branch-prediction-branchless"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/branch-prediction-branchless.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/branch-prediction-branchless">Branch prediction and branchless code</a> · lesson 6 of 7</p><h1>Lab: control what the compiler emits, then verify the result</h1>
+<p>Lesson 5 gave you the techniques. This lab uses them the way you would in a real codebase: decide what the compiler should emit, make it emit that, then confirm it. A naive reproduction of the sorted versus shuffled experiment usually shows <em>no</em> difference, because at <code>-O2</code> modern compilers remove the branch for you.</p>
+<p>So before timing anything, we built <code>sum_big</code> from lesson 5 five ways for arm64 and read each listing with <code>-S</code>:</p>
+<figure><pre><code># Apple clang 21 -O2: vectorized, 16 elements per loop iteration
+    cmgt.4s  v21, v17, v1      ; 4 compares at once give 4 lane masks
+    and.16b  v17, v21, v17     ; keep a[i] where the mask is set
+# Apple clang 21 -O1 (same with -O2 -fno-vectorize -fno-slp-vectorize)
+    cmp   w9, #127
+    csel  w9, w9, wzr, gt      ; w9 = a[i] &gt; 127 ? a[i] : 0
+    add   x8, x8, x9           ; s += w9
+# GCC 14 -O1: also a select, but placed on the running sum
+    add   x3, x0, w1, sxtw     ; candidate = s + a[i]
+    cmp   w1, 127
+    csel  x0, x3, x0, gt       ; s = a[i] &gt; 127 ? candidate : s
+# GCC 14 -O1 -fno-if-conversion -fno-if-conversion2: the jump survives
+    cmp   w1, 127
+    ble   L4                   ; skip the add when a[i] &lt;= 127
+    add   x0, x0, w1, sxtw</code></pre><figcaption>Inner-loop excerpts from the real -S output; loop counters and labels trimmed.</figcaption></figure>
+<p>The fifth build keeps the jump with clang. We put an empty <code>__asm__ volatile(&quot;&quot;)</code> statement inside the <code>if</code>. An asm statement is opaque to the optimizer, and in our build clang kept the <code>if</code> as a <code>b.lt</code> jump over the add instead of a select. That is a lab trick for forcing the slow case, not something to ship.</p>
+<p>Notice the vector build: clang compares 4 ints per <code>cmgt</code> and handles 16 per iteration, the vectorization the prerequisite compiler course explained.</p>
+<section><p><strong>Predict:</strong> Which of the five builds will run slower on shuffled data than on sorted data? And of the order-insensitive ones, which will be fastest, and will the two <code>csel</code> builds tie?</p><details><summary>Answer</summary><p>Only the two builds with a real jump care about order: about <strong>10x slower shuffled</strong>. The vector build is fastest, about 3x faster than clang's select, because it does 16 elements per iteration.</p>
+<p>The surprise: the two select builds do <strong>not</strong> tie. GCC's is about 1.9x slower although it never mispredicts and both loops are six instructions per element. Its <code>csel</code> sits on the running sum, so each element waits for an add and then a select, two steps of the loop-carried dependency chain instead of one. Lesson 7 returns to dependency chains.</p></details></section>
+<figure><pre><code>build (arm64)                          random   sorted   (ns per element)
+clang -O2           vector compares    0.080    0.080
+clang -O1           csel               0.249    0.248
+gcc-14 -O1          csel on the sum    0.472    0.473
+gcc-14 -O1 -fno-if-conversion   jump   2.665    0.260
+clang -O2, asm in the if        jump   2.688    0.264</code></pre><figcaption>Medians of six runs, 2^20 ints, 50 timed passes, measured on a shared machine. The jump builds were 9.5 to 10.5x slower shuffled (an earlier three-run batch reached 12.7x). Other builds stayed within 8 percent between orders, apart from the first, cold run of each binary.</figcaption></figure>
+<figure><p><strong>Animation: Measured: sum_big, five builds, two orders</strong></p><ol><li>Builds without a data-dependent branch (medians of six runs, ns per element, arm64, measured on a shared machine). Order makes no difference to any of them.</li><li>Keep the jump (GCC with -fno-if-conversion shown; clang with an asm statement in the if gave 0.264 and 2.688): sorted is as fast as a select, shuffled is about 10x slower.</li></ol></figure>
+<p>Forcing a build by flags is for experiments. In real code you state your intent and let the compiler choose:</p>
+<ul><li>clang's <code>__builtin_unpredictable(cond)</code> says the condition cannot be predicted by the hardware, which favors a select (Rust's <code>core::hint::select_unpredictable</code>, stable since Rust 1.88, is a select with the same hint).</li><li>GCC's <code>__builtin_expect_with_probability(exp, c, p)</code> gives the probability that <code>exp == c</code> explicitly, instead of the 90 percent that a plain <code>__builtin_expect</code> implies by default.</li><li>Going the other way, LLVM's x86 <strong>cmov-conversion</strong> pass turns cmovs in innermost loops back into branches. Its source says it converts only when the condition costs more than the average of the two values by 25 percent of the misprediction penalty, so the change cannot lose even at 25 percent mispredictions. That is why a hand-written ternary can come out as a jump.</li></ul>
+<figure><pre><code>// base = (base[half] &lt; x) ? base + half : base;   clang -O2 for x86-64
+    shrq   %rax                    # half = n / 2
+    cmpl   %edx, (%rdi,%rax,4)     # compare base[half] with x
+    jge    .LBB0_3                 # the ternary became a jump
+    leaq   (%rdi,%rax,4), %rdi
+    jmp    .LBB0_3
+
+// same line with __builtin_unpredictable(base[half] &lt; x)
+    leaq   (%rdi,%rax,4), %rcx
+    cmpl   %edx, (%rdi,%rax,4)
+    cmovlq %rcx, %rdi              # a cmov, as written</code></pre><figcaption>Apple clang 21 with --target=x86_64-unknown-linux-gnu -S. With -mllvm -x86-cmov-converter=false the plain version keeps its cmovlq too, so the pass made the jump; the pass skips cmovs marked unpredictable. For arm64 both versions gave csel.</figcaption></figure>
+<aside><strong>Warn:</strong> <p>A hint is an input to a heuristic, not a command. Read the listing after adding one, and again after a compiler upgrade. And do not assume the jump in that binary search is a mistake: lesson 7 shows when a predicted branch beats cmov there.</p></aside>
+<p>Timing says <em>that</em> something changed; hardware performance counters, registers in the CPU that count events such as branches and branch misses, say <em>why</em>. On Linux, run <code>perf stat</code> once per build and input order, then divide by the number of elements processed. Per element is the useful unit: perf's percentage of all branches misleads here, because the builds execute different numbers of branches per element (the vector build runs one loop branch per 16 elements).</p>
+<p>Also read <code>cycles</code> and <code>instructions</code>. They separate the two kinds of slow in this lab: the jump build on shuffled data loses cycles to misses, while the GCC select build has about as many instructions as clang's yet more cycles, a dependency chain. The hardware-performance-counters lab measured the first case on this same arm64 CPU, reading instructions and cycles with macOS <code>proc_pid_rusage</code>: a kept branch on 16 KiB of random bytes ran 6.5 instructions per byte at IPC 1.32, and the same instructions on sorted bytes at IPC 6.43.</p>
+<figure><pre><code># Linux only. Not run here: this lab ran on macOS, which has no perf
+# (hardware-performance-counters reads cycles there via proc_pid_rusage).
+perf stat -e branches,branch-misses,cycles,instructions ./sum_big shuffled
+perf stat -e branches,branch-misses,cycles,instructions ./sum_big sorted
+
+# misses per element = branch-misses / (passes x elements)
+# then find the instruction responsible:
+perf record -e branch-misses ./sum_big shuffled
+perf report</code></pre><figcaption>A version of the test program that takes the input order as an argument, so each run measures one order.</figcaption></figure>
+<figure><p><strong>Animation: Model: branch misses per element to expect</strong></p><ol><li>Model, not measured: a 2-bit counter on the lab's sorted array misses 4 times per pass, 2 where values cross 128 and 2 when the next pass restarts at small values (a cold first pass may miss only 2). About 0.000004 per element.</li><li>On shuffled data the same simulation on the lab's rand() % 256 array misses 523,496 times, 0.50 per element. Select and vector builds have no data-dependent branch, so only loop exits can miss: about 0 in either order.</li></ol></figure>
+<p>Compare the counters with the break-even rule in lesson 7: a jump wins only when its miss rate is below (c minus 1) over P, where c is the branchless cost per element in cycles and P the miss penalty, so measured misses per element tell you directly which side of the line a build is on. Two cautions belong to other courses. Harness rigor (warm-up, repetitions, keeping the optimizer from deleting the loop) is in microbenchmarking-pitfalls. Counter events, multiplexing and perf record's <em>skid</em>, which can blame an instruction a little after the one that missed, are in hardware-performance-counters.</p>
+<section><p><strong>Quiz:</strong> <code>perf stat</code> on the shuffled run of an <code>-O2</code> build of <code>if (a[i] &gt;= 128) s += a[i];</code> reports 0.02 branch misses per element. What did the compiler most likely do?</p><ol type="A"><li>Kept the jump, and the predictor learned the shuffled data</li><li>Removed the data-dependent branch (a select or vector compares), so only loop and other branches remain</li><li>Sorted the array before the loop</li><li>Inserted a __builtin_expect hint</li></ol><details><summary>Answer</summary><p><strong>Removed the data-dependent branch (a select or vector compares), so only loop and other branches remain</strong>. A kept jump on shuffled data would show about 0.5 misses per element, since random data cannot be learned (lesson 2). A count near 0 means the branch is gone (the few misses left come from the loop and the timing harness): check the listing and you will find csel, cmov or vector compares. Compilers do not reorder your data.</p></details></section>
+<section><p><strong>Quiz:</strong> You add <code>__builtin_unpredictable</code> to a condition in an x86 innermost loop, rebuild with clang, and the listing is unchanged: it already had a cmov. What did the builtin still buy you?</p><ol type="A"><li>Nothing, since the code is identical</li><li>It makes the CPU predict the branch as taken</li><li>It turns off vectorization for the loop</li><li>It marks the select so LLVM's cmov-conversion pass will not turn it back into a branch in later builds or other contexts</li></ol><details><summary>Answer</summary><p><strong>It marks the select so LLVM's cmov-conversion pass will not turn it back into a branch in later builds or other contexts</strong>. The cmov-conversion pass skips cmovs flagged unpredictable, so the hint protects the select if the heuristic would otherwise change its mind, for example after inlining into a different loop. It has no effect on the hardware predictor or on vectorization.</p></details></section>
+<p><a href="/courses/branch-prediction-branchless/5">← Branchless code: cmov, masks and lookup tables</a>  ·  <a href="/courses/branch-prediction-branchless/7">When branchless loses, and how to measure it →</a></p>
+</main></div>
+  </body>
+</html>

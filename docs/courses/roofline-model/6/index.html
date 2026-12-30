@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Lab: build a roofline for the machine in front of you (Roofline model and GPU bandwidth measurement, lesson 6) | DevDump</title>
+    <meta name="description" content="Drawing your own roofline is the standard way to learn the model, and it needs no NVIDIA GPU. You need three ingredients: a bandwidth roof from a STREAM-style Triad, a compute roof from a large matrix multiply, and a few kernels placed by their analytic FLOP and byte counts. Every number in this…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/roofline-model/6" />
+    <meta property="og:title" content="Lab: build a roofline for the machine in front of you (Roofline model and GPU bandwidth measurement, lesson 6)" />
+    <meta property="og:description" content="Drawing your own roofline is the standard way to learn the model, and it needs no NVIDIA GPU. You need three ingredients: a bandwidth roof from a STREAM-style Triad, a compute roof from a large matrix multiply, and a few kernels placed by their analytic FLOP and byte counts. Every number in this…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/roofline-model/6" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/roofline-model.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Lab: build a roofline for the machine in front of you","url":"https://devdump.katkode.com/courses/roofline-model/6","isPartOf":{"@type":"Course","name":"Roofline model and GPU bandwidth measurement","url":"https://devdump.katkode.com/courses/roofline-model"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/roofline-model.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/roofline-model">Roofline model and GPU bandwidth measurement</a> · lesson 6 of 7</p><h1>Lab: build a roofline for the machine in front of you</h1>
+<p>Drawing your own roofline is the standard way to learn the model, and it needs no NVIDIA GPU. You need three ingredients: a bandwidth roof from a STREAM-style Triad, a compute roof from a large matrix multiply, and a few kernels placed by their analytic FLOP and byte counts.</p>
+<p>Every number in this lesson comes from one stated run on one ARM chip (18 CPU cores; a 20-core GPU; 48 GB of unified memory rated at 307 GB/s). Treat them as illustrative: your machine, and even a second run on the same chip, will differ.</p>
+<p>STREAM's rules, from John McCalpin's reference page: each array must be at least 4 times the sum of all last-level caches used, or 1 million elements, whichever is larger. STREAM counts only the bytes the program asks for: Triad <code>a[i] = b[i] + q*c[i]</code> is 24 bytes and 2 FLOPs per iteration for doubles, and it reports the best of (typically) 10 trials.</p>
+<p>The hardware may move more. Most cached systems perform a <strong>write allocate</strong>: when a store misses, the cache first loads the line it will overwrite. So the real traffic of Triad can exceed 24 bytes per iteration, and the STREAM figure counts only useful bytes.</p>
+<figure><pre><code>// triad.c (excerpt): STREAM-style Triad on 1 or 2 pthreads
+static void *worker(void *p) {
+    arg_t *w = p;
+    size_t lo = n * w-&gt;id / nthreads, hi = n * (w-&gt;id + 1) / nthreads;
+    for (int r = 0; r &lt; w-&gt;reps; r++) {
+        barrier_wait(&amp;bar);
+        double t0 = now();                        // clock_gettime_nsec_np
+        for (int k = 0; k &lt; w-&gt;inner; k++) {      // small arrays: many passes
+            for (size_t i = lo; i &lt; hi; i++) a[i] = b[i] + s * c[i];   // s = 3.0
+            __asm__ volatile(&quot;&quot; ::: &quot;memory&quot;);
+        }
+        barrier_wait(&amp;bar);                       // wait for the slowest thread
+        double t = (now() - t0) / w-&gt;inner;
+        if (r &gt; 0 &amp;&amp; t &lt; w-&gt;best) w-&gt;best = t;    // drop the cold first pass
+    }
+    return NULL;
+}
+// GB/s = 24.0 * n / best / 1e9, for 16 KiB to 128 MiB per array
+// clang -O3 -mcpu=native triad.c -o triad &amp;&amp; ./triad 1 &amp;&amp; ./triad 2</code></pre><figcaption>Run on the CPU with one thread and with two. Arrays of doubles, 12 timed repeats per size, best kept. The 128 MiB case uses three 128 MiB arrays, far above the 16 MB L2 of the fast-core cluster.</figcaption></figure>
+<figure><p><strong>Animation: CPU Triad bandwidth vs array size (measured)</strong></p><ol><li>One thread: about 271 to 275 GB/s while the three arrays sit in the core's nearest caches, then about 124 to 131 GB/s from 256 KiB to 128 MiB per array. From L2 and from DRAM alike, one core pulls only about 124 to 131 GB/s.</li><li>Two threads: about 516 to 557 GB/s in the smallest sizes, a staircase through the caches, and 205.6 GB/s at 128 MiB. 32 and 64 MiB (159.8) were lower in every run; a recheck at 256 and 512 MiB gave 203 to 206. We did not investigate the dip.</li></ol></figure>
+<p>That size sweep is a hierarchical roofline in miniature: each plateau is the slope of one level, the idea lesson 7 develops with Nsight Compute. It also shows why one thread does not measure the machine. The cause is Little's law, recalled in lesson 1: bandwidth is limited by how many cache misses one core can keep in flight (the prefetching and bandwidth course covers this on CPUs). For a DRAM roof, use arrays far beyond the last-level cache and as many cores as your kernels will use. Our lab used 2 threads to stay light, so our 205.6 GB/s is a two-core roof, not the chip's.</p>
+<p>For the compute roof, time a large float32 matrix multiply in NumPy and count $2N^3$ FLOPs. This measures what a tuned BLAS library achieves on the cores you give it, an <strong>achievable</strong> roof rather than the hardware peak. Then place three simple operations by analytic counts, float32 throughout:</p>
+<ul><li>Elementwise add <code>z = x + y</code>: 1 FLOP per 12 bytes (two reads, one write), intensity 0.083.</li><li>Row sum of a 4096 x 8192 matrix: about 1 FLOP per 4 bytes read, intensity 0.25.</li><li>GEMV, the same matrix times a vector: 2 FLOPs per 4-byte matrix element, intensity 0.5.</li></ul>
+<figure><pre><code>import time, numpy as np            # OPENBLAS_NUM_THREADS=2 OMP_NUM_THREADS=2
+def best(f, reps=7):
+    f(); ts = []
+    for _ in range(reps):
+        t0 = time.perf_counter(); f(); ts.append(time.perf_counter() - t0)
+    return min(ts)
+N = 2048
+A = np.random.rand(N, N).astype(np.float32); B = np.random.rand(N, N).astype(np.float32)
+with np.errstate(all=&quot;ignore&quot;):      # this OpenBLAS build raised FP warnings here
+    t = best(lambda: A @ B)
+    err = np.abs(A @ B - A.astype(np.float64) @ B.astype(np.float64)).max()
+print(f&quot;max abs error vs float64: {err:.1e}&quot;)
+print(f&quot;matmul {N}: {t*1e3:.2f} ms, {2*N**3/t/1e9:.1f} GFLOP/s&quot;)
+n = 1 &lt;&lt; 25                           # 32 Mi floats, 128 MiB per array
+x = np.ones(n, np.float32); y = np.ones(n, np.float32); z = np.empty(n, np.float32)
+t = best(lambda: np.add(x, y, out=z)); print(f&quot;add: {n/t/1e9:.2f} GFLOP/s, {12*n/t/1e9:.1f} GB/s&quot;)
+M = x.reshape(4096, 8192); v = np.ones(8192, np.float32)
+t = best(lambda: M.sum(axis=1)); print(f&quot;row sum: {n/t/1e9:.2f} GFLOP/s, {4*n/t/1e9:.1f} GB/s&quot;)
+t = best(lambda: M @ v); print(f&quot;gemv: {2*n/t/1e9:.2f} GFLOP/s, {4*n/t/1e9:.1f} GB/s&quot;)</code></pre><figcaption>Our run (NumPy 2.5.4 with OpenBLAS 0.3.34, 2 threads): max abs error 1.6e-03; matmul 2048: 26.76 ms, 642.1 GFLOP/s; add: 10.26 GFLOP/s, 123.1 GB/s; row sum: 10.14 GFLOP/s, 40.6 GB/s; gemv: 52.22 GFLOP/s, 104.4 GB/s.</figcaption></figure>
+<section><p><strong>Predict:</strong> The row sum has 3 times the intensity of the elementwise add (0.25 vs 0.083 FLOP/byte), and both read 128 MiB arrays. On a memory-bound roof, will the row sum reach about 3 times the add's GFLOP/s?</p><details><summary>Answer</summary><p>No. Both ran at about <strong>10.2 GFLOP/s</strong>. NumPy runs elementwise ops and sum on one thread (the 2-thread setting only reaches BLAS calls such as matmul and GEMV), so compare with one core. The add moved 123.1 GB/s, right on the one-thread Triad roof of 123.9 GB/s (99 percent of its bound). The row sum moved only 40.6 GB/s, 33 percent of that bound, so something other than DRAM bandwidth limits it. The roofline does not say what; it says where to look: the reduction's instruction stream, not the memory system.</p></details></section>
+<figure><p><strong>Animation: CPU roofline on 2 threads (measured)</strong></p><ol><li>Roofs: 205.6 GB/s (two-thread Triad) and 642.1 GFLOP/s (matmul on the matrix unit), ridge 3.1. The add and row sum run on one thread: the add sits on that slope, the row sum at 33 percent of it. GEMV reaches 51 percent of its two-thread bound.</li><li>The matmul at its ideal intensity (each matrix moved once, 341 FLOP/byte) sits on the flat roof by construction: it defined that roof. That roof is the chip's matrix unit (SME, the Scalable Matrix Extension, shared by a cluster of cores), which OpenBLAS uses for large float32 matmuls, not two cores' vector units; vector code sits far lower, which is lesson 4's point: each execution unit is its own roof. A CPU ridge near 3 means far more kernels are compute bound here than on a GPU, whose ridge was about 31.</li><li>Drag the bandwidth to the rated 307 GB/s: the slope rises, but no two-core kernel will reach it, since one core tops out near 124 GB/s. Build the roof from the resources your code actually uses.</li></ol></figure>
+<p>GPU track on the same chip. Our Metal Triad uses float4 loads and a grid-stride loop, encodes many dispatches into one command buffer per timing, and reads the command buffer's GPU start and end times. Tiny arrays show a third effect besides caches and DRAM: at 64 KiB per array each dispatch took about 5 us in the run shown (about 1.1 us in some of our reruns, so this fixed cost varies), however little it moves, so per-dispatch overhead, not bandwidth, sets the rate.</p>
+<p>The ERT sweep from lesson 4 gives the flat roof, 8.26 TFLOP/s, and a ridge near 31 FLOP/byte, ten times the CPU's ridge.</p>
+<figure><p><strong>Animation: GPU Triad bandwidth vs array size (measured)</strong></p><ol><li>One run. Up to 256 KiB per array a fixed cost per dispatch dominates (about 5 us here, 1.1 us in some reruns). 1 to 8 MiB per array gave 490 to 545 GB/s (up to 1,053 at 1 MiB in reruns). From 16 MiB it falls to DRAM: 270.9 GB/s at 128 MiB, 88 percent of 307.</li></ol></figure>
+<aside><strong>Tip:</strong> <p>On an NVIDIA GPU (a hosted notebook works), run the same experiment with published tools, not run here. BabelStream builds one binary per programming model: <code>cmake -Bbuild -H. -DMODEL=cuda</code> (plus <code>-DCMAKE_CUDA_COMPILER=</code> with the nvcc path and <code>-DCUDA_ARCH=</code>, such as sm_70), then <code>cmake --build build</code> and <code>./build/cuda-stream</code>. ERT, from its Bitbucket repository, sweeps the FMA-chain kernel and working-set sizes from a per-machine config file and plots the result.</p></aside>
+<figure><pre><code># Plot your own roofline (matplotlib). Not run here: matplotlib was not installed for these runs.
+import matplotlib.pyplot as plt, numpy as np
+P, B = 642.1, 205.6                                # your measured roofs (GFLOP/s, GB/s)
+I = np.logspace(-2, 3, 200)
+plt.loglog(I, np.minimum(P, B * I), label=&quot;roofline&quot;)
+for name, x, y in [(&quot;add&quot;, 0.0833, 10.26), (&quot;row sum&quot;, 0.25, 10.14), (&quot;GEMV&quot;, 0.5, 52.22)]:
+    plt.scatter([x], [y]); plt.annotate(name, (x, y))
+plt.xlabel(&quot;FLOP/byte&quot;); plt.ylabel(&quot;GFLOP/s&quot;); plt.legend(); plt.savefig(&quot;roofline.png&quot;)</code></pre><figcaption>Log-log axes: the bandwidth slope becomes a straight line of slope 1, as in lesson 2.</figcaption></figure>
+<aside><strong>Warn:</strong> <p>The traps this lab exposes:</p>
+<ul><li><strong>Arrays that fit in cache</strong> give cache bandwidth. Size them at least 4x the last-level cache.</li><li><strong>One thread</strong> measures a core, not the memory system.</li><li><strong>The first pass</strong> includes page faults and cold caches. Drop it and keep the best of many.</li><li><strong>GB vs GiB</strong>: STREAM and this course use $10^9$ bytes.</li><li><strong>Tiny GPU dispatches</strong> measure launch overhead, not bandwidth.</li></ul></aside>
+<section><p><strong>Quiz:</strong> Your laptop's Triad gives 3x more GB/s at 4 MiB per array than at 512 MiB per array. Which number belongs on the DRAM slope of your roofline?</p><ol type="A"><li>The 4 MiB result, because it is the best measurement</li><li>Their average, to balance the two</li><li>Neither: Triad cannot measure DRAM bandwidth</li><li>The 512 MiB result; the 4 MiB one is a cache roof for a hierarchical chart</li></ol><details><summary>Answer</summary><p><strong>The 512 MiB result; the 4 MiB one is a cache roof for a hierarchical chart</strong>. At 4 MiB per array the 12 MiB working set likely sits in the last-level cache, so the run measures cache bandwidth. STREAM's rule asks for arrays at least 4x the last-level cache precisely so the data must come from DRAM. Keep the 4 MiB number too: it is the slope for the cache level in a hierarchical roofline.</p></details></section>
+<section><p><strong>Quiz:</strong> On the 2-thread CPU roofline above (ridge 3.1 FLOP/byte), the NumPy GEMV runs at 52.2 GFLOP/s, 51 percent of its 102.8 GFLOP/s bound. Which change most likely speeds it up?</p><ol type="A"><li>A faster matrix unit, since GEMV is a matrix operation</li><li>More cores or better memory-level parallelism to move bytes faster</li><li>Counting 2 FLOPs per element instead of 1</li><li>Nothing: half of the bound is the best any kernel can do</li></ol><details><summary>Answer</summary><p><strong>More cores or better memory-level parallelism to move bytes faster</strong>. At 0.5 FLOP/byte GEMV is far left of the 3.1 ridge, so only bandwidth matters: faster math, matrix unit included, changes nothing. It moved 104.4 GB/s against a 205.6 GB/s two-thread roof, so more cores (more misses in flight) or a better access pattern can raise it. Reaching a high share of the bound is possible, not guaranteed.</p></details></section>
+<p><a href="/courses/roofline-model/5">← Placing GEMM, softmax and LLM decode on the roofline</a>  ·  <a href="/courses/roofline-model/7">Ceilings, hierarchical rooflines and Nsight Compute →</a></p>
+</main></div>
+  </body>
+</html>

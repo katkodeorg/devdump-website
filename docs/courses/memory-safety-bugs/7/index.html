@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Off-by-one: a single byte too far (Memory safety bugs: overflows, use-after-free and friends, lesson 7) | DevDump</title>
+    <meta name="description" content="An off-by-one error (CWE-193) is a count that is one too big or one too small: &lt;= where &lt; was meant, or forgetting that a C string needs one extra byte for its terminating zero ('\0'). It is sometimes called a fencepost error: a fence with ten gaps needs eleven posts, and counting the gaps instead…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/memory-safety-bugs/7" />
+    <meta property="og:title" content="Off-by-one: a single byte too far (Memory safety bugs: overflows, use-after-free and friends, lesson 7)" />
+    <meta property="og:description" content="An off-by-one error (CWE-193) is a count that is one too big or one too small: &lt;= where &lt; was meant, or forgetting that a C string needs one extra byte for its terminating zero ('\0'). It is sometimes called a fencepost error: a fence with ten gaps needs eleven posts, and counting the gaps instead…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/memory-safety-bugs/7" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/memory-safety-bugs.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Off-by-one: a single byte too far","url":"https://devdump.katkode.com/courses/memory-safety-bugs/7","isPartOf":{"@type":"Course","name":"Memory safety bugs: overflows, use-after-free and friends","url":"https://devdump.katkode.com/courses/memory-safety-bugs"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/memory-safety-bugs.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/memory-safety-bugs">Memory safety bugs: overflows, use-after-free and friends</a> · lesson 7 of 13</p><h1>Off-by-one: a single byte too far</h1>
+<p>An <strong>off-by-one error</strong> (CWE-193) is a count that is one too big or one too small: <code>&lt;=</code> where <code>&lt;</code> was meant, or forgetting that a C string needs one extra byte for its terminating zero (<code>'\0'</code>). It is sometimes called a <em>fencepost error</em>: a fence with ten gaps needs eleven posts, and counting the gaps instead of the posts is the classic way to be one off. In memory it means writing exactly one byte past the end of a buffer.</p>
+<p>One byte sounds harmless. It is not, because that one byte can be the lowest byte of a length, a flag or a saved pointer.</p>
+<figure><pre><code>#include &lt;stdio.h&gt;
+
+void copy_tag(char dst[8], const char *src) {
+    int i;
+    for (i = 0; i &lt; 8 &amp;&amp; src[i] != '\0'; i++)
+        dst[i] = src[i];
+    dst[i] = '\0';             /* i can be 8: writes dst[8] */
+}
+
+int main(int argc, char **argv) {
+    char tag[8];
+    copy_tag(tag, argc &gt; 1 ? argv[1] : &quot;ok&quot;);
+    printf(&quot;%s\n&quot;, tag);
+    return 0;
+}</code></pre><figcaption>Vulnerable: the loop allows i to reach 8 when the source has 8 or more characters, and then the terminator is written to dst[8], one byte past the 8-byte array.</figcaption></figure>
+<figure><p><strong>Animation: The loop that stops one step too late</strong></p><ol><li>copy_tag is called with &quot;12345678&quot;: 8 characters for an 8-byte array.</li><li>The loop copies while i &lt; 8 and the source has characters left.</li><li>dst[7] = '8' is the last legal write.</li><li>i becomes 8; i &lt; 8 is false, so the loop exits.</li><li>dst[i] with i = 8: the terminator is written one byte past the end. AddressSanitizer reports WRITE of size 1.</li></ol></figure>
+<p>To see the effect, assume the 4 bytes after <code>tag</code> hold another local, an integer <code>limit = 64</code> (0x40, stored little-endian as <code>40 00 00 00</code>). Which variable actually sits there depends on the compiler; the next figure shows the principle.</p>
+<figure><p><strong>Animation: One byte past the end</strong></p><ol><li>tag holds &quot;ok&quot;. Right after it in memory: limit = 64.</li><li>Copying &quot;1234567&quot;: 7 characters, the loop stops at i = 7, and the terminator goes into tag[7]. Exactly full and still correct.</li><li>Copying &quot;12345678&quot;: the loop fills tag[0] to tag[7], exits with i = 8, and writes the terminator into tag[8], the first byte of limit.</li><li>limit changed from 64 to 0, and tag is no longer terminated inside its own 8 bytes. Every later use of either value is now wrong.</li></ol></figure>
+<p>If the byte after a stack buffer is the saved frame pointer, the damage is subtler. The CS161 notes walk through it: changing the lowest byte of the saved frame pointer can make it point somewhere nearby, such as back into the buffer. When the function returns, the caller's frame pointer is now wrong, and when the <em>caller</em> returns it reads its &quot;return address&quot; from inside the buffer. A single byte past the end can therefore still redirect control, just one return later; on a default build today a stack canary usually sits between a local char array and the saved frame pointer, so the stray byte lands in the canary instead.</p>
+<figure><pre><code>==40308==ERROR: AddressSanitizer: stack-buffer-overflow on address 0x00016f20e2c8
+WRITE of size 1 at 0x00016f20e2c8 thread T0</code></pre><figcaption>AddressSanitizer catches the single byte (WRITE of size 1) with input 12345678; input 1234567 runs cleanly.</figcaption></figure>
+<figure><pre><code>#include &lt;stdio.h&gt;
+
+void copy_tag(char dst[8], const char *src) {
+    int i;
+    for (i = 0; i &lt; 8 - 1 &amp;&amp; src[i] != '\0'; i++)   /* leave room for '\0' */
+        dst[i] = src[i];
+    dst[i] = '\0';                                  /* i is at most 7 */
+}
+
+int main(int argc, char **argv) {
+    char tag[8];
+    copy_tag(tag, argc &gt; 1 ? argv[1] : &quot;ok&quot;);
+    printf(&quot;%s\n&quot;, tag);
+    return 0;
+}</code></pre><figcaption>Fixed: the loop stops at 8 - 1, so at most 7 characters are copied and the terminator always fits inside the array.</figcaption></figure>
+<p>Why the fix works: the loop bound now reserves space for the terminator, so the final write is at index 7 at most. Habits that prevent off-by-ones:</p>
+<ul><li>Write loop bounds as <code>i &lt; n</code>, with <code>n</code> taken from <code>sizeof</code>, and count the terminator explicitly.</li><li>Prefer functions that take the <em>whole</em> buffer size and handle the terminator for you (<code>snprintf</code>, <code>fgets</code>).</li><li>Test with inputs of exactly the buffer size and one more. Off-by-ones hide at the boundary.</li></ul>
+<aside><strong>Key:</strong> <p>Off-by-one bugs live at the boundary. A test suite that tries length n - 1, n and n + 1 for every buffer finds most of them; AddressSanitizer turns the silent one-byte write into a loud error.</p></aside>
+<section><p><strong>Quiz:</strong> Which loop writes one byte past <code>char a[10]</code>?</p><ol type="A"><li>for (i = 0; i &lt; 10; i++) a[i] = 0;</li><li>for (i = 9; i &gt;= 0; i--) a[i] = 0;</li><li>for (i = 0; i &lt;= 10; i++) a[i] = 0;</li><li>memset(a, 0, sizeof a);</li></ol><details><summary>Answer</summary><p><strong>for (i = 0; i &lt;= 10; i++) a[i] = 0;</strong>. With &lt;= the loop runs for i = 10 as well, and a[10] is the 11th byte of a 10-byte array. The other three touch exactly indices 0 to 9.</p></details></section>
+<section><p><strong>Quiz:</strong> Why can overwriting only the lowest byte of a saved frame pointer still change where a program goes?</p><ol type="A"><li>The frame pointer is restored into rbp and later used to find the caller's saved return address, which now comes from attacker-influenced memory</li><li>It makes the CPU reset</li><li>It changes the instruction pointer immediately</li><li>It cannot; one byte is always harmless</li></ol><details><summary>Answer</summary><p><strong>The frame pointer is restored into rbp and later used to find the caller's saved return address, which now comes from attacker-influenced memory</strong>. The corrupted saved frame pointer becomes the caller's rbp. When the caller returns, it reads its saved values relative to that rbp, which now points into the buffer. Control is redirected one return later.</p></details></section>
+<p><a href="/courses/memory-safety-bugs/6">← Out-of-bounds reads: Heartbleed and why leaks matter</a>  ·  <a href="/courses/memory-safety-bugs/8">Integer overflow and signedness: when the size math lies →</a></p>
+</main></div>
+  </body>
+</html>

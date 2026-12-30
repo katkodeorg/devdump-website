@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Format string bugs: when user text becomes instructions (Memory safety bugs: overflows, use-after-free and friends, lesson 11) | DevDump</title>
+    <meta name="description" content="printf (print formatted) takes a format string, its first argument, which says how to print the remaining arguments: %d for an integer, %s for a string, %p for a pointer. The function trusts the format completely. For every % directive it fetches the next argument from where arguments are passed…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/memory-safety-bugs/11" />
+    <meta property="og:title" content="Format string bugs: when user text becomes instructions (Memory safety bugs: overflows, use-after-free and friends, lesson 11)" />
+    <meta property="og:description" content="printf (print formatted) takes a format string, its first argument, which says how to print the remaining arguments: %d for an integer, %s for a string, %p for a pointer. The function trusts the format completely. For every % directive it fetches the next argument from where arguments are passed…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/memory-safety-bugs/11" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/memory-safety-bugs.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Format string bugs: when user text becomes instructions","url":"https://devdump.katkode.com/courses/memory-safety-bugs/11","isPartOf":{"@type":"Course","name":"Memory safety bugs: overflows, use-after-free and friends","url":"https://devdump.katkode.com/courses/memory-safety-bugs"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/memory-safety-bugs.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/memory-safety-bugs">Memory safety bugs: overflows, use-after-free and friends</a> · lesson 11 of 13</p><h1>Format string bugs: when user text becomes instructions</h1>
+<p><code>printf</code> (print formatted) takes a <strong>format string</strong>, its first argument, which says how to print the remaining arguments: <code>%d</code> for an integer, <code>%s</code> for a string, <code>%p</code> for a pointer. The function trusts the format completely. For every <code>%</code> directive it fetches the next argument from where arguments are passed (registers, then the stack, on x86-64 Linux; Apple's arm64 ABI passes them all on the stack), whether or not the caller actually passed one.</p>
+<p>A <strong>format string bug</strong> (CWE-134, <em>Use of Externally-Controlled Format String</em>) is passing user text <em>as</em> the format: <code>printf(name)</code> instead of <code>printf(&quot;%s&quot;, name)</code>. Any <code>%</code> in the user's text becomes an instruction.</p>
+<figure><pre><code>#include &lt;stdio.h&gt;
+
+void log_user(const char *name) {
+    printf(name);              /* the user's text is the format */
+    printf(&quot;\n&quot;);
+}
+
+int main(int argc, char **argv) {
+    log_user(argc &gt; 1 ? argv[1] : &quot;ana&quot;);
+    return 0;
+}</code></pre><figcaption>Vulnerable: the user's name is used as the format string.</figcaption></figure>
+<figure><p><strong>Animation: printf reading arguments nobody passed</strong></p><ol><li>Input &quot;ana&quot;: no % signs, so the format just prints itself.</li><li>Input &quot;%p %p %p&quot;: printf sees three directives and fetches three pointer arguments. None were passed.</li><li>It prints whatever was in those argument locations. In one run these looked like stack and library addresses. A leak, from one line of logging.</li><li>The %n directive goes further: it writes the number of characters printed so far to the address given by the next argument. With user-controlled %n, the print call can write to memory.</li></ol></figure>
+<figure><p><strong>Animation: Where printf looks for its arguments</strong></p><ol><li>Simplified view of the argument area when log_user calls printf(name). Only the format pointer was passed; the next slots hold leftovers.</li><li>First %p: printf takes the next slot as argument 1 and prints it.</li><li>Second and third %p: it keeps walking. More % signs read further.</li><li>Fixed call printf(&quot;%s&quot;, name) plus a newline: the format is a constant with one %s, and name is passed as that one argument. The user's % signs are printed as plain characters.</li></ol></figure>
+<p>The Linux <code>printf</code> manual page states the risk plainly: code such as <code>printf(foo);</code> often indicates a bug, and if <code>foo</code> comes from untrusted input it may contain <code>%n</code>, &quot;causing the printf() call to write to memory and creating a security hole.&quot; The CS161 notes summarize: with a format string bug, assume the attacker can read memory and can take control of the program.</p>
+<figure><pre><code>#include &lt;stdio.h&gt;
+
+void log_user(const char *name) {
+    printf(&quot;%s\n&quot;, name);      /* fixed format; name is only data */
+}
+
+int main(int argc, char **argv) {
+    log_user(argc &gt; 1 ? argv[1] : &quot;ana&quot;);
+    return 0;
+}
+
+/* ./ff '%p %p %p'  prints:  %p %p %p */</code></pre><figcaption>Fixed: the format is a string literal and the user's text is only data.</figcaption></figure>
+<p>Why the fix works: <code>printf</code> interprets only its first argument. When that argument is a constant you wrote, user input can never add directives. The same applies to every function in the family: <code>fprintf</code>, <code>sprintf</code>, <code>snprintf</code>, <code>syslog</code> (the Unix call that writes to the system log), and your own wrappers.</p>
+<p>This bug class is unusually easy to catch at compile time. Clang enables <code>-Wformat-security</code> by default and printed for this program: <em>format string is not a string literal (potentially insecure)</em>, with a note suggesting <code>&quot;%s&quot;, </code>. Turning that warning into an error (<code>-Werror=format-security</code>) stops the bug from being merged at all.</p>
+<aside><strong>Tip:</strong> <p>Defender view. <strong>Prevent</strong>: never pass non-literal format strings; make <code>-Werror=format-security</code> part of the build; mark your own printf-style functions with <code>__attribute__((format(printf, 1, 2)))</code> so the compiler checks their callers too. <strong>Detect</strong>: log lines containing raw <code>%p</code>, <code>%x</code> or <code>%n</code> sequences, or hex addresses where a name should be, suggest someone is probing. <strong>Respond</strong>: fix the call site, then search for other calls whose format is not a quoted string.</p></aside>
+<section><p><strong>Quiz:</strong> Which call is safe when <code>msg</code> comes from a network client?</p><ol type="A"><li>printf(msg);</li><li>syslog(LOG_INFO, msg);</li><li>fprintf(stderr, &quot;%s&quot;, msg);</li><li>sprintf(out, msg);</li></ol><details><summary>Answer</summary><p><strong>fprintf(stderr, &quot;%s&quot;, msg);</strong>. Only fprintf with a literal &quot;%s&quot; keeps msg as data. syslog and sprintf take a format string as well, so passing msg there has the same bug as printf(msg).</p></details></section>
+<section><p><strong>Quiz:</strong> Input <code>%p %p %p</code> printed three hex values. What were they?</p><ol type="A"><li>The contents of the argument registers and stack slots where printf expected arguments, left over from earlier code</li><li>Random numbers generated by printf</li><li>The addresses of the three % signs</li><li>An error message</li></ol><details><summary>Answer</summary><p><strong>The contents of the argument registers and stack slots where printf expected arguments, left over from earlier code</strong>. printf fetched three pointer-sized arguments from where arguments live. Since none were passed, it read leftovers, which here included stack and library addresses. That is an information leak.</p></details></section>
+<p><a href="/courses/memory-safety-bugs/10">← Uninitialized memory and type confusion</a>  ·  <a href="/courses/memory-safety-bugs/12">Finding memory bugs: warnings, sanitizers, Valgrind and fuzzing →</a></p>
+</main></div>
+  </body>
+</html>

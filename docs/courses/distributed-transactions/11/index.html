@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Spanner's timestamps: prepare times, commit wait and safe time (Distributed transactions: 2PC, Percolator and Spanner, lesson 11) | DevDump</title>
+    <meta name="description" content="The Clocks (Lamport, hybrid logical clocks) course (its last lesson) covered TrueTime: TT.now() returns an interval earliest, latest that contains the true time, and two rules give external consistency (if T1 commits before T2 starts, T1's timestamp is smaller). Start: the coordinator leader picks…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/distributed-transactions/11" />
+    <meta property="og:title" content="Spanner's timestamps: prepare times, commit wait and safe time (Distributed transactions: 2PC, Percolator and Spanner, lesson 11)" />
+    <meta property="og:description" content="The Clocks (Lamport, hybrid logical clocks) course (its last lesson) covered TrueTime: TT.now() returns an interval earliest, latest that contains the true time, and two rules give external consistency (if T1 commits before T2 starts, T1's timestamp is smaller). Start: the coordinator leader picks…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/distributed-transactions/11" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/distributed-transactions.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Spanner's timestamps: prepare times, commit wait and safe time","url":"https://devdump.katkode.com/courses/distributed-transactions/11","isPartOf":{"@type":"Course","name":"Distributed transactions: 2PC, Percolator and Spanner","url":"https://devdump.katkode.com/courses/distributed-transactions"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/distributed-transactions.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/distributed-transactions">Distributed transactions: 2PC, Percolator and Spanner</a> · lesson 11 of 14</p><h1>Spanner's timestamps: prepare times, commit wait and safe time</h1>
+<p>The <em>Clocks (Lamport, hybrid logical clocks)</em> course (its last lesson) covered TrueTime: <code>TT.now()</code> returns an interval [earliest, latest] that contains the true time, and two rules give <strong>external consistency</strong> (if T1 commits before T2 starts, T1's timestamp is smaller). <strong>Start:</strong> the coordinator leader picks a commit timestamp no less than <code>TT.now().latest</code>, read after the commit request arrives. <strong>Commit wait:</strong> nobody may see the data until <code>TT.after(s)</code> is true, which costs about twice the clock error bound.</p>
+<p>This lesson adds what that course left out: how two-phase commit's participants feed into the timestamp, and how replicas know when they may answer a read.</p>
+<p>For a multi-group transaction the coordinator's commit timestamp $s$ must satisfy three conditions at once (paper, section 4.2.1):</p>
+<ol><li>$s \ge$ every participant's <strong>prepare timestamp</strong>;</li><li>$s &gt;$ <code>TT.now().latest</code> at the moment the coordinator received the client's commit message;</li><li>$s &gt;$ any timestamp this leader has already assigned (timestamps grow monotonically within a group, even across leader changes).</li></ol>
+<p>Each participant's prepare timestamp must in turn exceed every timestamp that participant has assigned before. Condition 1 is what lets a participant reason about a transaction whose outcome it does not know yet: its commit timestamp will be <strong>at least</strong> the prepare timestamp.</p>
+<figure><pre><code class="language-latex">s = \max\!\Big(\max_g s^{\text{prepare}}_{g},\ \ \texttt{TT.now().latest} + 1,\ \ s_{\text{last}} + 1\Big)</code></pre><figcaption>One way to satisfy all three rules with integer timestamps. Commit wait then lasts until TT.after(s).</figcaption></figure>
+<figure><p><strong>Animation: Commit timestamp example: epsilon 4 ms, clock 1 ms fast</strong></p><ol><li>Axis: true time minus 990 ms. At true time 1000 the coordinator (G1) receives the commit message and reads TT.now() = [997, 1005]: its clock says 1001, plus or minus 4. G2 and G3 start preparing.</li><li>G2 logs its prepare record through Paxos with prepare timestamp 1002; G3 uses 1004. Both send their timestamps to G1, which has them all by 1005.</li><li>G1 picks s = max(1004, 1005 + 1, previous + 1) = 1006 and logs the commit record through Paxos, overlapped with commit wait.</li><li>TT.after(1006) needs earliest = clock - 4 &gt; 1006. The clock is 1 ms fast, so that is true just after true time 1009: 9 ms after the commit message arrived. Then everyone applies at 1006.</li></ol></figure>
+<p><strong>Safe time.</strong> Any replica, not just the leader, may serve a read at timestamp $t$ if it is up to date at $t$. Each replica tracks</p>
+<p>$t_{\text{safe}} = \min(t^{\text{Paxos}}_{\text{safe}},\ t^{\text{TM}}_{\text{safe}})$</p>
+<ul><li>$t^{\text{Paxos}}_{\text{safe}}$ is the timestamp of the highest-applied Paxos write. Writes arrive in timestamp order, so nothing new will appear at or below it.</li><li>$t^{\text{TM}}_{\text{safe}}$ is infinite if no transaction is prepared in this group. Otherwise it is the smallest prepare timestamp among prepared transactions, minus 1: such a transaction may still commit at its prepare timestamp, so the replica cannot vouch for that timestamp or anything later.</li></ul>
+<section><p><strong>Predict:</strong> In the example, between 1004 and 1009 a replica of G3 has applied everything up to 1004 and holds the transfer as prepared at 1004. A snapshot read arrives at timestamp 1005. Can the replica answer, and will the answer include the transfer?</p><details><summary>Answer</summary><p>Not yet. $t^{\text{TM}}_{\text{safe}} = 1004 - 1 = 1003$, so $t_{\text{safe}} = \min(1004, 1003) = 1003 &lt; 1005$ and the read waits. While the transfer is prepared it could still commit at 1004 or 1005, which would belong in the read's snapshot.</p>
+<p>Once G3 applies the commit at 1006, the prepared transaction is gone and $t_{\text{safe}}$ moves past 1005. The read proceeds and does <strong>not</strong> include the transfer, because 1006 &gt; 1005.</p></details></section>
+<p><strong>Read-only transactions</strong> take no locks. A read-only transaction gets one timestamp $s_{\text{read}}$ and reads at it, at any replica that is up to date. Within a single group, the leader can use $s_{\text{read}}$ = LastTS(), the timestamp of the group's last committed write, if no transaction is prepared there. Across groups Spanner simply uses $s_{\text{read}}$ = <code>TT.now().latest</code>, which may wait for safe time to catch up. <strong>Snapshot reads</strong> at a timestamp in the past also run lock-free at any sufficiently up-to-date replica.</p>
+<p>The paper also notes a weakness: one prepared transaction holds back $t_{\text{safe}}$ for the whole group, even for reads of unrelated keys. The refinement is to track prepared timestamps per key range in the lock table.</p>
+<p>How much does commit wait cost in practice? Spanner's microbenchmarks (paper, Table 3) measured a one-replica write at 14.4 ms with commit wait and 9.4 ms with commit wait disabled, while a read-only transaction took about 1.4 ms. Reads stay cheap because they wait for neither locks nor commit wait.</p>
+<aside><strong>Key:</strong> <p>Prepare timestamps are lower bounds on the final commit timestamp. That single fact lets the coordinator pick a timestamp everyone can accept, and lets any replica compute up to which time it may serve reads while a 2PC is still in flight.</p></aside>
+<section><p><strong>Quiz:</strong> Participants prepared at 2010 and 2017. The coordinator read TT.now() = [2012, 2020] when the commit message arrived, and the last timestamp it assigned was 2015. With integer timestamps, what is the smallest valid commit timestamp?</p><ol type="A"><li>2017</li><li>2018</li><li>2020</li><li>2021</li></ol><details><summary>Answer</summary><p><strong>2021</strong>. s must be at least 2017 (the largest prepare timestamp), greater than 2020 (TT.now().latest) and greater than 2015. The smallest integer meeting all three is 2021.</p></details></section>
+<section><p><strong>Quiz:</strong> A replica's highest applied Paxos write is at 3050, and two transactions are prepared in its group with prepare timestamps 3040 and 3047. What is its safe time?</p><ol type="A"><li>3050</li><li>3046</li><li>3039</li><li>3040</li></ol><details><summary>Answer</summary><p><strong>3039</strong>. t_TM_safe = min(3040, 3047) - 1 = 3039 and t_Paxos_safe = 3050, so t_safe = min(3050, 3039) = 3039. Reads above 3039 must wait until the transaction prepared at 3040 resolves.</p></details></section>
+<p><a href="/courses/distributed-transactions/10">← Spanner: two-phase commit between Paxos groups</a>  ·  <a href="/courses/distributed-transactions/12">Cutting commit latency: one-phase commit and parallel commits →</a></p>
+</main></div>
+  </body>
+</html>

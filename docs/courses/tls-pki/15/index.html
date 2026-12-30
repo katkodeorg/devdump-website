@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Mutual TLS and running your own internal CA (TLS and PKI in practice, lesson 15) | DevDump</title>
+    <meta name="description" content="So far only the server proved its identity. In mutual TLS (mTLS) the client does too. In TLS 1.3 the server adds a CertificateRequest message after EncryptedExtensions; the client then sends its own Certificate and CertificateVerify (signed with the context string TLS 1.3, client…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/tls-pki/15" />
+    <meta property="og:title" content="Mutual TLS and running your own internal CA (TLS and PKI in practice, lesson 15)" />
+    <meta property="og:description" content="So far only the server proved its identity. In mutual TLS (mTLS) the client does too. In TLS 1.3 the server adds a CertificateRequest message after EncryptedExtensions; the client then sends its own Certificate and CertificateVerify (signed with the context string TLS 1.3, client…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/tls-pki/15" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/tls-pki.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Mutual TLS and running your own internal CA","url":"https://devdump.katkode.com/courses/tls-pki/15","isPartOf":{"@type":"Course","name":"TLS and PKI in practice","url":"https://devdump.katkode.com/courses/tls-pki"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/tls-pki.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/tls-pki">TLS and PKI in practice</a> · lesson 15 of 18</p><h1>Mutual TLS and running your own internal CA</h1>
+<p>So far only the server proved its identity. In <strong>mutual TLS</strong> (mTLS) the client does too. In TLS 1.3 the server adds a <strong>CertificateRequest</strong> message after EncryptedExtensions; the client then sends its own Certificate and CertificateVerify (signed with the context string <code>TLS 1.3, client CertificateVerify</code>) before its Finished. Both sides end up holding a verified certificate of the other.</p>
+<p>Browsers rarely use client certificates, but machines do: service-to-service calls inside a company or a cloud cluster, devices talking to their backend, partner APIs.</p>
+<p>Those certificates should not come from a public CA. Public certificates are logged in CT for the world to read, must follow public validation rules and cannot name internal hosts. Instead you run a <strong>private PKI</strong>: your own root, your own intermediates, trusted only by your own machines. That makes you the CA, with a CA's duties:</p>
+<ul><li><strong>Protect the root</strong>: keep it offline (or in an HSM) and use it only to sign intermediates.</li><li><strong>Constrain it</strong>: a <strong>name constraints</strong> extension (RFC 5280) limits which names the CA may ever issue for, so a stolen internal CA cannot impersonate your bank.</li><li><strong>Short lifetimes and automation</strong>: issue certificates valid for days, renewed automatically (ACME also works for internal CAs), so revocation matters less.</li><li><strong>Distribute trust carefully</strong>: every machine that trusts your root trusts everything it signs. Installing a root on employee laptops, as TLS-intercepting corporate proxies require, means that proxy can read all their HTTPS traffic; guard such a CA like the crown jewels.</li></ul>
+<figure><p><strong>Animation: An internal PKI for service-to-service mTLS</strong></p><ol><li>An offline root signs one issuing CA. The root's certificate is installed only on company machines; it is never in public trust stores.</li><li>The issuing CA (online, ideally HSM-backed) hands each service a short-lived certificate naming it, for example billing.internal.example, usable for both server and client authentication.</li><li>Services call each other over mTLS. Each verifies the other's chain back to the internal root and checks the name: billing accepts calls from orders because orders proved who it is.</li><li>An attacker on the network without a certificate from this CA cannot connect at all: the server's CertificateRequest demands one, and the handshake fails.</li><li>If the issuing CA is stolen, name constraints stop it signing for anything outside .internal.example; short lifetimes mean its existing certificates soon expire.</li></ol></figure>
+<figure><pre><code># 1. internal root CA: may only issue for *.internal.example
+#    (10 years of P-256 runs past 2035, when NIST IR 8547 disallows ECC:
+#    plan a post-quantum successor root before then)
+openssl req -x509 -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
+  -keyout ca.key -out ca.pem -days 3650 -subj &quot;/CN=Example Internal Root&quot; \
+  -addext &quot;basicConstraints=critical,CA:TRUE&quot; \
+  -addext &quot;keyUsage=critical,keyCertSign,cRLSign&quot; \
+  -addext &quot;nameConstraints=critical,permitted;DNS:.internal.example&quot;
+
+# 2. a 7-day certificate for one service, usable as server and client
+openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
+  -keyout svc.key -out svc.csr -subj &quot;/CN=billing&quot;
+openssl x509 -req -in svc.csr -CA ca.pem -CAkey ca.key -days 7 -out svc.pem \
+  -extfile &lt;(printf &quot;subjectAltName=DNS:billing.internal.example
+extendedKeyUsage=serverAuth,clientAuth
+keyUsage=critical,digitalSignature
+authorityKeyIdentifier=keyid
+subjectKeyIdentifier=hash&quot;)
+
+openssl verify -CAfile ca.pem svc.pem      # svc.pem: OK
+# A cert from this CA for www.bank.example fails:
+#   error 47 at 0 depth lookup: permitted subtree violation</code></pre><figcaption>Runnable (bash, OpenSSL 3 or later). A toy internal CA with name constraints, and one service certificate. The authority and subject key identifiers matter: without them, Python 3.13+ rejects the chain with &quot;Missing Authority Key Identifier&quot;, because its default context enables strict X.509 checks.</figcaption></figure>
+<figure><pre><code>import socket, ssl, threading
+
+# Server: present our cert AND demand one from the client
+srv = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+srv.load_cert_chain(&quot;svc.pem&quot;, &quot;svc.key&quot;)
+srv.load_verify_locations(&quot;ca.pem&quot;)      # trust only the internal CA
+srv.verify_mode = ssl.CERT_REQUIRED      # no client cert, no connection
+
+listener = socket.create_server((&quot;127.0.0.1&quot;, 8443))
+def serve():
+    conn, _ = listener.accept()
+    with srv.wrap_socket(conn, server_side=True) as tls:
+        peer = tls.getpeercert()
+        print(&quot;server sees client:&quot;, dict(x[0] for x in peer[&quot;subject&quot;]))
+        tls.sendall(b&quot;hello, billing&quot;)
+threading.Thread(target=serve).start()
+
+# Client: verify the server against the internal CA, send our cert
+cli = ssl.create_default_context(cafile=&quot;ca.pem&quot;)
+cli.load_cert_chain(&quot;svc.pem&quot;, &quot;svc.key&quot;)
+with socket.create_connection((&quot;127.0.0.1&quot;, 8443)) as raw:
+    with cli.wrap_socket(raw, server_hostname=&quot;billing.internal.example&quot;) as tls:
+        print(&quot;client got:&quot;, tls.recv(100), tls.version())
+
+# server sees client: {'commonName': 'billing'}
+# client got: b'hello, billing' TLSv1.3</code></pre><figcaption>Runnable after the script above. Server and client use the same toy certificate for brevity; real services each get their own. Remove load_cert_chain from the client and the server's handshake fails with a certificate-required alert.</figcaption></figure>
+<aside><strong>Key:</strong> <p>mTLS answers &quot;which service is calling?&quot;. It does not answer &quot;is this service allowed to do this?&quot;. Authorization (orders may charge, but not refund) is still your application's job, keyed on the verified identity.</p></aside>
+<section><p><strong>Quiz:</strong> Why should a company's internal root CA include a name constraints extension?</p><ol type="A"><li>So that if the CA or one of its subordinates is misused, it cannot issue certificates trusted for names outside the company's domains, such as public banking sites</li><li>To make certificates smaller</li><li>Because public CAs require it</li><li>To enable mTLS</li></ol><details><summary>Answer</summary><p><strong>So that if the CA or one of its subordinates is misused, it cannot issue certificates trusted for names outside the company's domains, such as public banking sites</strong>. Every machine that installs the root trusts what it signs. Name constraints cap that trust to the names you actually own, which limits the damage of a compromise. OpenSSL rejected the out-of-scope certificate with a permitted subtree violation.</p></details></section>
+<section><p><strong>Quiz:</strong> In TLS 1.3 mTLS, which message tells the client it must present a certificate?</p><ol type="A"><li>ClientHello</li><li>NewSessionTicket</li><li>Finished</li><li>CertificateRequest from the server</li></ol><details><summary>Answer</summary><p><strong>CertificateRequest from the server</strong>. The server sends CertificateRequest after EncryptedExtensions. The client answers with Certificate and CertificateVerify before its Finished.</p></details></section>
+<p><a href="/courses/tls-pki/14">← HSTS, preloading and why key pinning fell out of favour</a>  ·  <a href="/courses/tls-pki/16">Heartbleed: trusting a length field in OpenSSL →</a></p>
+</main></div>
+  </body>
+</html>

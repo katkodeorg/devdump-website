@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>FFI in a real project: bindgen, build scripts, callbacks and panics (C and Rust: from malloc and free to ownership and unsafe, lesson 8) | DevDump</title>
+    <meta name="description" content="Lesson 7 declared one libc function by hand. A real C library arrives as a header with many functions, .c files to compile, opaque handles (a struct the header names but never defines, so callers can only hold pointers to it) and callbacks. The tiny example is a ring buffer: a fixed-capacity queue…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/c-and-rust/8" />
+    <meta property="og:title" content="FFI in a real project: bindgen, build scripts, callbacks and panics (C and Rust: from malloc and free to ownership and unsafe, lesson 8)" />
+    <meta property="og:description" content="Lesson 7 declared one libc function by hand. A real C library arrives as a header with many functions, .c files to compile, opaque handles (a struct the header names but never defines, so callers can only hold pointers to it) and callbacks. The tiny example is a ring buffer: a fixed-capacity queue…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/c-and-rust/8" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/c-and-rust.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"FFI in a real project: bindgen, build scripts, callbacks and panics","url":"https://devdump.katkode.com/courses/c-and-rust/8","isPartOf":{"@type":"Course","name":"C and Rust: from malloc and free to ownership and unsafe","url":"https://devdump.katkode.com/courses/c-and-rust"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/c-and-rust.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/c-and-rust">C and Rust: from malloc and free to ownership and unsafe</a> · lesson 8 of 8</p><h1>FFI in a real project: bindgen, build scripts, callbacks and panics</h1>
+<p>Lesson 7 declared one libc function by hand. A real C library arrives as a header with many functions, <code>.c</code> files to compile, <strong>opaque handles</strong> (a struct the header names but never defines, so callers can only hold pointers to it) and callbacks. The tiny example is a <strong>ring buffer</strong>: a fixed-capacity queue stored in an array whose end wraps around to the start.</p>
+<figure><pre><code>#include &lt;stddef.h&gt;
+
+typedef struct ring ring;                 /* opaque: fields hidden from users */
+
+ring *rb_new(size_t cap);                 /* NULL if out of memory */
+int   rb_push(ring *rb, int value);       /* 0 ok, -1 full */
+int   rb_pop(ring *rb, int *out);         /* 0 ok, -1 empty */
+void  rb_for_each(const ring *rb, void (*cb)(int value, void *user), void *user);
+void  rb_free(ring *rb);</code></pre><figcaption>csrc/ring.h. The 40-line ring.c behind it mallocs the struct and an int array, and rb_free frees both. <code>void *user</code> is C's way to hand the callback some context.</figcaption></figure>
+<p>Three tools turn this into a Rust crate. A <strong>build script</strong> is a <code>build.rs</code> file at the package root that Cargo compiles and runs before building the package; it talks to Cargo by printing lines that start with <code>cargo::</code> and writes generated files to <code>OUT_DIR</code>. The <strong>cc</strong> crate compiles C files with the platform's compiler into a <strong>static archive</strong> (a <code>.a</code> bundle of object files linked into the final binary). <strong>bindgen</strong> reads a C header through libclang and generates the matching Rust declarations; <strong>libclang</strong> is the clang compiler's C parser packaged as a library. Both go under <code>[build-dependencies]</code>.</p>
+<figure><pre><code>use std::{env, path::PathBuf};
+
+fn main() {
+    // 1. Compile the C file into libring.a and tell rustc to link it.
+    cc::Build::new().file(&quot;csrc/ring.c&quot;).compile(&quot;ring&quot;);
+
+    // 2. Generate Rust declarations from the header.
+    let bindings = bindgen::Builder::default()
+        .header(&quot;csrc/ring.h&quot;)
+        .allowlist_function(&quot;rb_.*&quot;)
+        .generate()
+        .expect(&quot;bindgen failed&quot;);
+    let out = PathBuf::from(env::var(&quot;OUT_DIR&quot;).unwrap());
+    bindings.write_to_file(out.join(&quot;bindings.rs&quot;)).unwrap();
+
+    // 3. Rerun only when the C side changes.
+    println!(&quot;cargo::rerun-if-changed=csrc/ring.c&quot;);
+    println!(&quot;cargo::rerun-if-changed=csrc/ring.h&quot;);
+}</code></pre><figcaption>build.rs, built and run as shown. bindgen needs libclang installed on the build machine; on macOS the Xcode command line tools provide it.</figcaption></figure>
+<figure><p><strong>Animation: cargo build for a crate that wraps C</strong></p><ol><li>Before compiling the crate, Cargo builds and runs <code>build.rs</code>. Its dependencies (<code>cc</code>, <code>bindgen</code>) come from <code>[build-dependencies]</code>, separate from the crate's own.</li><li>The <code>cc</code> crate invokes the platform C compiler on ring.c and archives the result as libring.a, then prints the <code>cargo:</code> lines (the older one-colon form Cargo still accepts) that tell rustc to link it.</li><li><code>bindgen</code> parses ring.h with libclang (the C compiler's parser as a library) and writes Rust <code>extern</code> declarations to bindings.rs in <code>OUT_DIR</code>, the build script's output folder.</li><li>rustc compiles the crate with <code>include!</code> pulling in bindings.rs, and the linker combines it with libring.a into one executable. Change ring.c and <code>rerun-if-changed</code> makes Cargo rerun the script.</li></ol></figure>
+<figure><pre><code>/* automatically generated by rust-bindgen 0.73.2 */
+
+#[repr(C)]
+#[derive(Debug)]
+pub struct ring {
+    _unused: [u8; 0],
+}
+unsafe extern &quot;C&quot; {
+    pub fn rb_new(cap: usize) -&gt; *mut ring;
+}
+unsafe extern &quot;C&quot; {
+    pub fn rb_push(rb: *mut ring, value: ::std::os::raw::c_int) -&gt; ::std::os::raw::c_int;
+}
+unsafe extern &quot;C&quot; {
+    pub fn rb_for_each(
+        rb: *const ring,
+        cb: ::std::option::Option&lt;
+            unsafe extern &quot;C&quot; fn(value: ::std::os::raw::c_int, user: *mut ::std::os::raw::c_void),
+        &gt;,
+        user: *mut ::std::os::raw::c_void,
+    );
+}
+// rb_pop and rb_free follow the same pattern</code></pre><figcaption>Real bindgen output, abridged. The opaque struct becomes a zero-size type you can only point at, size_t becomes usize, and the nullable callback becomes Option&lt;extern fn&gt; (lesson 7: None is NULL).</figcaption></figure>
+<p>The generated items are all unsafe raw C. The safe layer is hand-written, following lesson 7's shape. <code>Ring</code> owns a <code>NonNull&lt;ffi::ring&gt;</code>: <code>new</code> turns a NULL from <code>rb_new</code> into <code>None</code>, and <code>Drop</code> calls <code>rb_free</code> exactly once. The type is not <code>Clone</code>, so two owners of one handle, and with them a double free, cannot be written in safe code. Raw pointers are not Send, so <code>Ring</code> is not Send either until you check that the C library tolerates use from another thread.</p>
+<figure><pre><code>mod ffi {
+    #![allow(non_camel_case_types)]
+    include!(concat!(env!(&quot;OUT_DIR&quot;), &quot;/bindings.rs&quot;));
+}
+
+pub struct Ring(NonNull&lt;ffi::ring&gt;); // owns the C object
+
+impl Ring {
+    pub fn new(cap: usize) -&gt; Option&lt;Ring&gt; {
+        // SAFETY: rb_new has no preconditions; it returns NULL on failure.
+        NonNull::new(unsafe { ffi::rb_new(cap) }).map(Ring)
+    }
+    pub fn push(&amp;mut self, v: i32) -&gt; Result&lt;(), i32&gt; {
+        // SAFETY: self.0 is a live ring from rb_new, not yet freed.
+        if unsafe { ffi::rb_push(self.0.as_ptr(), v) } == 0 { Ok(()) } else { Err(v) }
+    }
+}
+
+impl Drop for Ring {
+    fn drop(&amp;mut self) {
+        // SAFETY: we own the ring and free it exactly once.
+        unsafe { ffi::rb_free(self.0.as_ptr()) }
+    }
+}</code></pre><figcaption>The wrapper (pop is similar). With cap 3, pushing 10, 20, 30, 40 printed <code>full, dropped 40</code>; pop returned Some(10); pushing 50 left 20, 30, 50.</figcaption></figure>
+<p>Callbacks are where FFI gets interesting. C can call only a plain function pointer, but a Rust closure is a struct of captured variables plus code. The standard bridge is a <strong>trampoline</strong>: a generic <code>extern &quot;C&quot; fn trampoline&lt;F&gt;</code> that C can call, which casts the <code>void *user</code> argument back to the closure and calls it. The Rustonomicon's FFI chapter shows the same idea with a pointer to a Rust object. The pointer is valid only as long as the Rust value lives: here C uses it only during <code>rb_for_each</code>, so a stack variable is enough. To keep a panic out of C, the trampoline runs the closure inside <code>std::panic::catch_unwind</code>, which turns a panic into an <code>Err</code> value; <code>AssertUnwindSafe</code> is the wrapper that tells the compiler the captured state may be observed after a panic.</p>
+<figure><p><strong>Animation: A Rust closure called back from C</strong></p><ol><li>The ring holds 20, 30, 50. <code>for_each</code> passes C two things: the address of <code>trampoline::&lt;F&gt;</code>, a plain <code>extern &quot;C&quot;</code> function, and <code>&amp;mut ctx</code> cast to <code>void *</code>.</li><li>C knows nothing about closures. It calls the function pointer with the element and the opaque <code>user</code> pointer it was given.</li><li>The trampoline casts <code>user</code> back to <code>&amp;mut Ctx&lt;F&gt;</code> (sound only because it really is one, alive for the whole call) and calls the closure.</li><li>The same round trip for 30 and 50. The closure's captured <code>sum</code> reaches 100.</li><li>C returns. Rust's <code>ctx</code> is still on the stack, so the pointer C held was valid throughout, and C kept no copy of it.</li><li>If the closure panics, the trampoline's <code>catch_unwind</code> stops the panic before it reaches C's frame and stores it in ctx; <code>for_each</code> re-raises it with <code>resume_unwind</code> after C has returned.</li></ol></figure>
+<section><p><strong>Predict:</strong> Suppose the trampoline simply calls the closure, with no <code>catch_unwind</code>, and the closure panics on the value 50. The panic tries to unwind out of the <code>extern &quot;C&quot;</code> trampoline toward <code>rb_for_each</code>, a C frame. What happens?</p><details><summary>Answer</summary><p>The process <strong>aborts</strong>. Our run printed the panic message <code>bad value 50</code>, then <code>panic in a function that cannot unwind</code> and <code>thread caused non-unwinding panic. aborting.</code>, and exited with status 134 (SIGABRT). <code>Ring</code>'s Drop never ran.</p>
+<p>The Rustonomicon states the rule: when a Rust panic reaches an ABI boundary that is not allowed to unwind, such as <code>extern &quot;C&quot;</code>, the process aborts safely. A foreign exception (from C++) crossing into Rust that way is undefined behavior.</p></details></section>
+<figure><pre><code>pub fn for_each&lt;F: FnMut(i32)&gt;(&amp;self, f: F) {
+    struct Ctx&lt;F&gt; { f: F, panic: Option&lt;Box&lt;dyn Any + Send&gt;&gt; }
+
+    unsafe extern &quot;C&quot; fn trampoline&lt;F: FnMut(i32)&gt;(v: c_int, user: *mut c_void) {
+        // SAFETY: user is the &amp;mut Ctx&lt;F&gt; passed below, alive during the call.
+        let ctx = unsafe { &amp;mut *(user as *mut Ctx&lt;F&gt;) };
+        if ctx.panic.is_some() { return; }        // skip the rest after a panic
+        if let Err(p) = catch_unwind(AssertUnwindSafe(|| (ctx.f)(v))) {
+            ctx.panic = Some(p);                  // never unwind into C
+        }
+    }
+
+    let mut ctx = Ctx { f, panic: None };
+    // SAFETY: live ring; &amp;mut ctx outlives the call and C keeps no copy.
+    unsafe {
+        ffi::rb_for_each(self.0.as_ptr(), Some(trampoline::&lt;F&gt;),
+                         &amp;mut ctx as *mut Ctx&lt;F&gt; as *mut c_void);
+    }
+    if let Some(p) = ctx.panic { resume_unwind(p); } // C frames are gone now
+}</code></pre><figcaption>Panic-safe version (imports of <code>Any</code>, <code>c_int</code>, <code>c_void</code>, <code>catch_unwind</code>, <code>resume_unwind</code> and <code>AssertUnwindSafe</code> omitted). <code>r.for_each(|v| sum += v)</code> gave sum 100; the panicking closure now ends in an ordinary panic (exit status 101) that runs Ring's Drop on the way out.</figcaption></figure>
+<p>The other choice is <code>extern &quot;C-unwind&quot;</code>, which declares that unwinding may cross the boundary. Use it only when the other side is built to be unwound through, such as C++ code that should run its destructors; for plain C, catch the panic. Note that a crate built with <code>panic=abort</code> aborts at the panic itself, whatever the ABI.</p>
+<p>Strings that C owns come back as <code>const char *</code>. <a href="https://doc.rust-lang.org/std/ffi/struct.CStr.html"><code>CStr::from_ptr</code></a> wraps one without copying or taking ownership: the borrowed counterpart of lesson 7's <code>CString</code>. Its contract: a NUL terminator inside one allocation, a non-null pointer, and no mutation while borrowed. The returned lifetime is inferred, so the docs advise tying it to the owner. Copy out with <code>to_owned()</code> or <code>to_string_lossy().into_owned()</code> (<code>to_str()</code> alone only borrows), then free the original with the library's own function.</p>
+<p>The reverse direction, C calling Rust, uses <code>#[unsafe(no_mangle)] pub extern &quot;C&quot; fn</code> in a crate built as <code>crate-type = [&quot;staticlib&quot;]</code>. <strong>cbindgen</strong>, from Mozilla, generates the C header from the Rust source, so the two cannot drift apart.</p>
+<figure><pre><code>// src/lib.rs
+/// # Safety
+/// `data` must point to `len` readable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern &quot;C&quot; fn checksum(data: *const u8, len: usize) -&gt; u32 {
+    if data.is_null() { return 0; }
+    // SAFETY: the caller promises data is valid for len bytes.
+    let bytes = unsafe { std::slice::from_raw_parts(data, len) };
+    bytes.iter().map(|&amp;b| b as u32).sum()
+}
+
+// cbindgen --lang c -o checksum.h   generated, among the includes:
+//   uint32_t checksum(const uint8_t *data, uintptr_t len);
+
+// main.c: printf(&quot;%u\n&quot;, checksum(msg, 5));   with msg = &quot;hello&quot;
+// clang main.c target/release/libchecksum.a -o main &amp;&amp; ./main
+// 532</code></pre><figcaption>Ran with cbindgen 0.29.4: 532 is the sum of the bytes of hello. cbindgen also copies the doc comment into the header.</figcaption></figure>
+<aside><strong>Tip:</strong> <p>Checklist for wrapping a C library: build.rs with cc and bindgen; a private ffi module; one owning struct per handle with Drop calling the library's free; NULL mapped to None and error codes to Result; callbacks through a trampoline that catches panics; Send and Sync added only after reading the library's threading rules.</p></aside>
+<section><p><strong>Quiz:</strong> A C library's <code>rb_set_listener(rb, cb, user)</code> stores the callback and <code>user</code> pointer and calls them later, on every push. Your wrapper passes <code>&amp;mut closure</code> from a local variable, as <code>for_each</code> does. What goes wrong?</p><ol type="A"><li>Nothing: the closure is captured by value inside the trampoline</li><li>When the wrapper function returns, the closure is gone but C still holds <code>user</code>; the next push calls through a dangling pointer</li><li>It fails to compile because <code>&amp;mut</code> cannot be cast to <code>*mut c_void</code></li><li>C copies the closure into its own memory, so it is merely leaked</li></ol><details><summary>Answer</summary><p><strong>When the wrapper function returns, the closure is gone but C still holds <code>user</code>; the next push calls through a dangling pointer</strong>. A raw pointer carries no lifetime, so the compiler cannot connect <code>user</code> to the local. For a stored callback, put the closure on the heap (<code>Box::into_raw</code>), keep it alive while registered, and free it with <code>Box::from_raw</code> when unregistering or in Drop.</p></details></section>
+<section><p><strong>Quiz:</strong> In which step does bindgen run, and what does it need?</p><ol type="A"><li>At build time, inside build.rs, and it needs libclang on the build machine</li><li>At run time, the first time an extern function is called</li><li>Inside rustc itself, with no extra dependency</li><li>Only once by hand; its output must be committed and it cannot run in build.rs</li></ol><details><summary>Answer</summary><p><strong>At build time, inside build.rs, and it needs libclang on the build machine</strong>. The bindgen guide describes it as a library that leverages libclang to parse C headers; called from build.rs it regenerates bindings on each relevant build. Committing pre-generated bindings is a valid alternative that avoids the libclang dependency, but it is not required.</p></details></section>
+<p><a href="/courses/c-and-rust/7">← FFI: calling C from Rust without losing track of ownership</a>  </p>
+</main></div>
+  </body>
+</html>

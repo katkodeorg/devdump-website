@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>SPDK above the driver: bdevs, NVMe-oF and io_uring as a rival (Kernel bypass: driving NICs and NVMe from user space (DPDK, SPDK), lesson 10) | DevDump</title>
+    <meta name="description" content="Lesson 9 drove an NVMe drive with nothing but queue pairs and callbacks. A real storage service needs more: four drives to split into volumes for many tenants, encryption at rest, and clients on other machines that want ordinary block devices. Without the kernel there is no block layer, no device…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/kernel-bypass/10" />
+    <meta property="og:title" content="SPDK above the driver: bdevs, NVMe-oF and io_uring as a rival (Kernel bypass: driving NICs and NVMe from user space (DPDK, SPDK), lesson 10)" />
+    <meta property="og:description" content="Lesson 9 drove an NVMe drive with nothing but queue pairs and callbacks. A real storage service needs more: four drives to split into volumes for many tenants, encryption at rest, and clients on other machines that want ordinary block devices. Without the kernel there is no block layer, no device…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/kernel-bypass/10" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/kernel-bypass.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"SPDK above the driver: bdevs, NVMe-oF and io_uring as a rival","url":"https://devdump.katkode.com/courses/kernel-bypass/10","isPartOf":{"@type":"Course","name":"Kernel bypass: driving NICs and NVMe from user space (DPDK, SPDK)","url":"https://devdump.katkode.com/courses/kernel-bypass"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/kernel-bypass.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/kernel-bypass">Kernel bypass: driving NICs and NVMe from user space (DPDK, SPDK)</a> · lesson 10 of 11</p><h1>SPDK above the driver: bdevs, NVMe-oF and io_uring as a rival</h1>
+<p>Lesson 9 drove an NVMe drive with nothing but queue pairs and callbacks. A real storage service needs more: four drives to split into volumes for many tenants, encryption at rest, and clients on other machines that want ordinary block devices. Without the kernel there is no block layer, no device mapper and no filesystem to provide that. SPDK rebuilds the layers it needs in user space, in the same polled, shared-nothing style.</p>
+<p>The base is the <strong>event framework</strong>: one thread per core, called a <strong>reactor</strong>, each with a lock-free queue of incoming <em>events</em> (a function pointer plus arguments) that other cores can post to, and a set of <strong>pollers</strong>, functions called on every loop iteration that check hardware instead of waiting for interrupts. It is the message-passing design of lesson 5 turned into an application skeleton.</p>
+<p>On top sits the <strong>bdev</strong> (block device) layer, which SPDK describes as the equivalent of the kernel's block layer. Every module presents the same API (read, write, unmap and so on), with request queueing, timeouts, resets and multiple lockless queues for sending I/O:</p>
+<ul><li><strong>NVMe bdevs</strong> for local PCIe drives through SPDK's own driver, or for remote namespaces reached over NVMe over Fabrics (NVMe-oF, the NVMe command set carried over a network such as TCP or RDMA);</li><li><strong>malloc</strong> (a RAM disk carved from SPDK's hugepages) and <strong>null</strong> bdevs for testing;</li><li><strong>AIO</strong> bdevs, which reach a kernel block device or file through Linux AIO with O_DIRECT;</li><li>Ceph RBD, virtio and others.</li></ul>
+<p>Virtual bdevs stack on top of other bdevs: logical volumes (lvol), GPT partitions, a <strong>crypto</strong> bdev that encrypts everything written through it, a <strong>delay</strong> bdev that injects latency for testing. Everything is configured at run time with JSON-RPC calls, usually through <code>scripts/rpc.py</code>.</p>
+<figure><p><strong>Animation: Building a disaggregated storage target out of bdevs</strong></p><ol><li>bdev_nvme_attach_controller binds SPDK's NVMe driver to the drive and creates one bdev per namespace, NVMe1n1.</li><li>An lvol store on top of NVMe1n1 manages space, and each logical volume in it, like lvs/lvol1, is itself a new bdev.</li><li>The NVMe-oF target exports the lvol as namespace 1 of subsystem cnode1 and listens on TCP port 4420. Only bdevs are visible to it, so any stack of bdevs can be exported.</li><li>A remote Linux host connects with its own kernel NVMe-oF driver and sees an ordinary /dev/nvme device. Each I/O crosses the network, then the target's reactors and bdevs, then the SSD.</li></ol></figure>
+<figure><pre><code># Needs an NVMe drive bound for SPDK, hugepages and root.
+# RPC names and arguments from SPDK's bdev and NVMe-oF target guides.
+build/bin/nvmf_tgt &amp;                                   # reactors start
+
+# 1. a bdev on the local drive (namespace 1 becomes bdev NVMe1n1)
+scripts/rpc.py bdev_nvme_attach_controller -b NVMe1 -t PCIe -a 0000:01:00.0
+
+# 2. carve it: an lvol store, then logical volume lvol1 (size 25, as in
+#    SPDK's own example)
+scripts/rpc.py bdev_lvol_create_lvstore NVMe1n1 lvs
+scripts/rpc.py bdev_lvol_create lvol1 25 -l lvs
+
+# 3. export it over NVMe/TCP
+scripts/rpc.py nvmf_create_transport -t TCP
+scripts/rpc.py nvmf_create_subsystem nqn.2016-06.io.spdk:cnode1 -a -s SPDK00000000000001
+scripts/rpc.py nvmf_subsystem_add_ns nqn.2016-06.io.spdk:cnode1 lvs/lvol1
+scripts/rpc.py nvmf_subsystem_add_listener nqn.2016-06.io.spdk:cnode1 -t tcp -a 192.168.100.8 -s 4420
+
+# on a client running Linux's own NVMe-oF host driver:
+nvme connect -t tcp -n nqn.2016-06.io.spdk:cnode1 -a 192.168.100.8 -s 4420</code></pre><figcaption>SPDK names each lvol bdev by the alias lvs_name/lvol_name, hence lvs/lvol1. An NVMe-oF subsystem is the exported unit, named by an NQN (NVMe Qualified Name). Swapping -t tcp for -t rdma (with an RDMA NIC) gives an NVMe over RDMA target.</figcaption></figure>
+<p>Lvols are built on <strong>blobstore</strong>, SPDK's minimal storage layer for applications that would otherwise sit on a filesystem. It is a persistent, power-fail-safe block allocator, deliberately not POSIX: no files or directories, only <em>blobs</em>, each an ordered list of <em>clusters</em> (typically 1 MiB, made of 256 pages of 4 KiB) plus key-value metadata. Blobs are read and written asynchronously in whole pages, without caching. SPDK names databases and key-value stores such as RocksDB, and storage appliances, as the intended users.</p>
+<p>The <strong>NVMe over Fabrics target</strong> (<code>nvmf_tgt</code>) is a user-space application that presents bdevs over RDMA or TCP (TCP runs on any NIC but costs more CPU per I/O; RDMA needs NICs that support it), and it is tested for interoperability with the Linux kernel's own NVMe-oF host and target. For virtual machines there is the <strong>vhost target</strong>: it exposes bdevs to QEMU guests, and because it polls for the guest's submissions it can tell the VM to skip notifications, avoiding a VM exit on every I/O. (The RDMA transport is the rdma course.)</p>
+<p>Is all this still worth it now that the kernel has io_uring, with shared rings, batching and polling? Didona et al. (<a href="https://atlarge-research.com/pdfs/2022-systor-apis.pdf">SYSTOR 2022</a>) compared SPDK, libaio and three io_uring modes doing 4 KiB random reads with fio, on two 10-core 2.2 GHz Xeon E5-2630 CPUs with 20 Intel P3600 drives rated at 320 KIOPS each. Their io_uring modes: <strong>iou</strong> (submit with a system call, wait with interrupts), <strong>iou+p</strong> (polled completions) and <strong>iou+k</strong> (a kernel thread polls the submission queue, so no system calls at all).</p>
+<p>Their findings: SPDK was fastest in every configuration and was the only one that saturated the drive with one core; iou+k came within about 10 to 20% of SPDK but needed twice as many cores; and when iou+k's kernel thread had to share its core with the application, it collapsed to 13 KIOPS.</p>
+<figure><p><strong>Animation: One core, one drive, 4 KiB random reads (Didona et al. 2022)</strong></p><ol><li>Peak with one core: SPDK 305 KIOPS, close to the drive's 320 KIOPS rating, so SPDK is limited by the drive here. The best io_uring mode reaches 171 and libaio 145, both limited by the CPU.</li><li>iou+k on one core: its kernel polling thread and fio take turns on the same CPU, and throughput collapses to 13 KIOPS. With a second core it recovers to 260 KIOPS (SPDK: 313).</li></ol></figure>
+<p>Worked example: how many cores would 10 million IOPS of 4 KiB reads take? Divide by each per-core rate, but only where the core, not the drive, was the limit.</p>
+<ul><li>Best io_uring mode, 171 KIOPS per core: 10^7 / 171,000 = 58.5, so <strong>59 cores</strong>.</li><li>libaio, 145 KIOPS: 69.0, so <strong>69 cores</strong>.</li><li>SPDK, 305 KIOPS: at most <strong>33 cores</strong>, but this is only an upper bound, because the drive capped SPDK, not the core.</li><li>SPDK's own one-thread benchmark (lesson 9): 10.39 million IOPS, so <strong>1 core</strong>, on a 4.0 GHz Xeon with SPDK's perf tool instead of fio.</li></ul>
+<p>The last two lines differ by more than 30x, and the gap is mostly setup: a core clocked 1.8 times higher (4.0 against 2.2 GHz), many fast drives, and a harness up to 2.6 times cheaper than fio (lesson 9). Compare per-core rates only from CPU-bound runs on comparable machines and tools.</p>
+<p>Didona et al. also scaled to 20 drives. There SPDK beat the second-best API by up to 50% in throughput, and iou+k stayed within 90% of SPDK only while it had twice as many cores (20 against 10). Their conclusion sets the decision rule: SPDK for the last bit of per-core efficiency, if you can give up Linux file support and write your application around SPDK's polling API; io_uring with polling when you need a filesystem or cannot dedicate cores.</p>
+<p>The kernel keeps closing in. Its I/O Passthru path sends NVMe commands through io_uring to a character device, skipping the block layer; Joshi et al. (<a href="https://www.usenix.org/conference/fast24/presentation/joshi">FAST 2024</a>) report 16% to 40% more IOPS than the io_uring block path. Its mechanics belong to the io-uring course.</p>
+<aside><strong>Key:</strong> <p>SPDK above the driver is a user-space storage stack: reactors and pollers on dedicated cores, stackable bdevs instead of the block layer, blobstore instead of a filesystem, and NVMe-oF or vhost targets to serve other machines and VMs. io_uring with polling now gets within reach, but needs more cores for the same work.</p></aside>
+<section><p><strong>Quiz:</strong> A team needs 4 KiB random reads at high IOPS for a database that stores its data in ext4 files, on a shared server where they cannot dedicate cores. Which API fits best?</p><ol type="A"><li>SPDK's NVMe driver, binding the drive to vfio-pci</li><li>io_uring with polled completions (iou+p), which keeps the filesystem and needs no extra polling cores</li><li>io_uring with SQPOLL and no spare core for its kernel thread</li><li>SPDK blobstore under ext4</li></ol><details><summary>Answer</summary><p><strong>io_uring with polled completions (iou+p), which keeps the filesystem and needs no extra polling cores</strong>. Binding the drive to SPDK removes ext4 entirely, and blobstore is not a filesystem ext4 can sit on. SQPOLL without its own core collapsed to 13 KIOPS in Didona et al. Polled io_uring keeps the files (opened with O_DIRECT, with NVMe poll queues enabled) and matches SPDK at low to medium queue depth, polling on the application's own thread only while I/O is outstanding.</p></details></section>
+<section><p><strong>Quiz:</strong> A colleague says: SPDK did 305 KIOPS on one core in the SYSTOR study, so 10 million IOPS needs 33 cores. What is wrong with that estimate?</p><ol type="A"><li>Nothing; per-core rates always scale linearly</li><li>It ignores that NVMe-oF adds a copy</li><li>305 KIOPS was limited by the drive (rated 320 KIOPS), not the core, so 33 is only an upper bound; SPDK's own CPU-bound test reached 10.39 million IOPS on one faster core</li><li>SPDK cannot use more than one core</li></ol><details><summary>Answer</summary><p><strong>305 KIOPS was limited by the drive (rated 320 KIOPS), not the core, so 33 is only an upper bound; SPDK's own CPU-bound test reached 10.39 million IOPS on one faster core</strong>. A per-core rate measures CPU cost only if the CPU was the bottleneck. With one drive per core the drive saturated first. Lesson 9's benchmark kept 21 drives busy from one 4.0 GHz thread to measure the CPU side.</p></details></section>
+<p><a href="/courses/kernel-bypass/9">← Worked example: how SPDK reaches 10 million IOPS on one thread</a>  ·  <a href="/courses/kernel-bypass/11">The price of bypass, and when to choose something else →</a></p>
+</main></div>
+  </body>
+</html>

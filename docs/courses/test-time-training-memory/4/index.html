@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Build a TTT-Linear layer: inner loop, dual form and outer gradient (Test-time training and learned memory: TTT layers and Titans, lesson 4) | DevDump</title>
+    <meta name="description" content="Every number so far was computed for you. This lesson writes the layer yourself, about 60 lines of PyTorch that run on a laptop CPU, and tests three claims the course has leaned on: the dual form gives the same outputs as the primal form, the outer loop is ordinary backprop, and whether smaller…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/test-time-training-memory/4" />
+    <meta property="og:title" content="Build a TTT-Linear layer: inner loop, dual form and outer gradient (Test-time training and learned memory: TTT layers and Titans, lesson 4)" />
+    <meta property="og:description" content="Every number so far was computed for you. This lesson writes the layer yourself, about 60 lines of PyTorch that run on a laptop CPU, and tests three claims the course has leaned on: the dual form gives the same outputs as the primal form, the outer loop is ordinary backprop, and whether smaller…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/test-time-training-memory/4" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/test-time-training-memory.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Build a TTT-Linear layer: inner loop, dual form and outer gradient","url":"https://devdump.katkode.com/courses/test-time-training-memory/4","isPartOf":{"@type":"Course","name":"Test-time training and learned memory: TTT layers and Titans","url":"https://devdump.katkode.com/courses/test-time-training-memory"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/test-time-training-memory.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/test-time-training-memory">Test-time training and learned memory: TTT layers and Titans</a> · lesson 4 of 8</p><h1>Build a TTT-Linear layer: inner loop, dual form and outer gradient</h1>
+<p>Every number so far was computed for you. This lesson writes the layer yourself, about 60 lines of PyTorch that run on a laptop CPU, and tests three claims the course has leaned on: the dual form gives the same outputs as the primal form, the outer loop is ordinary backprop, and whether smaller mini-batches remember better. The official <a href="https://github.com/test-time-training/ttt-lm-pytorch">ttt-lm-pytorch</a> code is the reference; this version keeps one head and drops the Mamba-style backbone.</p>
+<p>Two conventions change from lesson 2. Tokens are rows, as in PyTorch, so the model computes $z = kW$ and the gradient of $\tfrac{1}{2}\|z - v\|^2$ with respect to $W$ is $k^\top e$ with error $e = z - v$: the transpose of lesson 2's error times key. The inner learning rate is the official code's choice, a base of 1 divided by the head dimension, times a sigmoid gate. And $W_0$ starts as small random numbers (standard deviation 0.02, as in the official code). With exact zeros, $kW_0$ is the zero vector, LayerNorm's backward divides by its near-zero spread, and in this lesson's runs the first gradients came out over 100 times larger and training stalled.</p>
+<figure><pre><code>import torch, torch.nn as nn, torch.nn.functional as F
+
+def ln_l2_grad(z, target, g, beta, eps=1e-6):
+    # d/dz of 0.5 * ||g * LN(z) + beta - target||^2, written out by hand
+    mu = z.mean(-1, keepdim=True)
+    sd = (z.var(-1, unbiased=False, keepdim=True) + eps).sqrt()
+    zh = (z - mu) / sd
+    gh = (g * zh + beta - target) * g
+    return (gh - gh.mean(-1, keepdim=True)
+            - zh * (gh * zh).mean(-1, keepdim=True)) / sd
+
+class TTTLinear(nn.Module):
+    def __init__(s, d, b, ln=True, gate=True, eta=1.0):
+        super().__init__()
+        s.K, s.V, s.Q = (nn.Linear(d, d, bias=False) for _ in range(3))
+        s.W0 = nn.Parameter(0.02 * torch.randn(d, d))  # learned initial state
+        s.g, s.beta = nn.Parameter(torch.ones(d)), nn.Parameter(torch.zeros(d))
+        s.lr = nn.Linear(d, 1) if gate else None       # per-token eta gate
+        s.b, s.ln, s.eta = b, ln, eta
+
+    def forward(s, x):                                 # x: (B, T, d)
+        k, v, q = s.K(x), s.V(x), s.Q(x)
+        eta = s.eta * (torch.sigmoid(s.lr(x)) if s.lr else torch.ones_like(x[..., :1]))
+        W, out = s.W0.expand(x.shape[0], -1, -1), []
+        for i in range(0, x.shape[1], s.b):            # mini-batches in order
+            W, z = s.block(W, *(t[:, i:i + s.b] for t in (k, v, q, eta)))
+            out.append(z)
+        return torch.cat(out, 1)</code></pre><figcaption>Part 1: the layer. forward walks the sequence one mini-batch at a time and carries W from block to block; ln_l2_grad is LayerNorm's backward written out, like the official ln_fused_l2_bwd.</figcaption></figure>
+<p>Part 2 is lesson 3's dual form line for line. <code>err</code> gives each token's $\partial\ell/\partial z$ at the block-start $W$: plain $z - v$, or with LayerNorm plus residual the LN backward toward the target $v - k$. <code>A</code> is the masked matrix of $q_t \cdot k_s$ with column $s$ scaled by $\eta_s$. Then $z_t = q_tW - \sum_{s \le t} A_{ts}e_s$ for every token at once, and the end-of-block weights subtract $k^\top(\eta e)$. <code>primal_block</code> computes the same block one token at a time, forming every $W_t$.</p>
+<figure><p><strong>Animation: The matrix A for a 4-token block</strong></p><ol><li>Keys (1, 0), (0.6, 0.8), (1, 0), (0, 1), lesson 2's three writes plus one more, used as queries too. Entry (t, s) is q_t . k_s for s at most t; above the diagonal is the future, masked to 0.</li><li>Scale column s by that token's gate eta_s = 1, 0.5, 1, 0.25: tokens 2 and 4 now write more weakly into every later output.</li><li>Row 3 is output 3: q_3 W minus 1 x e_1, minus 0.3 x e_2, minus 1 x e_3. Three gradient steps folded into one row of a matmul, with no W_t ever formed.</li></ol></figure>
+<figure><pre><code>def err(s, z, k, v):                    # dloss/dz for each token, at block-start W
+    return ln_l2_grad(z, v - k, s.g, s.beta) if s.ln else z - v
+
+def block(s, W, k, v, q, eta):          # dual form; tokens are rows, z = k @ W
+    e = err(s, k @ W, k, v)                               # (B, b, d)
+    A = torch.tril(q @ k.transpose(1, 2)) * eta.transpose(1, 2)   # A[t,s] = eta_s q_t.k_s, s &lt;= t
+    z = q @ W - A @ e                                     # every z_t = q_t W_t, no W_t formed
+    W = W - k.transpose(1, 2) @ (eta * e)                 # weights at the end of the block
+    return W, (q + F.layer_norm(z, z.shape[-1:], s.g, s.beta, 1e-6)) if s.ln else z
+
+def primal_block(s, W, k, v, q, eta):   # same block, one token at a time
+    G, zs = torch.zeros_like(W), []
+    for t in range(k.shape[1]):
+        kt, vt, qt = k[:, t:t+1], v[:, t:t+1], q[:, t:t+1]
+        G = G + kt.transpose(1, 2) @ (eta[:, t:t+1] * err(s, kt @ W, kt, vt))
+        z = qt @ (W - G)                                  # W_t = W_0 - sum of gradients
+        zs.append(q[:, t:t+1] + F.layer_norm(z, z.shape[-1:], s.g, s.beta, 1e-6) if s.ln else z)
+    return W - G, torch.cat(zs, 1)
+
+TTTLinear.block = block</code></pre><figcaption>Part 2: dual and primal forms of one block.</figcaption></figure>
+<section><p><strong>Predict:</strong> The check below runs both forms on random float64 inputs, with LayerNorm off and on. Will they agree exactly, to about 1e-6, or to about 1e-15?</p><details><summary>Answer</summary><p>To about 1e-15: the run prints a largest difference of 6.7e-16 without LayerNorm and 1.6e-15 with it. That is float64 rounding, not an approximation. The dual form is the same arithmetic reordered into matmuls, which is the TTT paper's claim, now checked in your own code.</p></details></section>
+<figure><pre><code>torch.manual_seed(0)
+x = torch.randn(2, 64, 16, dtype=torch.float64)
+for ln in (False, True):
+    layer = TTTLinear(16, b=16, ln=ln, eta=0.1).double()
+    with torch.no_grad(): layer.W0.normal_(0, 0.1)
+    dual = layer(x)
+    TTTLinear.block = primal_block
+    primal = layer(x)
+    TTTLinear.block = block
+    print(f&quot;ln={ln}: max |dual - primal| = {(dual - primal).abs().max():.1e}&quot;)
+# ln=False: max |dual - primal| = 6.7e-16
+# ln=True: max |dual - primal| = 1.6e-15</code></pre><figcaption>Swap the block method, run the same layer both ways, compare. Output from a real run is in the last two lines.</figcaption></figure>
+<p><strong>The outer loop is plain autograd.</strong> Nothing in <code>block</code> asks PyTorch for a gradient: <code>err</code> is a formula in $W$, $k$ and $v$, so <code>loss.backward()</code> flows through every inner step into $\theta_K$, $\theta_V$, $\theta_Q$, the gate and $W_0$, as through any other layer. The derivative of a gradient is still in there, since backward through <code>err</code> differentiates an expression that is itself a derivative, but because it is written out, ordinary reverse mode handles it. Had <code>err</code> called <code>torch.autograd.grad</code>, you would need <code>create_graph=True</code> to keep that path differentiable.</p>
+<p>What backprop costs is memory. Every tensor the forward pass saves for the backward pass counts, and a hook on PyTorch's saved tensors adds them up. With $b = 1$ each block's end-of-block $W$ is a new $d \times d$ matrix per token; with $b = 16$ there is one per 16 tokens plus a small $16 \times 16$ mask. The hook counts a tensor once for each operation that saves it, so a $W$ used by both <code>k @ W</code> and <code>q @ W</code> counts twice; counting each distinct storage once gives about half (4.8 MiB instead of 9.6 at $T = 256$, $b = 1$).</p>
+<figure><pre><code>def saved_bytes(T, b, d=64):
+    layer, x = TTTLinear(d, b), torch.randn(1, T, d)
+    total = 0
+    def pack(t):
+        nonlocal total; total += t.numel() * t.element_size(); return t
+    with torch.autograd.graph.saved_tensors_hooks(pack, lambda t: t):
+        layer(x).sum()
+    return total / 2**20
+for T in (256, 1024):
+    print(T, [f&quot;b={b}: {saved_bytes(T, b):.1f} MiB&quot; for b in (1, 16, 64)])
+# 256 ['b=1: 9.6 MiB', 'b=16: 1.9 MiB', 'b=64: 1.6 MiB']
+# 1024 ['b=1: 38.3 MiB', 'b=16: 7.5 MiB', 'b=64: 6.3 MiB']</code></pre><figcaption>Saved activations for one TTT layer with d = 64 and batch 1, in float32. Output from a real run in the last two lines.</figcaption></figure>
+<figure><p><strong>Animation: Activation memory one TTT layer saves for backprop</strong></p><ol><li>Measured with the hook above (d = 64). At T = 256, b = 1 saves 9.6 MiB, five times what b = 16 saves: the hook sees about two 64 x 64 float32 matrices, 16 KiB each, for every token.</li><li>Four times the tokens, four times the memory for every b. It grows linearly with sequence length, like any RNN trained by backprop through time.</li></ol></figure>
+<p>The TTT paper's answer is <strong>gradient checkpointing through time</strong>. Even with mini-batches and the dual form, the $T/b$ end-of-block weights would all be saved, so the paper keeps only some of them and recomputes the rest during the backward pass, applying checkpointing across time steps instead of across layers. The official code exposes this as a checkpoint group size in its scan over mini-batches.</p>
+<p><strong>Does $b$ matter?</strong> A recall task. Each sequence writes 24 key-value pairs but uses only 8 distinct keys, so a key is written about three times on average and most keys get overwritten at least once, then asks for 8 keys. The right answer is the latest value written to that key: lesson 2's write 3, at scale. A token-shift layer lets each value token see the key just before it; the TTT paper's Mamba-style backbone uses short temporal convolutions for the same job. The model is two TTT layers, about 19,000 parameters, trained for 1500 steps of 64 sequences on CPU.</p>
+<figure><pre><code>def recall_batch(B, P=24, nq=8, nk=8, nv=64):  # P writes over only nk keys, then nq queries
+    keys = torch.randint(0, nk, (B, P))            # keys repeat, so values get overwritten
+    vals = torch.randint(nk, nk + nv, (B, P))
+    qk = keys.gather(1, torch.randint(0, P, (B, nq)))
+    last = ((keys[:, None] == qk[:, :, None]) * torch.arange(1, P + 1)).argmax(-1)
+    seq = torch.stack([torch.cat([keys, qk], 1),
+                       torch.cat([vals, vals.gather(1, last)], 1)], 2).flatten(1)
+    tgt = torch.full_like(seq, -100)
+    tgt[:, 2 * P::2] = seq[:, 2 * P + 1::2]        # answer = latest value written to that key
+    return seq, tgt</code></pre><figcaption>The task: T = 2 x (24 + 8) = 64 tokens, loss only where a queried value must be predicted.</figcaption></figure>
+<figure><pre><code>class Recall(nn.Module):
+    def __init__(s, b, d=32, vocab=128, **kw):
+        super().__init__()
+        s.emb, s.head = nn.Embedding(vocab, d), nn.Linear(d, vocab)
+        s.shift = nn.Linear(2 * d, d)                  # token shift: x_t with x_{t-1}
+        s.ttt = nn.ModuleList(TTTLinear(d, b, **kw) for _ in range(2))
+        s.norm = nn.ModuleList(nn.LayerNorm(d) for _ in range(2))
+    def forward(s, idx):
+        x = s.emb(idx)
+        x = s.shift(torch.cat([x, F.pad(x, (0, 0, 1, 0))[:, :-1]], -1))
+        for n, layer in zip(s.norm, s.ttt):
+            x = x + layer(n(x))
+        return s.head(x)
+
+def train(b, steps=1500, seed=0, **kw):
+    torch.manual_seed(seed)
+    model = Recall(b, **kw)
+    opt = torch.optim.AdamW(model.parameters(), lr=3e-3)
+    for step in range(steps):
+        seq, tgt = recall_batch(64)
+        loss = F.cross_entropy(model(seq).flatten(0, 1), tgt.flatten(), ignore_index=-100)
+        opt.zero_grad(); loss.backward(); opt.step()  # backprop runs through every inner step
+    seq, tgt = recall_batch(2048)
+    with torch.no_grad():
+        pred = model(seq).argmax(-1)
+    m = tgt != -100
+    return (pred[m] == tgt[m]).float().mean().item()</code></pre><figcaption>Two pre-norm residual TTT layers. Backprop runs through every inner step of both.</figcaption></figure>
+<figure><pre><code>for b in (1, 16, 64):                    # 64 sequential steps, 4, or 1
+    print(b, train(b, eta=1/32))
+print(train(16, eta=1/32, ln=False))
+print(train(16, eta=1/32, gate=False))
+print(train(16, eta=1/32, ln=False, gate=False))
+for b in (1, 64):
+    print(b, train(b, eta=1/32, ln=False, gate=False))
+for b in (1, 16, 64):                    # smaller head, eta kept at 1/32
+    print(b, train(b, eta=1/32, d=16))
+# results: 1 1.000    16 0.945    64 0.953
+# results: b=16 no LN 0.961, no gate 0.934, neither 0.984
+# results: plain linear inner model, 1 1.000    64 0.902
+# results: d=16, 1 0.826    16 0.578    64 0.597
+# seed=1, d=32: full 1.000  0.960  0.532   plain 1.000  0.976  0.942</code></pre><figcaption>Recall accuracy on 2048 fresh sequences, from real runs of each call (run as separate processes), training seed 0. The full and plain layers at d = 32 were rerun with seed 1 (see below); at this size the second seed moved one result by over 40 points, so read only gaps that repeat.</figcaption></figure>
+<figure><p><strong>Animation: Recall of the latest value, by mini-batch size</strong></p><ol><li>Full layer (LayerNorm, residual and gate inside f), d = 32, seed 0. b = 1, the delta-rule-like online update, recalls every query (1.000). b = 16 and b = 64 tie here (0.945, 0.953), but seed 1 gave 0.960 and 0.532: no stable order between them.</li><li>Plain linear inner model, no LayerNorm or gate, seed 0: 1.000, 0.984, 0.902, and seed 1 kept the same order (1.000, 0.976, 0.942). With b = 64 every gradient is taken at W_0, the batch-GD case close to linear attention, and overwrites suffer.</li><li>Full layer with a smaller head, d = 16, one seed only: 0.826, 0.578, 0.597. b = 1 again leads by a wide margin. Less room in W may make the sequential overwrites matter more, but this is a single run.</li></ol></figure>
+<p>What the toy shows, and what it does not. The full and plain layers at $d = 32$ were each trained with two seeds. What held in both: $b = 1$ wins, 1.000 every time, ahead of 4 or 1 inner steps on a task built around overwrites, the TTT paper's ordering. Between $b = 16$ and the whole sequence nothing is settled. The plain layer kept $b = 16$ ahead in both seeds (0.984 vs 0.902, 0.976 vs 0.942); the full layer tied in seed 0 (0.945, 0.953) and split by over 40 points in seed 1 (0.960, 0.532). Here 16 is a quarter of the sequence; the paper's $b = 16$ was 1/128 of a 2048-token context. The switches did <em>not</em> show Table 1's gains: at $b = 16$ the plain layer scored slightly above the full one in both seeds (0.984 vs 0.945, 0.976 vs 0.960), a gap too small to rank them, and the single-switch and $d = 16$ runs have one seed each. The paper measured perplexity at 125M parameters on the Pile; a 19,000-parameter toy tests your code, not the design.</p>
+<aside><strong>Key:</strong> <p>Write the inner gradient as a formula and the whole TTT layer is ordinary autograd: the dual form is the primal form reordered into matmuls (equal to 1e-15), and backprop through time costs activation memory linear in $T$. On recall, $b = 1$ beat larger blocks in every run; how $b = 16$ compares with the whole sequence changed with the seed, so one run cannot rank them.</p></aside>
+<section><p><strong>Quiz:</strong> In your dual-form block you accidentally write <code>A = (q @ k.transpose(1, 2)) * eta.transpose(1, 2)</code>, dropping <code>torch.tril</code>. What happens?</p><ol type="A"><li>Each output also subtracts the errors of later tokens in its block, so the layer sees up to b - 1 future tokens: training loss looks too good and generation breaks</li><li>Nothing, the mask is only a speed optimization</li><li>A shape error, because A is no longer square</li><li>The block silently becomes batch gradient descent, which is still causal</li></ol><details><summary>Answer</summary><p><strong>Each output also subtracts the errors of later tokens in its block, so the layer sees up to b - 1 future tokens: training loss looks too good and generation breaks</strong>. Row t of A must only include tokens s at most t. Without tril, z_t uses e_s for later s in the same block, which depend on their values: future information. Batch GD is a different thing (all gradients at W_0, still causal through the mask); the primal-versus-dual check catches it at once, because primal_block never looks ahead.</p></details></section>
+<section><p><strong>Quiz:</strong> For the b = 1 layer above, saved activation memory was 9.6 MiB at T = 256. Roughly what do you expect at T = 4096, with nothing else changed?</p><ol type="A"><li>About the same, since W has a fixed size</li><li>About 2400 MiB, because it grows with T squared</li><li>About 150 MiB, because it grows linearly with T</li><li>About 10 MiB plus the 4096 x 4096 mask</li></ol><details><summary>Answer</summary><p><strong>About 150 MiB, because it grows linearly with T</strong>. The state has a fixed size, but backprop through time must keep (or recompute) the state at every step it differentiates through: one d x d matrix per token for b = 1. The measurement went from 9.6 to 38.3 MiB for 4 times the tokens, so 16 times the tokens gives about 150 MiB. Inside a block the b x b mask is quadratic in b, not in T.</p></details></section>
+<p><a href="/courses/test-time-training-memory/3">← Making TTT fast: mini-batch gradient descent and the dual form</a>  ·  <a href="/courses/test-time-training-memory/5">Titans: surprise, momentum and a forget gate for neural memory →</a></p>
+</main></div>
+  </body>
+</html>

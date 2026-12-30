@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Cobalt Strike Beacon in memory: finding and reading its configuration (Memory forensics, lesson 12) | DevDump</title>
+    <meta name="description" content="The malware course introduced Cobalt Strike, the commercial adversary simulation platform whose implant, Beacon, is widely abused in cracked copies. In an intrusion, a Beacon's configuration is the most valuable thing in memory: it names the C2 servers to block, the sleep time and jitter that…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/memory-forensics/12" />
+    <meta property="og:title" content="Cobalt Strike Beacon in memory: finding and reading its configuration (Memory forensics, lesson 12)" />
+    <meta property="og:description" content="The malware course introduced Cobalt Strike, the commercial adversary simulation platform whose implant, Beacon, is widely abused in cracked copies. In an intrusion, a Beacon's configuration is the most valuable thing in memory: it names the C2 servers to block, the sleep time and jitter that…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/memory-forensics/12" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/memory-forensics.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Cobalt Strike Beacon in memory: finding and reading its configuration","url":"https://devdump.katkode.com/courses/memory-forensics/12","isPartOf":{"@type":"Course","name":"Memory forensics","url":"https://devdump.katkode.com/courses/memory-forensics"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/memory-forensics.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/memory-forensics">Memory forensics</a> · lesson 12 of 16</p><h1>Cobalt Strike Beacon in memory: finding and reading its configuration</h1>
+<p>The malware course introduced Cobalt Strike, the commercial adversary simulation platform whose implant, Beacon, is widely abused in cracked copies. In an intrusion, a Beacon's <strong>configuration</strong> is the most valuable thing in memory: it names the C2 servers to block, the sleep time and jitter that shaped its traffic, the programs named in its spawn-to settings, and a numeric watermark value.</p>
+<p>Tiny example: a malfind hit in a <code>rundll32.exe</code> region, a YARA rule for Beacon matches inside it, and a config parser prints <code>C2Server 203.0.113.50,/updates</code> and <code>SleepTime 60000</code>. You now have a block, a hunt and a timing signature.</p>
+<p>How the configuration is stored, as defender tools describe it. SentinelOne's open-source <a href="https://github.com/Sentinel-One/CobaltStrikeParser">CobaltStrikeParser</a> parses Beacon configurations from PE files, URLs or memory dumps. Its source defines the format: a sequence of settings, each with a 2-byte setting number, a 2-byte type (1 short, 2 int, 3 string or blob), a 2-byte length and the value, all big-endian. The whole block is XORed with one byte: 0x69 for version 3 and 0x2E for version 4. Setting 1 is BeaconType, 2 Port, 3 SleepTime, 5 Jitter, 8 C2Server, 37 Watermark.</p>
+<p>Because setting 1 always comes first with type 1 and length 2, an encoded v4 configuration always starts with the same bytes, which is how the parser finds it in a memory dump. It also searches for the decoded start (00 01 00 01 00 02), since a configuration in memory is not always still encoded. Didier Stevens, a security researcher who publishes free analysis tools, maintains another set of blue-team tools, including <a href="https://blog.didierstevens.com/programs/cobalt-strike-tools/">1768.py</a> for the same job.</p>
+<figure><pre><code>import struct
+# Synthetic, defanged blob in the documented Beacon v4 layout:
+# entries of (setting id, type, length, value), big-endian, XORed with 0x2e.
+SHORT, INT, STR = 1, 2, 3
+def entry(sid, typ, val):
+    if typ == SHORT: v = struct.pack(&quot;&gt;H&quot;, val)
+    elif typ == INT: v = struct.pack(&quot;&gt;I&quot;, val)
+    else:            v = val.encode().ljust(32, b&quot;\0&quot;)
+    return struct.pack(&quot;&gt;HHH&quot;, sid, typ, len(v)) + v
+plain = (entry(1, SHORT, 8) + entry(2, SHORT, 443) + entry(3, INT, 60000)
+         + entry(5, SHORT, 20) + entry(8, STR, &quot;203.0.113.50,/updates&quot;)
+         + entry(37, INT, 123456789) + b&quot;\0\0&quot;)
+blob = bytes(b ^ 0x2E for b in plain)          # what sits in memory
+print(&quot;in memory:&quot;, blob[:12].hex(&quot; &quot;))
+
+NAMES = {1: &quot;BeaconType&quot;, 2: &quot;Port&quot;, 3: &quot;SleepTime&quot;, 5: &quot;Jitter&quot;,
+         8: &quot;C2Server&quot;, 37: &quot;Watermark&quot;}
+data, i = bytes(b ^ 0x2E for b in blob), 0     # undo the single-byte XOR
+print(&quot;decoded:  &quot;, data[:12].hex(&quot; &quot;))
+while i + 6 &lt;= len(data):
+    sid, typ, ln = struct.unpack(&quot;&gt;HHH&quot;, data[i:i + 6])
+    if sid == 0: break                          # end of the settings
+    raw = data[i + 6:i + 6 + ln]
+    val = raw.rstrip(b&quot;\0&quot;).decode() if typ == STR else int.from_bytes(raw, &quot;big&quot;)
+    print(f&quot;  {sid:&gt;2} {NAMES.get(sid, '?'):10} {val}&quot;)
+    i += 6 + ln</code></pre><figcaption>A toy parser on a synthetic, defanged configuration (documentation-only IP, made-up watermark), built with the layout described in CobaltStrikeParser's source. It encodes nothing that runs.</figcaption></figure>
+<figure><pre><code>in memory: 2e 2f 2e 2f 2e 2c 2e 26 2e 2c 2e 2f
+decoded:   00 01 00 01 00 02 00 08 00 02 00 01
+   1 BeaconType 8
+   2 Port       443
+   3 SleepTime  60000
+   5 Jitter     20
+   8 C2Server   203.0.113.50,/updates
+  37 Watermark  123456789</code></pre><figcaption>Real output. BeaconType 8 is HTTPS in the parser's table; sleep is in milliseconds; jitter is a percentage.</figcaption></figure>
+<figure><p><strong>Animation: Decoding the first setting of a v4 configuration</strong></p><ol><li>The bytes as they sit in process memory. The repeating 2e makes them look like noise to a string search.</li><li>XOR every byte with 0x2E (v4). 0x2E XOR 0x2E is 0, and 0x2F XOR 0x2E is 1.</li><li>Bytes 0 to 1: setting number 1 (BeaconType). Bytes 2 to 3: type 1, a short.</li><li>Bytes 4 to 5: length 2. Bytes 6 to 7: the value, 8, which the parser maps to HTTPS. Then the next setting starts.</li></ol></figure>
+<p>Why the configuration is not always readable. Fortra's documentation says that Beacon's built-in <strong>sleep mask</strong>, when the operator's profile enables it, obfuscates Beacon in memory while it sleeps and unmasks it to work. A memory image taken mid-sleep may hold a masked Beacon whose configuration and code do not match signatures. Didier Stevens publishes <code>cs-analyze-processdump.py</code> for exactly this case: beacons that use a sleep mask to XOR-encode their writable memory while sleeping.</p>
+<p>What still helps: the masking code itself must stay readable to run; the thread that sleeps still has a start address (suspicious_threads); the process still owns its sockets; and network evidence (the regular check-ins from the malware course) points to the PID. Scanning a process's memory with YARA in Volatility uses <code>windows.vadyarascan</code>, which needs yara-python or yara-x installed.</p>
+<aside><strong>Tip:</strong> <p>Write down what the configuration gives you as response actions: block and hunt the C2 hosts and URIs; search proxy logs for the user agent and the sleep pattern; search other hosts' memory or EDR for the spawn-to programs; and give the watermark and other values to your threat intelligence team to compare across intrusions. A config without actions is trivia.</p></aside>
+<section><p><strong>Quiz:</strong> You find the bytes 2e 2f 2e 2f 2e 2c at the start of a block in a rundll32.exe region. What is the most likely reading?</p><ol type="A"><li>A Cobalt Strike version 4 Beacon configuration: XOR 0x2E gives setting 1, type 1, length 2</li><li>A PE header</li><li>A Linux ELF file</li><li>Random data; config blocks have no fixed start</li></ol><details><summary>Answer</summary><p><strong>A Cobalt Strike version 4 Beacon configuration: XOR 0x2E gives setting 1, type 1, length 2</strong>. Decoded with 0x2E the bytes are 00 01 00 01 00 02: setting 1 (BeaconType), type short, length 2. That fixed start is what parsers search for.</p></details></section>
+<section><p><strong>Quiz:</strong> Your YARA rules for Beacon match nothing in an image, but netscan shows rundll32.exe with regular HTTPS connections to a rare host. What fits Fortra's documentation?</p><ol type="A"><li>Beacon never runs in rundll32.exe</li><li>YARA cannot read memory images</li><li>Sleep masks delete the network objects</li><li>The Beacon may have been masked by its sleep mask at capture time, so absence of a match is not absence of Beacon</li></ol><details><summary>Answer</summary><p><strong>The Beacon may have been masked by its sleep mask at capture time, so absence of a match is not absence of Beacon</strong>. When enabled, the sleep mask obfuscates Beacon while sleeping. Pivot to the process's threads, sockets and unmasked code, consider a second capture, and use tools built for masked process dumps.</p></details></section>
+<p><a href="/courses/memory-forensics/11">← Credential artefacts: what memory exposes and how to scope it</a>  ·  <a href="/courses/memory-forensics/13">Linux memory: banners, task lists, bash history and kernel checks →</a></p>
+</main></div>
+  </body>
+</html>

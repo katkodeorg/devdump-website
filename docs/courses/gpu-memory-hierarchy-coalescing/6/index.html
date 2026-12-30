@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Case study: one matrix transpose, three kernels (GPU memory hierarchy and coalescing, lesson 6) | DevDump</title>
+    <meta name="description" content="A matrix transpose combines everything so far. It does no arithmetic, so a good transpose should run as fast as a plain copy. Mark Harris's NVIDIA post An Efficient Matrix Transpose in CUDA C/C++ builds it in steps on a 1024 x 1024 float matrix, using 32 x 8 thread blocks where each block handles…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/gpu-memory-hierarchy-coalescing/6" />
+    <meta property="og:title" content="Case study: one matrix transpose, three kernels (GPU memory hierarchy and coalescing, lesson 6)" />
+    <meta property="og:description" content="A matrix transpose combines everything so far. It does no arithmetic, so a good transpose should run as fast as a plain copy. Mark Harris's NVIDIA post An Efficient Matrix Transpose in CUDA C/C++ builds it in steps on a 1024 x 1024 float matrix, using 32 x 8 thread blocks where each block handles…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/gpu-memory-hierarchy-coalescing/6" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/gpu-memory-hierarchy-coalescing.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Case study: one matrix transpose, three kernels","url":"https://devdump.katkode.com/courses/gpu-memory-hierarchy-coalescing/6","isPartOf":{"@type":"Course","name":"GPU memory hierarchy and coalescing","url":"https://devdump.katkode.com/courses/gpu-memory-hierarchy-coalescing"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/gpu-memory-hierarchy-coalescing.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/gpu-memory-hierarchy-coalescing">GPU memory hierarchy and coalescing</a> · lesson 6 of 8</p><h1>Case study: one matrix transpose, three kernels</h1>
+<p>A matrix transpose combines everything so far. It does no arithmetic, so a good transpose should run as fast as a plain copy. Mark Harris's NVIDIA post <em>An Efficient Matrix Transpose in CUDA C/C++</em> builds it in steps on a 1024 x 1024 float matrix, using 32 x 8 thread blocks where each block handles a 32 x 32 tile (each thread moves 4 elements).</p>
+<p>The post measures on two older NVIDIA cards, the Tesla M2050 (Fermi generation, 2010) and the Tesla K20c (Kepler generation, 2012), with <strong>ECC</strong> enabled. ECC (error-correcting code) stores extra check bits with the data so the memory can correct single-bit errors. These cards use GDDR5 (fifth-generation graphics double data rate) memory, and on GDDR memory fetching the check bits costs bandwidth (the Best Practices Guide puts it at roughly 20%), so judge each kernel against the copy kernel measured on the same card. The kernels are <code>copy</code>, <code>copySharedMem</code> (a copy staged through a shared tile), <code>transposeNaive</code>, <code>transposeCoalesced</code> (the transpose staged through a shared tile) and <code>transposeNoBankConflicts</code> (the same with a padded tile).</p>
+<figure><pre><code>__global__ void transposeNaive(float *odata, const float *idata)
+{
+  int x = blockIdx.x * TILE_DIM + threadIdx.x;
+  int y = blockIdx.y * TILE_DIM + threadIdx.y;
+  int width = gridDim.x * TILE_DIM;
+  for (int j = 0; j &lt; TILE_DIM; j += BLOCK_ROWS)
+    odata[x*width + (y+j)] = idata[(y+j)*width + x];
+}</code></pre><figcaption>The naive kernel from the NVIDIA post. TILE_DIM is 32, the tile side, and BLOCK_ROWS is 8, the rows of threads in a block, so the loop runs 4 times per thread. Reads walk along a row; writes walk down a column.</figcaption></figure>
+<section><p><strong>Predict:</strong> For one warp of <code>transposeNaive</code> (32 threads with consecutive threadIdx.x), how many sectors does the read need, and how many does the write need?</p><details><summary>Answer</summary><p>The read <code>idata[(y+j)*width + x]</code> has <code>x</code> varying, so it is 32 consecutive floats: <strong>4 sectors</strong>. The write <code>odata[x*width + ...]</code> puts consecutive threads <code>width = 1024</code> floats (4,096 bytes) apart: <strong>32 sectors</strong>, 12.5% efficiency. The copy kernel, identical except for the write index, needs 4 sectors for both.</p></details></section>
+<figure><p><strong>Animation: Staging a tile through shared memory</strong></p><ol><li>Naive: reading rows is coalesced, but the write goes straight to a column of odata. Each warp write costs 32 sectors.</li><li>Tiled: each warp reads a row of idata (4 sectors) and stores it as a row of the shared tile, which is conflict-free.</li><li>Barrier: threads will next read elements other threads wrote, so every warp must finish its stores first.</li><li>Each warp reads a column of the tile and writes it as a row of odata: 4 sectors per warp. With a 32-wide tile this column read is a 32-way conflict; width 33 removes it.</li></ol></figure>
+<figure><p><strong>Animation: One warp (threadIdx.y = 0) through the final kernel</strong></p><ol><li>The padded tile: 33 floats per row so column reads spread over all banks.</li><li>Load, j = 0: threads read idata[y*1024 + x] for x = 0 to 31, contiguous, and store into tile[0][x], banks 0 to 31.</li><li>The loop repeats for j = 8, 16, 24, so this 32 x 8 block fills all 32 rows of the tile.</li><li>Wait for all warps of the block before anyone reads the tile.</li><li>Swap the block offsets so the tile lands at its transposed position in odata.</li><li>Store, j = 0: thread x reads tile[x][0], word 33x, bank x mod 32: no conflict. It writes odata at consecutive addresses: 4 sectors.</li><li>Same line with TILE_DIM+1 replaced by TILE_DIM: word 32x, always bank 0. Global traffic is unchanged; the shared read becomes a 32-way conflict.</li></ol></figure>
+<figure><p><strong>Animation: Measured effective bandwidth in the NVIDIA transpose post</strong></p><ol><li>Tesla M2050, ECC on. Naive reaches 18.8 GB/s, 18% of copy. Staging through shared memory lifts it to 51.3; padding the tile reaches 99.5.</li><li>Tesla K20c, ECC on: 55.3, then 97.6, then 144.3 GB/s, about 95% of the 152.3 GB/s shared-memory copy. Same ranking on a newer GPU.</li></ol></figure>
+<p>Turn those into time. A 1024 x 1024 float transpose reads and writes 4 MiB each (a mebibyte is $2^{20}$ bytes, so 4 MiB is 4,194,304 bytes), $B_r + B_w = 8{,}388{,}608$ bytes. On the K20c that is about 151.7 microseconds naive versus 58.1 microseconds with no bank conflicts; on the M2050, 446.2 versus 84.3. The kernels move identical data; only the access pattern changed.</p>
+<p>The Best Practices Guide tells the same story on a Tesla V100 with $C = AA^T$ (a matrix multiplied by its own transpose): strided global reads give 12.8 GB/s, coalesced reads through a shared tile give 140.2 GB/s, and padding that tile to remove bank conflicts gives 199.4 GB/s.</p>
+<aside><strong>Warn:</strong> <p>These measurements come from older GPUs (Fermi and Kepler in the post, Volta in the guide). Absolute numbers on a current GPU will differ, and larger caches can hide some waste. The sector and bank rules they illustrate are the ones the current CUDA guides still document.</p></aside>
+<aside><strong>Key:</strong> <p>The NVIDIA post's conclusion: coalescing global memory accesses is by far the most critical step. Use shared memory to turn strided global access into coalesced access, then check the shared access for bank conflicts.</p></aside>
+<p><strong>Lab: count it, then run it.</strong> Three ways in, depending on your hardware. First, on any CPU: the script below applies lesson 2's sector rule and lesson 5's bank rule to one warp of each kernel (threadIdx.y = 0, j = 0, width 1,024).</p>
+<figure><pre><code># Count 32-byte sectors (global) and bank passes (shared) for one warp
+# of each transpose kernel: threadIdx.y = 0, j = 0, width = 1024 floats.
+W, TILE = 1024, 32
+
+def sectors(idx):                      # idx: float index per lane
+    return len({4 * i // 32 for i in idx})
+
+def passes(words):                     # words: 32-bit word index per lane
+    banks = {}
+    for w in words:
+        banks.setdefault(w % 32, set()).add(w)
+    return max(len(s) for s in banks.values())
+
+lanes = range(32)
+rd  = [x for x in lanes]               # idata[(y+j)*W + x], y = 0
+wr_naive = [x * W for x in lanes]      # odata[x*W + (y+j)]
+wr_tiled = [x for x in lanes]          # odata[(y+j)*W + x] after the swap
+for name, width in [(&quot;transposeCoalesced&quot;, 32), (&quot;transposeNoBankConflicts&quot;, 33)]:
+    store = passes([0 * width + x for x in lanes])     # tile[ty+j][tx]
+    load  = passes([x * width + 0 for x in lanes])     # tile[tx][ty+j]
+    print(f&quot;{name:25s} global rd {sectors(rd)} wr {sectors(wr_tiled)}&quot;
+          f&quot;  smem store {store}-way load {load}-way&quot;)
+print(f&quot;{'transposeNaive':25s} global rd {sectors(rd)} wr {sectors(wr_naive)}&quot;)</code></pre><figcaption>A sector and bank counter for the transpose kernels. Plain Python 3, no GPU needed.</figcaption></figure>
+<p>It printed:</p>
+<pre><code>transposeCoalesced        global rd 4 wr 4  smem store 1-way load 32-way
+transposeNoBankConflicts  global rd 4 wr 4  smem store 1-way load 1-way
+transposeNaive            global rd 4 wr 32</code></pre>
+<p>Second, with an NVIDIA GPU: the post links its complete transpose.cu, host code and timing included; build it with nvcc and compare each kernel to the copy kernel on the same card, as above (not run here). Third, on Apple Silicon: the same five kernels as Metal kernels, run on a 4,096 x 4,096 float matrix (64 MiB each way), 32 x 8 threadgroups, median of 9 interleaved rounds (each the best of 7 timings), each output spot-checked against the CPU at sampled positions.</p>
+<figure><pre><code>#define TILE 32
+#define ROWS 8
+kernel void t_padded(device float* o [[buffer(0)]], device const float* i [[buffer(1)]],
+                     uint2 g [[threadgroup_position_in_grid]],
+                     uint2 t [[thread_position_in_threadgroup]],
+                     uint2 ng [[threadgroups_per_grid]]) {
+    threadgroup float tile[TILE][TILE + 1];          // padded, as in Harris's post
+    uint x = g.x * TILE + t.x, y = g.y * TILE + t.y, w = ng.x * TILE;
+    for (uint j = 0; j &lt; TILE; j += ROWS) tile[t.y + j][t.x] = i[(y + j) * w + x];
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    x = g.y * TILE + t.x; y = g.x * TILE + t.y;      // transposed block offset
+    for (uint j = 0; j &lt; TILE; j += ROWS) o[(y + j) * w + x] = tile[t.x][t.y + j];
+}</code></pre><figcaption>transposeNoBankConflicts in MSL; the other four kernels differ only as in the CUDA versions. Run on an Apple GPU with a Swift host that compiles the MSL at run time (modeled on add.swift from the programming-model course), timed with the command buffer's gpuEndTime minus gpuStartTime.</figcaption></figure>
+<figure><p><strong>Animation: Apple GPU: effective bandwidth of the five transpose kernels</strong></p><ol><li>Medians: copy 263.4, copySharedMem 264.8, naive 235.9, coalesced 265.6, padded 265.2 GB/s. Naive loses about 10% here, against 82% on the M2050.</li><li>Staging through threadgroup memory brings the transpose to copy speed. Padding adds nothing measurable: the kernel is limited by DRAM, not by threadgroup memory.</li></ol></figure>
+<p>Read the Apple GPU numbers carefully. A strided copy on the same GPU (8 Mi floats, median of 7 interleaved rounds, counting only the bytes each thread uses) fell from 278 GB/s at stride 1 to 184, 110, 62.5 and 33.7 GB/s at strides 2, 4, 8 and 16, and kept falling past stride 8, where NVIDIA's 32-byte sector model flattens. The values fit 278 x 2 / (1 + s) GB/s (185, 111, 62, 33), as if each strided read moved 64 bytes or more; that suggests larger transfer units, which Apple does not document in the sources here. Offsets of 1, 8 and 32 floats changed nothing (277 to 278 GB/s).</p>
+<p>The transpose's strided writes cost little, probably because the GPU's caches combine a tile's column writes before they reach DRAM (an inference from the numbers; Apple does not document it in these sources), and the conflicts from lesson 5's measurement stay hidden behind DRAM time. Bank conflicts matter when shared memory is the bottleneck, and here it is not.</p>
+<section><p><strong>Quiz:</strong> In <code>transposeCoalesced</code> (tile declared <code>[32][32]</code>), which access suffers the bank conflict?</p><ol type="A"><li>The global read of idata, because it is strided</li><li>The store into tile[threadIdx.y+j][threadIdx.x]</li><li>The global write of odata, because it is transposed</li><li>The read of tile[threadIdx.x][threadIdx.y+j]</li></ol><details><summary>Answer</summary><p><strong>The read of tile[threadIdx.x][threadIdx.y+j]</strong>. The store walks along a tile row (word 32 row + x, banks 0 to 31). The read walks down a column: word 32x + k for x = 0 to 31, all in bank k, a 32-way conflict. Both global accesses are coalesced.</p></details></section>
+<section><p><strong>Quiz:</strong> A teammate drops <code>__syncthreads()</code> from the tiled transpose because &quot;each thread only touches its own data.&quot; What is wrong?</p><ol type="A"><li>Nothing; the barrier only affects performance</li><li>Threads read tile elements written by other warps, so they may read before those writes happen</li><li>Without the barrier the global writes become uncoalesced</li><li>The barrier is needed only when the tile is padded</li></ol><details><summary>Answer</summary><p><strong>Threads read tile elements written by other warps, so they may read before those writes happen</strong>. Thread (x, y) stores tile[y+j][x] but later reads tile[x][y+j], an element another thread, often in another warp, stored. The NVIDIA transpose post requires <code>__syncthreads()</code> because threads write different data to odata than they read from idata, and the CUDA guide says synchronization is necessary when threads of a block share shared memory addresses.</p></details></section>
+<p><a href="/courses/gpu-memory-hierarchy-coalescing/5">← Shared memory banks and bank conflicts</a>  ·  <a href="/courses/gpu-memory-hierarchy-coalescing/7">Shared memory for reuse: the tiled matrix multiply →</a></p>
+</main></div>
+  </body>
+</html>

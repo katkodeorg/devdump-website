@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Zero copy on receive: why it is harder, and how TCP does it (Zero-copy I/O: sendfile, splice and MSG_ZEROCOPY, lesson 6) | DevDump</title>
+    <meta name="description" content="Sending is the easy direction: the bytes exist before the call, so the kernel can point packets at them. Receiving runs backwards. The driver hands the NIC empty buffers in advance, and only after a packet lands does the kernel learn which socket it belongs to. Three packets for three different…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/zero-copy-io/6" />
+    <meta property="og:title" content="Zero copy on receive: why it is harder, and how TCP does it (Zero-copy I/O: sendfile, splice and MSG_ZEROCOPY, lesson 6)" />
+    <meta property="og:description" content="Sending is the easy direction: the bytes exist before the call, so the kernel can point packets at them. Receiving runs backwards. The driver hands the NIC empty buffers in advance, and only after a packet lands does the kernel learn which socket it belongs to. Three packets for three different…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/zero-copy-io/6" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/zero-copy-io.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Zero copy on receive: why it is harder, and how TCP does it","url":"https://devdump.katkode.com/courses/zero-copy-io/6","isPartOf":{"@type":"Course","name":"Zero-copy I/O: sendfile, splice and MSG_ZEROCOPY","url":"https://devdump.katkode.com/courses/zero-copy-io"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/zero-copy-io.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/zero-copy-io">Zero-copy I/O: sendfile, splice and MSG_ZEROCOPY</a> · lesson 6 of 9</p><h1>Zero copy on receive: why it is harder, and how TCP does it</h1>
+<p>Sending is the easy direction: the bytes exist before the call, so the kernel can point packets at them. Receiving runs backwards. The driver hands the NIC empty buffers <em>in advance</em>, and only after a packet lands does the kernel learn which socket it belongs to. Three packets for three different connections can sit side by side in one ring of driver buffers. So the kernel cannot have placed them in your buffer; the only way to avoid a copy is to hand you the page they landed in.</p>
+<p><a href="https://lwn.net/Articles/752188/">LWN's article on zero-copy TCP receive</a> lists what that requires. Memory is mapped one page at a time, so payload must be <strong>page-sized and page-aligned</strong>. Packets start with headers, so the NIC must support <strong>header/data split</strong>: writing headers into one buffer and payload into another. And the MTU must make each packet's payload a whole number of pages. Eric Dumazet's test program set the MTU to 61,512: fifteen 4,096-byte pages plus 40 bytes of IPv6 header and 32 of TCP header with timestamps.</p>
+<figure><p><strong>Animation: 64 KiB of received payload: what can be remapped</strong></p><ol><li>Ordinary 1,500-byte MTU: each packet carries 1,448 payload bytes behind its headers (16 of the 46 packets shown). No frag is a whole page at offset 0.</li><li>getsockopt(TCP_ZEROCOPY_RECEIVE) can map nothing: it returns length 0 and points recv_skip_hint at bytes to read normally. All 65,536 bytes (46 packets) are copied.</li><li>Header split with a page-multiple MTU: each payload frag is exactly 4,096 bytes at offset 0 of its own page. Sixteen frags cover 64 KiB.</li><li>Now the kernel remaps the 16 pages into your region instead of copying: length = 65,536, recv_skip_hint = 0. The data is consumed from the socket as if read.</li></ol></figure>
+<p>Eric Dumazet first posted the series in 2018 as <code>mmap()</code> on a TCP socket (<a href="https://lwn.net/Articles/752046/">cover letter</a>), and LWN reports it was applied for the 4.18 merge window. The interface in use today, shown by the kernel's <code>tcp_mmap</code> selftest, maps a region on the socket once, then calls <code>getsockopt(fd, IPPROTO_TCP, TCP_ZEROCOPY_RECEIVE, &amp;zc, &amp;len)</code> with the region's address and length. The kernel swaps receive-queue pages into the region and reports <code>zc.length</code>, the bytes mapped, and <code>zc.recv_skip_hint</code>, bytes that could not be mapped and must be read the ordinary way. In <code>net/ipv4/tcp.c</code>, <code>can_map_frag</code> accepts a frag only if it is exactly one page long at offset 0.</p>
+<figure><pre><code>void consume(const char *p, size_t n);
+/* Receive with TCP_ZEROCOPY_RECEIVE, condensed from tools/testing/selftests/net/tcp_mmap.c */
+void rx(int fd, size_t chunk, char *copybuf) {
+    char *addr = mmap(NULL, chunk, PROT_READ, MAP_SHARED, fd, 0); /* region on the socket */
+    for (;;) {
+        struct tcp_zerocopy_receive zc = { .address = (uint64_t)(unsigned long)addr,
+                                           .length = chunk };
+        socklen_t len = sizeof zc;
+        if (getsockopt(fd, IPPROTO_TCP, TCP_ZEROCOPY_RECEIVE, &amp;zc, &amp;len) == -1)
+            break;
+        if (!zc.length &amp;&amp; !zc.recv_skip_hint)
+            break;                             /* nothing queued, or EOF */
+        if (zc.length) {                       /* whole pages remapped into addr */
+            consume(addr, zc.length);
+            madvise(addr, zc.length, MADV_DONTNEED);  /* unmap them now */
+        }
+        if (zc.recv_skip_hint) {               /* bytes that could not be mapped */
+            ssize_t n = read(fd, copybuf, zc.recv_skip_hint);
+            if (n &lt;= 0) break;
+            consume(copybuf, n);               /* these were copied */
+        }
+    }
+}
+</code></pre><figcaption>Linux only. Condensed from the kernel selftest tools/testing/selftests/net/tcp_mmap.c.</figcaption></figure>
+<p>Remapping is not free. Each call unmaps the previous pages and maps new ones, which edits page tables, and stale TLB entries must be flushed (see the virtual memory course). Dumazet's cover letter warns that mmap and munmap add contention on the per-process memory-map lock (mmap_sem), so threaded processes may see no gain. It pays for long, fast flows into a few big buffers, not for small messages.</p>
+<figure><p><strong>Animation: Published tcp_mmap runs: read() versus zero-copy receive</strong></p><ol><li>Receiver CPU in microseconds per MB, as published in the tcp_mmap.c header (IPv6 loopback, MTU 61512, 32,768 MB per run). Mean 235.5 with read(), 100.0 with zero copy.</li><li>Same runs, throughput in Gbit/s: mean 20.3 with read() and 37.9 with zero copy, with 99.99% of bytes mapped. A tuned single-flow test, not a typical server.</li></ol></figure>
+<p>Newer paths avoid the remapping altogether by choosing where payload lands <em>before</em> it arrives:</p>
+<ul><li><strong>io_uring zero-copy receive</strong> (<a href="https://docs.kernel.org/networking/iou-zcrx.html">kernel docs</a>; io_uring is Linux's shared-ring async I/O interface, lesson 8) puts payload straight into user memory registered with io_uring, with no per-packet page-alignment rule and no remapping. Headers still go to kernel memory and the kernel TCP stack processes them normally. You return used buffers through a refill ring. The io_uring course covers the API.</li><li><strong>Devmem TCP</strong> (<a href="https://docs.kernel.org/networking/devmem.html">kernel docs</a>) lands payload in device memory such as a GPU's (a dmabuf), avoiding the device-to-host copy, host transfer and host-to-device copy that strain host memory and PCIe bandwidth. <code>recvmsg</code> with <code>MSG_SOCK_DEVMEM</code> returns control messages giving each frag's offset in the dmabuf and a token to free it.</li></ul>
+<p>Both need three NIC features, configured by hand with ethtool:</p>
+<ul><li><strong>Header/data split</strong>, as above.</li><li><strong>Flow steering</strong>: an n-tuple filter, a rule matching a flow's addresses and ports, sends the chosen connection to a dedicated hardware receive queue whose buffers are your memory.</li><li><strong>RSS</strong> (receive side scaling): per the <a href="https://www.kernel.org/doc/html/latest/networking/scaling.html">scaling doc</a>, the NIC hashes each packet's addresses and ports and indexes an indirection table to pick a queue. You set the table so every other flow avoids the zero-copy queue. The kernel bypass course covers RSS hashing in depth.</li></ul>
+<figure><p><strong>Animation: Steering one flow into zero-copy memory</strong></p><ol><li>Every packet first meets the NIC's classifier.</li><li>Ordinary flows hash through the RSS indirection table, which is configured to skip queue 1, and land in kernel buffers as usual.</li><li>The chosen connection matches an n-tuple rule and goes to queue 1, whose payload buffers are your registered memory or a GPU dmabuf.</li><li>Header split: headers go to kernel memory and payload to your memory. The TCP stack still runs on the headers (ACKs, ordering, windows); only the payload copy disappears.</li></ol></figure>
+<p>Contrast this with what other courses own. RDMA (the rdma course) lets the NIC write into pre-registered memory with no remote CPU or kernel TCP stack involved. AF_XDP and DPDK (the kernel bypass course) give packets to user space and skip the kernel stack. The receive paths here keep kernel TCP and remove only the payload copy.</p>
+<aside><strong>Key:</strong> <p>Receive zero copy is about making the NIC put payload where the application wants it. Without header split and page-multiple payloads, the kernel can only copy; with them, it can remap pages (TCP_ZEROCOPY_RECEIVE) or steer payload into user or device memory (io_uring zcrx, devmem TCP).</p></aside>
+<section><p><strong>Quiz:</strong> Which workload is the best fit for receive-side zero copy?</p><ol type="A"><li>An RPC server handling millions of 200-byte requests</li><li>An HTTP proxy that parses each request's headers and rewrites them</li><li>A training job pulling 100 Gbit/s of bulk tensor data from remote hosts into GPU memory</li><li>A chat server with 100,000 mostly idle connections</li></ol><details><summary>Answer</summary><p><strong>A training job pulling 100 Gbit/s of bulk tensor data from remote hosts into GPU memory</strong>. Bulk transfers into device memory are devmem TCP's stated use case: payload never needs to touch host memory. Small RPCs and idle connections carry too little payload per packet to fill pages, and a proxy that parses and rewrites headers needs the bytes in its own memory anyway.</p></details></section>
+<section><p><strong>Quiz:</strong> A receiver on a standard 1,500-byte MTU calls TCP_ZEROCOPY_RECEIVE with a 64 KiB region and gets <code>length = 0</code> with a nonzero <code>recv_skip_hint</code>. Why?</p><ol type="A"><li>Each frag holds 1,448 payload bytes behind headers, so no frag is a whole page at offset 0 and nothing can be remapped</li><li>The region was not page-aligned, so the call failed</li><li>The socket has fewer than 64 KiB queued, and the call only maps full regions</li><li>Zero-copy receive works only over loopback</li></ol><details><summary>Answer</summary><p><strong>Each frag holds 1,448 payload bytes behind headers, so no frag is a whole page at offset 0 and nothing can be remapped</strong>. can_map_frag requires a frag of exactly PAGE_SIZE at offset 0. With 1,448-byte payloads that never happens, so the kernel maps nothing and tells you how many bytes to read normally. A misaligned address returns EINVAL rather than length 0, and partial regions are fine: the call maps whatever whole pages are queued.</p></details></section>
+<p><a href="/courses/zero-copy-io/5">← MSG_ZEROCOPY: sending from your own memory safely</a>  ·  <a href="/courses/zero-copy-io/7">Kernel TLS: keeping sendfile when traffic is encrypted →</a></p>
+</main></div>
+  </body>
+</html>

@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>What can be atomic: size, alignment, lock-free checks, split locks (Atomics and compare-and-swap (CAS), lesson 5) | DevDump</title>
+    <meta name="description" content="Suppose you write std::atomic&lt;Point3 for a struct of three doubles. It compiles, and it is correct: C++ accepts std::atomic&lt;T for any trivially copyable T (a type that can be copied byte by byte). But no CPU has a 24-byte CAS instruction, so every operation on it calls a library routine that takes…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/atomics-cas/5" />
+    <meta property="og:title" content="What can be atomic: size, alignment, lock-free checks, split locks (Atomics and compare-and-swap (CAS), lesson 5)" />
+    <meta property="og:description" content="Suppose you write std::atomic&lt;Point3 for a struct of three doubles. It compiles, and it is correct: C++ accepts std::atomic&lt;T for any trivially copyable T (a type that can be copied byte by byte). But no CPU has a 24-byte CAS instruction, so every operation on it calls a library routine that takes…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/atomics-cas/5" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/atomics-cas.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"What can be atomic: size, alignment, lock-free checks, split locks","url":"https://devdump.katkode.com/courses/atomics-cas/5","isPartOf":{"@type":"Course","name":"Atomics and compare-and-swap (CAS)","url":"https://devdump.katkode.com/courses/atomics-cas"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/atomics-cas.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/atomics-cas">Atomics and compare-and-swap (CAS)</a> · lesson 5 of 7</p><h1>What can be atomic: size, alignment, lock-free checks, split locks</h1>
+<p>Suppose you write <code>std::atomic&lt;Point3&gt;</code> for a struct of three doubles. It compiles, and it is correct: C++ accepts <code>std::atomic&lt;T&gt;</code> for any trivially copyable <code>T</code> (a type that can be copied byte by byte). But no CPU has a 24-byte CAS instruction, so every operation on it calls a library routine that takes a lock. Nothing in the code tells you.</p>
+<p>This lesson gives the rules for when an atomic really is a hardware atomic: its size, its alignment, and what happens when either is wrong.</p>
+<figure><pre><code>#include &lt;atomic&gt;
+#include &lt;cstdint&gt;
+#include &lt;cstdio&gt;
+struct P16 { int64_t a, b; };      // 16 bytes
+struct P24 { int64_t a, b, c; };   // 24 bytes
+int main() {
+  std::printf(&quot;int64_t: %d\n&quot;, std::atomic&lt;int64_t&gt;::is_always_lock_free);
+  std::printf(&quot;P16:     %d\n&quot;, std::atomic&lt;P16&gt;::is_always_lock_free);
+  std::printf(&quot;P24:     %d\n&quot;, std::atomic&lt;P24&gt;::is_always_lock_free);
+  std::printf(&quot;align of atomic&lt;P16&gt;: %zu\n&quot;, alignof(std::atomic&lt;P16&gt;));
+}
+
+// clang++ -std=c++20 -O2, run on arm64:
+// int64_t: 1
+// P16:     1
+// P24:     0
+// align of atomic&lt;P16&gt;: 16</code></pre><figcaption>Run on arm64. P16 alone has 8-byte alignment; wrapping it in std::atomic raised that to 16, which the 16-byte instructions require (casp on arm64, CMPXCHG16B on x86-64).</figcaption></figure>
+<p>Two checks exist. <code>is_always_lock_free</code> (C++17) is a compile-time constant: true if the type is always lock-free, false if it is never or only sometimes lock-free. <code>is_lock_free()</code> is the run-time member function. cppreference explains how <em>sometimes</em> can happen: for example when only aligned accesses are naturally atomic, so a misaligned object of the same type must use a lock. Put a <code>static_assert(std::atomic&lt;T&gt;::is_always_lock_free)</code> next to any atomic whose speed you depend on. The only type the standard has always guaranteed to be lock-free is <code>std::atomic_flag</code> (C++20 adds two lock-free integer aliases, <code>std::atomic_signed_lock_free</code> and <code>std::atomic_unsigned_lock_free</code>).</p>
+<p>Rust takes the other route. It has no generic atomic for arbitrary types, only fixed-width ones (<code>AtomicBool</code>, signed and unsigned integers from <code>AtomicI8</code> to <code>AtomicU64</code>, <code>AtomicUsize</code>, <code>AtomicPtr</code>), and its docs guarantee each is lock-free wherever it exists. A type a target cannot support is simply missing; <code>#[cfg(target_has_atomic = &quot;64&quot;)]</code> tests for it.</p>
+<figure><p><strong>Animation: Is std::atomic&lt;T&gt; always lock-free? (clang, 1 = yes)</strong></p><ol><li>Read from is_always_lock_free, compiled with clang for each target (compile only for x86-64). An 8-byte integer is lock-free everywhere: every 64-bit target has an 8-byte CAS.</li><li>16 bytes depends on the CPU. arm64 has 16-byte pair instructions (casp, ldxp/stxp). Baseline -march=x86-64 cannot assume CMPXCHG16B, so the answer is no until -mcx16 (or x86-64-v2 and later) allows it. That is clang: GCC routes every 16-byte atomic through libatomic and reports false even then.</li><li>24 bytes has no instruction anywhere. std::atomic still compiles and still works, but every operation calls a library routine that takes a lock.</li></ol></figure>
+<p>Where is the hidden lock? clang sends oversized atomics to <code>__atomic_compare_exchange</code> and friends, which LLVM's compiler-rt (its low-level runtime support library) implements in <code>atomic.c</code>. Its comments describe the design: rather than one lock per object, it allocates an array of locks (1,024 by default) and hashes the object's address to pick one. So two unrelated big atomics can contend on the same lock, and since the table lives inside one process, such an atomic placed in memory shared between processes is not protected. cppreference notes the standard recommends, but does not require, that lock-free operations also be address-free, usable between processes through shared memory; a per-process lock table cannot be.</p>
+<figure><pre><code>// compare_exchange_strong(e, d, memory_order_relaxed) on each type, clang -O2 -S
+
+// arm64 (Apple default, ARMv8.1 atomics available)
+cas64:   cas   x8, x2, [x0]                 // 8 bytes: one instruction
+cas128:  casp  x4, x5, x2, x3, [x0]         // 16 bytes: register pair
+cas192:  bl    ___atomic_compare_exchange   // 24 bytes: library, takes a lock
+
+// x86-64 baseline (-march=x86-64), compile only
+cas64:   lock cmpxchg qword ptr [rdi], rdx
+cas128:  call ___atomic_compare_exchange_16
+
+// x86-64 with -mcx16
+cas128:  lock cmpxchg16b xmmword ptr [rdi]</code></pre><figcaption>Real compiler output, trimmed to the atomic instruction. With -mcpu=generic (a plain ARMv8.0 core, no cas or casp) the 16-byte case becomes an ldxp/stxp loop instead of casp. -march=armv8-a alone changes nothing here, because the Apple target keeps the apple-m1 CPU.</figcaption></figure>
+<p>The 16-byte instructions are <strong>double-width CAS</strong>. Intel's <code>CMPXCHG16B</code> compares RDX:RAX with 16 bytes of memory and, if equal, stores RCX:RBX; the manual requires the operand to be 16-byte aligned. ARM's <code>casp</code> does the same with a pair of registers. Their main customer is a pointer plus a version tag swapped together, which the aba-problem course builds.</p>
+<p><strong>Alignment</strong> is the second rule. A value is <em>naturally aligned</em> when its address is a multiple of its size, which keeps it inside one cache line and inside one bus transfer. Atomic types enforce this for you: Rust documents that an atomic's alignment always equals its size, even on targets where the plain integer is less aligned, and <code>std::atomic&lt;P16&gt;</code> above got 16 although <code>P16</code> has 8. A plain <code>uint64_t</code> gets no such help, and on a 32-bit target it is not even one instruction:</p>
+<figure><pre><code>// unsigned long long shared;  shared = v;     clang -O2, armv7a (32-bit ARM)
+str    r1, [r2, #4]        // high half
+str    r0, [r2]            // low half: a reader between them sees half old, half new
+
+// _Atomic unsigned long long shared_at; atomic store of v
+.LBB2_1:
+ldrexd r4, r5, [r2]
+strexd r3, r0, r1, [r2]    // one 8-byte exclusive store, retried until it succeeds
+cmp    r3, #0
+bne    .LBB2_1</code></pre><figcaption>A torn 64-bit value without atomics, compiled with clang -target armv7a-linux-gnueabihf (compile only). The atomic version (a relaxed store) uses the 8-byte exclusive pair; seq_cst would add dmb barriers around it.</figcaption></figure>
+<figure><p><strong>Animation: An 8-byte value at offset 124 straddles two cache lines</strong></p><ol><li>The value occupies bytes 124 to 131. Its low 4 bytes are the last bytes of line L0 and its high 4 bytes are the first bytes of line L1.</li><li>The value is 0 in both halves. A writer thread now stores all ones.</li><li>Simplified: the two halves are updated separately. A reader between them gets one new half and one old half, a value nobody ever stored. On an ARM processor with 128-byte lines, the split also happens at 64-byte boundaries inside a line.</li><li>Both halves now hold the new value. The torn read already happened, and nothing reported it.</li><li>The fix is natural alignment: at offset 120 (a multiple of 8) the value sits inside L0 and is read and written as one piece.</li></ol></figure>
+<section><p><strong>Predict:</strong> On a 64-bit ARM processor, one thread flips a plain 8-byte value between 0 and all ones while another reads it 20 million times and counts reads that are neither. The value sits at offset 0, 4, 8, 12, 60 or 124 of a 128-byte-aligned buffer. Which offsets show torn reads?</p><details><summary>Answer</summary><p>Only <strong>60 and 124</strong>, the two where the value crosses a 64-byte boundary. Offsets 0, 4, 8 and 12 showed 0 torn reads in every run. Offset 124 showed 3.1 to 6.3 million torn reads per 20 million across five runs; offset 60 19.0 to 19.8 million in three. Arm only promises an untorn plain access if it is aligned or, with FEAT_LSE2 (an Armv8.4 feature this processor has), fits in one 16-byte aligned block: 4 qualifies, 12 (bytes 12 to 19) does not and just happened not to tear. The tears sit at 64-byte boundaries although sysctl reports 128-byte lines; the false-sharing course finds the same 64-byte boundary for atomics. Rely on natural alignment, not on one chip.</p></details></section>
+<figure><pre><code>static _Alignas(128) unsigned char buf[256];
+static volatile uint64_t *p;     // points at buf + offset
+static volatile int stop;
+
+static void *writer(void *a) {
+  while (!stop) { *p = 0; *p = ~0ull; }
+  return 0;
+}
+// main: p = (volatile uint64_t *)(buf + offset); start writer; then
+//   for 20,000,000 reads: v = *p; if (v != 0 &amp;&amp; v != ~0ull) torn++;
+
+// offset   0: 0 torn reads out of 20000000
+// offset  12: 0 torn reads out of 20000000
+// offset  60: 19778872 torn reads out of 20000000
+// offset 124: 4535576 torn reads out of 20000000</code></pre><figcaption>The experiment behind the predict, a deliberate data race in C (clang -O2, arm64). Only real output is shown; volatile stops the compiler from merging the accesses, nothing more.</figcaption></figure>
+<p>x86 handles a LOCK-prefixed instruction whose operand crosses two cache lines, but at a price. The Linux kernel's documentation calls this a <strong>split lock</strong>: because the operation must be atomic across two lines, the system locks the bus, which is typically thousands of cycles slower than an atomic within one line and disrupts every other core. Newer CPUs can trap on it (an alignment-check exception, starting with Intel's Tremont Atom cores), and the kernel's <code>split_lock_detect</code> parameter picks the response: <code>warn</code> (the default) warns once per task and slows the offender, <code>fatal</code> sends it SIGBUS (the bus-error signal, which kills the process by default), <code>ratelimit:N</code> caps bus locks per second.</p>
+<figure><pre><code>#include &lt;stdint.h&gt;
+struct __attribute__((packed)) Rec { uint8_t tag; uint64_t hits; };  // hits at offset 1
+uint64_t bump(struct Rec *r) {
+  return __atomic_fetch_add(&amp;r-&gt;hits, 1, __ATOMIC_RELAXED);
+}
+
+// clang -O2:
+// warning: misaligned atomic operation may incur significant performance
+//   penalty; the expected alignment (8 bytes) exceeds the actual alignment
+//   (1 bytes) [-Watomic-alignment]
+// arm64 and x86-64 both emit a CAS loop around a call to
+//   ___atomic_compare_exchange instead of ldadd or lock xadd</code></pre><figcaption>How a misaligned atomic usually sneaks in: a packed struct. clang cannot prove alignment, so it falls back to the locked library path; GCC emits the LOCK instruction anyway, a real split lock whenever the field crosses a line.</figcaption></figure>
+<p>Sometimes the data already exists as a plain variable and only some phases of the program share it. C++20's <code>std::atomic_ref&lt;T&gt;</code> wraps a reference: while any <code>atomic_ref</code> to an object exists, the object counts as atomic and must be accessed only through <code>atomic_ref</code>s, and it must meet <code>atomic_ref&lt;T&gt;::required_alignment</code>. Rust's <code>AtomicU64::from_ptr</code> (unsafe) does the same from a raw pointer; its safety rules say the pointer must be aligned to <code>align_of::&lt;AtomicU64&gt;()</code>, which can be larger than <code>u64</code>'s, and you must not mix conflicting atomic and non-atomic accesses, or atomic accesses of different sizes, without synchronization. In C, <code>_Atomic</code> declares an atomic type and GCC's <code>__atomic</code> builtins work directly on plain integers and pointers of 1, 2, 4 or 8 bytes (16 with <code>__int128</code>).</p>
+<figure><pre><code>int hist[16];                             // plain ints
+
+void count(int bucket) {
+  std::atomic_ref&lt;int&gt; h(hist[bucket]);   // atomic while h exists
+  h.fetch_add(1, std::memory_order_relaxed);
+}
+// 4 threads x 100,000 calls to count(i % 16), then join and read hist plainly:
+// hist[0] = 25000, total = 400000   (also clean under -fsanitize=thread)</code></pre><figcaption>atomic_ref on a plain array, built with clang++ -std=c++20 and run here. After every thread has joined, plain reads are safe again.</figcaption></figure>
+<p>The last rule: CAS compares <strong>bits</strong>, not values. For floats that matters twice. <code>-0.0 == 0.0</code> is true, but their bit patterns differ, so a CAS expecting <code>0.0</code> fails on <code>-0.0</code>. And a NaN is never <code>==</code> to itself, but a CAS whose expected value has the same bits succeeds. For structs, padding bytes used to take part in the comparison, so a CAS could fail on two structs that were equal field by field because their padding bytes differed; paper P0528 (adopted in C++20) made compare-exchange ignore padding bits that are never part of the value.</p>
+<figure><pre><code>std::atomic&lt;double&gt; x{-0.0};
+double expected = 0.0;
+bool ok = x.compare_exchange_strong(expected, 1.0);
+// -0.0 == 0.0 is 1; CAS(expect 0.0) ok=0, expected now -0
+
+double nan = std::nan(&quot;&quot;);
+std::atomic&lt;double&gt; y{nan};
+double e2 = nan;
+bool ok2 = y.compare_exchange_strong(e2, 2.0);
+// nan == nan is 0; CAS(expect same nan) ok=1, y now 2</code></pre><figcaption>Real output from clang++ -std=c++20. The CAS disagrees with == in both directions.</figcaption></figure>
+<aside><strong>Key:</strong> <p><code>std::atomic&lt;T&gt;</code> always compiles, but only types of a size the CPU can swap in one instruction (typically up to 8 bytes, 16 with double-width CAS), naturally aligned, are hardware atomics. Check with <code>static_assert(std::atomic&lt;T&gt;::is_always_lock_free)</code>, keep atomics aligned (avoid packed structs), and remember the comparison is bitwise.</p></aside>
+<section><p><strong>Quiz:</strong> Compiled with clang for plain <code>-march=x86-64</code> (no <code>-mcx16</code>), what is <code>std::atomic&lt;Pair&gt;::is_always_lock_free</code> for <code>struct Pair { int64_t a, b; }</code>?</p><ol type="A"><li>true, because 16 bytes fits in one SSE register</li><li>true, because every std::atomic is lock-free by definition</li><li>false: without CMPXCHG16B the compiler calls a library routine, which may take a lock</li><li>It does not compile, since std::atomic needs an integer type</li></ol><details><summary>Answer</summary><p><strong>false: without CMPXCHG16B the compiler calls a library routine, which may take a lock</strong>. The baseline x86-64 target cannot assume CMPXCHG16B, so clang emits a call to __atomic_compare_exchange_16 and reports false. With -mcx16 it emits lock cmpxchg16b and reports true (GCC still reports false and calls libatomic). std::atomic accepts any trivially copyable type, and SSE loads are not a 16-byte compare-and-swap.</p></details></section>
+<section><p><strong>Quiz:</strong> A packed struct <code>Rec { uint8_t tag; uint64_t hits; }</code> is updated with <code>__atomic_fetch_add(&amp;r-&gt;hits, 1, ...)</code> by many threads. What is the problem?</p><ol type="A"><li>Nothing; the __atomic builtins work at any address with the same speed</li><li>hits sits at offset 1, so it is misaligned: clang warns and calls a locked library routine, and an x86 LOCK instruction on it could be a split lock</li><li>The atomic add also overwrites the tag byte next to it</li><li>It is a data race, because tag is not atomic</li></ol><details><summary>Answer</summary><p><strong>hits sits at offset 1, so it is misaligned: clang warns and calls a locked library routine, and an x86 LOCK instruction on it could be a split lock</strong>. Packing removed the padding that would have put hits at offset 8. A misaligned 8-byte value can cross a cache line; clang cannot prove it does not, so it falls back to __atomic_compare_exchange (a hashed lock), while GCC emits the LOCK instruction anyway. A LOCK instruction on such an operand would be a split lock. tag is a separate memory location, so it does not race with hits.</p></details></section>
+<section><p><strong>Quiz:</strong> <code>std::atomic&lt;double&gt; x</code> holds -0.0. A thread runs <code>double e = 0.0; x.compare_exchange_strong(e, 1.0);</code>. What happens?</p><ol type="A"><li>It succeeds, because -0.0 == 0.0, and x becomes 1.0</li><li>It is undefined behavior to CAS a floating-point atomic</li><li>It retries forever, because the values are equal but the bits are not</li><li>It fails: the bits differ, so x stays -0.0 and e becomes -0.0</li></ol><details><summary>Answer</summary><p><strong>It fails: the bits differ, so x stays -0.0 and e becomes -0.0</strong>. compare_exchange compares bit patterns, and -0.0 has the sign bit set. So it fails like any other mismatch, copies the current bits into e, and returns false; a CAS loop would succeed on its next try with e = -0.0. Strong CAS does not loop on a real mismatch, and std::atomic&lt;double&gt; and its compare-exchange have been well defined since C++11 (C++20 only added fetch_add and fetch_sub).</p></details></section>
+<p><a href="/courses/atomics-cas/4">← Inside the CPU: LOCK CMPXCHG, LL/SC, and weak versus strong</a>  ·  <a href="/courses/atomics-cas/6">What atomics cost: cache lines, contention and real uses →</a></p>
+</main></div>
+  </body>
+</html>

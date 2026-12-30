@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Lab: build a toy MVCC store with snapshot isolation and SSI (MVCC and transaction isolation levels, lesson 10) | DevDump</title>
+    <meta name="description" content="Time to build it. The lab is a toy MVCC store in about 160 lines of standard-library Python, with a 60-line fuzzer: - an XID counter and a status table standing in for pgxact; - versions with xmin and xmax, appended oldest-first per key, as in PostgreSQL's heap; - snapshots as xmin:xmax:xip and…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/mvcc-isolation-levels/10" />
+    <meta property="og:title" content="Lab: build a toy MVCC store with snapshot isolation and SSI (MVCC and transaction isolation levels, lesson 10)" />
+    <meta property="og:description" content="Time to build it. The lab is a toy MVCC store in about 160 lines of standard-library Python, with a 60-line fuzzer: - an XID counter and a status table standing in for pgxact; - versions with xmin and xmax, appended oldest-first per key, as in PostgreSQL's heap; - snapshots as xmin:xmax:xip and…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/mvcc-isolation-levels/10" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/mvcc-isolation-levels.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Lab: build a toy MVCC store with snapshot isolation and SSI","url":"https://devdump.katkode.com/courses/mvcc-isolation-levels/10","isPartOf":{"@type":"Course","name":"MVCC and transaction isolation levels","url":"https://devdump.katkode.com/courses/mvcc-isolation-levels"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/mvcc-isolation-levels.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/mvcc-isolation-levels">MVCC and transaction isolation levels</a> · lesson 10 of 10</p><h1>Lab: build a toy MVCC store with snapshot isolation and SSI</h1>
+<p>Time to build it. The lab is a toy MVCC store in about 160 lines of standard-library Python, with a 60-line fuzzer:</p>
+<ul><li>an XID counter and a status table standing in for <code>pg_xact</code>;</li><li>versions with <code>xmin</code> and <code>xmax</code>, appended oldest-first per key, as in PostgreSQL's heap;</li><li>snapshots as <code>xmin:xmax:xip</code> and the <code>visible()</code> rule from lesson 2;</li><li>first-updater-wins writes that raise a serialization failure;</li><li>SSI: SIRead sets, rw edges found both ways (lesson 6), dangerous-structure checks and Ports and Grittner's safe-retry victim rule;</li><li>a vacuum that removes versions older than the oldest running snapshot.</li></ul>
+<figure><pre><code>def begin(s, ssi=False, read_only=False):
+    running = [x for x, st in s.status.items() if st == &quot;running&quot;]
+    xid = s.next_xid; s.next_xid += 1
+    s.status[xid] = &quot;running&quot;
+    snap = Snap(min(running + [xid]), xid, running)   # xmin:xmax:xip
+    t = s.txs[xid] = Tx(xid, snap, ssi, read_only)
+    return t
+
+def committed_for(s, xid, snap):
+    return xid &lt; snap.xmax and xid not in snap.xip and s.status[xid] == &quot;committed&quot;
+
+def visible(s, v, t):                      # lesson 2, unchanged
+    created = v.xmin == t.xid or s.committed_for(v.xmin, t.snap)
+    if not created: return False
+    if v.xmax == 0: return True
+    if v.xmax == t.xid: return False
+    return not s.committed_for(v.xmax, t.snap)
+
+def concurrent(s, a, b):  # b had not committed when a took its snapshot
+    return a is not b and s.status[b.xid] != &quot;aborted&quot; and \
+        (b.xid &gt;= a.snap.xmax or b.xid in a.snap.xip)</code></pre><figcaption>Snapshots and visibility. Simplified: XIDs are assigned at begin and the snapshot is taken then; PostgreSQL assigns XIDs at the first write and takes the snapshot at the first statement.</figcaption></figure>
+<figure><pre><code>def write(s, t, key, val, pred=None):
+    s._check(t)
+    chain = s.data.setdefault(key, [])
+    live = [v for v in chain if s.status[v.xmin] != &quot;aborted&quot;]
+    if live:
+        head = live[-1]                       # newest version of the row
+        newer = head.xmin != t.xid and not s.committed_for(head.xmin, t.snap)
+        taken = head.xmax not in (0, t.xid) and s.status[head.xmax] != &quot;aborted&quot;
+        if newer or taken:                    # someone else got there first
+            s._abort(t)
+            raise SerializationFailure(&quot;could not serialize access due to concurrent update&quot;)
+        head.xmax = t.xid
+    chain.append(V(t.xid, val)); t.wrote = True
+    if t.ssi:                                 # read came first: SIRead check
+        for r in list(s.txs.values()):
+            if r is not t and r.ssi and s.status[r.xid] != &quot;aborted&quot; \
+               and (key in r.reads or (pred and pred in r.reads)) \
+               and s.concurrent(t, r):
+                s._edge(r, t)                 # rw edge r to t
+    s._dangerous(t)</code></pre><figcaption>First-updater-wins and the read-first half of rw detection. A <code>pred</code> names a predicate such as <code>pred:on_call</code>, standing in for PostgreSQL's SIRead locks on index gaps, so inserts into a range someone read also form edges.</figcaption></figure>
+<figure><pre><code>def _structures(s):  # T1 -rw-&gt; T2 -rw-&gt; T3 with T3 the first to commit
+    for t2 in s.txs.values():
+        if s.status[t2.xid] == &quot;aborted&quot;: continue
+        for x3 in t2.out:
+            t3 = s.txs[x3]
+            if s.status[x3] != &quot;committed&quot;: continue   # rule 1: wait for T3
+            if t2.commit_seq and t2.commit_seq &lt; t3.commit_seq: continue
+            for x1 in t2.inc:
+                t1 = s.txs[x1]
+                if s.status[x1] == &quot;aborted&quot;: continue
+                if t1.commit_seq and t1.commit_seq &lt; t3.commit_seq: continue
+                if t1.ro and not (x3 &lt; t1.snap.xmax and x3 not in t1.snap.xip):
+                    continue   # read-only T1: T3 must commit before T1's snapshot
+                yield t1, t2, t3
+
+def _dangerous(s, me, mark_only=False):
+    for t1, t2, t3 in list(s._structures()):
+        victim = t2 if s.status[t2.xid] == &quot;running&quot; else t1  # rules 2 and 3
+        if s.status[victim.xid] != &quot;running&quot;: continue
+        if victim is me and not mark_only:
+            s._abort(me)
+            raise SerializationFailure(&quot;... read/write dependencies ...&quot;)
+        victim.doomed = True                  # fails at its next statement</code></pre><figcaption>Dangerous structures with the commit-ordering rule, Ports and Grittner's read-only rule (a read-only T1 counts only if T3 committed before T1's snapshot) and the safe-retry victim choice. Like PostgreSQL, the toy keeps lists of rw edges in and out per transaction, not the original paper's two flags.</figcaption></figure>
+<p>The write-first half lives in <code>read()</code>: while scanning a key's versions, a version skipped because its creator is concurrent, or a visible version whose <code>xmax</code> belongs to a concurrent transaction, adds the edge reader to writer, exactly the two MVCC signals of lesson 6. Then three scenarios from this course run twice, under plain SI and under SSI: the doctors (lesson 4), the docs' <code>mytab</code> sums (lesson 4) and the read-only batch report (lesson 4, with the abort choice of lesson 6).</p>
+<figure><pre><code>$ python3 lab.py
+doctors  SI : (2, 2, ['Alice commits', 'Bob commits'], [])
+doctors  SSI: (2, 2, ['Alice commits', '40001 could not serialize access due to read/write dependencies among transactions'], ['bob'])
+mytab    SI : ('A inserts 30', 'B inserts 300')
+mytab    SSI: ('A inserts 30', '40001 could not serialize access due to read/write dependencies among transactions')
+batch    SI : ('report: batch 1 has 0 receipts', 'receipt added to batch 1')
+batch    SSI: ('report: batch 1 has 0 receipts', '40001 could not serialize access due to read/write dependencies among transactions')</code></pre><figcaption>Real output. Under SI every anomaly commits: nobody on call, the pair (30, 300), and a report on batch 1 that misses a receipt added to batch 1 afterwards. Under SSI the pivot T2 is aborted each time, as the safe-retry rule prefers.</figcaption></figure>
+<figure><p><strong>Animation: The toy catches the doctors, step by step (SSI)</strong></p><ol><li>Both read alice and bob with predicate pred:on_call and count 2. Each read adds the keys and the predicate to that transaction's SIRead set.</li><li>Alice writes alice. Bob's SIRead set holds alice and Bob is concurrent, so the write records rw edge Bob to Alice. Alice commits: one edge is not a cycle.</li><li>Bob writes bob. Alice, though committed, still holds SIRead on bob, so edge Alice to Bob is added. Bob now has an rw edge in and out, and T3 (Alice) committed first.</li><li>The victim rule picks the running pivot, Bob: 40001 at the write, where PostgreSQL 17 also failed Bob when these steps ran at Serializable here. Bob stays on call; a retry would count 1.</li></ol></figure>
+<p>Now the fuzzer: 20,000 random schedules of 3 transactions over keys x, y and z. Each transaction reads 2 random keys, writes 1 random key with a value computed from its reads, and commits; aborted transactions are not retried. A checker replays every serial order of the committed transactions and calls a run anomalous if none reproduces both the values read and the final state.</p>
+<section><p><strong>Predict:</strong> Guess before the numbers: what share of the 20,000 schedules commit a non-serializable result under SI, and how many under SSI?</p><details><summary>Answer</summary><p><strong>SI: 9,358 of 20,000 (46.8%) were not serializable.</strong> <strong>SSI: 0.</strong> This workload is deliberately hostile, three keys and heavy overlap, so the SI share says nothing about real applications; the zero is the point. SSI paid in aborts: 25,616 aborted transactions out of 60,000 against 15,572 under SI, because rw-dependency failures come on top of the write-write ones.</p></details></section>
+<figure><p><strong>Animation: Toy fuzzer: 20,000 schedules, 3 transactions, 3 keys</strong></p><ol><li>A real run of fuzz.py. Under SI 9,358 schedules committed a result that no serial order produces, each with two rw edges in a row; every transaction writes, so none is a read-only anomaly.</li><li>Under SSI not one committed result was non-serializable, across all 20,000 schedules.</li><li>The price is aborts. SI aborted 15,572 of 60,000 transactions on first-updater-wins; SSI aborted 25,616, adding rw-dependency failures on top.</li></ol></figure>
+<p>Some of those extra aborts were unnecessary. SSI aborted a transaction with an rw-dependency failure in 10,246 schedules. In 472 of them (4.6%), the same schedule under plain SI committed at least those transactions and still produced a serializable result, so the abort was not needed. Those are <strong>false positives</strong>: a dangerous structure without a real cycle, as lesson 6 warned. A checker that tested the full graph for cycles, as Precisely Serializable Snapshot Isolation (PSSI) does, would avoid them at the cost of tracking wr and ww edges too.</p>
+<p>Last, the cost side from lesson 8. <code>vac.py</code> loads 100 rows, opens one long-lived snapshot, then runs 10 single-row update transactions per tick and calls <code>vacuum()</code> after each tick. Vacuum removes a version only when its deleter committed and is older than the oldest running snapshot's <code>xmin</code>. At tick 40 the old snapshot finally commits.</p>
+<figure><p><strong>Animation: Dead versions kept with one long-lived snapshot (u = 10 per tick)</strong></p><ol><li>Real output: vacuum runs every tick but keeps every dead version, because the old snapshot could still need each one. 10 per tick for 10 ticks: 100.</li><li>200 at tick 20 and 300 at tick 30: exactly u x T, the model from lesson 8, since each update leaves one dead version.</li><li>At tick 40 the snapshot ends and that tick's vacuum removes all 400 dead versions at once. From then on each pass removes only the 10 made since the previous pass.</li></ol></figure>
+<aside><strong>Warn:</strong> <p>Toy caveats: a transaction that meets a concurrent uncommitted writer fails at once instead of waiting for it as PostgreSQL does; SIRead locks are exact keys and named predicates, never coarsened to pages or relations; there is no memory limit, no summarization of old transactions, no subtransactions and no freezing. The rules are PostgreSQL's; the costs are not.</p></aside>
+<aside><strong>Key:</strong> <p>Snapshot isolation is a visibility rule plus one write-write check, and SSI adds only rw-edge bookkeeping and a test for two edges in a row. The fuzzer shows both halves of the bargain: zero anomalies, paid for with extra aborts, some of them false positives.</p></aside>
+<section><p><strong>Quiz:</strong> In the toy, Alice commits before Bob writes, yet Bob's write still forms the edge Alice to Bob. What would break if SIRead entries were dropped when their transaction commits?</p><ol type="A"><li>Nothing, because committed transactions cannot be in a cycle</li><li>Bob would block instead of aborting</li><li>Lost updates would reappear under SSI</li><li>The edge Alice to Bob would never be recorded, both doctors would go off call, and write skew would commit under SSI</li></ol><details><summary>Answer</summary><p><strong>The edge Alice to Bob would never be recorded, both doctors would go off call, and write skew would commit under SSI</strong>. The rw edge from Alice to Bob is formed by Bob's later write meeting Alice's read. If Alice's SIRead entry vanished at commit, only the edge Bob to Alice would exist, no pivot would appear and Bob would commit. This is why Ports and Grittner keep SIRead locks until every concurrent transaction has finished. Lost updates are still caught by first-updater-wins.</p></details></section>
+<p><a href="/courses/mvcc-isolation-levels/9">← Other ways to keep versions: undo logs, deltas and version chains</a>  </p>
+</main></div>
+  </body>
+</html>

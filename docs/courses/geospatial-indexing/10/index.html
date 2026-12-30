@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Lab: geohash, neighbors and a radius query from scratch (Geospatial indexing and geo filters, lesson 10) | DevDump</title>
+    <meta name="description" content="Time to build lessons 3 and 4 and check them against a brute-force answer. Everything here is plain Python (NumPy only to make the brute force fast) and runs in under a minute on a laptop. No geospatial library is used, so every step is visible." />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/geospatial-indexing/10" />
+    <meta property="og:title" content="Lab: geohash, neighbors and a radius query from scratch (Geospatial indexing and geo filters, lesson 10)" />
+    <meta property="og:description" content="Time to build lessons 3 and 4 and check them against a brute-force answer. Everything here is plain Python (NumPy only to make the brute force fast) and runs in under a minute on a laptop. No geospatial library is used, so every step is visible." />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/geospatial-indexing/10" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/geospatial-indexing.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Lab: geohash, neighbors and a radius query from scratch","url":"https://devdump.katkode.com/courses/geospatial-indexing/10","isPartOf":{"@type":"Course","name":"Geospatial indexing and geo filters","url":"https://devdump.katkode.com/courses/geospatial-indexing"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/geospatial-indexing.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/geospatial-indexing">Geospatial indexing and geo filters</a> · lesson 10 of 11</p><h1>Lab: geohash, neighbors and a radius query from scratch</h1>
+<p>Time to build lessons 3 and 4 and check them against a brute-force answer. Everything here is plain Python (NumPy only to make the brute force fast) and runs in under a minute on a laptop. No geospatial library is used, so every step is visible.</p>
+<figure><pre><code>B32 = &quot;0123456789bcdefghjkmnpqrstuvwxyz&quot;
+
+def encode(lat, lon, n):
+    lo, hi = [-90.0, -180.0], [90.0, 180.0]   # index 0 = lat, 1 = lon
+    out, v, nbits, axis = &quot;&quot;, 0, 0, 1        # longitude bit first
+    while len(out) &lt; n:
+        mid = (lo[axis] + hi[axis]) / 2
+        c = (lat, lon)[axis] &gt;= mid
+        v = 2 * v + c
+        if c: lo[axis] = mid
+        else: hi[axis] = mid
+        axis, nbits = 1 - axis, nbits + 1
+        if nbits == 5:
+            out, v, nbits = out + B32[v], 0, 0
+    return out
+
+def box(h):  # (lat_lo, lat_hi, lon_lo, lon_hi)
+    lo, hi, axis = [-90.0, -180.0], [90.0, 180.0], 1
+    for ch in h:
+        for k in range(4, -1, -1):
+            mid = (lo[axis] + hi[axis]) / 2
+            if (B32.index(ch) &gt;&gt; k) &amp; 1: lo[axis] = mid
+            else: hi[axis] = mid
+            axis = 1 - axis
+    return lo[0], hi[0], lo[1], hi[1]
+
+def neighbors(h):
+    a, b, c, d = box(h)
+    lat, lon, dlat, dlon = (a + b) / 2, (c + d) / 2, b - a, d - c
+    out = []
+    for dy in (1, 0, -1):
+        for dx in (-1, 0, 1):
+            y = lat + dy * dlat
+            if (dx, dy) == (0, 0) or abs(y) &gt; 90:
+                continue                      # no row beyond a pole
+            x = (lon + dx * dlon + 180) % 360 - 180   # wrap at 180
+            out.append(encode(y, x, len(h)))
+    return out
+
+if __name__ == &quot;__main__&quot;:      # importing this file prints nothing
+    print(encode(48.861111, 2.336389, 6), neighbors(&quot;u09tvn&quot;))
+    print(neighbors(encode(0.0, 179.999, 6)))
+    print(neighbors(encode(89.999, 10.0, 6)))</code></pre><figcaption>Save as ghlab.py; the harness imports it. Geohash encode, decode to a box, and the 8 neighbors with longitude wrap and no row beyond a pole. Output: u09tvn and the 8 cells of lesson 4; xbpbpb's 8 neighbors, including 800000 and 800001 across 180; only 5 neighbors of upzpgx at the North Pole.</figcaption></figure>
+<p>The three outputs check the edge cases. Around the Louvre the neighbors match the 3 x 3 block in lesson 4. At the antimeridian, three of the eight neighbors start with 8 or 2 instead of x or r: correct cells with no shared prefix, which a prefix scan would never find. At the pole, the row to the north does not exist, so only 5 cells come back; a circle that reaches over the pole needs the full-longitude band instead.</p>
+<section><p><strong>Predict:</strong> Next we run the 9-cell query for r = 500 m on 100,000 random points, at latitudes 0, 48.86 and 70, with geohash lengths 5, 6 and 7, and compare against brute force. One combination misses a few matches even though its cells look big enough. Which?</p><details><summary>Answer</summary><p><strong>Length 6 at latitude 70.</strong> Its cells are 611 m tall but only 419 m wide there, because longitude degrees shrink with cos(70) = 0.34. A 500 m circle can reach past the neighboring column, so the 3 x 3 block misses 0.6% of matches. Length 7 misses far more everywhere: its cells are smaller than the radius in both directions, so it is simply the wrong length for 500 m.</p></details></section>
+<figure><pre><code>import math, random
+from collections import defaultdict
+import numpy as np
+from ghlab import encode, neighbors       # the block above
+
+def hav(q, lat, lon):            # works on floats or NumPy arrays
+    f1, f2 = np.radians(q[0]), np.radians(lat)
+    a = (np.sin((f2 - f1) / 2) ** 2 + np.cos(f1) * np.cos(f2)
+         * np.sin(np.radians(lon - q[1]) / 2) ** 2)
+    return 2 * 6371000 * np.arcsin(np.sqrt(a))
+
+random.seed(7)
+for lat0 in (0.0, 48.86, 70.0):
+    w = 0.1 / math.cos(math.radians(lat0))  # 0.1 deg of lat, same in meters
+    pts = [(lat0 + random.uniform(-0.1, 0.1), 2.34 + random.uniform(-w, w))
+           for _ in range(100_000)]
+    qs = [(lat0 + random.uniform(-0.05, 0.05), 2.34 + random.uniform(-w / 2, w / 2))
+          for _ in range(200)]
+    P = np.array(pts)
+    truth = [set(np.flatnonzero(hav(q, P[:, 0], P[:, 1]) &lt;= 500)) for q in qs]
+    for n in (5, 6, 7):
+        index = defaultdict(list)
+        for i, p in enumerate(pts):
+            index[encode(*p, n)].append(i)
+        cand = found = 0
+        for q, t in zip(qs, truth):
+            h = encode(*q, n)
+            c = [i for cell in [h] + neighbors(h) for i in index[cell]]
+            m = {i for i in c if hav(q, *pts[i]) &lt;= 500}
+            assert m &lt;= t                  # never a wrong answer...
+            cand, found = cand + len(c), found + len(m)
+        tot = sum(map(len, truth))         # ...but maybe a missing one
+        print(f&quot;lat {lat0:5}  len {n}  candidates/query {cand / 200:8.1f}&quot;
+              f&quot;  recall {found / tot:.3f}&quot;)</code></pre><figcaption>The test harness (run as shown, about 45 s). Every answer the covering returns is checked to be a true match (no false answers), and recall measures how many true matches it found.</figcaption></figure>
+<figure><p><strong>Animation: 500 m radius queries: candidates per query and recall</strong></p><ol><li>Candidates read per query. Each query has about 158 true matches (the points are spread about 202 per square km). Length 5 reads about 90 to 260 times more than needed.</li><li>Recall, the share of true matches found. Lengths 5 and 6 find all of them, except length 6 at latitude 70 (0.994). Length 7 finds only 27%, 18% and 9%: its cells are smaller than the radius.</li><li>The last column is the lat/lon box from lesson 1 on the same points (a variant of the harness, not shown; lesson 11 runs it in SQLite). About 201 candidates for 158 matches: 21% false positives, close to 1 minus pi/4.</li></ol></figure>
+<p>What the numbers say. At the Louvre's latitude, length 6 is the right choice for 500 m: it is always correct and reads 894 candidates for 158 matches (82% false positives). The bounding box reads 4.5 times fewer, because it hugs the circle instead of snapping to a 3 x 3 block, but it needs a two-dimensional index; geohash needs only an ordered key, which any B-tree or key-value store provides. And the right geohash length depends on latitude: at 70 degrees you must drop to length 5, or use a ring of more than 9 cells.</p>
+<figure><pre><code>import math
+R = 6371000
+
+def haversine(la1, lo1, la2, lo2):
+    f1, f2 = math.radians(la1), math.radians(la2)
+    a = (math.sin((f2 - f1) / 2) ** 2 + math.cos(f1) * math.cos(f2)
+         * math.sin(math.radians(lo2 - lo1) / 2) ** 2)
+    return 2 * R * math.asin(math.sqrt(a))
+
+def equirect(la1, lo1, la2, lo2):
+    dlon = (lo2 - lo1 + 540) % 360 - 180          # shortest way round
+    x = math.radians(dlon) * math.cos(math.radians((la1 + la2) / 2))
+    return R * math.hypot(x, math.radians(la2 - la1))
+
+def destination(lat, km, bearing=45):             # point km away, on the sphere
+    p, d, b = math.radians(lat), km * 1000 / R, math.radians(bearing)
+    p2 = math.asin(math.sin(p) * math.cos(d) + math.cos(p) * math.sin(d) * math.cos(b))
+    l2 = math.atan2(math.sin(b) * math.sin(d) * math.cos(p),
+                    math.cos(d) - math.sin(p) * math.sin(p2))
+    return math.degrees(p2), math.degrees(l2)
+
+if __name__ == &quot;__main__&quot;:      # importing this file prints nothing
+    for lat in (0, 48.86, 70, 80, 89):
+        errs = []
+        for km in (10, 100, 1000):
+            la2, lo2 = destination(lat, km)
+            h, e = haversine(lat, 0, la2, lo2), equirect(lat, 0, la2, lo2)
+            errs.append(f&quot;{km} km: {100 * (e - h) / h:+.4f}%&quot;)
+        print(f&quot;lat {lat:5}&quot;, &quot;  &quot;.join(errs))
+    print(round(equirect(89.9, 0, 89.9, 180)), &quot;vs&quot;, round(haversine(89.9, 0, 89.9, 180)))</code></pre><figcaption>Save as flatdist.py; the SQLite lab imports it. Equirectangular approximation (x = longitude gap times cos of the mean latitude, then Pythagoras) against haversine. Output is shown in the figure below; the last line is 34,933 m vs 22,239 m for two points across the North Pole.</figcaption></figure>
+<figure><p><strong>Animation: Equirectangular error vs haversine, by latitude</strong></p><ol><li>Points 10 km apart (45 degree bearing): the flat approximation is within 0.0003% up to 80 degrees and 0.037% at 89.</li><li>100 km apart: still under 0.04% up to 80 degrees, but 5.5% at 89, where the cosine changes fast across the pair.</li><li>1,000 km apart: 0.03%, 0.20%, 1.2%, 5.5% and 43%. Across the pole it fails outright (34,933 m for a 22,239 m gap).</li></ol></figure>
+<aside><strong>Tip:</strong> <p>So for ranking nearby candidates away from the poles, the equirectangular shortcut (one cosine per query, no other trigonometry) is accurate to a few parts per million for points within about 10 km. Keep haversine, or the spheroid, for the final answer, and anything near a pole.</p></aside>
+<p>The same lab with H3 swaps <code>encode</code> for <code>latLngToCell</code> and <code>neighbors</code> for <code>gridDisk(cell, 1)</code> (the cell and its 6 neighbors), with a resolution whose edge length (center to corner) is at least r: a query point on a corner of its cell is only one edge length from the outside of the 7-cell disk. For 500 m, resolution 8 (average edge 0.53 km, area 0.74 square km) only just qualifies on average and its smaller cells do not, so use resolution 7 (average edge 1.41 km) or gridDisk(cell, 2) at resolution 8. Run that way on the same points (h3 version 4.5), all three settings found every match at all three latitudes. Resolution 8 with one ring read about 770 to 930 candidates per query, two rings about 2,100 to 2,500, and resolution 7 about 5,400 to 6,500. Resolution 8 with one ring missed nothing even though its cells there have edges of 435 to 522 m, because a miss needs a query near a cell corner and a match just past the disk; that is rare, not impossible, so use the safe settings when every match counts.</p>
+<section><p><strong>Quiz:</strong> Your service runs 2 km radius queries in Oslo (latitude 60) using a 9-cell geohash covering. Length 5 cells are 4.9 km tall; at the equator they are also 4.9 km wide. Is length 5 safe?</p><ol type="A"><li>No: cells are taller than 2 km, so the circle may skip a row</li><li>No: geohash cannot be used north of 45 degrees</li><li>Yes: at 60 degrees they are about 2.4 km wide and 4.9 km tall, both at least 2 km</li><li>Yes, but only because 4.9 km is more than twice the radius</li></ol><details><summary>Answer</summary><p><strong>Yes: at 60 degrees they are about 2.4 km wide and 4.9 km tall, both at least 2 km</strong>. Width shrinks with cos(60) = 0.5, so length 5 cells are about 2.4 km wide there, still at least r = 2 km, and the height does not change. The safety rule from lesson 4 is that both sides at your latitude must be at least r; taller cells only cost extra candidates.</p></details></section>
+<p><a href="/courses/geospatial-indexing/9">← Polygons and geofences: point-in-polygon, coverings and spatial joins</a>  ·  <a href="/courses/geospatial-indexing/11">Lab: grid vs KD-tree vs STR R-tree, and Z-order vs Hilbert →</a></p>
+</main></div>
+  </body>
+</html>

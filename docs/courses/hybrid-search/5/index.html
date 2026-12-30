@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Lab: build and measure a hybrid pipeline on SciFact (Hybrid search: fusing BM25 and dense retrieval, lesson 5) | DevDump</title>
+    <meta name="description" content="Everything so far used one toy query. Now build the pipeline on labeled data and measure each stage. The collection is BEIR's SciFact: 5,183 scientific abstracts and claims as queries, split into 809 train claims, used here only to choose parameters, and 300 test claims, used only to report. Each…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/hybrid-search/5" />
+    <meta property="og:title" content="Lab: build and measure a hybrid pipeline on SciFact (Hybrid search: fusing BM25 and dense retrieval, lesson 5)" />
+    <meta property="og:description" content="Everything so far used one toy query. Now build the pipeline on labeled data and measure each stage. The collection is BEIR's SciFact: 5,183 scientific abstracts and claims as queries, split into 809 train claims, used here only to choose parameters, and 300 test claims, used only to report. Each…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/hybrid-search/5" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/hybrid-search.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Lab: build and measure a hybrid pipeline on SciFact","url":"https://devdump.katkode.com/courses/hybrid-search/5","isPartOf":{"@type":"Course","name":"Hybrid search: fusing BM25 and dense retrieval","url":"https://devdump.katkode.com/courses/hybrid-search"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/hybrid-search.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/hybrid-search">Hybrid search: fusing BM25 and dense retrieval</a> · lesson 5 of 7</p><h1>Lab: build and measure a hybrid pipeline on SciFact</h1>
+<p>Everything so far used one toy query. Now build the pipeline on labeled data and measure each stage. The collection is BEIR's <strong>SciFact</strong>: 5,183 scientific abstracts and claims as queries, split into 809 <strong>train</strong> claims, used here only to choose parameters, and 300 <strong>test</strong> claims, used only to report. Each claim has about one relevant abstract.</p>
+<p>The two retrievers are exactly the ones from earlier courses, so their numbers line up: BM25 from <em>BM25: saturating, length-normalized term weighting</em> ($k_1 = 1.2$, $b = 0.75$, Porter stemming, <code>bm25s</code>' 33-word stop list, title and abstract as one field), and <strong>all-MiniLM-L6-v2</strong>, a 384-dimensional sentence embedding, from <em>Text embeddings and semantic search</em>. Every number in this lesson came from running these scripts on one CPU with two threads; rerun them rather than trusting copied figures.</p>
+<figure><pre><code>import numpy as np, torch
+from sentence_transformers import SentenceTransformer
+torch.set_num_threads(2)
+
+model = SentenceTransformer(&quot;sentence-transformers/all-MiniLM-L6-v2&quot;, device=&quot;cpu&quot;)
+E = model.encode([d[&quot;title&quot;] + &quot; &quot; + d[&quot;text&quot;] for d in corpus],
+                 batch_size=64, normalize_embeddings=True)   # 5183 x 384
+
+def retrieve(query, W=100):
+    lex = bm25(query)                                   # BM25 per document
+    sem = E @ model.encode(query, normalize_embeddings=True)   # cosine per document
+    lt = np.argsort(-lex, kind=&quot;stable&quot;)[:W]            # top W from each side
+    st = np.argsort(-sem, kind=&quot;stable&quot;)[:W]
+    return lex, sem, lt, st
+
+def ndcg10(ranked, rel):                                # SciFact labels are binary
+    dcg = sum(1 / np.log2(i + 2) for i, d in enumerate(ranked[:10]) if d in rel)
+    return dcg / sum(1 / np.log2(i + 2) for i in range(min(len(rel), 10)))
+
+def recall(ranked, rel, k=100):
+    return len(set(ranked[:k]) &amp; rel) / len(rel)</code></pre><figcaption>Step 1: two retrievers, top 100 each. bm25(q) is the BM25 course's scorer and returns one score per document.</figcaption></figure>
+<p>First measure each retriever alone, then how different their lists are. On the 300 test claims BM25 scores nDCG@10 0.677 and MiniLM 0.645, the figures from the earlier courses. As a first stage they are close: <strong>recall@100</strong> (the share of relevant abstracts found in the top 100) is 0.919 for BM25 and 0.925 for MiniLM.</p>
+<p>The lists are very different, though. On average only 29.5 documents appear in both top-100 lists, so their union holds about 170 abstracts, and the <strong>recall of the union</strong> is 0.962. That number is a ceiling: any fusion of these two windows, and any reranker after it, can only work with documents in the union.</p>
+<figure><p><strong>Animation: SciFact test: what each list can reach</strong></p><ol><li>Recall@100: each list alone misses about 8 percent of the relevant abstracts. Together they miss under 4 percent, because they miss different ones.</li><li>RRF's own top 100 keeps most of that gain (0.948): fusion moves documents found by both lists up, and some found by only one list drop below rank 100.</li></ol></figure>
+<figure><pre><code>def rrf(lt, st, k=60):
+    s = {}
+    for lst in (lt, st):
+        for rank, d in enumerate(lst, 1):
+            s[d] = s.get(d, 0) + 1 / (k + rank)
+    return sorted(s, key=lambda d: -s[d])
+
+def cc(lex, sem, lt, st, alpha):    # min-max over each top W, missing side = 0
+    def mm(full, top):
+        lo, hi = full[top].min(), full[top].max()
+        return {d: (full[d] - lo) / (hi - lo) for d in top}
+    L, S = mm(lex, lt), mm(sem, st)
+    cand = list(dict.fromkeys([*lt, *st]))
+    f = {d: alpha * S.get(d, 0) + (1 - alpha) * L.get(d, 0) for d in cand}
+    return sorted(cand, key=lambda d: -f[d])
+
+def mean_ndcg(split, fuse):
+    return np.mean([ndcg10(fuse(*retrieve(q)), rel) for q, rel in qrels[split]])
+
+alphas = [i / 10 for i in range(11)]
+train = {a: mean_ndcg(&quot;train&quot;, lambda *r: cc(*r, a)) for a in alphas}
+best = max(train, key=train.get)              # chosen on the 809 train claims
+print(best, mean_ndcg(&quot;test&quot;, lambda *r: cc(*r, best)))
+print(&quot;RRF&quot;, mean_ndcg(&quot;test&quot;, lambda lex, sem, lt, st: rrf(lt, st)))</code></pre><figcaption>Step 2: fuse, tune alpha on train only, report test once.</figcaption></figure>
+<section><p><strong>Predict:</strong> Train picks alpha = 0.5 for min-max convex combination (train nDCG@10 0.733). On test, will it beat RRF with k = 60, and will either beat BM25 by more than noise?</p><details><summary>Answer</summary><p><strong>Both beat BM25, and CC beats RRF by a small margin.</strong> Test nDCG@10: BM25 0.677, MiniLM 0.645, RRF 0.718, CC at alpha 0.5 0.732. Against BM25, query by query, RRF gains 0.040 (standard error 0.012; 71 claims up, 27 down, 202 unchanged; paired t-test on the per-claim differences, and a randomization test that flips the sign of each claim's difference at random to see how often chance gives a gap this large: both p = 0.0006). CC gains 0.055 (standard error 0.011; 71 up, 24 down; both p below 0.0001). CC minus RRF is 0.015 (32 up, 24 down; p = 0.03; bootstrap 95 percent interval 0.002 to 0.028): significant at 5 percent in this run, but small.</p></details></section>
+<figure><p><strong>Animation: SciFact test nDCG@10 as alpha moves (min-max CC)</strong></p><ol><li>Dots are test nDCG@10 at each alpha; train peaked at the same 0.5, so the choice transferred. In this run alpha 0.3 to 0.6 scores above RRF (only 0.5 was tested: p = 0.03); from 0.7 on, CC falls below it.</li><li>The train curve has the same shape (0.698 at alpha 0, 0.733 at 0.5, 0.660 at 1). A flat top means a few hundred labeled queries pin alpha down well enough.</li></ol></figure>
+<p>Bruch et al. ran a similar comparison on SciFact with their own BM25 setup (the PISA search engine, $k_1 = 0.9$, $b = 0.4$), MiniLM, missing scores computed, and nDCG@100: lexical 0.698, MiniLM 0.681, RRF 0.730, theoretical min-max CC at alpha 0.8 0.753. Different metric and BM25, same ordering: tuned CC above RRF above either retriever alone.</p>
+<p>How much does the normalization matter? Each variant below had its alpha chosen on train and was scored once on test, except the raw sum at alpha 0.5, shown for contrast. <em>True scores</em> and <em>over union</em> mean the missing side was computed for every document in the union of the two lists, as in lesson 3.</p>
+<figure><p><strong>Animation: SciFact test nDCG@10 by fusion variant</strong></p><ol><li>In this run normalized variants score 0.732 to 0.743, above RRF (0.718); only the first was tested against RRF (p = 0.03). Train chose alpha 0.5, 0.6, 0.8 and 0.5. With missing = 0, theoretical min-max gives 0.730.</li><li>Raw BM25 plus cosine at alpha 0.5 is BM25 with a nudge (0.688). It only works at alpha 0.9, where the weight happens to offset the scale gap: a fragile accident, not a method.</li></ol></figure>
+<figure><pre><code>from sentence_transformers import CrossEncoder
+ce = CrossEncoder(&quot;cross-encoder/ms-marco-MiniLM-L6-v2&quot;, device=&quot;cpu&quot;, max_length=256)
+
+def rerank(query, ranked, depth=100):
+    head = list(ranked[:depth])
+    scores = ce.predict([(query, docs[d]) for d in head], batch_size=32)  # docs[d]: title + abstract
+    order = np.argsort(-scores, kind=&quot;stable&quot;)
+    return [head[i] for i in order] + list(ranked[depth:])
+
+# pointwise scores: score the union of all candidate lists once,
+# then any depth or input list is just a re-sort</code></pre><figcaption>Step 3: rerank the fused top 100 with a cross-encoder (the model and settings from the text embeddings course).</figcaption></figure>
+<p>Reranking the MiniLM top 100 reproduces the text embeddings course: 0.645 rises to 0.682. Reranking the RRF top 100 gives 0.677, and the BM25 top 100 0.679. But the fused lists get worse: query by query, reranking the RRF top 100 loses 0.041 against RRF itself (41 claims up, 72 down, p = 0.006). Every reranked list lands near 0.68 because the cross-encoder's own order replaces the input order, and this small model, trained on MS MARCO web questions, ranks scientific claims less well than the fused list does. BEIR's paper reports the same model reranking BM25's top 100 on SciFact at 0.688. Reranking only the fused top 20 keeps more of the fused order (0.685, though its edge over depth 100 is not significant, p = 0.17), still below RRF. Using the reranker as a third RRF vote, next to BM25 and MiniLM, gives 0.724: +0.007 over RRF and not significant (p = 0.27).</p>
+<figure><p><strong>Animation: SciFact test nDCG@10: first stage, then cross-encoder</strong></p><ol><li>First stages alone: fusion adds 0.04 to 0.055 over BM25.</li><li>After reranking the top 100, every pipeline sits near 0.68: the reranker, not the first stage, now sets the order, and on SciFact it is the weaker judge. Measure the reranker like any other stage.</li></ol></figure>
+<aside><strong>Key:</strong> <p>Measure complementarity before fusing: each retriever's recall@100, their overlap and the recall of the union, which caps fusion and reranking. Tune on one split, report on another, test per-query differences, and measure every stage: in our SciFact run a small MS MARCO cross-encoder undid the fusion gain.</p></aside>
+<section><p><strong>Quiz:</strong> On your data, MiniLM's recall@100 is 0.90 and the union of the BM25 and MiniLM top 100 reaches only 0.91. What does that predict?</p><ol type="A"><li>Fusion will lift nDCG@10 by a large margin, because two retrievers always beat one</li><li>RRF will fail but a tuned convex combination will gain a lot</li><li>The reranker will compensate, since it sees more documents</li><li>Little room to gain: BM25 finds almost nothing MiniLM misses, so fusion can mostly only reorder documents MiniLM already found</li></ol><details><summary>Answer</summary><p><strong>Little room to gain: BM25 finds almost nothing MiniLM misses, so fusion can mostly only reorder documents MiniLM already found</strong>. The union's recall is the most any fusion of these windows can reach. A one-point gap means the lexical side contributes almost no new relevant documents, so any gain must come from better ordering at the top, which is usually small. The reranker is capped by the same union. On SciFact the gap was 0.925 to 0.962, which left room for a 0.04 to 0.055 gain.</p></details></section>
+<section><p><strong>Quiz:</strong> A teammate reports the best of the 11 alpha values measured on the test claims as the hybrid's score. What is wrong?</p><ol type="A"><li>It selects alpha on the very queries it reports, so the number is optimistically biased; choose on train, report test once</li><li>Nothing, as long as alpha has only 11 values</li><li>Alpha should be tuned on the corpus documents, not on queries</li><li>Test scores must be averaged over all 11 alphas</li></ol><details><summary>Answer</summary><p><strong>It selects alpha on the very queries it reports, so the number is optimistically biased; choose on train, report test once</strong>. Choosing the best of several settings on the reported queries fits noise in those queries. With few parameters the bias is small but real, and it grows with every knob you tune. Here train happened to pick the same alpha as the test optimum, but you only know that after the fact.</p></details></section>
+<p><a href="/courses/hybrid-search/4">← A cross-encoder reranks the fused shortlist</a>  ·  <a href="/courses/hybrid-search/6">Choosing a fusion method and running it at scale →</a></p>
+</main></div>
+  </body>
+</html>

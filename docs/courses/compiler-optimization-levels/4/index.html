@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Vectorization and why -O2 and -O3 differ on loops (Compilers and optimization levels (-O2, LTO, inlining), lesson 4) | DevDump</title>
+    <meta name="description" content="Modern CPUs have SIMD (single instruction, multiple data) registers. On x86-64 the 128-bit xmm registers hold four 32-bit ints, and one paddd instruction (packed add of doublewords; Intel calls a 32-bit value a doubleword) adds four pairs at once. Each element slot of a vector register is called a…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/compiler-optimization-levels/4" />
+    <meta property="og:title" content="Vectorization and why -O2 and -O3 differ on loops (Compilers and optimization levels (-O2, LTO, inlining), lesson 4)" />
+    <meta property="og:description" content="Modern CPUs have SIMD (single instruction, multiple data) registers. On x86-64 the 128-bit xmm registers hold four 32-bit ints, and one paddd instruction (packed add of doublewords; Intel calls a 32-bit value a doubleword) adds four pairs at once. Each element slot of a vector register is called a…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/compiler-optimization-levels/4" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/compiler-optimization-levels.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Vectorization and why -O2 and -O3 differ on loops","url":"https://devdump.katkode.com/courses/compiler-optimization-levels/4","isPartOf":{"@type":"Course","name":"Compilers and optimization levels (-O2, LTO, inlining)","url":"https://devdump.katkode.com/courses/compiler-optimization-levels"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/compiler-optimization-levels.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/compiler-optimization-levels">Compilers and optimization levels (-O2, LTO, inlining)</a> · lesson 4 of 8</p><h1>Vectorization and why -O2 and -O3 differ on loops</h1>
+<p>Modern CPUs have <strong>SIMD</strong> (single instruction, multiple data) registers. On x86-64 the 128-bit <code>xmm</code> registers hold four 32-bit ints, and one <code>paddd</code> instruction (packed add of doublewords; Intel calls a 32-bit value a doubleword) adds four pairs at once. Each element slot of a vector register is called a <strong>lane</strong>. SSE2, short for Streaming SIMD Extensions 2, which provides them, is part of the baseline x86-64 target, so every x86-64 binary may use it.</p>
+<p><strong>Auto-vectorization</strong> is the compiler rewriting a scalar loop (one that handles one element per iteration) so each iteration processes several elements in SIMD lanes.</p>
+<figure><pre><code>void add(int *a, const int *b, const int *c, int n) {
+    for (int i = 0; i &lt; n; i++) a[i] = b[i] + c[i];
+}
+void add_1024(int *restrict a, const int *restrict b,
+              const int *restrict c) {
+    for (int i = 0; i &lt; 1024; i++) a[i] = b[i] + c[i];
+}</code></pre><figcaption>Two versions of the same loop. restrict promises the compiler that the three arrays do not overlap.</figcaption></figure>
+<figure><p><strong>Animation: a[i] = b[i] + c[i]: scalar steps versus 4-lane SIMD steps</strong></p><ol><li>Scalar code (-O1): two loads, one add and one store per element. Iteration 0 computes 3 + 2 = 5.</li><li>Iteration 1: 1 + 7 = 8. Eight elements need eight trips through the loop.</li><li>Vectorized (-O2 here): movdqu loads 16 bytes, that is four ints, from b and from c; paddd adds all four pairs in one instruction; movups stores four results.</li><li>Second vector iteration covers elements 4 to 7. Two trips instead of eight. For 1024 elements the loop runs 256 times instead of 1024.</li></ol></figure>
+<figure><pre><code>add_1024:            ; gcc -O2, x86-64
+  xor  eax, eax
+.L11:
+  movdqu xmm0, XMMWORD PTR [rsi+rax]  ; 4 ints of b
+  movdqu xmm1, XMMWORD PTR [rdx+rax]  ; 4 ints of c
+  paddd  xmm0, xmm1                   ; 4 adds
+  movups XMMWORD PTR [rdi+rax], xmm0  ; 4 ints of a
+  add  rax, 16
+  cmp  rax, 4096                      ; 1024 ints x 4 bytes
+  jne  .L11
+  ret</code></pre><figcaption>The real vector loop GCC emits: 7 instructions per 4 elements.</figcaption></figure>
+<p>Vectorizing is only legal if it gives the same result as the scalar loop. Two things get in the way:</p>
+<ol><li><strong>Unknown trip count.</strong> The trip count is how many times the loop body runs. If n is not a multiple of 4, a scalar <strong>epilogue</strong> loop must finish the last 1 to 3 elements.</li><li><strong>Possible aliasing.</strong> Two pointers alias when they can reach the same memory. If <code>a</code> overlaps <code>b</code> or <code>c</code>, a store in one iteration can change what a later iteration reads. Then the compiler must add a <strong>runtime check</strong> and keep a scalar fallback, which is called <em>versioning</em> the loop.</li></ol>
+<section><p><strong>Predict:</strong> Call the plain <code>add</code> with <code>b = {1,1,1,1,1}</code>, <code>c = {1,1,1,1}</code>, <code>a = b + 1</code> (so a[i] is b[i+1]) and n = 4. What does b hold after the scalar loop, and what would a naive 4-lane vector version produce?</p><details><summary>Answer</summary><p>Scalar: each store feeds the next load. b[1] = 1 + 1 = 2, then b[2] = b[1] + 1 = 3, and so on, giving <strong>b = {1, 2, 3, 4, 5}</strong>.</p>
+<p>Naive vector: it loads b[0..3] = {1,1,1,1} <em>before</em> storing anything, adds 1, and writes {2,2,2,2}, giving <strong>b = {1, 2, 2, 2, 2}</strong>. Different answer, so the transformation is illegal for this overlap. GCC's -O3 code for <code>add</code> checks the pointer distance first and takes the scalar path when a starts 1 to 3 ints after b or c; a == b (in place) is safe and stays vectorized.</p></details></section>
+<p>This is where -O2 and -O3 differ. GCC's -O2 enables the vectorizer with <code>-fvect-cost-model=very-cheap</code>, which refuses any loop that needs a runtime alias or alignment check (an alignment check tests whether an address is a multiple of the vector size, 16 bytes here). In GCC 12 to 14 it also required the vector loop to replace the scalar loop entirely, so a loop with an unknown trip count (which needs a scalar epilogue) was refused; <a href="https://gcc.gnu.org/gcc-15/changes.html">GCC 15</a> relaxed this and accepts unknown trip counts. -O3 switches to the <code>dynamic</code> model, which accepts runtime checks and epilogues. Compiling the examples with GCC 14 (<code>-fopt-info-vec</code> prints each decision):</p>
+<ul><li><code>add</code> (unknown n, no restrict): -O2 not vectorized; -O3 vectorized and &quot;versioned for vectorization because of possible aliasing&quot;.</li><li><code>add_1024</code> (fixed count, restrict): vectorized at -O2.</li></ul>
+<p>Clang's loop vectorizer is on by default at -O2 and adds runtime pointer checks itself.</p>
+<figure><p><strong>Animation: Instructions executed, counted from GCC's x86-64 output</strong></p><ol><li>add_1024 (restrict pointers, 1024 ints): scalar -O1 executes 6146 instructions; -O2 and -O3 both vectorize it with SSE2 and execute 1794.</li><li>sum(a, 1000) with unknown n: GCC 14 at -O2 refuses because odd n needs a scalar epilogue, so only -O3 gets the 2-lane version: 4005 versus 2519. GCC 15 and 16 accept the epilogue but still stay scalar: their very-cheap cost model judges it not worth it.</li></ol></figure>
+<p>Two related transforms show up in flag lists. <strong>Loop unrolling</strong> (<code>-funroll-loops</code>) copies the loop body several times per trip, so the loop makes fewer, longer trips with less counter and branch overhead. GCC's manual warns that it &quot;makes code larger, and may or may not make it run faster&quot;, and <code>-fprofile-use</code> turns it on (lesson 7). On lesson 1's <code>sum</code>, GCC 14 with <code>-O2 -funroll-loops</code> unrolled 8 times: 11 instructions per 8 elements instead of 4 per element, after first jumping into the middle of the copies to handle the n mod 8 leftover elements.</p>
+<p><strong>SLP vectorization</strong> (superword-level parallelism) needs no loop at all: LLVM's docs describe it as combining similar independent instructions into vector instructions. GCC calls it basic-block vectorization, <code>-ftree-slp-vectorize</code>, on at -O2. With <code>restrict</code> pointers, GCC 14 -O2 turns <code>a[0] = b[0] + c[0];</code> through <code>a[3] = b[3] + c[3];</code> into one movdqu, movdqu, paddd, movups sequence, where -O1 emits 12 scalar instructions. Without restrict, a store to a[0] might change b[1], so -O2 keeps all 12.</p>
+<figure><p><strong>Animation: sum over 8 elements: rolled loop versus 8x unrolled (GCC 14)</strong></p><ol><li>Rolled -O2 loop: add the element, advance the pointer, compare, branch. 4 instructions per element, 32 for these 8.</li><li>Trip 2 does the same 4 instructions for one more element. Half of every trip is loop bookkeeping, not adding.</li><li>Unrolled 8x: eight adds at offsets 0 to 56 bytes from one pointer, then one pointer step of 64, one compare, one branch. 11 instructions for all 8 elements.</li></ol></figure>
+<p>Why <code>movdqu</code> and not <code>movdqa</code>? Both move 16 bytes, but Intel's reference for <a href="https://www.felixcloutier.com/x86/movdqa:vmovdqa32:vmovdqa64">MOVDQA</a> says a memory operand must be aligned on a 16-byte boundary or a general-protection exception is raised; movdqu (u for unaligned) accepts any address. From plain pointer parameters the compiler cannot prove 16-byte alignment, so it uses the unaligned forms. For global arrays, whose placement it controls, GCC 14 -O2 compiled the same loop with the aligned forms, movdqa and movaps.</p>
+<aside><strong>Warn:</strong> <p><code>restrict</code> is a promise, not a check. If you mark pointers restrict and then pass overlapping arrays, the behavior is undefined and the vectorized loop can silently compute the wrong answer shown above.</p></aside>
+<aside><strong>Key:</strong> <p>Vectorization processes several elements per instruction, but only when the compiler can prove it is safe: known trip counts and non-overlapping pointers help. -O2 in GCC vectorizes only the easy cases (no runtime checks, and before GCC 15 no epilogue); -O3 also takes loops that need runtime alias checks.</p></aside>
+<section><p><strong>Quiz:</strong> A loop over <code>float *out, const float *in</code> with a runtime length n is not vectorized at <code>gcc -O2</code> but is at -O3. What is the most likely reason?</p><ol type="A"><li>-O2 does not support SIMD instructions</li><li>-O2's very-cheap cost model rejects loops that need a runtime alias check</li><li>Floats can never be vectorized at -O2</li><li>The loop needs -march=native first</li></ol><details><summary>Answer</summary><p><strong>-O2's very-cheap cost model rejects loops that need a runtime alias check</strong>. With runtime n and two pointers that may overlap, vectorizing needs a runtime overlap check. The very-cheap model used at -O2 refuses any runtime alias check (and, before GCC 15, any loop needing a scalar epilogue); -O3's dynamic model accepts them. restrict (plus a known trip count on GCC 14 and older) can make -O2 vectorize it.</p></details></section>
+<section><p><strong>Quiz:</strong> Why does adding <code>restrict</code> to all three pointers let the compiler drop the runtime check?</p><ol type="A"><li>restrict makes the arrays aligned to 16 bytes</li><li>restrict forces -O3</li><li>restrict tells the compiler the arrays do not overlap, so stores cannot affect later loads</li><li>restrict copies the arrays before the loop</li></ol><details><summary>Answer</summary><p><strong>restrict tells the compiler the arrays do not overlap, so stores cannot affect later loads</strong>. The check exists only to detect overlap. restrict promises there is none, so the compiler can vectorize unconditionally. If the promise is false the program has undefined behavior.</p></details></section>
+<p><a href="/courses/compiler-optimization-levels/3">← Inlining: removing a call unlocks every other optimization</a>  ·  <a href="/courses/compiler-optimization-levels/5">Why code breaks at -O2: undefined behavior as an optimization license →</a></p>
+</main></div>
+  </body>
+</html>

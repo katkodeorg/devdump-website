@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Why a loop over objects wastes most of each cache line (Data-oriented design: struct-of-arrays vs array-of-structs, lesson 1) | DevDump</title>
+    <meta name="description" content="Picture a particle system with a million particles. The natural object-oriented design is one struct Particle holding everything about a particle, and one big array of them. Here a particle has eight 4-byte fields (position x, y, z, velocity vx, vy, vz, mass and an id), so each record is 8 x 4 =…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/data-oriented-design-soa-aos/1" />
+    <meta property="og:title" content="Why a loop over objects wastes most of each cache line (Data-oriented design: struct-of-arrays vs array-of-structs, lesson 1)" />
+    <meta property="og:description" content="Picture a particle system with a million particles. The natural object-oriented design is one struct Particle holding everything about a particle, and one big array of them. Here a particle has eight 4-byte fields (position x, y, z, velocity vx, vy, vz, mass and an id), so each record is 8 x 4 =…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/data-oriented-design-soa-aos/1" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/data-oriented-design-soa-aos.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Why a loop over objects wastes most of each cache line","url":"https://devdump.katkode.com/courses/data-oriented-design-soa-aos/1","isPartOf":{"@type":"Course","name":"Data-oriented design: struct-of-arrays vs array-of-structs","url":"https://devdump.katkode.com/courses/data-oriented-design-soa-aos"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/data-oriented-design-soa-aos.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/data-oriented-design-soa-aos">Data-oriented design: struct-of-arrays vs array-of-structs</a> · lesson 1 of 7</p><h1>Why a loop over objects wastes most of each cache line</h1>
+<p>Picture a particle system with a million particles. The natural object-oriented design is one <code>struct Particle</code> holding everything about a particle, and one big array of them. Here a particle has eight 4-byte fields (position x, y, z, velocity vx, vy, vz, mass and an id), so each record is 8 x 4 = 32 bytes. That layout is called <strong>array of structs (AoS)</strong>: each record's fields sit next to each other, and records follow one after another.</p>
+<p>The loop in the code below is a <strong>hot loop</strong>: it runs over every particle every frame, so it is where the program spends most of its time, and its memory access pattern is the one worth designing for.</p>
+<figure><pre><code>struct Particle {          // 8 floats/ints = 32 bytes
+    float x, y, z;         // position
+    float vx, vy, vz;      // velocity
+    float mass;
+    uint32_t id;
+};
+struct Particle ps[1000000];   // AoS: 32 MB in one array
+
+int below_ground = 0;
+for (int i = 0; i &lt; 1000000; i++)
+    if (ps[i].y &lt; 0.0f) below_ground++;   // reads only y</code></pre><figcaption>AoS: one array of whole records. The hot loop reads 4 of every 32 bytes.</figcaption></figure>
+<p>The prerequisites already showed the core effect. The pointers-layout-alignment course's lesson on layout for the cache timed a loop that reads 4 bytes of a 64-byte particle: it moves 64 MB to use 4 MB, because the CPU fetches whole cache lines (64 bytes on mainstream x86; some ARM chips use 128). With this 32-byte particle a line holds two records, so the read-only-<code>y</code> loop uses 8 of every 64 bytes it pulls in. This course starts from that observation and builds the method around it.</p>
+<p>The alternative layout is <strong>struct of arrays (SoA)</strong>: one array per field, so all the <code>x</code> values are contiguous, then all the <code>y</code> values, and so on. Element <code>i</code> is no longer one object in memory; it is the <code>i</code>-th slot of every array.</p>
+<p><strong>Data-oriented design</strong> is the broader idea behind this choice. Richard Fabian, in his book <em>Data-Oriented Design</em>, defines it as designing software by developing transformations for well-formed data, where <em>well-formed</em> is guided by the target hardware and by the transforms that will run over the data. You choose the layout from how the hot loops access the data, not from how you would describe the objects. Mike Acton's CppCon 2014 keynote, <a href="https://www.youtube.com/watch?v=rX0ItVEVjHc">Data-Oriented Design and C++</a>, is a widely watched introduction to the same idea.</p>
+<figure><pre><code>struct Particles {         // SoA: one array per field
+    float *x, *y, *z;
+    float *vx, *vy, *vz;
+    float *mass;
+    uint32_t *id;
+    size_t n;
+};
+
+for (size_t i = 0; i &lt; p.n; i++)
+    if (p.y[i] &lt; 0.0f) below_ground++;   // streams one 4 MB array</code></pre><figcaption>SoA: the same loop now walks one dense 4-byte-stride array.</figcaption></figure>
+<section><p><strong>Predict:</strong> SoA cuts the read-only-<code>y</code> loop's traffic by 8x. A physics step instead reads position and velocity, 6 of the 8 fields. How much does SoA save for that loop?</p><details><summary>Answer</summary><p><strong>Only 1.33x.</strong> The loop needs 24 of every 32 bytes, so AoS moves 32 MB and SoA moves the six arrays, 24 MB: 500 k lines versus 375 k. The fewer bytes a loop skips, the less SoA can save. The figure below shows all three cases.</p></details></section>
+<figure><p><strong>Animation: Cache lines read for one pass over 1,000,000 particles</strong></p><ol><li>Loop reads only y. AoS streams all 32 MB: 500 k lines. SoA streams the 4 MB y array: 62.5 k lines, 8 times fewer.</li><li>Loop updates position from velocity (reads x, y, z, vx, vy, vz: 24 of 32 bytes). SoA reads 6 arrays, 375 k lines. The gain shrinks to 1.33x.</li><li>Loop touches all 8 fields. Both layouts move the same 32 MB, 500 k lines. SoA has nothing left to skip.</li></ol></figure>
+<aside><strong>Warn:</strong> <p>SoA is not automatically faster. Its advantage is exactly the fraction of each record that a loop does <em>not</em> touch, and it shows only when memory is the bottleneck: if the data already fits in cache, or the loop does a lot of arithmetic per element, the difference can disappear. A loop that uses every field gains nothing from the layout change, and some access patterns get worse (lesson 2).</p></aside>
+<aside><strong>Key:</strong> <p>Memory moves in cache lines. Lay out data so that the bytes a hot loop needs are packed together, and the bytes it skips live somewhere else.</p></aside>
+<section><p><strong>Quiz:</strong> A loop over 1,000,000 AoS particles (32 bytes each) reads only <code>mass</code>. You move <code>mass</code> into its own float array. Roughly how many cache lines does the pass read now, assuming 64-byte lines?</p><ol type="A"><li>62,500, because each line now holds 16 masses instead of 2</li><li>500,000, because the number of particles did not change</li><li>250,000, because each line now holds twice as many masses</li><li>1,000,000, because each mass is a separate access</li></ol><details><summary>Answer</summary><p><strong>62,500, because each line now holds 16 masses instead of 2</strong>. The mass array is 4 MB. 4,000,000 bytes / 64 bytes per line = 62,500 lines. In AoS each line carried 2 masses, so the pass cost 500,000 lines. Lines are the unit of traffic, not elements.</p></details></section>
+<section><p><strong>Quiz:</strong> Which loop gains the least from converting this Particle array from AoS to SoA?</p><ol type="A"><li>A collision broad phase (the cheap first pass that finds which particles might touch) that reads only x and z</li><li>A save-to-disk routine that writes every field of every particle</li><li>A renderer that reads only position (x, y, z)</li><li>A query counting particles with mass above a threshold</li></ol><details><summary>Answer</summary><p><strong>A save-to-disk routine that writes every field of every particle</strong>. Writing every field touches all 32 bytes of each record, so AoS already uses every byte of each line. The other loops touch 4 to 12 bytes of 32 and get 2.7x to 8x less traffic with SoA.</p></details></section>
+<p>  <a href="/courses/data-oriented-design-soa-aos/2">Counting cache lines: the traffic model and the padding bonus →</a></p>
+</main></div>
+  </body>
+</html>

@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Inside a B+tree page: slotted layout, splits, deletes and fill factor (B-trees vs LSM-trees and compaction, lesson 2) | DevDump</title>
+    <meta name="description" content="Lesson 1 drew each page as a box holding three keys. A real page is 8 KiB of bytes, and how those bytes are arranged decides how many keys fit, which sets the fanout, the height and the 82x figure. This lesson opens one page, inserts three keys of different lengths (ant, beetle, cicada), deletes…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/btree-vs-lsm-compaction/2" />
+    <meta property="og:title" content="Inside a B+tree page: slotted layout, splits, deletes and fill factor (B-trees vs LSM-trees and compaction, lesson 2)" />
+    <meta property="og:description" content="Lesson 1 drew each page as a box holding three keys. A real page is 8 KiB of bytes, and how those bytes are arranged decides how many keys fit, which sets the fanout, the height and the 82x figure. This lesson opens one page, inserts three keys of different lengths (ant, beetle, cicada), deletes…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/btree-vs-lsm-compaction/2" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/btree-vs-lsm-compaction.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Inside a B+tree page: slotted layout, splits, deletes and fill factor","url":"https://devdump.katkode.com/courses/btree-vs-lsm-compaction/2","isPartOf":{"@type":"Course","name":"B-trees vs LSM-trees and compaction","url":"https://devdump.katkode.com/courses/btree-vs-lsm-compaction"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/btree-vs-lsm-compaction.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/btree-vs-lsm-compaction">B-trees vs LSM-trees and compaction</a> · lesson 2 of 11</p><h1>Inside a B+tree page: slotted layout, splits, deletes and fill factor</h1>
+<p>Lesson 1 drew each page as a box holding three keys. A real page is 8 KiB of bytes, and how those bytes are arranged decides how many keys fit, which sets the fanout, the height and the 82x figure. This lesson opens one page, inserts three keys of different lengths (<code>ant</code>, <code>beetle</code>, <code>cicada</code>), deletes one, and then asks what fill level real trees end up with.</p>
+<p>PostgreSQL's page layout, used by its tables and its B-tree indexes alike, has five parts:</p>
+<ul><li>a 24-byte <strong>page header</strong>;</li><li>an array of 4-byte <strong>line pointers</strong> (item identifiers), each an (offset, length) pair pointing at one item;</li><li><strong>free space</strong>;</li><li>the <strong>items</strong> themselves (rows in a table, index entries in an index);</li><li>a <strong>special space</strong> at the end for index-method data, empty in ordinary tables.</li></ul>
+<p>New line pointers are taken from the start of the free space and new items from its end, so the two grow toward each other. Header fields <code>pd_lower</code> and <code>pd_upper</code> hold the byte offsets of the start and end of the free space. This design is called a <strong>slotted page</strong>.</p>
+<figure><p><strong>Animation: A slotted page: line pointers grow forward, items backward</strong></p><ol><li>An empty page: header first, special space last, free space between. pd_lower marks where free space starts, pd_upper where it ends. Not to scale: one cell is not a fixed byte count.</li><li>Insert ant: the item is copied to the end of free space and a 4-byte line pointer lp1 at the front records its offset and length. pd_lower moves right, pd_upper moves left.</li><li>Insert beetle and cicada, longer items that take two cells each. Each still costs one fixed-size line pointer, so items of any length get a slot number: lp1, lp2, lp3.</li><li>Delete beetle: its line pointer is marked dead and its bytes become a hole in the middle of the items. The free space between pd_lower and pd_upper did not grow.</li><li>Defragmenting the page slides cicada right and rewrites lp3's offset. In a table page slot numbers never change, so (page, slot 3) still finds cicada. A B-tree index page instead removes the dead line pointer, since entries are found by key.</li></ol></figure>
+<p>Why the indirection? Keys and rows vary in length, so items cannot sit at fixed offsets, yet the rest of the system needs a stable way to name one. A PostgreSQL row reference (a CTID) is a page number plus a line pointer index, and the docs note that a line pointer is never moved until it is freed, so items can move inside the page to compact free space without changing that name. CMU's 15-445 notes call this the key map, or indirection, approach to variable-length keys and say nearly every system uses it.</p>
+<p>Now redo lesson 1's fanout with real keys. Lesson 1 divided the whole page into 16-byte entries ($8192 / 16 = 512$) and called it about 500 after headers; subtracting the 24-byte page header gives $(8192 - 24) / 16 = 510$. Suppose instead the key is a 30-byte string. An inner entry is then the key, an 8-byte child pointer and a 4-byte line pointer: 42 bytes, so $(8192 - 24) / 42 = 194$ fit. (Simplified: PostgreSQL also adds a small header and alignment padding to each index entry.)</p>
+<p>Nodes are rarely full. If they are about two-thirds full, the typical result for random inserts shown later in this lesson, the effective fanout is about 129, and for 1 billion keys $\log_{129} 10^9 = 4.26$: <strong>5 levels</strong>, one more than lesson 1 estimated.</p>
+<p>Two tricks win the level back.</p>
+<ul><li><strong>Suffix truncation</strong>: an inner key only has to separate its left child from its right child, so it can be cut to the shortest prefix that still does. The idea is Bayer and Unterauer's prefix B-tree (1977). PostgreSQL's B-tree code, called nbtree, truncates key attributes it does not need when a leaf splits (whole columns, not bytes), and its <a href="https://raw.githubusercontent.com/postgres/postgres/master/src/backend/access/nbtree/README">README</a> states the goal: better fanout.</li><li><strong>Prefix compression</strong>: neighbouring keys in a sorted page share prefixes (<code>robbed</code>, <code>robbing</code>, <code>robot</code> share <code>rob</code>), so a page can store the prefix once.</li></ul>
+<p>If truncation shortens inner keys (also called <strong>pivots</strong> or separator keys) to about 10 bytes (say a two-column key where the first column already separates the halves), an entry is 22 bytes, 371 fit, about 247 at two-thirds fill, and $\log_{247} 10^9 = 3.76$ puts the height back at 4.</p>
+<figure><p><strong>Animation: Fanout and height for 1 billion keys, 8 KiB pages</strong></p><ol><li>Effective fanout: entries per inner page times the fraction of the page in use. Long keys cut it from 510 to 194; two-thirds fill cuts it again to 129; truncated pivots raise it to 247.</li><li>Log base F of 1 billion for each case: 3.32, 3.93, 4.26, 3.76. Rounded up, the heights are 4, 4, 5 and 4 levels. One extra level is one extra page read for every uncached lookup.</li></ol></figure>
+<p>Deletes mirror inserts. The textbook rule (CMU 15-445): remove the entry; if the leaf is still at least half full, stop. Otherwise <strong>borrow</strong> an entry from a sibling (redistribute), and if no sibling can spare one, <strong>merge</strong> the leaf into a sibling and remove the separator from the parent, which may underflow in turn.</p>
+<p>Real engines often skip this. The CMU notes point out that eager merging can thrash, splitting and merging the same pages under alternating inserts and deletes. PostgreSQL's nbtree deletes a page only once it is completely empty and never merges partly full pages, because moving items left or right could make a concurrent scan running in the opposite direction miss them.</p>
+<figure><p><strong>Animation: One delete, three policies: borrow, merge, or leave it</strong></p><ol><li>Toy rule: a leaf holds at most 4 keys and, by the textbook invariant, at least 2. The parent's separators 10 and 20 route each search; dashed arrows are sibling links.</li><li>Delete 15. Leaf B drops to one key, below the minimum of 2: an underflow.</li><li>Borrow: C has 3 keys and can spare one, so its smallest key 21 moves into B and the parent's separator becomes 25. Three pages rewritten; the tree's shape is unchanged.</li><li>Merge (if no sibling could spare a key): B's last key joins A, B's page is freed, and the parent loses separator 10. A parent can underflow in turn, so merges can climb the tree.</li><li>PostgreSQL's nbtree does neither: B keeps its single key. Only when a page becomes completely empty does VACUUM (PostgreSQL's background cleanup) delete it, in two stages (marked half-dead, then unlinked). Partly empty pages stay partly empty.</li></ol></figure>
+<p>Building a tree by inserting keys one at a time is the slow way: every leaf fills, splits and fills again. A <strong>bulk load</strong> sorts the keys first, writes the leaves left to right, then builds each level above from the first key of each page below (CMU 15-445). The builder chooses how full to pack each page: the <strong>fill factor</strong>.</p>
+<p>PostgreSQL fills B-tree leaves to the index's <code>fillfactor</code>, <strong>90 percent</strong> by default, during an initial index build and also when extending the index at the right (adding new largest keys). Its <a href="https://www.postgresql.org/docs/current/sql-createindex.html">CREATE INDEX docs</a> explain the spare 10 percent: once a page becomes completely full it splits, fragmenting the index.</p>
+<p>What fill do ordinary inserts give? The split rule decides. A textbook split moves half the entries to a new page. With random keys, each page is caught somewhere between half full and full, and the simulation below (1 million random keys, leaves of 400 entries) ends at <strong>66.4 percent</strong> average fill, about two-thirds, close to the textbook ln 2, about 69 percent (Yao, 1978). Mark Callaghan, a database performance engineer, <a href="https://smalldatum.blogspot.com/2015/11/read-write-space-amplification-b-tree.html">reports on his Small Datum blog</a> that B-tree leaves are between 50 and 70 percent full under random updates.</p>
+<p>Sequential keys are worse with a naive half split: each split leaves a half-empty page behind that no later, larger key will ever reach, so fill is exactly 50 percent. That is why engines special-case the right edge: PostgreSQL splits there at its fill factor, and SQLite's <code>balance_quick</code> starts a new right-most page holding the new entry. SQLite also rebalances an overfull page with up to two siblings, so its random-insert pages stay fuller than a half split leaves them.</p>
+<figure><p><strong>Animation: Leaf fill after loading keys (percent of page used)</strong></p><ol><li>Simulated textbook B+tree (leaves of 400 keys, 1 million keys): random inserts end 66.4% full, sequential inserts with a naive half split exactly 50%. A bulk load at fill factor 90 gives 90% by construction.</li><li>Measured with the sqlite3 CLI (200,000 rows, 4 KiB pages): 89.2% for shuffled keys, because SQLite rebalances across up to 3 pages, and 99.8% for ascending keys, because appends at the right edge start a fresh page.</li></ol></figure>
+<figure><pre><code># Leaf level of a B+tree with textbook half splits (run with python3)
+import bisect, random
+def load(keys, cap):
+    firsts, leaves = [], []          # firsts[i]: smallest key in leaf i
+    for k in keys:
+        if not leaves:
+            leaves.append([k]); firsts.append(k); continue
+        i = max(0, bisect.bisect_right(firsts, k) - 1)
+        leaf = leaves[i]; bisect.insort(leaf, k)
+        if i == 0: firsts[0] = leaf[0]
+        if len(leaf) &gt; cap:          # split in half, copy middle key up
+            mid = len(leaf) // 2
+            right = leaf[mid:]; del leaf[mid:]
+            leaves.insert(i + 1, right); firsts.insert(i + 1, right[0])
+    return leaves
+cap, n = 400, 1_000_000
+random.seed(1)
+keys = list(range(n)); random.shuffle(keys)
+for name, order in [(&quot;random&quot;, keys), (&quot;sequential&quot;, sorted(keys))]:
+    lv = load(order, cap)
+    print(f&quot;{name:10s} leaves={len(lv):6d} avg fill={n/len(lv)/cap:.3f}&quot;)
+
+# output:
+# random     leaves=  3765 avg fill=0.664
+# sequential leaves=  4999 avg fill=0.500</code></pre><figcaption>Real output from one seeded run (python3, under a second).</figcaption></figure>
+<figure><pre><code>-- sqlite3 3.51 CLI, page_size 4096; both tables get keys 1..200000 with a
+-- 100-byte blob each: seq in ascending order, rnd in shuffled order
+CREATE TABLE seq(k INTEGER PRIMARY KEY, v BLOB);
+CREATE TABLE rnd(k INTEGER PRIMARY KEY, v BLOB);
+CREATE TABLE keys(id INTEGER PRIMARY KEY, k INTEGER);
+WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM c WHERE i&lt;200000)
+INSERT INTO seq SELECT i, zeroblob(100) FROM c;
+WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM c WHERE i&lt;200000)
+INSERT INTO keys(k) SELECT i FROM c ORDER BY random();
+INSERT INTO rnd SELECT k, zeroblob(100) FROM keys ORDER BY id;
+SELECT name, pagetype, count(*) AS pages,
+       round(1.0*sum(pgsize-unused)/sum(pgsize), 3) AS fill
+FROM dbstat WHERE name IN ('seq','rnd') GROUP BY name, pagetype;
+
+-- output:
+-- rnd|internal|17|0.78
+-- rnd|leaf|6048|0.892
+-- seq|internal|15|0.79
+-- seq|leaf|5406|0.998</code></pre><figcaption>The dbstat virtual table reports each page's unused bytes. Rowid tables are B+trees (rows only in leaves), so leaf fill is the number to compare. ORDER BY random() is unseeded: reruns give 88.9 to 89.2% for rnd.</figcaption></figure>
+<aside><strong>Warn:</strong> <p>Misconception: &quot;fill factor 100 is always best because it saves space.&quot; A completely full page splits on the next insert into its key range, and the split leaves two half-full pages. PostgreSQL's docs suggest lower settings (50 to 90) for indexes that expect many inserts or updates, to smooth out page splits, and 100 for indexes that will not change.</p></aside>
+<aside><strong>Key:</strong> <p>A page's real capacity depends on key length, per-entry overhead (line pointers, headers) and how full splits leave it. Random inserts settle near two-thirds full; bulk loads and right-edge appends can pack pages to the fill factor. Correct lesson 1's estimates for both before trusting them.</p></aside>
+<section><p><strong>Quiz:</strong> Leaves hold 400 keys when full and you index 1 million keys. About how many leaves does a bulk load at PostgreSQL's default B-tree fill factor give, and about how many do random inserts with half splits give (use this lesson's simulation)?</p><ol type="A"><li>2,500 and 5,000</li><li>2,778 and 2,778, because the fill factor applies either way</li><li>2,778 and about 3,765</li><li>3,765 and about 2,778</li></ol><details><summary>Answer</summary><p><strong>2,778 and about 3,765</strong>. Bulk load: 90% of 400 is 360 keys per leaf, and 1,000,000 / 360 = 2,778 leaves. Random inserts leave leaves about two-thirds full (66.4% in the run), giving 3,765 leaves: 36% more pages to cache and scan. PostgreSQL applies fillfactor to initial builds and right-end appends, not to splits caused by random inserts.</p></details></section>
+<section><p><strong>Quiz:</strong> PostgreSQL's nbtree leaves a leaf that is 10% full in place instead of merging it with its neighbour. Why, according to its README?</p><ol type="A"><li>Moving items left or right could make a concurrent scan going in the opposite direction miss them, so only completely empty pages are deleted</li><li>B+trees cannot merge leaves; only B-trees can</li><li>Merged pages would need a larger page size</li><li>VACUUM rebuilds every index from scratch each night, so merging is unnecessary</li></ol><details><summary>Answer</summary><p><strong>Moving items left or right could make a concurrent scan going in the opposite direction miss them, so only completely empty pages are deleted</strong>. The README says merging partly full pages would reuse space better but is impractical because a scan moving the other way might miss items. The cost is space: partly empty pages stay that way until they empty completely or the index is rebuilt.</p></details></section>
+<p><a href="/courses/btree-vs-lsm-compaction/1">← B+trees update in place, and random writes pay for it</a>  ·  <a href="/courses/btree-vs-lsm-compaction/3">B+trees under concurrency, and copy-on-write B-trees →</a></p>
+</main></div>
+  </body>
+</html>

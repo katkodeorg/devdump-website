@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Lab: a file server three ways, measured (Zero-copy I/O: sendfile, splice and MSG_ZEROCOPY, lesson 9) | DevDump</title>
+    <meta name="description" content="Time to measure the copies instead of counting them. One small C program serves a file over TCP using any of three send paths: read plus write with a 64 KiB buffer, mmap plus write, and a sendfile loop. To keep it self-contained it forks a client that connects over 127.0.0.1, reads with a 256 KiB…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/zero-copy-io/9" />
+    <meta property="og:title" content="Lab: a file server three ways, measured (Zero-copy I/O: sendfile, splice and MSG_ZEROCOPY, lesson 9)" />
+    <meta property="og:description" content="Time to measure the copies instead of counting them. One small C program serves a file over TCP using any of three send paths: read plus write with a 64 KiB buffer, mmap plus write, and a sendfile loop. To keep it self-contained it forks a client that connects over 127.0.0.1, reads with a 256 KiB…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/zero-copy-io/9" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/zero-copy-io.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Lab: a file server three ways, measured","url":"https://devdump.katkode.com/courses/zero-copy-io/9","isPartOf":{"@type":"Course","name":"Zero-copy I/O: sendfile, splice and MSG_ZEROCOPY","url":"https://devdump.katkode.com/courses/zero-copy-io"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/zero-copy-io.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/zero-copy-io">Zero-copy I/O: sendfile, splice and MSG_ZEROCOPY</a> · lesson 9 of 9</p><h1>Lab: a file server three ways, measured</h1>
+<p>Time to measure the copies instead of counting them. One small C program serves a file over TCP using any of three send paths: <code>read</code> plus <code>write</code> with a 64 KiB buffer, <code>mmap</code> plus <code>write</code>, and a <code>sendfile</code> loop. To keep it self-contained it forks a client that connects over 127.0.0.1, reads with a 256 KiB buffer and throws the bytes away. The server sends a 256 MiB file 32 times (8 GiB) per run, takes its CPU time from <code>getrusage</code>, and counts its own system calls and page faults.</p>
+<figure><pre><code>#define CHUNK 65536
+static void write_all(int s, const char *p, size_t n) {
+    while (n) {
+        ssize_t w = write(s, p, n);
+        if (w &lt; 0) { if (errno == EINTR) continue; perror(&quot;write&quot;); exit(1); }
+        p += w; n -= w;
+    }
+}
+static void send_rw(int s, int fd) {                /* 2 CPU copies per byte */
+    static char buf[CHUNK]; ssize_t n;
+    while ((n = read(fd, buf, CHUNK)) &gt; 0) write_all(s, buf, n);
+}
+static void send_mmap(int s, int fd, off_t size) {  /* 1 copy, plus page faults */
+    char *p = mmap(NULL, size, PROT_READ, MAP_SHARED, fd, 0);
+    for (off_t o = 0; o &lt; size; o += CHUNK)
+        write_all(s, p + o, size - o &lt; CHUNK ? size - o : CHUNK);
+    munmap(p, size);
+}
+static void send_sf(int s, int fd, off_t size) {    /* no user-space copy */
+    off_t pos = 0;
+    while (pos &lt; size) {
+        ssize_t n = sendfile(s, fd, &amp;pos, size - pos);
+        if (n == 0) break;                          /* file shrank */
+        if (n &lt; 0 &amp;&amp; errno != EINTR) { perror(&quot;sendfile&quot;); exit(1); }
+    }
+}
+</code></pre><figcaption>The three send paths (Linux version). The measured run used the same program built for macOS, whose sendfile(fd, s, offset, &amp;len, NULL, 0) returns the bytes sent in len.</figcaption></figure>
+<p>On Linux, measure each path with the tools from earlier courses. <code>strace -c</code> gives calls per path, <code>perf stat</code> gives cycles, instructions and cache misses, and <code>perf record</code> shows where the cycles go. The expected shape, from lessons 1 and 2: read plus write shows about two calls per 64 KiB and the kernel's user-copy routines at the top of the profile (de Bruijn's netperf profile had 79% of cycles in <code>copy_user_generic_string</code>); mmap plus write halves the calls and adds page faults; sendfile makes a handful of calls and the copy routines vanish, leaving TCP and page reference work.</p>
+<figure><pre><code># Linux only
+perf stat -e cycles,instructions,cache-misses ./serve3 rw   data.bin 32
+perf stat -e cycles,instructions,cache-misses ./serve3 mmap data.bin 32
+perf stat -e cycles,instructions,cache-misses ./serve3 sf   data.bin 32
+strace -c -f ./serve3 rw data.bin 4          # system calls per path
+perf record -g ./serve3 rw data.bin 32 &amp;&amp; perf report --no-children</code></pre><figcaption>The commands for a Linux machine. The measured numbers in this lesson come from macOS, where these tools do not exist, so no Linux numbers are shown.</figcaption></figure>
+<figure><p><strong>Animation: Measured on macOS: 8 GiB over 127.0.0.1</strong></p><ol><li>Server CPU seconds (user plus system), median of 3 runs on macOS 26. sendfile used 0.41 s, under half of read plus write's 0.90 s: about 50 versus 110 microseconds per MiB.</li><li>System calls in thousands. read plus write: 32 x (4,096 reads + 4,096 writes + 1 EOF read) = 262,176. mmap plus write: half that. sendfile: 32 calls in total, one per pass, because macOS sent all 256 MiB in each blocking call.</li><li>Minor page faults in thousands. Mapping the file afresh each pass faulted on every 16 KiB page: 32 x 16,384 = 524,288 faults (plus one). Mapping once faulted only on the first pass: 16,386.</li><li>Client CPU seconds. The receiver also got cheaper with sendfile (0.38 versus 0.64 s), but both ends share one machine and one loopback path, so this run cannot say why.</li></ol></figure>
+<p>Reading the results: the shape from lesson 1 shows up, with one surprise. Server CPU fell by 55% with sendfile, consistent with removing both user copies and nearly all system calls, though this run cannot say how much each contributed. mmap plus write removed one copy and half the calls yet saved nothing, because each pass paid a page fault per 16 KiB page; that is the fault cost lesson 1's predict warned about. Reusing one mapping cut the faults 32-fold and CPU to 0.67 s, still well above sendfile, since the copy into the socket buffer remains.</p>
+<aside><strong>Warn:</strong> <p>These are one machine's numbers: macOS's kernel, its own sendfile implementation, 16 KiB pages, loopback (no NIC, so no scatter-gather or checksum offload story) and a cached file. Linux on a server will differ in every absolute number. Trust the shape (sendfile far ahead, mmap hurt by faults) and rerun on your own hardware. Loopback is fine for comparing sendfile with read plus write on the sender; it is MSG_ZEROCOPY that loopback always copies, which is why the second part needs two hosts.</p></aside>
+<p>For data you generate in memory, the lab's second part is a MSG_ZEROCOPY sender. It keeps a pool of 64 buffers of 64 KiB; send number i uses buffer i % 64, so a buffer is reusable once its id completes. It reaps the error queue without blocking every 8 sends, blocks in <code>poll</code> (POLLERR needs no request) only when all 64 buffers are pinned, and treats ENOBUFS (option memory or <code>ulimit -l</code> exhausted, lesson 5) as a signal to reap and retry.</p>
+<figure><pre><code>/* reap(): lesson 5's loop, plus: for each id in [lo, hi], freed[id % NBUF] = 1;
+   then while (freed[done_id % NBUF]) clear it and done_id++ */
+void stream(int fd, long nsends) {    /* fd: connected, blocking TCP socket */
+    int one = 1;
+    setsockopt(fd, SOL_SOCKET, SO_ZEROCOPY, &amp;one, sizeof one);
+    for (long i = 0; i &lt; nsends; ) {
+        if (next_id - done_id == NBUF) {               /* pool exhausted */
+            struct pollfd p = { .fd = fd, .events = 0 }; /* POLLERR is implicit */
+            poll(&amp;p, 1, -1);
+            reap(fd);
+            continue;
+        }
+        char *b = pool[next_id % NBUF];
+        fill(b, BUFSZ);                                /* safe: its last id completed */
+        if (send(fd, b, BUFSZ, MSG_ZEROCOPY) == -1) {
+            if (errno != ENOBUFS) { perror(&quot;send&quot;); exit(1); }
+            if (next_id == done_id) exit(1);           /* nothing in flight to wait for */
+            struct pollfd p = { .fd = fd, .events = 0 };
+            poll(&amp;p, 1, -1);                           /* over optmem or ulimit -l: wait */
+            reap(fd);
+            continue;                                  /* a failed send takes no id */
+        }
+        next_id++; i++;
+        if ((i &amp; 7) == 0) reap(fd);                    /* every 8 sends */
+    }
+}
+</code></pre><figcaption>Linux only. The full reap() is the completion loop from lesson 5 plus the freed[] bookkeeping in the comment.</figcaption></figure>
+<section><p><strong>Predict:</strong> You run this sender on Linux against a receiver on 127.0.0.1, then against one in a second network namespace joined by a veth pair. What will the completions say, and where must you test instead?</p><details><summary>Answer</summary><p>In both cases every notification has <code>SO_EE_CODE_ZEROCOPY_COPIED</code> set. Packets looped to a local socket always take a deferred copy, and the <a href="https://www.kernel.org/doc/html/latest/networking/msg_zerocopy.html">MSG_ZEROCOPY docs</a> warn that even the selftest run between a veth pair across namespaces shows no improvement, because the receiver is still local. Test between two hosts. (The docs mention relaxing the loopback rule in a test kernel, which is not something to do in production.)</p></details></section>
+<p>Interpreting a two-host run against lesson 8's model: 64 KiB sends sit far above the roughly 10 KB rule of thumb, so a CPU-bound sender should see its process cycles fall while the interrupt CPU's work does not shrink (in the paper it grew). Expect your ratios to differ from de Bruijn's: the paper measured one 10 Gbit/s flow with the process and interrupts on separate CPUs, on 2017 hardware. A faster copy routine raises the fixed cost relative to the per-byte cost in the model, which pushes the break-even size up; a slower network hides CPU savings entirely.</p>
+<section><p><strong>Quiz:</strong> In the lab, mmap plus write made half the system calls of read plus write and removed one copy, but used the same server CPU. Which measurement explains it?</p><ol type="A"><li>The client was slower, so the server waited</li><li>macOS's write copies twice from mapped memory</li><li>524,289 minor page faults: a fresh mapping each pass faulted on every 16 KiB page, which ate the savings</li><li>sendfile was running in the background</li></ol><details><summary>Answer</summary><p><strong>524,289 minor page faults: a fresh mapping each pass faulted on every 16 KiB page, which ate the savings</strong>. The fault counter is the evidence: 32 passes x 16,384 pages. With one mapping reused, faults dropped to 16,386 and CPU fell from 0.90 to 0.67 s. Waiting does not consume CPU, and nothing else ran in that mode.</p></details></section>
+<section><p><strong>Quiz:</strong> A teammate reports MSG_ZEROCOPY 'does nothing' after testing between two containers on one host linked by veth. What do you tell them?</p><ol type="A"><li>Traffic between namespaces on one host is still delivered to a local socket, so every send takes a deferred copy; test across two hosts</li><li>veth does not support scatter-gather, so the kernel refuses MSG_ZEROCOPY</li><li>Containers cannot pin memory, so the sends fail with ENOBUFS</li><li>They forgot TCP_CORK</li></ol><details><summary>Answer</summary><p><strong>Traffic between namespaces on one host is still delivered to a local socket, so every send takes a deferred copy; test across two hosts</strong>. The kernel's MSG_ZEROCOPY doc names exactly this setup (msg_zerocopy.sh over a veth pair across namespaces) as one that shows no improvement, because looped packets are always copied to bound how long pages stay pinned. ENOBUFS would show up as failed sends, not as no gain.</p></details></section>
+<p><a href="/courses/zero-copy-io/8">← When zero-copy pays: measurements, limits and choices</a>  </p>
+</main></div>
+  </body>
+</html>

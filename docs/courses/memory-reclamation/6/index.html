@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>RCU: publish a new version, free the old after a grace period (Memory reclamation: epochs, hazard pointers, RCU, lesson 6) | DevDump</title>
+    <meta name="description" content="RCU (read-copy update) is the Linux kernel's answer, added during 2.5 development and tuned for read-mostly data. The kernel documentation splits every update into two phases: - Removal: replace or remove pointers so that new readers cannot reach the old data. This runs concurrently with readers.…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/memory-reclamation/6" />
+    <meta property="og:title" content="RCU: publish a new version, free the old after a grace period (Memory reclamation: epochs, hazard pointers, RCU, lesson 6)" />
+    <meta property="og:description" content="RCU (read-copy update) is the Linux kernel's answer, added during 2.5 development and tuned for read-mostly data. The kernel documentation splits every update into two phases: - Removal: replace or remove pointers so that new readers cannot reach the old data. This runs concurrently with readers.…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/memory-reclamation/6" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/memory-reclamation.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"RCU: publish a new version, free the old after a grace period","url":"https://devdump.katkode.com/courses/memory-reclamation/6","isPartOf":{"@type":"Course","name":"Memory reclamation: epochs, hazard pointers, RCU","url":"https://devdump.katkode.com/courses/memory-reclamation"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/memory-reclamation.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/memory-reclamation">Memory reclamation: epochs, hazard pointers, RCU</a> · lesson 6 of 10</p><h1>RCU: publish a new version, free the old after a grace period</h1>
+<p><strong>RCU</strong> (read-copy update) is the Linux kernel's answer, added during 2.5 development and tuned for read-mostly data. The kernel documentation splits every update into two phases:</p>
+<ul><li><strong>Removal</strong>: replace or remove pointers so that new readers cannot reach the old data. This runs concurrently with readers.</li><li><strong>Reclamation</strong>: free the old data, but only after every reader that was active during removal has finished.</li></ul>
+<p>The wait in between is the <strong>grace period</strong>. It is the same idea as EBR's two epochs, and Fraser himself notes that RCU applies limbo lists to the Linux kernel.</p>
+<figure><p><strong>Animation: Read, copy, update on a single global pointer</strong></p><ol><li>Reader 1 is inside rcu_read_lock() and has fetched gbl_foo with rcu_dereference(). It is reading the only version, where a = 1.</li><li>The updater allocates a new struct, copies the old one into it and changes a. Nobody can see the copy yet, so no reader is disturbed.</li><li>rcu_assign_pointer() publishes the copy with a release store, so the copy's fields become visible before the pointer: one aligned pointer write. Reader 2 now finds the new version; reader 1 keeps the old. Both are valid at once.</li><li>synchronize_rcu() waits for every read-side critical section that began before the publish. Reader 1 finishes. Reader 2 started later and cannot reach old, so it is not waited for.</li><li>The grace period is over, so no reader can hold old. kfree(old_fp) is now safe. Only one version remains.</li></ol></figure>
+<p>The core API has five calls:</p>
+<ul><li><code>rcu_read_lock()</code> and <code>rcu_read_unlock()</code> bracket a <strong>read-side critical section</strong>. Blocking inside one is illegal (preemptible kernels may preempt it).</li><li><code>rcu_dereference(p)</code> loads a protected pointer for later use inside the section, ordered so that reads through it see the fields its publisher initialized.</li><li><code>rcu_assign_pointer(p, v)</code> publishes with store-release ordering, so the new struct's fields are initialized before any reader can see the pointer.</li><li><code>synchronize_rcu()</code> blocks until all <em>pre-existing</em> read-side critical sections complete. <code>call_rcu()</code> is the non-blocking form: it queues a callback to run after the grace period, and <code>kfree_rcu()</code> is the shortcut when the callback only frees (<code>kfree</code> is the kernel's version of <code>free</code>).</li></ul>
+<figure><pre><code>struct foo { int a; char b; long c; };
+DEFINE_SPINLOCK(foo_mutex);
+struct foo __rcu *gbl_foo;
+
+int foo_get_a(void)                      /* reader */
+{
+        int retval;
+        rcu_read_lock();
+        retval = rcu_dereference(gbl_foo)-&gt;a;
+        rcu_read_unlock();
+        return retval;
+}
+
+void foo_update_a(int new_a)             /* updater */
+{
+        struct foo *new_fp = kmalloc_obj(*new_fp);
+        struct foo *old_fp;
+
+        spin_lock(&amp;foo_mutex);           /* updaters still exclude each other */
+        old_fp = rcu_dereference_protected(gbl_foo,
+                        lockdep_is_held(&amp;foo_mutex));
+        *new_fp = *old_fp;               /* copy */
+        new_fp-&gt;a = new_a;               /* update the copy */
+        rcu_assign_pointer(gbl_foo, new_fp); /* publish */
+        spin_unlock(&amp;foo_mutex);
+        synchronize_rcu();               /* wait for a grace period */
+        kfree(old_fp);                   /* reclaim */
+}</code></pre><figcaption>Adapted from the kernel's whatisRCU.rst. The reader takes no lock and makes no shared write; the updater copies, publishes, waits, then frees. rcu_dereference_protected reads the pointer while the update lock is held, and lockdep, the kernel lock checker, verifies that lock.</figcaption></figure>
+<figure><p><strong>Animation: synchronize_rcu() waits only for pre-existing readers</strong></p><ol><li>Step 1: CPU 0 enters an RCU read-side critical section with rcu_read_lock().</li><li>Step 2: CPU 1 has removed an item and enters synchronize_rcu(). CPU 0's reader is pre-existing, so it must be waited for.</li><li>Step 3: CPU 2 starts a new reader. It began after the removal, so it cannot find the removed item, and synchronize_rcu() does not wait for it.</li><li>Step 4: CPU 0 calls rcu_read_unlock(). Every pre-existing reader is done, so the grace period can end.</li><li>Step 5: synchronize_rcu() returns, possibly a little later than step 4 because of batching, and CPU 1 frees the item. Step 6: CPU 2's reader ends whenever it likes.</li></ol></figure>
+<p>How can the reclaimer know readers are done if <code>rcu_read_lock()</code> writes nothing? The documentation's &quot;classic RCU&quot; toy answers it. In a non-preemptive kernel, <code>rcu_read_lock()</code> and <code>rcu_read_unlock()</code> compile to <em>nothing</em>, and <code>synchronize_rcu()</code> just runs itself on each CPU in turn. Since blocking in a read-side section is illegal, a CPU that has context-switched has finished all its earlier read-side sections.</p>
+<p>A point where a thread holds no references, such as a context switch, is a <strong>quiescent state</strong>. Hart et al. call this family <strong>quiescent-state-based reclamation</strong> (QSBR). It has zero read-side fences, the cheapest reads of any scheme.</p>
+<p>That is the non-preemptible picture. Kernels built with CONFIG_PREEMPT_RCU let a reader be preempted, so there <code>rcu_read_lock()</code> does write: it increments a per-task nesting counter. Lesson 8 shows how real kernels detect grace periods, preempted readers included.</p>
+<aside><strong>Warn:</strong> <p>RCU protects readers from updaters, not updaters from each other. <code>rcu_assign_pointer()</code> does not make two concurrent updates safe; the example still takes <code>foo_mutex</code>. And a pointer from <code>rcu_dereference()</code> is valid only inside the critical section that fetched it.</p></aside>
+<p>Outside the kernel, the same model is available as <strong>liburcu</strong>, a userspace RCU library by Mathieu Desnoyers and Paul McKenney used by projects such as the DNS servers Knot DNS and BIND, and as the C++26 <code>&lt;rcu&gt;</code> header (proposal P2545). There a reader writes <code>std::scoped_lock l(std::rcu_default_domain());</code>, an object derived from <code>std::rcu_obj_base</code> is retired with <code>retire()</code>, and <code>std::rcu_synchronize()</code> waits for a grace period.</p>
+<aside><strong>Key:</strong> <p>RCU readers pay almost nothing; updaters copy, publish with one pointer store, and defer the free until a grace period has elapsed. A grace period waits only for readers that started before the removal.</p></aside>
+<section><p><strong>Quiz:</strong> Spot the bug:
+<code>rcu_read_lock(); p = rcu_dereference(head.next); rcu_read_unlock(); x = p-&gt;data;</code></p><ol type="A"><li>rcu_dereference should be rcu_assign_pointer</li><li>rcu_read_lock cannot be called on head.next</li><li>There is no bug because readers never block</li><li>p-&gt;data is read after rcu_read_unlock, so a grace period may have ended and p may be freed</li></ol><details><summary>Answer</summary><p><strong>p-&gt;data is read after rcu_read_unlock, so a grace period may have ended and p may be freed</strong>. Once the critical section ends, the reader no longer delays grace periods, so an updater's synchronize_rcu() can return and kfree(p). The kernel documentation shows exactly this pattern marked BUG. Read p-&gt;data before rcu_read_unlock(), or take a reference count to keep it longer.</p></details></section>
+<section><p><strong>Quiz:</strong> CPU 1 calls synchronize_rcu() at time 10. Reader X started at time 8 and ends at 12; reader Y starts at 11 and ends at 30. Ignoring batching delays, when may synchronize_rcu() return?</p><ol type="A"><li>At 30, after both readers</li><li>At 12, after X; Y need not be waited for</li><li>At 10, immediately, because readers take no locks</li><li>At 11, when Y starts</li></ol><details><summary>Answer</summary><p><strong>At 12, after X; Y need not be waited for</strong>. Only pre-existing read-side critical sections count. X was running at time 10, so the grace period must cover it. Y started after the removal and cannot have obtained the removed pointer, so waiting for it would be wasted. Real implementations may return somewhat later because they batch requests.</p></details></section>
+<p><a href="/courses/memory-reclamation/5">← Build it: a minimal epoch reclaimer, its fence, and AddressSanitizer</a>  ·  <a href="/courses/memory-reclamation/7">RCU in practice: protected lists, call_rcu and rcu_barrier →</a></p>
+</main></div>
+  </body>
+</html>

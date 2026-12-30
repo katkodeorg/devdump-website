@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>jbd2: how ext4 groups metadata into journal transactions (File system internals: inodes, journaling and copy-on-write, lesson 6) | DevDump</title>
+    <meta name="description" content="The OSTEP course drew one journal transaction: TxB, the new blocks, TxE, then checkpoint. On a real system thousands of create, write and rename calls change metadata every second. ext4 hands all of them to jbd2, the kernel's journaling layer, which gathers them into one transaction at a time and…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/filesystem-internals/6" />
+    <meta property="og:title" content="jbd2: how ext4 groups metadata into journal transactions (File system internals: inodes, journaling and copy-on-write, lesson 6)" />
+    <meta property="og:description" content="The OSTEP course drew one journal transaction: TxB, the new blocks, TxE, then checkpoint. On a real system thousands of create, write and rename calls change metadata every second. ext4 hands all of them to jbd2, the kernel's journaling layer, which gathers them into one transaction at a time and…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/filesystem-internals/6" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/filesystem-internals.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"jbd2: how ext4 groups metadata into journal transactions","url":"https://devdump.katkode.com/courses/filesystem-internals/6","isPartOf":{"@type":"Course","name":"File system internals: inodes, journaling and copy-on-write","url":"https://devdump.katkode.com/courses/filesystem-internals"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/filesystem-internals.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/filesystem-internals">File system internals: inodes, journaling and copy-on-write</a> · lesson 6 of 16</p><h1>jbd2: how ext4 groups metadata into journal transactions</h1>
+<p>The OSTEP course drew one journal transaction: TxB, the new blocks, TxE, then checkpoint. On a real system thousands of <code>create</code>, <code>write</code> and <code>rename</code> calls change metadata every second. ext4 hands all of them to <strong>jbd2</strong>, the kernel's journaling layer, which gathers them into one transaction at a time and writes it with the same begin, blocks, commit pattern.</p>
+<p>The <a href="https://docs.kernel.org/filesystems/journalling.html">journalling API docs</a> and <code>include/linux/jbd2.h</code> describe the moving parts:</p>
+<ul><li>A <strong>handle</strong> is one atomic operation, such as creating a file. ext4 calls <code>jbd2_journal_start()</code> with a credit count (the most blocks it may touch) and <code>jbd2_journal_stop()</code> at the end.</li><li>Every handle joins the single <strong>running</strong> transaction, a <em>compound transaction</em>: many system calls' changes committed together, so a bitmap block touched by 500 creates is logged once.</li><li>Before modifying a buffer, ext4 calls <code>jbd2_journal_get_write_access()</code>, which lets jbd2 keep a copy of the unmodified data if that buffer still belongs to a transaction being committed.</li><li>The journal tracks one running transaction, one <strong>committing</strong> transaction and a list of transactions waiting for <strong>checkpoint</strong> (their blocks written home so journal space can be reused).</li></ul>
+<figure><p><strong>Animation: Three transactions moving through jbd2 (simplified)</strong></p><ol><li>Transaction 41 is running. Every metadata-changing system call in the next few seconds opens a handle on it.</li><li>At the 5-second commit timer (or an fsync, or a nearly full journal) T41 stops accepting handles and starts committing; T42 starts running at once, so new system calls do not wait for T41's disk writes.</li><li>Once T41's commit block is durable, its blocks may be written to their home locations whenever convenient; until then they stay pinned in memory and in the journal.</li><li>When T41's home writes finish, the journal superblock's start moves past it and that log space is reused. A crash now replays only T42 and later.</li></ol></figure>
+<p>On disk the format is in the <a href="https://docs.kernel.org/filesystems/ext4/journal.html">ext4 journal docs</a>. Every journal block starts with a 12-byte big-endian header: magic 0xC03B3998, a block type and the transaction ID. A <strong>descriptor block</strong> (type 1) lists tags giving the final location of each data block that follows. A <strong>commit block</strong> (type 2) seals the transaction. A <strong>revocation block</strong> (type 5) stops older copies of a block from being replayed. If a logged block happens to start with the magic number, those four bytes are zeroed and the tag is flagged as escaped. With no commit block, or a bad checksum, replay discards the transaction. Disks keep a volatile write cache and may reorder writes, so jbd2 flushes the cache before it writes the commit block, and writes the commit block with forced unit access, so the commit is on stable media when that write completes. The <code>nobarrier</code> mount option turns these flushes off, trading crash safety for speed.</p>
+<p>debugfs can write a transaction into an unmounted image (<code>journal_open</code>, <code>journal_write</code>, <code>journal_close</code>), which lets us watch replay with real tools. We logged two 4 KiB blocks of the letter J destined for free blocks 30000 and 30001, then ran e2fsck, which replays the journal. In a second copy we zeroed the commit block before replaying.</p>
+<figure><pre><code>$ printf 'jo\njw -b 30000,30001 two.blk\njc\n' &gt; j.cmd
+$ debugfs -w -f j.cmd j.img
+$ debugfs -R logdump j.img
+Journal starts at block 1, transaction 1
+Found expected sequence 1, type 1 (descriptor block) at block 1
+Found expected sequence 1, type 2 (commit block) at block 4
+No magic number at block 5: end of journal.
+$ e2fsck -fy j.img | head -2
+e2fsck 1.47.4 (6-Mar-2025)
+j.img: recovering journal
+$ debugfs -R 'bd 30000' j.img | head -1
+0000  4a4a 4a4a 4a4a 4a4a 4a4a 4a4a 4a4a 4a4a  JJJJJJJJJJJJJJJJ
+
+# copy 2: commit block (header c03b3998 00000002 00000001) zeroed
+$ debugfs -R logdump t.img
+Found expected sequence 1, type 1 (descriptor block) at block 1
+No magic number at block 4: end of journal.
+$ e2fsck -fy t.img &gt; /dev/null; debugfs -R 'bd 30000' t.img | head -1
+0000  0000 0000 0000 0000 0000 0000 0000 0000  ................</code></pre><figcaption>Real output from e2fsprogs 1.47.4 on a 128 MiB image made with mke2fs -b 4096; two.blk is 8 KiB of the letter J (commands condensed).</figcaption></figure>
+<figure><p><strong>Animation: The journal blocks from the experiment</strong></p><ol><li>Block 0 is the journal superblock. Block 1 is the descriptor for transaction 1 with two tags (to 30000 and 30001); blocks 2 and 3 are the logged copies.</li><li>Block 4 is the commit block. Only now is transaction 1 complete: replay may copy blocks 2 and 3 home.</li><li>e2fsck finds the needs_recovery flag, replays, and blocks 30000 and 30001 now hold the J bytes. The journal is then marked empty.</li><li>Torn version: block 4 never made it. logdump stops at block 4 (no magic), replay skips transaction 1, and the home blocks stay zero: the old, consistent state.</li></ol></figure>
+<p>Why revoke records? Suppose a block held a directory's metadata, was logged in transaction 10, and later the directory was deleted and the block reused for file data written directly to disk (data blocks are not journaled in ordered mode). If transaction 10 were replayed after a crash, it would overwrite the new file data with stale directory bytes. A revoke record in a later transaction tells replay to skip earlier copies of that block. The docs add a subtlety: logging the block again removes any earlier revoke for it.</p>
+<aside><strong>Tip:</strong> <p>ext4's journal is a file (inode 8), 1 GiB on the 1 TiB image from lesson 2. Commit frequency is set by <code>commit=</code> (default 5 s) and by fsync; <code>max_batch_time</code> and <code>min_batch_time</code> let ext4 wait briefly so concurrent synchronous writers share one commit, the same group-commit idea the fsync course built for a database log.</p></aside>
+<section><p><strong>Quiz:</strong> In the torn experiment the descriptor and both logged blocks were in the journal, but the commit block was zeros. What did replay do, and why is that the right answer?</p><ol type="A"><li>Replayed the two blocks, since their data was complete</li><li>Skipped the whole transaction: without a commit block it never committed, so the file system stays in its earlier consistent state</li><li>Replayed only the descriptor block</li><li>Refused to mount until the user chose</li></ol><details><summary>Answer</summary><p><strong>Skipped the whole transaction: without a commit block it never committed, so the file system stays in its earlier consistent state</strong>. The commit block is the single atomic marker. Everything before it might be partial, so replay treats a transaction without a valid commit as never having happened. The real output confirms it: block 30000 stayed zero.</p></details></section>
+<section><p><strong>Quiz:</strong> A block of directory metadata was journaled in transaction 10, then freed and reused as file data written in place. What prevents a crash replay from clobbering that file data?</p><ol type="A"><li>The commit timer expires before reuse</li><li>Checksums on data blocks catch the overwrite</li><li>Freed blocks are never reused until the journal is empty</li><li>A revocation record in a later transaction tells replay to skip the older logged copy</li></ol><details><summary>Answer</summary><p><strong>A revocation record in a later transaction tells replay to skip the older logged copy</strong>. Revoke blocks list block numbers whose earlier journaled copies must not be replayed. Ordered mode does not journal data, so without revocation the stale metadata copy would win at replay.</p></details></section>
+<p><a href="/courses/filesystem-internals/5">← Big directories: ext4's hashed B-tree (htree)</a>  ·  <a href="/courses/filesystem-internals/7">Journal modes and fast commits: what each choice risks →</a></p>
+</main></div>
+  </body>
+</html>

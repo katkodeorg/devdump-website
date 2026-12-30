@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Watching and restricting system calls: strace, faults and seccomp (System calls and mmap, lesson 8) | DevDump</title>
+    <meta name="description" content="This lesson turns the numbers from earlier lessons into things you can observe. The main tool is strace, which, in its manual's words, intercepts and records the system calls made by a process and the signals it receives (strace(1)). Each line shows the call's name, its arguments and its return…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/system-calls-mmap/8" />
+    <meta property="og:title" content="Watching and restricting system calls: strace, faults and seccomp (System calls and mmap, lesson 8)" />
+    <meta property="og:description" content="This lesson turns the numbers from earlier lessons into things you can observe. The main tool is strace, which, in its manual's words, intercepts and records the system calls made by a process and the signals it receives (strace(1)). Each line shows the call's name, its arguments and its return…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/system-calls-mmap/8" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/system-calls-mmap.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Watching and restricting system calls: strace, faults and seccomp","url":"https://devdump.katkode.com/courses/system-calls-mmap/8","isPartOf":{"@type":"Course","name":"System calls and mmap","url":"https://devdump.katkode.com/courses/system-calls-mmap"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/system-calls-mmap.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/system-calls-mmap">System calls and mmap</a> · lesson 8 of 9</p><h1>Watching and restricting system calls: strace, faults and seccomp</h1>
+<p>This lesson turns the numbers from earlier lessons into things you can observe. The main tool is <strong>strace</strong>, which, in its manual's words, intercepts and records the system calls made by a process and the signals it receives (<a href="https://man7.org/linux/man-pages/man1/strace.1.html">strace(1)</a>). Each line shows the call's name, its arguments and its return value; errors show -1 with the errno name, as in <code>open(&quot;/foo/bar&quot;, O_RDONLY) = -1 ENOENT</code>. strace is built on ptrace, the kernel's debugging interface, and its manual warns that a traced process runs more slowly.</p>
+<p>Four options cover most uses:</p>
+<ul><li><code>-c</code>: count calls, errors and time per system call and print a summary table at exit.</li><li><code>-T</code>: show the time spent in each call.</li><li><code>-f</code>: follow child processes and threads.</li><li><code>-e trace=%memory</code>: show only memory mapping calls (<code>mmap</code>, <code>munmap</code>, <code>mprotect</code>, <code>brk</code> and relatives).</li></ul>
+<figure><pre><code>#include &lt;fcntl.h&gt;
+#include &lt;stdio.h&gt;
+#include &lt;unistd.h&gt;
+
+int main(int argc, char **argv) {
+    int fd = open(argv[1], O_RDONLY);
+    if (fd &lt; 0) { perror(&quot;open&quot;); return 1; }
+    static unsigned char buf[4096];
+    unsigned long sum = 0;
+    ssize_t n;
+    while ((n = read(fd, buf, sizeof buf)) &gt; 0)   /* one syscall per 4 KiB */
+        for (ssize_t i = 0; i &lt; n; i++)
+            sum += buf[i];
+    printf(&quot;%lu\n&quot;, sum);
+    close(fd);
+    return 0;
+}
+
+/* Commands to run on Linux (not run here):
+   head -c 100M /dev/urandom &gt; big.bin       # 104,857,600 bytes
+   strace -c ./sumread big.bin               # read() version
+   strace -c ./summap  big.bin               # mmap version from the mmap lesson */</code></pre><figcaption>sumread.c: the read() twin of the byte-summing program from the mmap lesson, with a 4 KiB buffer. It needs Linux, so no output is shown here; predict it first.</figcaption></figure>
+<section><p><strong>Predict:</strong> Predict the <code>strace -c</code> row for <code>read</code> in sumread on the 100 MiB file, and how many calls the mmap version makes to touch the same data.</p><details><summary>Answer</summary><p><strong>read: about 25,601 calls.</strong> 104,857,600 / 4,096 = 25,600 calls that return data, plus one that returns 0 at end of file, plus a startup read or two (ld.so reads the first 832 bytes of libc with <code>read</code>). The mmap version makes a handful: <code>openat</code>, <code>fstat</code>, <code>mmap</code>, <code>close</code>, <code>munmap</code> (plus the startup calls both programs share). Its cost did not vanish; it moved into page faults, which strace does not show.</p></details></section>
+<p>Page faults are counted by <a href="https://man7.org/linux/man-pages/man2/getrusage.2.html">getrusage(2)</a>: <code>ru_minflt</code> for faults served without I/O and <code>ru_majflt</code> for faults that needed I/O. With 4 KiB pages one might expect 25,600 faults for the mapping. With the file already in the page cache, expect about 16 times fewer: on a read fault of a file mapping, Linux also maps cached neighbours, up to 64 KiB in the aligned block that holds the address (<code>fault_around_pages</code> in <a href="https://github.com/torvalds/linux/blob/master/mm/memory.c">mm/memory.c</a>), so 25,600 / 16 = 1,600 minor faults. With a cold cache, read-ahead makes the major faults far fewer than one per page as well.</p>
+<p>The read version pays something the mmap version does not: every byte is copied from the page cache into <code>buf</code> (in <code>filemap_read</code>, <a href="https://github.com/torvalds/linux/blob/master/mm/filemap.c">mm/filemap.c</a>), 100 MiB of copying in total.</p>
+<figure><p><strong>Animation: Kernel entries to sum a 100 MiB cached file (model)</strong></p><ol><li>Predicted read calls: 25,601 with a 4 KiB buffer, 1,601 with 64 KiB (100 MiB / 64 KiB = 1,600, plus the final 0). These are model predictions, not measurements.</li><li>Add the mmap version's page faults: about 1,600 minor faults with fault-around mapping 16 cached pages per fault. Fewer kernel entries than 4 KiB reads, no copy, but each entry is a fault rather than a call.</li></ol></figure>
+<aside><strong>Warn:</strong> <p>Trust strace's counts more than its times. Tracing stops the program at every call, so <code>-c</code> and <code>-T</code> times are inflated, and calls served by the vDSO never appear at all (the cost lesson). Measure speed without strace, for example with <code>perf stat</code>, and use strace to learn what the program does. <code>perf trace</code> and bpftrace count system calls with much less slowdown, and <code>/usr/bin/time -v</code> prints a program's minor and major page faults.</p></aside>
+<figure><pre><code>#include &lt;stdio.h&gt;
+#include &lt;stdlib.h&gt;
+
+int main(void) {
+    char *small = malloc(100 * 1024);   /* below the 128 KiB threshold */
+    char *big   = malloc(200 * 1024);   /* above it */
+    small[0] = big[0] = 1;
+    printf(&quot;%p %p\n&quot;, (void *)small, (void *)big);
+    free(big);                          /* munmap */
+    free(small);                        /* back to malloc's free lists */
+    return 0;
+}
+
+/* Linux, not run here:  strace -e trace=%memory ./alloc
+   Expect brk calls for the heap (the 100 KiB block), then one
+   anonymous mmap of a little over 200 KiB for the big block,
+   and a matching munmap when it is freed. */</code></pre><figcaption>alloc.c: watch glibc malloc switch from the heap to mmap at M_MMAP_THRESHOLD (128 KiB by default, from the MAP_SHARED lesson). Loader startup also prints mmap lines for the libraries, as in the lesson on editing the map.</figcaption></figure>
+<p>Seeing system calls is half the story; the other half is restricting them. <strong>seccomp</strong> (secure computing mode) lets a thread give up system calls for good (<a href="https://man7.org/linux/man-pages/man2/seccomp.2.html">seccomp(2)</a>):</p>
+<ul><li><strong>Strict mode</strong> allows only <code>read</code>, <code>write</code>, <code>_exit</code> (but not <code>exit_group</code>) and <code>sigreturn</code>. Any other call kills the thread, or the whole process with SIGKILL when it has one thread.</li><li><strong>Filter mode</strong> runs a small BPF program (Berkeley Packet Filter, a tiny in-kernel bytecode) on every system call. The filter sees the architecture, the syscall number and the arguments, and returns an action: <code>SECCOMP_RET_ALLOW</code>, <code>SECCOMP_RET_ERRNO</code> (fail with a chosen errno without running the call), <code>SECCOMP_RET_KILL_PROCESS</code>, and others.</li></ul>
+<p>An unprivileged thread must first set the <code>no_new_privs</code> bit with <code>prctl(PR_SET_NO_NEW_PRIVS, 1)</code>. Filters are inherited by children and kept across <code>execve</code>, so a launcher can sandbox the program it starts.</p>
+<figure><p><strong>Animation: Where a seccomp filter sits</strong></p><ol><li>Every system call enters the kernel through the same entry path. With a filter installed, the kernel runs it before dispatching the call.</li><li>write is on the allow list: the filter returns ALLOW and the normal handler runs.</li><li>getpid is not on the list: the filter returns ERRNO with EPERM. The handler never runs; the program sees -1 and errno EPERM.</li><li>A call from an unexpected architecture (a 32-bit entry, say) hits the KILL action, so the process dies at once.</li><li>clock_gettime served by the vDSO never enters the kernel, so the filter never sees it. seccomp(2) states this caveat directly.</li></ol></figure>
+<figure><pre><code>#include &lt;errno.h&gt;
+#include &lt;linux/audit.h&gt;
+#include &lt;linux/filter.h&gt;
+#include &lt;linux/seccomp.h&gt;
+#include &lt;stddef.h&gt;
+#include &lt;stdio.h&gt;
+#include &lt;sys/prctl.h&gt;
+#include &lt;sys/syscall.h&gt;
+#include &lt;time.h&gt;
+#include &lt;unistd.h&gt;
+
+#define ALLOW(nr) BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, (nr), 0, 1), \
+                  BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW)
+
+int main(void) {
+    struct sock_filter f[] = {
+        BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, arch)),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, AUDIT_ARCH_X86_64, 1, 0),
+        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_KILL_PROCESS),
+        BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr)),
+        ALLOW(SYS_read), ALLOW(SYS_write), ALLOW(SYS_exit_group),
+        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EPERM),
+    };
+    struct sock_fprog prog = { sizeof f / sizeof f[0], f };
+    prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
+    prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &amp;prog);
+
+    long pid = syscall(SYS_getpid);       /* not on the list */
+    int e = errno;
+    struct timespec ts;
+    int t = clock_gettime(CLOCK_MONOTONIC, &amp;ts);   /* vDSO */
+    char msg[64];
+    int len = snprintf(msg, sizeof msg, &quot;getpid=%ld errno=%d clock=%d\n&quot;,
+                       pid, e, t);
+    write(1, msg, len);
+    return 0;                             /* exit_group: allowed */
+}</code></pre><figcaption>filter.c: allow read, write and exit_group, fail everything else with EPERM, and kill on a foreign architecture. Linux x86-64 only; not run here. The layout follows the example program in seccomp(2).</figcaption></figure>
+<section><p><strong>Predict:</strong> What does filter.c print?</p><details><summary>Answer</summary><p>Most likely <code>getpid=-1 errno=1 clock=0</code>. getpid is filtered, so it returns -1 with errno 1 (<code>EPERM</code>). clock_gettime is served by the vDSO in user mode and succeeds even though it is not on the allow list; seccomp(2) notes the vDSO can fall back to the real system call in some cases, and then the filter would block it. <code>snprintf</code> needs no system call, <code>write</code> is allowed, and returning from main calls <code>exit_group</code>, which is allowed too.</p></details></section>
+<p>Filters match system call <strong>numbers</strong>, and seccomp(2) warns that C library wrappers do not always use the call their name suggests. <code>exit</code> uses <code>exit_group</code>, <code>fork</code> uses <code>clone</code>, and since glibc 2.26 <code>open</code> uses <code>openat</code>. That is also why strict mode is awkward: returning from <code>main</code> calls <code>exit_group</code>, which strict mode does not allow, so a strict-mode program must end with a raw <code>syscall(SYS_exit, 0)</code>.</p>
+<figure><pre><code>#include &lt;linux/seccomp.h&gt;
+#include &lt;sys/prctl.h&gt;
+#include &lt;sys/syscall.h&gt;
+#include &lt;unistd.h&gt;
+
+int main(void) {
+    prctl(PR_SET_SECCOMP, SECCOMP_MODE_STRICT);
+    write(1, &quot;write is allowed\n&quot;, 17);
+    syscall(SYS_exit, 0);    /* exit, not exit_group: allowed */
+}</code></pre><figcaption>strict.c: strict mode. The write succeeds; ending with exit_group (a normal return from main) would get the process killed. Linux only; not run here.</figcaption></figure>
+<aside><strong>Key:</strong> <p>strace shows which calls a program makes and how often; getrusage shows the page faults that strace cannot see; seccomp turns a list of needed calls into an enforced allow-list. All three work on syscall numbers and miss the vDSO.</p></aside>
+<section><p><strong>Quiz:</strong> A sandbox's seccomp allow-list includes SYS_open, SYS_read, SYS_write and SYS_exit_group. A program inside calls fopen(&quot;data.txt&quot;, &quot;r&quot;) and gets EPERM. Why?</p><ol type="A"><li>fopen needs SYS_close on the list before it can open</li><li>glibc's open wrapper has used the openat system call since glibc 2.26, and openat is not on the list</li><li>Filters cannot allow file system calls</li><li>fopen is served by the vDSO</li></ol><details><summary>Answer</summary><p><strong>glibc's open wrapper has used the openat system call since glibc 2.26, and openat is not on the list</strong>. seccomp filters match the system call number the kernel sees, and seccomp(2) notes that glibc switched open to openat in 2.26. Strace the program to find the calls it really makes, then build the list from that.</p></details></section>
+<section><p><strong>Quiz:</strong> strace -c on a busy program shows 2 million read calls taking 4 s of system time. Without strace, the program's total run time is 1.5 s. What is the best reading?</p><ol type="A"><li>The program spends 4 s in read; strace measures it exactly</li><li>strace double-counts calls made by threads</li><li>read must be served by the vDSO in the untraced run</li><li>The call count is trustworthy, but strace's own overhead inflates the times, so measure time without it</li></ol><details><summary>Answer</summary><p><strong>The call count is trustworthy, but strace's own overhead inflates the times, so measure time without it</strong>. Tracing stops the program around every call, so times under strace are inflated; strace(1) warns that a traced process runs more slowly. The count of 2 million is what the program really does, and it suggests a bigger buffer. read has no vDSO version.</p></details></section>
+<p><a href="/courses/system-calls-mmap/7">← Shared memory between processes: MAP_SHARED, shm_open and memfd</a>  ·  <a href="/courses/system-calls-mmap/9">When mmap wins, when it hurts, and how to steer it →</a></p>
+</main></div>
+  </body>
+</html>

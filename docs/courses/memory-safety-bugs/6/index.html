@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Out-of-bounds reads: Heartbleed and why leaks matter (Memory safety bugs: overflows, use-after-free and friends, lesson 6) | DevDump</title>
+    <meta name="description" content="Overflows write too far. An out-of-bounds read (CWE-125) reads too far: the program copies or sends bytes from past the end of a buffer. Nothing is corrupted and often nothing crashes, so it can go unnoticed for years. What leaks is whatever sits nearby, and nearby memory in a server is full of…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/memory-safety-bugs/6" />
+    <meta property="og:title" content="Out-of-bounds reads: Heartbleed and why leaks matter (Memory safety bugs: overflows, use-after-free and friends, lesson 6)" />
+    <meta property="og:description" content="Overflows write too far. An out-of-bounds read (CWE-125) reads too far: the program copies or sends bytes from past the end of a buffer. Nothing is corrupted and often nothing crashes, so it can go unnoticed for years. What leaks is whatever sits nearby, and nearby memory in a server is full of…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/memory-safety-bugs/6" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/memory-safety-bugs.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Out-of-bounds reads: Heartbleed and why leaks matter","url":"https://devdump.katkode.com/courses/memory-safety-bugs/6","isPartOf":{"@type":"Course","name":"Memory safety bugs: overflows, use-after-free and friends","url":"https://devdump.katkode.com/courses/memory-safety-bugs"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/memory-safety-bugs.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/memory-safety-bugs">Memory safety bugs: overflows, use-after-free and friends</a> · lesson 6 of 13</p><h1>Out-of-bounds reads: Heartbleed and why leaks matter</h1>
+<p>Overflows write too far. An <strong>out-of-bounds read</strong> (CWE-125) <em>reads</em> too far: the program copies or sends bytes from past the end of a buffer. Nothing is corrupted and often nothing crashes, so it can go unnoticed for years. What leaks is whatever sits nearby, and nearby memory in a server is full of secrets:</p>
+<ul><li>private keys and session cookies,</li><li>users' passwords and messages from other requests,</li><li>memory addresses, which help attackers defeat address randomization (the exploit-mitigations course explains why that matters).</li></ul>
+<p>The most famous read bug started with a length field nobody checked.</p>
+<p>TLS (Transport Layer Security, the protocol behind HTTPS) has a <em>heartbeat</em> extension, defined in RFC 6520. One side sends a small message: a length and that many bytes of payload. The other side echoes the payload back, proving the connection is alive. The model below is that echo, with a 2-byte big-endian length field (most significant byte first, the opposite of x86's little-endian order) followed by the payload:</p>
+<figure><pre><code>#include &lt;stdio.h&gt;
+#include &lt;stdlib.h&gt;
+#include &lt;string.h&gt;
+
+/* rec = [len_hi][len_lo][payload ...]; rec_len = bytes really received */
+int echo(const unsigned char *rec, size_t rec_len, unsigned char *out) {
+    size_t claimed = (size_t)(rec[0] &lt;&lt; 8 | rec[1]);   /* sender's length field */
+    memcpy(out, rec + 2, claimed);                      /* trusts it */
+    return (int)claimed;
+}
+
+int main(void) {
+    unsigned char *rec = malloc(6);
+    memcpy(rec, &quot;\x00\x14&quot; &quot;bird&quot;, 6);    /* says 20 bytes, sends 4 */
+    unsigned char out[64];
+    int n = echo(rec, 6, out);
+    printf(&quot;echoed %d bytes\n&quot;, n);
+    free(rec);
+    return 0;
+}</code></pre><figcaption>Vulnerable: the record claims a 20-byte payload but only 4 bytes arrived. memcpy trusts the claim. Compiling with -Wall -Wextra even warns that rec_len is never used, which is exactly the bug.</figcaption></figure>
+<figure><p><strong>Animation: Tracing the over-read</strong></p><ol><li>The record is a 6-byte heap block.</li><li>The record arrives: length bytes 00 14, then &quot;bird&quot;. 0x0014 is 20.</li><li>echo reads the length field from the message. Nothing compares it with rec_len.</li><li>memcpy copies 20 bytes starting at rec + 2: the 4 payload bytes, then 16 bytes beyond the block. AddressSanitizer reports heap-buffer-overflow, READ of size 20.</li><li>Without the sanitizer the program carries on and would send all 20 bytes back.</li></ol></figure>
+<figure><p><strong>Animation: A heartbeat that claims more than it sent</strong></p><ol><li>The heap: a 6-byte record (2-byte length, then &quot;bird&quot;), and right after it, a buffer from someone else's request still holding a password and a session id.</li><li>Honest request: length 00 04, payload &quot;bird&quot;. The server checks nothing, but copies only 4 bytes, so the reply is just &quot;bird&quot;.</li><li>The request from the code above: length 00 14 (20), payload still only &quot;bird&quot;. The server copies 20 bytes starting at the payload.</li><li>The reply carries &quot;bird&quot; plus 16 bytes the client never sent: another user's password and session id. Nothing crashed, nothing was written, and nothing was logged.</li></ol></figure>
+<p><strong>Real case: Heartbleed (CVE-2014-0160).</strong> The name comes from the TLS heartbeat extension the bug lives in; heartbleed.com explains that exploiting it leaks memory contents from server to client and from client to server. OpenSSL, the most widely used open-source TLS library, shipped the bug in version 1.0.1 on 14 March 2012 (it was introduced in December 2011), and fixed it in 1.0.1g on 7 April 2014. It was found independently by Neel Mehta of Google Security and by engineers at Codenomicon, a security testing company. Each heartbeat could return up to 64 KB of server memory, and an attacker could simply repeat the request. Codenomicon attacked their own servers and recovered certificate private keys, user names and passwords, and emails.</p>
+<p>The fix is two checks, added before the length is trusted:</p>
+<figure><pre><code>/* ssl/d1_both.c, OpenSSL commit 96db902 (April 2014) */
+if (1 + 2 + 16 &gt; s-&gt;s3-&gt;rrec.length)
+    return 0; /* silently discard */
+hbtype = *p++;
+n2s(p, payload);
+if (1 + 2 + payload + 16 &gt; s-&gt;s3-&gt;rrec.length)
+    return 0; /* silently discard per RFC 6520 sec. 4 */</code></pre><figcaption>The real fix: type (1 byte), length (2), payload and at least 16 bytes of padding must fit in the record that arrived (rrec.length), or the message is dropped. n2s is an OpenSSL macro that reads a 2-byte number. The same check went into ssl/t1_lib.c (TLS); d1_both.c is the DTLS (TLS over UDP) copy.</figcaption></figure>
+<figure><pre><code>#include &lt;stdio.h&gt;
+#include &lt;stdlib.h&gt;
+#include &lt;string.h&gt;
+
+int echo(const unsigned char *rec, size_t rec_len,
+         unsigned char *out, size_t out_len) {
+    if (rec_len &lt; 2) return -1;                         /* no length field */
+    size_t claimed = (size_t)(rec[0] &lt;&lt; 8 | rec[1]);
+    if (2 + claimed &gt; rec_len) return -1;               /* the Heartbleed fix */
+    if (claimed &gt; out_len) return -1;                   /* and protect out */
+    memcpy(out, rec + 2, claimed);
+    return (int)claimed;
+}
+
+int main(void) {
+    unsigned char *rec = malloc(6);
+    memcpy(rec, &quot;\x00\x14&quot; &quot;bird&quot;, 6);
+    unsigned char out[64];
+    printf(&quot;echo returned %d\n&quot;, echo(rec, 6, out, sizeof out));
+    memcpy(rec, &quot;\x00\x04&quot; &quot;bird&quot;, 6);
+    printf(&quot;echo returned %d\n&quot;, echo(rec, 6, out, sizeof out));
+    free(rec);
+    return 0;
+}
+
+/* output:
+echo returned -1
+echo returned 4 */</code></pre><figcaption>Fixed model: the claimed length is compared with the bytes actually received before any copy, and with the size of out. The lying request is rejected; the honest one still works.</figcaption></figure>
+<p>Why the fix works: the length field is attacker-controlled input, while <code>rec_len</code> is a fact (how many bytes really arrived). The rule is to never let a value from the message decide how much memory to touch until it has been checked against the real size of the buffer.</p>
+<aside><strong>Tip:</strong> <p>Defender view, from heartbleed.com. <strong>Detect</strong>: exploitation left no trace in normal logs. Network intrusion detection systems (IDS) gained rules that compare the size of a heartbeat request with the size of the reply, since the content was encrypted. <strong>Respond</strong>: patching alone was not enough. Anything that might have leaked had to be treated as stolen: revoke and reissue certificates with new private keys, then have users change passwords. A memory leak's damage outlives the bug.</p></aside>
+<section><p><strong>Quiz:</strong> Why could Heartbleed leak private keys even though the bug never wrote to memory?</p><ol type="A"><li>It replaced the key with a known value</li><li>TLS sends keys in heartbeats</li><li>It crashed the server so keys were dumped to disk</li><li>It copied up to 64 KB of whatever was next to the heartbeat buffer into the reply, and server memory held keys and passwords</li></ol><details><summary>Answer</summary><p><strong>It copied up to 64 KB of whatever was next to the heartbeat buffer into the reply, and server memory held keys and passwords</strong>. An over-read copies neighbouring memory out. Whatever the server process had in memory near that buffer, including key material and other users' data, could appear in the reply. No write and no crash was needed.</p></details></section>
+<section><p><strong>Quiz:</strong> In the vulnerable echo, which single value should have limited the copy?</p><ol type="A"><li>claimed, the length field from the message</li><li>rec_len, the number of bytes actually received</li><li>sizeof out</li><li>The constant 64</li></ol><details><summary>Answer</summary><p><strong>rec_len, the number of bytes actually received</strong>. claimed is what the sender says; rec_len is what really arrived. The copy must not read beyond rec_len. (Checking against sizeof out as well protects the destination, but would not have stopped the leak.)</p></details></section>
+<p><a href="/courses/memory-safety-bugs/5">← Heap overflow: corrupting the neighbouring object</a>  ·  <a href="/courses/memory-safety-bugs/7">Off-by-one: a single byte too far →</a></p>
+</main></div>
+  </body>
+</html>

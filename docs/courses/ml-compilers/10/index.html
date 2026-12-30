@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>torch.export and AOTInductor: compiling ahead of time (ML compilers: torch.compile, XLA and MLIR, lesson 10) | DevDump</title>
+    <meta name="description" content="torch.compile is a JIT: it needs Python at run time, compiles on the first call, and graph breaks when it must. Deployment often needs the opposite: one artifact, built ahead of time, that runs without Python. torch.export produces that graph. torch.export.export(module, exampleargs) returns an…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/ml-compilers/10" />
+    <meta property="og:title" content="torch.export and AOTInductor: compiling ahead of time (ML compilers: torch.compile, XLA and MLIR, lesson 10)" />
+    <meta property="og:description" content="torch.compile is a JIT: it needs Python at run time, compiles on the first call, and graph breaks when it must. Deployment often needs the opposite: one artifact, built ahead of time, that runs without Python. torch.export produces that graph. torch.export.export(module, exampleargs) returns an…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/ml-compilers/10" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/ml-compilers.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"torch.export and AOTInductor: compiling ahead of time","url":"https://devdump.katkode.com/courses/ml-compilers/10","isPartOf":{"@type":"Course","name":"ML compilers: torch.compile, XLA and MLIR","url":"https://devdump.katkode.com/courses/ml-compilers"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/ml-compilers.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/ml-compilers">ML compilers: torch.compile, XLA and MLIR</a> · lesson 10 of 14</p><h1>torch.export and AOTInductor: compiling ahead of time</h1>
+<p>torch.compile is a JIT: it needs Python at run time, compiles on the first call, and graph breaks when it must. Deployment often needs the opposite: one artifact, built ahead of time, that runs without Python. <strong>torch.export</strong> produces that graph.</p>
+<p><code>torch.export.export(module, example_args)</code> returns an <strong>ExportedProgram</strong>. Its docs list the invariants: it is <strong>sound</strong> (a faithful representation of the original program), <strong>normalized</strong> (no Python semantics left, submodules inlined into one flat graph), and it carries metadata such as stack traces. By default it traces the module in non-strict mode, running your Python with fake tensors; <code>strict=True</code> uses Dynamo, as torch.compile does. Either way AOTAutograd lowers the result to ATen, and where torch.compile would graph break, export raises an error.</p>
+<figure><pre><code>import torch
+from torch.export import export, Dim
+class M(torch.nn.Module):
+    def __init__(self):
+        super().__init__(); self.lin = torch.nn.Linear(8, 4)
+    def forward(self, x):
+        return torch.relu(self.lin(x))
+batch = Dim(&quot;batch&quot;, min=1, max=1024)
+ep = export(M(), (torch.randn(2, 8),), dynamic_shapes={&quot;x&quot;: {0: batch}})
+print(ep.graph_module.code)
+print(ep.range_constraints)
+ep.module()(torch.randn(2000, 8))
+# Output:
+# def forward(self, p_lin_weight, p_lin_bias, x):
+#     linear = torch.ops.aten.linear.default(x, p_lin_weight, p_lin_bias)
+#     relu = torch.ops.aten.relu.default(linear)
+#     return (relu,)
+# {s77: VR[1, 1024]}
+# AssertionError : Guard failed: x.size()[0] &lt;= 1024</code></pre><figcaption>Real output. Parameters become explicit inputs, the batch dimension is a symbol with range 1 to 1024, and calling outside that range fails.</figcaption></figure>
+<p>Two details in that output. The graph keeps <code>aten.linear</code>: by default an exported graph may contain non-functional or composite ops. <code>ep.run_decompositions()</code> lowers it to the Core ATen set; for this model it printed <code>aten.permute</code> of the weight followed by <code>aten.addmm(bias, x, permute)</code>. And the dynamic dimension has a declared range: export records it as a <strong>range constraint</strong>, and the exported module checks it on every call, which is what the 2000-row input tripped.</p>
+<p>Here <code>min=1</code> was allowed, unlike automatic dynamic: you declared the range, so export does not specialize size 1 away.</p>
+<p>What about data-dependent branches? <code>export</code> of the module with <code>if x.sum() &gt; 0:</code> failed with <code>GuardOnDataDependentSymNode : Could not guard on data-dependent expression Eq(u0, 1)</code>: <code>u0</code> is the unbacked symbol from lesson 6, the value of the condition, which has no hint. The fix is to put the branch in the graph with <strong>torch.cond</strong>:</p>
+<pre><code>return torch.cond(x.sum() &gt; 0, lambda x: x * 2, lambda x: x - 1, (x,))</code></pre>
+<p>That exported cleanly. Its graph holds <code>torch.ops.higher_order.cond(gt, true_graph_0, false_graph_0, (x,))</code> with both branches as subgraphs, and running it on <code>-torch.ones(3)</code> returned <code>tensor([-2., -2., -2.])</code>.</p>
+<figure><p><strong>Animation: From nn.Module to a deployable artifact</strong></p><ol><li>Export traces the whole module with example inputs and declared dynamic dimensions.</li><li>Untraceable code (data-dependent branches, unsupported Python) is an error to fix, not a break: the artifact must be one complete graph.</li><li>The ExportedProgram is a full ATen-level graph with parameters as inputs and range constraints. It can be saved, loaded and run elsewhere.</li><li>From there: decompose to Core ATen for backends that want a small op set, or compile with AOTInductor into a self-contained package.</li></ol></figure>
+<p><strong>AOTInductor</strong> is TorchInductor run ahead of time on an ExportedProgram. Its docs describe the output as shared libraries and other artifacts for deployment in non-Python environments, packaged in the PT2 archive format. In one run on a laptop CPU, <code>torch._inductor.aoti_compile_and_package(ep, package_path=...)</code> took 4.2 s and wrote a 350,791-byte <code>m.pt2</code>. Listing the archive showed the parts: a <code>wrapper.cpp</code> (43,465 bytes), a <code>kernel.cpp</code> (7,529 bytes) and the compiled <code>wrapper.so</code> (296,976 bytes). <code>torch._inductor.aoti_load_package(path)</code> loaded it, and it ran a batch of 5 rows correctly: the symbolic batch dimension survived into the compiled library. The docs also show loading the same package from C++.</p>
+<aside><strong>Key:</strong> <p>torch.compile: JIT, partial graphs allowed, Python required at run time. torch.export: ahead of time, one full sound graph or an error, with declared dynamic ranges. AOTInductor compiles an ExportedProgram into a package that runs without the Python interpreter.</p></aside>
+<section><p><strong>Quiz:</strong> Why does torch.export raise an error where torch.compile would graph break?</p><ol type="A"><li>Export uses a weaker tracer than Dynamo</li><li>An exported artifact must run without Python, so there is nowhere to fall back to for the untraceable part</li><li>Errors are faster than graph breaks</li><li>Export only supports inference</li></ol><details><summary>Answer</summary><p><strong>An exported artifact must run without Python, so there is nowhere to fall back to for the untraceable part</strong>. A graph break works by handing control to CPython mid-function. An artifact meant for a non-Python runtime has no CPython to hand it to, so the program must be fully captured, using tools like torch.cond and declared Dims.</p></details></section>
+<section><p><strong>Quiz:</strong> An exported model declared <code>Dim(&quot;batch&quot;, min=1, max=1024)</code>. A production request arrives with batch 4096. What happens?</p><ol type="A"><li>It runs correctly, since dynamic shapes are unbounded</li><li>It silently truncates to 1024 rows</li><li>It recompiles for 4096</li><li>The range check fails: the exported module raises a guard error for size &gt; 1024</li></ol><details><summary>Answer</summary><p><strong>The range check fails: the exported module raises a guard error for size &gt; 1024</strong>. The declared range is part of the program's contract and is checked at call time. There is no JIT to recompile with; re-export with a wider range if larger batches are expected.</p></details></section>
+<p><a href="/courses/ml-compilers/9">← Compile modes, caches and paying for compile time</a>  ·  <a href="/courses/ml-compilers/11">JAX and XLA: tracing to a jaxpr, lowering to StableHLO →</a></p>
+</main></div>
+  </body>
+</html>

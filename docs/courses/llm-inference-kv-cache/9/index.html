@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Build it yourself: a small engine with a block manager (LLM inference systems and KV-cache memory management, lesson 9) | DevDump</title>
+    <meta name="description" content="Several figures in this course came from simulations you never saw. In this lesson you write one: about 110 lines of plain Python that run anywhere, no GPU needed. It has requests with a hidden output length, a block manager that plays lesson 1's KV cache manager by answering &quot;does it fit?&quot;, and a…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/llm-inference-kv-cache/9" />
+    <meta property="og:title" content="Build it yourself: a small engine with a block manager (LLM inference systems and KV-cache memory management, lesson 9)" />
+    <meta property="og:description" content="Several figures in this course came from simulations you never saw. In this lesson you write one: about 110 lines of plain Python that run anywhere, no GPU needed. It has requests with a hidden output length, a block manager that plays lesson 1's KV cache manager by answering &quot;does it fit?&quot;, and a…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/llm-inference-kv-cache/9" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/llm-inference-kv-cache.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Build it yourself: a small engine with a block manager","url":"https://devdump.katkode.com/courses/llm-inference-kv-cache/9","isPartOf":{"@type":"Course","name":"LLM inference systems and KV-cache memory management","url":"https://devdump.katkode.com/courses/llm-inference-kv-cache"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/llm-inference-kv-cache.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/llm-inference-kv-cache">LLM inference systems and KV-cache memory management</a> · lesson 9 of 9</p><h1>Build it yourself: a small engine with a block manager</h1>
+<p>Several figures in this course came from simulations you never saw. In this lesson you write one: about 110 lines of plain Python that run anywhere, no GPU needed. It has requests with a hidden output length, a block manager that plays lesson 1's KV cache manager by answering &quot;does it fit?&quot;, and a scheduler whose <code>step()</code> spends a token budget, runs decodes first, chunks prefills and preempts by recompute. A cost model turns each step into milliseconds, so you get TTFT and ITL out.</p>
+<p>Start with the data. A request knows its prompt length, its true output length (the simulator knows it, the scheduler must not use it) and the client's <code>max_tokens</code> cap. <code>need()</code> is how many tokens must be computed before the next token can be sampled: the whole prompt at first, 1 per step while decoding, and prompt plus generated tokens after a preemption threw the cache away.</p>
+<figure><pre><code>import math, random
+from collections import deque
+
+class Request:
+    def __init__(self, rid, arrival, prompt, output, max_tokens=None):
+        self.id, self.arrival = rid, arrival
+        self.prompt, self.output = prompt, output  # output is hidden
+        self.max_tokens = max_tokens or output     # client's cap
+        self.done = 0        # tokens whose KV is computed
+        self.gen = 0         # tokens generated so far
+        self.blocks = []     # block table
+        self.first = self.end = None
+        self.times = []      # time of every output token
+
+    def need(self):          # tokens to compute before next sample
+        return self.prompt + self.gen - self.done
+
+class BlockManager:
+    def __init__(self, num_blocks, block_size):
+        self.free = deque(range(num_blocks))
+        self.bs = block_size
+
+    def blocks_for(self, tokens):
+        return math.ceil(tokens / self.bs)
+
+    def can_allocate(self, req, tokens):
+        extra = self.blocks_for(tokens) - len(req.blocks)
+        return extra &lt;= len(self.free)
+
+    def allocate(self, req, tokens):  # grow to hold tokens
+        while len(req.blocks) &lt; self.blocks_for(tokens):
+            req.blocks.append(self.free.popleft())
+
+    def free_all(self, req):
+        self.free.extend(req.blocks)
+        req.blocks = []</code></pre><figcaption>Requests and a block manager with a free list. can_allocate only compares counts, the integer test from lesson 5.</figcaption></figure>
+<figure><pre><code>class Scheduler:
+    def __init__(self, bm, budget, max_seqs, reserve=False):
+        self.bm, self.budget, self.max_seqs = bm, budget, max_seqs
+        self.reserve = reserve  # Orca-style: hold prompt+max_tokens
+        self.waiting, self.running = deque(), []
+        self.preemptions = 0
+
+    def target(self, r, n):     # tokens r's blocks must hold
+        return r.prompt + r.max_tokens if self.reserve else r.done + n
+
+    def preempt(self, victim):  # recompute: drop all its blocks
+        self.running.remove(victim)
+        self.bm.free_all(victim)
+        victim.done = 0
+        self.waiting.appendleft(victim)
+        self.preemptions += 1</code></pre><figcaption>The scheduler's state. With reserve=True it behaves like Orca, holding blocks for prompt plus max_tokens from admission; otherwise blocks follow the tokens actually computed. preempt is recompute: free everything, reset progress, go to the front of the queue.</figcaption></figure>
+<figure><p><strong>Animation: One step() with a preemption (block size 4, 6 blocks, budget 16)</strong></p><ol><li>Before this step: A (prompt 6), B (prompt 3) and C (prompt 5) have each generated 3 tokens and all 6 blocks are taken. A goes first: computing 1 more token means holding 9 tokens, 3 blocks, but it has 2.</li><li>No block is free, so the latest admitted request, C, is preempted: its 2 blocks go back to the pool, its progress resets to 0 and it joins the front of the waiting queue.</li><li>A is still running, so it gets a block (C's old block 3) and joins the batch.</li><li>B needs to hold 6 tokens, which its 2 blocks already cover, so no new block is needed.</li><li>The loop reaches C, which is no longer running, and skips it.</li><li>A preemption happened, so nothing is admitted this step, the rule from lesson 6. The batch is A and B, one token each.</li></ol></figure>
+<p>Three decisions in <code>step()</code> carry the course. Running requests are served first, so a decode is never starved by new prompts (lesson 2). The victim is <code>running[-1]</code>, the latest admitted, and it is always at or after the request being served, so nothing already in the batch is evicted (lesson 6). And the admission loop is plain FCFS: it stops at the first waiting request that does not fit instead of skipping ahead, which would starve large prompts (lesson 7).</p>
+<figure><pre><code># Llama 3 8B on one A100-80GB, peak rates (the GPU course's model)
+N, WEIGHT_BYTES, PEAK, BW = 8e9, 16e9, 312e12, 2.039e12
+
+def step_time(batch):          # seconds; KV reads ignored
+    tokens = sum(n for _, n in batch)
+    return max(WEIGHT_BYTES / BW, 2 * N * tokens / PEAK)
+
+def simulate(reqs, sched, trace=False):
+    pending = sorted(reqs, key=lambda r: r.arrival)
+    clock, steps, busy = 0.0, 0, 0
+    while pending or sched.waiting or sched.running:
+        while pending and pending[0].arrival &lt;= clock:
+            sched.waiting.append(pending.pop(0))
+        batch = sched.step()
+        if not batch:
+            if not pending:
+                raise RuntimeError(&quot;stuck: a request never fits&quot;)
+            clock = pending[0].arrival
+            continue
+        clock += step_time(batch); steps += 1
+        busy += len(sched.running)
+        if trace:
+            print(f&quot;step {steps}:&quot;, &quot; &quot;.join(
+                f&quot;{r.id} {'d' if r.gen and n == 1 else 'p'}{n}&quot;
+                for r, n in batch))
+        for r, n in batch:
+            r.done += n
+            if r.done == r.prompt + r.gen:     # sample a token
+                r.gen += 1; r.times.append(clock)
+                if r.first is None:
+                    r.first = clock
+                if r.gen == r.output:
+                    r.end = clock
+                    sched.running.remove(r)
+                    sched.bm.free_all(r)
+    return steps, busy / steps</code></pre><figcaption>The cost model from the GPU course (weights read once per step, or 2N FLOPs per token, whichever is slower; KV reads ignored) and the event loop. A token is sampled when a request's computed tokens catch up with prompt plus generated.</figcaption></figure>
+<p><strong>Exercise 1</strong>: reproduce the 12-token budget trace from lesson 2. Five requests arrive at time 0 with the prompt lengths of that figure; their output lengths (3, 5, 4, 6 and 4) are chosen so R1 finishes in step 3 and R2 and R3 in step 5, as in the figure.</p>
+<figure><pre><code># Exercise 1: the 12-token budget trace from the continuous batching lesson
+spec = [(&quot;R1&quot;, 5, 3), (&quot;R2&quot;, 5, 5), (&quot;R3&quot;, 7, 4), (&quot;R4&quot;, 4, 6), (&quot;R5&quot;, 9, 4)]
+reqs = [Request(name, 0.0, p, o) for name, p, o in spec]
+sched = Scheduler(BlockManager(64, 4), budget=12, max_seqs=4)
+simulate(reqs, sched, trace=True)
+for r in reqs:
+    gaps = [b - a for a, b in zip(r.times, r.times[1:])]
+    itl = sum(gaps) / len(gaps) * 1e3
+    print(f&quot;{r.id}: TTFT {r.first*1e3:.2f} ms, mean ITL {itl:.2f} ms&quot;)</code></pre><figcaption>Append to the engine and run it with python3.</figcaption></figure>
+<p>Output (Python 3.15):</p>
+<pre><code>step 1: R1 p5 R2 p5 R3 p2
+step 2: R1 d1 R2 d1 R3 p5 R4 p4
+step 3: R1 d1 R2 d1 R3 d1 R4 d1
+step 4: R2 d1 R3 d1 R4 d1 R5 p9
+step 5: R2 d1 R3 d1 R4 d1 R5 d1
+step 6: R4 d1 R5 d1
+step 7: R4 d1 R5 d1
+R1: TTFT 7.85 ms, mean ITL 7.85 ms
+R2: TTFT 7.85 ms, mean ITL 7.85 ms
+R3: TTFT 15.69 ms, mean ITL 7.85 ms
+R4: TTFT 15.69 ms, mean ITL 7.85 ms
+R5: TTFT 31.39 ms, mean ITL 7.85 ms</code></pre>
+<p>Steps 1 to 5 match the figure token for token: R3's prompt is split 2 plus 5, R4 joins in step 2, R5 waits for R1's slot. Every step costs 7.85 ms because 12 tokens are far below the ridge, so each step is just one read of 16 GB of weights at 2.039 TB/s, and R5's TTFT is four such steps.</p>
+<figure><pre><code># Exercises 2 and 3: reservation vs on demand, and a shrinking pool
+def workload(seed=0, n=400, rate=20.0):
+    rng, t, reqs = random.Random(seed), 0.0, []
+    for i in range(n):
+        t += rng.expovariate(rate)               # Poisson arrivals
+        cap = rng.choice([512, 1024, 2048])
+        out = min(cap, 1 + int(rng.expovariate(1 / 300)))
+        reqs.append(Request(i, t, rng.randint(64, 1024), out, cap))
+    return reqs
+
+def report(name, num_blocks, reserve):
+    reqs = workload()
+    sched = Scheduler(BlockManager(num_blocks, 16), 2048, 256, reserve)
+    steps, avg_running = simulate(reqs, sched)
+    ttft = sorted(r.first - r.arrival for r in reqs)
+    makespan = max(r.end for r in reqs)
+    print(f&quot;{name:22s} running {avg_running:6.1f}  &quot;
+          f&quot;p50 TTFT {ttft[len(ttft)//2]:6.2f} s  &quot;
+          f&quot;done in {makespan:6.1f} s  preempted {sched.preemptions}&quot;)
+
+report(&quot;reserve, 4096 blocks&quot;, 4096, True)
+report(&quot;on demand, 4096 blocks&quot;, 4096, False)
+for blocks in (2048, 1024):
+    report(f&quot;on demand, {blocks} blocks&quot;, blocks, False)</code></pre><figcaption>Exercises 2 and 3: 400 Poisson arrivals at 20 per second, prompts of 64 to 1,024 tokens, client caps of 512, 1,024 or 2,048 and outputs averaging about 300 tokens. 4,096 blocks of 16 is the 8 GiB pool of lesson 5.</figcaption></figure>
+<p>Output:</p>
+<pre><code>reserve, 4096 blocks   running   30.8  p50 TTFT   3.46 s  done in   36.7 s  preempted 0
+on demand, 4096 blocks running   39.6  p50 TTFT   0.11 s  done in   32.4 s  preempted 51
+on demand, 2048 blocks running   33.7  p50 TTFT   3.99 s  done in   38.3 s  preempted 145
+on demand, 1024 blocks running   19.1  p50 TTFT  13.56 s  done in   58.2 s  preempted 189</code></pre>
+<p>The direction of lesson 6's bars comes back from your own code: allocating on demand runs more sequences at once (39.6 against 30.8), cuts median TTFT from 3.46 s to 0.11 s and finishes the same work sooner, at the price of 51 preemptions. Halve the pool and halve it again, and preemptions climb to 145 and 189 while median TTFT grows to 4 s and 13.6 s: frequent preemption is the symptom of a pool too small for the load.</p>
+<figure><pre><code>scheduled = [x for x, _ in batch]
+cands = [x for x in self.running if x not in scheduled]
+self.preempt(max(cands, key=lambda x: len(x.blocks)))</code></pre><figcaption>A different victim rule: instead of the latest admitted request, preempt the unscheduled request that holds the most blocks.</figcaption></figure>
+<section><p><strong>Predict:</strong> Swap in this victim rule: evict the unscheduled request with the most blocks, which frees the most memory. At 2,048 blocks, do preemptions and latency rise or fall?</p><details><summary>Answer</summary><p>In this simulator, preemptions fall from 145 to 129, because each eviction frees more blocks. Everything users feel gets worse: median TTFT rises from 3.99 s to 5.61 s, p99 end-to-end latency from 18.35 s to 23.27 s, and the run ends at 43.2 s instead of 38.3 s. The biggest request has the most computed tokens, so evicting it throws away the most work, and its recompute then occupies the token budget (lesson 6). Counting preemptions alone would pick the wrong policy.</p></details></section>
+<p>Real engines have the same shape. <a href="https://github.com/GeeeekExplorer/nano-vllm">nano-vllm</a>, a vLLM re-implementation in about 1,200 lines of Python, has a <code>Scheduler</code> with <code>waiting</code> and <code>running</code> queues and a <code>BlockManager</code> with <code>can_allocate</code>, <code>allocate</code>, <code>deallocate</code>, <code>can_append</code> and <code>may_append</code>, plus block hashes for prefix caching. It makes different choices from ours: a step is either all prefill or all decode, prefill steps go first whenever something is waiting, and only the first prompt in a step may be chunked. Its preemption also evicts <code>running.pop()</code>, the latest.</p>
+<p>In vLLM the roles map to <code>Scheduler.schedule</code>, <code>KVCacheManager.allocate_slots</code> and <code>free</code>, and a <code>BlockPool</code> with <code>get_new_blocks</code>, <code>free_blocks</code> and <code>get_num_free_blocks</code>, wrapped in the many features (prefix caching, hybrid groups, speculative tokens) the other courses cover.</p>
+<aside><strong>Tip:</strong> <p>Extend the simulator to answer your own questions: add a per-step CPU overhead and watch ITL at batch 1 (lesson 1), add a priority field and the vLLM victim rule (lesson 7), or count recomputed tokens to see how much of the budget preemption really costs.</p></aside>
+<aside><strong>Key:</strong> <p>An LLM engine is a loop: pick requests under a token budget, ask a block allocator whether each fits, evict when it does not, run one forward pass, sample, repeat. Writing it yourself makes every knob in this course something you can test.</p></aside>
+<section><p><strong>Quiz:</strong> In the engine, a step preempted a request. Why does the admission loop not run in that same step, even if blocks are free afterwards?</p><ol type="A"><li>Python cannot modify the waiting deque inside a for loop</li><li>Free blocks after a preemption belong to the victim and cannot be reused</li><li>Memory just ran out, so admitting a new request would likely force another preemption soon; the freed blocks go to running requests first</li><li>Admission only runs on even steps</li></ol><details><summary>Answer</summary><p><strong>Memory just ran out, so admitting a new request would likely force another preemption soon; the freed blocks go to running requests first</strong>. The pool just proved too small for the running set. Admitting new work immediately would invite the next preemption and repeated recomputation. The vLLM paper and this engine admit nothing while preempted work is pending in that step.</p></details></section>
+<section><p><strong>Quiz:</strong> Spot the bug: a variant of step() loops over the waiting queue first, admitting prefills until the budget is used, and only then schedules decodes for running requests. What goes wrong under load?</p><ol type="A"><li>Running requests can get no token in steps where prompts consume the budget, so their ITL spikes while new requests prefill</li><li>Nothing, the order inside a step does not matter</li><li>Prompts can no longer be chunked</li><li>The block manager loses track of free blocks</li></ol><details><summary>Answer</summary><p><strong>Running requests can get no token in steps where prompts consume the budget, so their ITL spikes while new requests prefill</strong>. The budget is spent in order. Serving waiting prompts first lets a burst of arrivals take the whole budget, and decodes stall for one or more steps. Scheduling running requests first, as vLLM does with chunked prefill, keeps every decode at one token per step.</p></details></section>
+<p><a href="/courses/llm-inference-kv-cache/8">← How vLLM, SGLang and TensorRT-LLM put it together</a>  </p>
+</main></div>
+  </body>
+</html>

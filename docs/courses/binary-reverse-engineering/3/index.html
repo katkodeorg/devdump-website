@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Symbols, stripping and debug info: what survives (Binary reverse engineering: ARM64, compiled languages and firmware, lesson 3) | DevDump</title>
+    <meta name="description" content="A symbol is a name attached to an address: a function, a global variable, an imported routine. Compilers write symbols so that the linker can connect pieces, and so that debuggers and crash reports can say &quot;crashed in checksum&quot; rather than &quot;crashed at 0x400790&quot;. Stripping removes the symbols a…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/binary-reverse-engineering/3" />
+    <meta property="og:title" content="Symbols, stripping and debug info: what survives (Binary reverse engineering: ARM64, compiled languages and firmware, lesson 3)" />
+    <meta property="og:description" content="A symbol is a name attached to an address: a function, a global variable, an imported routine. Compilers write symbols so that the linker can connect pieces, and so that debuggers and crash reports can say &quot;crashed in checksum&quot; rather than &quot;crashed at 0x400790&quot;. Stripping removes the symbols a…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/binary-reverse-engineering/3" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/binary-reverse-engineering.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Symbols, stripping and debug info: what survives","url":"https://devdump.katkode.com/courses/binary-reverse-engineering/3","isPartOf":{"@type":"Course","name":"Binary reverse engineering: ARM64, compiled languages and firmware","url":"https://devdump.katkode.com/courses/binary-reverse-engineering"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/binary-reverse-engineering.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/binary-reverse-engineering">Binary reverse engineering: ARM64, compiled languages and firmware</a> · lesson 3 of 16</p><h1>Symbols, stripping and debug info: what survives</h1>
+<p>A <strong>symbol</strong> is a name attached to an address: a function, a global variable, an imported routine. Compilers write symbols so that the linker can connect pieces, and so that debuggers and crash reports can say &quot;crashed in checksum&quot; rather than &quot;crashed at 0x400790&quot;. <strong>Stripping</strong> removes the symbols a program does not need to run. Release builds are usually stripped, so the first job on an unknown binary is to know what stripping removes and what it cannot remove.</p>
+<p>Tiny example: <code>nm hello_arm64</code> lists <code>checksum</code> at 0x400780 and <code>main</code> at 0x4005a0. After <code>strip</code>, <code>nm</code> says &quot;no symbols&quot;, yet <code>printf</code> and <code>strlen</code> are still named. Why those two? Because the dynamic loader needs them.</p>
+<figure><pre><code>$ aarch64-linux-musl-nm hello_arm64 | grep -E &quot;checksum|main|printf|strlen&quot;
+                 U __libc_start_main
+0000000000400780 T checksum
+00000000004005a0 T main
+                 U printf
+                 U strlen
+$ aarch64-linux-musl-strip -o hello_arm64_stripped hello_arm64
+$ aarch64-linux-musl-nm hello_arm64_stripped
+aarch64-linux-musl-nm: hello_arm64_stripped: no symbols
+$ aarch64-linux-musl-nm -D hello_arm64_stripped | grep &quot; U &quot;
+                 U __libc_start_main
+                 U printf
+                 U strlen</code></pre><figcaption>T means a function defined in the file's code; U means undefined here and imported. -D reads the dynamic symbol table, which stripping must keep.</figcaption></figure>
+<p>There are two symbol tables in a dynamically linked ELF file:</p>
+<ul><li><code>.symtab</code> (the full table, in a section the loader never maps). <code>strip</code> deletes it.</li><li><code>.dynsym</code> (dynamic symbols, inside a loaded segment). It must stay, because the loader uses it to find imports and exports. So imports such as <code>printf</code> are always visible, which is why reading imports works even on stripped binaries, as you did with PE import tables.</li></ul>
+<p>A <strong>statically linked</strong> binary copies the library code inside. Then even <code>printf</code> is just another unnamed function. With symbols, Ghidra found 76 functions in our static build (its symbol table names 75 distinct function addresses); after stripping, Ghidra's analysis found 65 functions and could name only one of them (<code>entry</code>, the start address from the ELF header).</p>
+<figure><p><strong>Animation: Functions Ghidra finds and names in our static build</strong></p><ol><li>With symbols: Ghidra finds 76 functions (main, checksum and the C library code copied in) and names 75 of them from the symbol table.</li><li>The same file stripped: Ghidra finds 65 functions by following calls from the entry point, but only one keeps a name (entry); 64 get placeholders like FUN_00400680.</li><li>And 11 functions are not found at all: code that nothing reaches by a direct call or jump is easy to miss once its symbol is gone.</li></ol></figure>
+<p>That last point matters. In our dynamic build GCC <strong>inlined</strong> <code>checksum</code> into <code>main</code> (copied its body into the caller) but also kept a separate copy at 0x400780 because the function was not <code>static</code>. Nothing calls that copy. With symbols, Ghidra knows it is a function. After stripping, Ghidra's list of functions in the stripped file had no entry at 0x400780 at all: its bytes are still there, but analysis that starts from the entry point and follows calls never reaches them.</p>
+<p><strong>Library identification</strong> recovers names in stripped static binaries by matching known code. IDA's <strong>FLIRT</strong> (<a href="https://docs.hex-rays.com/user-guide/signatures/flirt">Fast Library Identification and Recognition Technology</a>) recognises standard library functions from byte signatures; Ghidra's <a href="https://github.com/NationalSecurityAgency/ghidra/tree/master/Ghidra/Features/FunctionID">Function ID</a> does the same with hashes of function bodies. Both only work when a signature database exists for that compiler and library version.</p>
+<p><strong>Debug information</strong> is far richer than symbols. Compiled with <code>-g</code>, our binary gained eight <code>.debug_*</code> sections in the <strong>DWARF</strong> format, the standard debug format for ELF (the name is a pun on ELF; its creator Brian Russell expanded it as Debugging With Attributed Record Formats, per the <a href="https://dwarfstd.org/faq.html">DWARF FAQ</a>): types, variable names, and a <strong>line table</strong> mapping each address to a source line. Its decoded form says address 0x400780 is <code>hello.c</code> line 6, the first line of <code>checksum</code>. Debug info is almost never shipped, but leaks happen: a build with <code>-g</code> uploaded by mistake makes reverse engineering nearly trivial.</p>
+<p><strong>Mach-O keeps a hint.</strong> Stripping our Mach-O binary left <code>nm</code> showing only the imports and the linker's <code>__mh_execute_header</code>, but the <code>LC_FUNCTION_STARTS</code> load command survives, and <code>dyld_info -function_starts</code> still lists both function addresses (0x100000460 and 0x100000560). The table exists to help tools such as crash reporters find function boundaries; it helps reverse engineers too.</p>
+<figure><pre><code>$ aarch64-linux-musl-gcc -O2 -g -o hello_dbg hello.c
+$ aarch64-linux-musl-objdump --dwarf=decodedline hello_dbg   (first lines)
+File name                        Line number    Starting address
+hello.c                                    6            0x400780
+hello.c                                    7            0x400780
+hello.c                                    8            0x400780
+hello.c                                    7            0x40078c
+hello.c                                    9            0x4007a0
+$ strip hello_macho_stripped &amp;&amp; dyld_info -function_starts hello_macho_stripped
+hello_macho_stripped [arm64]:
+    -function_starts:
+        0x100000460  __TEXT,__text
+        0x100000560  __TEXT,__text+256</code></pre><figcaption>Real output (repeated rows and some columns trimmed). Several lines map to one address because optimised code mixes statements.</figcaption></figure>
+<p><strong>Defender view.</strong> Strip release builds, but keep the exact debug files privately, indexed by a <strong>build ID</strong> (a hash the linker stores in a note section; our Go binary's <code>file</code> output shows one). Crash reports from the field can then be symbolised on your side. Linux distributions publish debug files through servers such as <a href="https://sourceware.org/elfutils/Debuginfod.html">debuginfod</a>, so analysts of open-source binaries can fetch symbols that match a build ID. Stripping is not a security control: it slows a reverse engineer down, it does not stop one.</p>
+<section><p><strong>Quiz:</strong> A stripped, dynamically linked ELF binary calls <code>connect</code> and <code>SSL_write</code>. Will those names appear in <code>nm -D</code> output?</p><ol type="A"><li>No, strip removes all names</li><li>Yes, imported functions stay in .dynsym because the dynamic loader must resolve them at run time</li><li>Only if the binary was built with -g</li><li>Only on Mach-O</li></ol><details><summary>Answer</summary><p><strong>Yes, imported functions stay in .dynsym because the dynamic loader must resolve them at run time</strong>. The dynamic symbol table is part of what the program needs to run, so strip cannot delete it. Imports are a reliable map of behaviour even in stripped binaries.</p></details></section>
+<section><p><strong>Quiz:</strong> After stripping, a function that exists in the file never appears in Ghidra's function list. What is the most likely reason?</p><ol type="A"><li>Ghidra cannot read stripped files</li><li>Stripping deletes the function's bytes</li><li>The function is in .bss</li><li>Nothing calls it, so analysis that follows calls and jumps from the entry point never reaches it</li></ol><details><summary>Answer</summary><p><strong>Nothing calls it, so analysis that follows calls and jumps from the entry point never reaches it</strong>. Strip removes names, not code. Without a symbol, a function is found only if something references it. Look for gaps of unexplained code between known functions and define functions there by hand.</p></details></section>
+<p><a href="/courses/binary-reverse-engineering/2">← ELF and Mach-O: the containers on Linux, devices and Macs</a>  ·  <a href="/courses/binary-reverse-engineering/4">x86-64 on Linux and macOS: the System V calling convention →</a></p>
+</main></div>
+  </body>
+</html>

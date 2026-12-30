@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Hiding latency: bytes in flight, ILP and vectorized loads (GPU memory hierarchy and coalescing, lesson 4) | DevDump</title>
+    <meta name="description" content="Lessons 2 and 3 made every fetched byte useful. A kernel can do all of that and still reach a fraction of peak bandwidth, because a load that goes to DRAM takes hundreds of cycles to come back. The memory system stays busy only if many other loads were sent while the first one was travelling. A…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/gpu-memory-hierarchy-coalescing/4" />
+    <meta property="og:title" content="Hiding latency: bytes in flight, ILP and vectorized loads (GPU memory hierarchy and coalescing, lesson 4)" />
+    <meta property="og:description" content="Lessons 2 and 3 made every fetched byte useful. A kernel can do all of that and still reach a fraction of peak bandwidth, because a load that goes to DRAM takes hundreds of cycles to come back. The memory system stays busy only if many other loads were sent while the first one was travelling. A…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/gpu-memory-hierarchy-coalescing/4" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/gpu-memory-hierarchy-coalescing.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Hiding latency: bytes in flight, ILP and vectorized loads","url":"https://devdump.katkode.com/courses/gpu-memory-hierarchy-coalescing/4","isPartOf":{"@type":"Course","name":"GPU memory hierarchy and coalescing","url":"https://devdump.katkode.com/courses/gpu-memory-hierarchy-coalescing"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/gpu-memory-hierarchy-coalescing.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/gpu-memory-hierarchy-coalescing">GPU memory hierarchy and coalescing</a> · lesson 4 of 8</p><h1>Hiding latency: bytes in flight, ILP and vectorized loads</h1>
+<p>Lessons 2 and 3 made every fetched byte useful. A kernel can do all of that and still reach a fraction of peak bandwidth, because a load that goes to DRAM takes hundreds of cycles to come back. The memory system stays busy only if many other loads were sent while the first one was travelling.</p>
+<p>A tiny example: a van needs 10 minutes for a round trip and carries one box. If you want 6 boxes a minute, loading faster does not help. You need 6 x 10 = 60 boxes on the road at every moment, so 60 vans. Memory works the same way, with bytes as the boxes.</p>
+<p><strong>Little's law</strong>, from queueing theory, says that in a steady system the average number of items inside equals the rate at which they pass through times how long each one stays. NVIDIA's Nsight Compute triage guide applies it to memory: average <strong>bytes in flight</strong>, bytes some warp has requested and not yet received, are about achievable bandwidth times memory latency. Saturating the bus requires keeping that many requests outstanding.</p>
+<p>Vasily Volkov's GTC 2010 talk <em>Better performance at lower occupancy</em> used the same formula on a GTX 480: under 800 cycles of latency at under 177 GB/s meant keeping under 100 KB in flight.</p>
+<figure><pre><code class="language-latex">\text{bytes in flight} = BW \times \text{latency} = 898 \times 10^{9}\,\tfrac{\text{B}}{\text{s}} \times 271.7 \times 10^{-9}\,\text{s} \approx 244\ \text{KB}</code></pre><figcaption>V100: 375 cycles at 1,380 MHz is 271.7 ns (Jia et al.), and 898 GB/s is the Best Practices Guide's theoretical bandwidth from lesson 3. Over the card's 80 SMs that is about 3.05 KB per SM.</figcaption></figure>
+<p>Per SM, 3.05 KB means about 24 warp loads of 128 bytes (one float per thread) or 6 warp loads of 512 bytes (one <code>float4</code> per thread) outstanding at every moment. With one float in flight per thread that is about 763 threads per SM, all with a load outstanding all the time.</p>
+<p>The 375 cycles is an <em>unloaded</em> latency from a pointer chase. Under heavy traffic, requests queue and latency grows, so a real kernel needs more than this. Treat the result as a floor. The triage guide adds that newer GPUs need more bytes in flight per SM than older ones, because bandwidth has grown faster than SM count.</p>
+<figure><p><strong>Animation: Simple model: achievable bandwidth vs bytes in flight per SM</strong></p><ol><li>V100 model, 80 SMs, 272 ns: bandwidth grows in proportion to bytes in flight until about 3.05 KB per SM, then the DRAM peak caps it.</li><li>If queueing doubles the latency to 544 ns, the same bytes in flight deliver half the bandwidth and the knee moves to about 6.1 KB per SM.</li><li>Simplified: a fixed latency and a hard peak. Real curves bend near the knee, and the triage guide describes the same roofline-like shape for real kernels.</li></ol></figure>
+<p>The arithmetic version of this idea is lesson 8 of the programming-model course: Volkov's GTX 480 needed 576 threads per SM for peak FMA (fused multiply-add) throughput with one independent chain per thread and 192 with four. The memory version has three levers, the same ones the triage guide lists:</p>
+<ol><li><strong>More resident warps</strong> (occupancy): each warp adds its own loads to the total.</li><li><strong>More independent loads per thread</strong> (memory-level parallelism): unroll so a thread issues several loads before it uses any. A warp stalls on the first <em>use</em> of a loaded value, not on the load itself.</li><li><strong>Wider loads</strong>: one 16-byte <code>float4</code> load instruction moves four times the bytes of a 4-byte load.</li></ol>
+<p>Volkov's copy experiments show how far the last two go: with 8 <code>float4</code> values per thread the copy reached 87% of pin bandwidth (the DRAM interface's theoretical peak) at 8% occupancy, and with 14, 84% of peak at 4% occupancy.</p>
+<figure><p><strong>Animation: One warp copying four floats per thread (toy model)</strong></p><ol><li>Scalar loop: the store needs the loaded value, and the next load is issued after the store, so four loads take four full latencies, about 1,500 cycles.</li><li>Unrolled by 4: all four loads issue in the first few cycles and travel together. The same work finishes after one latency, about 378 cycles.</li><li>float4: one instruction asks for all 16 bytes at once. Same bytes in flight as the unrolled loop, a quarter of the load instructions.</li><li>Simplified: a fixed 375-cycle latency, one issue per cycle, in-order issue, one warp. Real SMs also overlap many warps, which is lever 1.</li></ol></figure>
+<figure><pre><code>// (a) four independent loads per thread before any store (ILP)
+__global__ void copyUnroll4(const float* __restrict__ in, float* __restrict__ out, int n)
+{
+    int stride = blockDim.x * gridDim.x;
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    for (; i + 3 * stride &lt; n; i += 4 * stride) {
+        float a0 = in[i], a1 = in[i + stride];
+        float a2 = in[i + 2 * stride], a3 = in[i + 3 * stride];
+        out[i] = a0; out[i + stride] = a1;
+        out[i + 2 * stride] = a2; out[i + 3 * stride] = a3;
+    }
+    for (; i &lt; n; i += stride) out[i] = in[i];   // leftovers
+}
+
+// (b) one 16-byte load per thread (NVIDIA's vectorized-access post, int4 version)
+__global__ void device_copy_vector4_kernel(int* d_in, int* d_out, int N)
+{
+    int idx = blockIdx.x * blockDim.x + threadIdx.x;
+    for (int i = idx; i &lt; N / 4; i += blockDim.x * gridDim.x)
+        reinterpret_cast&lt;int4*&gt;(d_out)[i] = reinterpret_cast&lt;int4*&gt;(d_in)[i];
+    // thread 0 copies the last N % 4 elements (the post tests idx == N / 4,
+    // which skips them when fewer than N / 4 + 1 threads are launched)
+    int remainder = N % 4;
+    if (idx == 0 &amp;&amp; remainder != 0) {
+        while (remainder) {
+            int idx = N - remainder--;
+            d_out[idx] = d_in[idx];
+        }
+    }
+}</code></pre><figcaption>(a) An unrolled grid-stride copy. (b) The int4 kernel from NVIDIA's vectorized memory access post, with its tail moved to thread 0 so it also works when fewer than N / 4 + 1 threads run. Syntax-checked with clang against a stub header; not run on an NVIDIA GPU.</figcaption></figure>
+<p>Vector loads need alignment. Memory from <code>cudaMalloc</code> is aligned to a multiple of the vector size, but an offset pointer must be too: the post's example <code>reinterpret_cast&lt;int2*&gt;(d_in+1)</code> is invalid, while <code>d_in+2</code> is fine. In the post's SASS (the GPU's machine code, dumped with <code>cuobjdump -sass</code>), the 32-bit <code>LDG.E</code> becomes <code>LDG.E.128</code>, a quarter of the load instructions.</p>
+<p>Both levers cost registers: four values held per thread, or a 16-byte vector, need more registers, which can lower occupancy. The post advises staying with scalar loads in a kernel that is already register-limited or has very little parallelism.</p>
+<p><strong>Measured here.</strong> The same three copies as Metal kernels on an Apple GPU (unified memory, 64 MiB read and 64 MiB written, best of 7 GPU timings). A grid-stride loop lets one dispatch use any number of threads, so the thread count is the knob for bytes in flight. GB/s counts bytes read plus bytes written. This is one sweep, not repeated: single points can be off by a few percent (the scalar copy dips from 255.8 GB/s at 16,384 threads to 247.9 at 65,536), so read the shape, not the third digit.</p>
+<figure><p><strong>Animation: Apple GPU: grid-stride copy bandwidth vs threads launched</strong></p><ol><li>One float per thread per iteration: 32 GB/s with 1,024 threads, rising until about 16K threads, then flat near 270 GB/s. Too few loads in flight starve the memory system.</li><li>Four independent loads per iteration: 99.5 GB/s at 1,024 threads, 3.1 times the scalar loop, and near the plateau by 4K to 8K threads.</li><li>One float4 per iteration behaves like the unrolled loop: 105 GB/s at 1,024 threads. All three share one plateau: once memory is busy, more in flight adds nothing.</li></ol></figure>
+<figure><pre><code>kernel void copy_unroll4(device const float* in [[buffer(0)]],
+                         device float* out [[buffer(1)]],
+                         constant uint&amp; n [[buffer(2)]],
+                         uint gid [[thread_position_in_grid]],
+                         uint gsz [[threads_per_grid]]) {
+    uint i = gid;
+    for (; i + 3 * gsz &lt; n; i += 4 * gsz) {   // four loads before any store
+        float a0 = in[i], a1 = in[i + gsz], a2 = in[i + 2 * gsz], a3 = in[i + 3 * gsz];
+        out[i] = a0; out[i + gsz] = a1; out[i + 2 * gsz] = a2; out[i + 3 * gsz] = a3;
+    }
+    for (; i &lt; n; i += gsz) out[i] = in[i];
+}
+kernel void copy_vec4(device const float4* in [[buffer(0)]],
+                      device float4* out [[buffer(1)]],
+                      constant uint&amp; n [[buffer(2)]],
+                      uint gid [[thread_position_in_grid]],
+                      uint gsz [[threads_per_grid]]) {
+    for (uint i = gid; i &lt; n / 4; i += gsz) out[i] = in[i];   // 16 bytes per load
+}</code></pre><figcaption>The unrolled and float4 copies as MSL kernels (n is a multiple of 4, so copy_vec4 has no tail). Run on an Apple GPU with a Swift host that compiles the MSL at run time (modeled on add.swift from the programming-model course), timed with the command buffer's gpuEndTime minus gpuStartTime.</figcaption></figure>
+<p>Little's law also runs backwards. With 1,024 scalar threads, each with one 4-byte load outstanding, about 4 KiB is in flight while reads arrive at 16.1 GB/s (half of the 32.3, which counts reads plus writes): 4,096 B / 16.1 GB/s is about 254 ns. The <code>float4</code> run at 1,024 threads implies about 311 ns, and at 4,096 threads with 64 KiB in flight about 523 ns: latency grows as requests queue, as the plot's second scene assumed. These are estimates from the model, which assumes exactly one load per thread in flight; they are not a published latency for this GPU.</p>
+<aside><strong>Warn:</strong> <p><strong>Misconception:</strong> high occupancy is what makes a kernel fast at memory. Occupancy is one way to get bytes in flight, not the goal: Volkov's 84% of peak at 4% occupancy came from 14 <code>float4</code> loads per thread. Do the arithmetic instead: bandwidth times latency, divided by the SMs, is what each SM must keep outstanding.</p></aside>
+<aside><strong>Key:</strong> <p>Bandwidth needs bytes in flight: about bandwidth times latency, roughly 3 KB per SM on a V100. Get there with more warps, more independent loads per thread or wider loads, and stop once DRAM is near peak.</p></aside>
+<section><p><strong>Quiz:</strong> A coalesced copy kernel on a V100 launches exactly one 256-thread block per SM, each thread copying one float per loop iteration, and reaches about 30% of peak. Using this lesson's numbers, which change helps most?</p><ol type="A"><li>Unroll so each thread has four independent loads in flight, or load one float4 per iteration</li><li>Reverse the order in which the warp's threads read their 32 floats</li><li>Align the arrays to 256 bytes</li><li>Halve the block to 128 threads so blocks start faster</li></ol><details><summary>Answer</summary><p><strong>Unroll so each thread has four independent loads in flight, or load one float4 per iteration</strong>. 256 threads x 4 bytes is 1 KB in flight per SM. At 272 ns that sustains 1,024 x 80 / 271.7 ns, about 301 GB/s, 34% of 898. Four independent loads or a float4 per thread puts 4 KB in flight, past the 3.05 KB knee. Reordering threads and aligning arrays change which sectors are touched, not how many bytes are in flight, and fewer threads means fewer bytes in flight.</p></details></section>
+<section><p><strong>Quiz:</strong> A kernel loads four floats at a time with <code>reinterpret_cast&lt;float4*&gt;(x + 1)[i]</code>, where <code>x</code> came from <code>cudaMalloc</code>. What is wrong?</p><ol type="A"><li>Nothing; float4 loads work at any address</li><li>Vector loads exist only for integer types such as int4</li><li>The compiler silently splits it into four scalar loads, so it is merely slow</li><li>x + 1 is 4 bytes past an aligned address, and vector loads require addresses aligned to the vector size</li></ol><details><summary>Answer</summary><p><strong>x + 1 is 4 bytes past an aligned address, and vector loads require addresses aligned to the vector size</strong>. NVIDIA's vectorized-access post says these instructions require aligned data: device allocations are aligned, but an offset must be a multiple of the vector size too, so x + 1 is invalid for a 16-byte float4 while x + 4 is fine. Handle a misaligned head with scalar loads, then vectorize the aligned middle.</p></details></section>
+<p><a href="/courses/gpu-memory-hierarchy-coalescing/3">← Misalignment, strides and effective bandwidth</a>  ·  <a href="/courses/gpu-memory-hierarchy-coalescing/5">Shared memory banks and bank conflicts →</a></p>
+</main></div>
+  </body>
+</html>

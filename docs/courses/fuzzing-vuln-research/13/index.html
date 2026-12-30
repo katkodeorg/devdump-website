@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Symbolic and concolic execution: solving for the input (Fuzzing and vulnerability research, lesson 13) | DevDump</title>
+    <meta name="description" content="Some checks are nearly impossible to pass by mutation. Consider a parser that reads a 32-bit number x from its input and only reaches the bug if x 7 + 3 == 0x1A2B3C4D. Exactly one of the 4,294,967,296 possible values passes. Random mutation hits it about once per four billion tries; comparison…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/fuzzing-vuln-research/13" />
+    <meta property="og:title" content="Symbolic and concolic execution: solving for the input (Fuzzing and vulnerability research, lesson 13)" />
+    <meta property="og:description" content="Some checks are nearly impossible to pass by mutation. Consider a parser that reads a 32-bit number x from its input and only reaches the bug if x 7 + 3 == 0x1A2B3C4D. Exactly one of the 4,294,967,296 possible values passes. Random mutation hits it about once per four billion tries; comparison…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/fuzzing-vuln-research/13" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/fuzzing-vuln-research.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Symbolic and concolic execution: solving for the input","url":"https://devdump.katkode.com/courses/fuzzing-vuln-research/13","isPartOf":{"@type":"Course","name":"Fuzzing and vulnerability research","url":"https://devdump.katkode.com/courses/fuzzing-vuln-research"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/fuzzing-vuln-research.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/fuzzing-vuln-research">Fuzzing and vulnerability research</a> · lesson 13 of 16</p><h1>Symbolic and concolic execution: solving for the input</h1>
+<p>Some checks are nearly impossible to pass by mutation. Consider a parser that reads a 32-bit number <code>x</code> from its input and only reaches the bug if <code>x * 7 + 3 == 0x1A2B3C4D</code>. Exactly one of the 4,294,967,296 possible values passes. Random mutation hits it about once per four billion tries; comparison tracing does not help much either, because the program compares <code>x * 7 + 3</code>, not <code>x</code>, with the constant.</p>
+<p><strong>Symbolic execution</strong> attacks this differently. Instead of running the program on a concrete number, it runs it on a <em>symbol</em> <code>x</code> that stands for every possible value. Each operation builds an expression (<code>x * 7 + 3</code>), and at each branch the engine records the condition needed to go each way. The conjunction of conditions along one path is its <strong>path condition</strong>. To get an input for a path, hand its path condition to a solver.</p>
+<p>The solver is an <strong>SMT</strong> solver (Satisfiability Modulo Theories: deciding whether a logical formula can be made true, where the formula may use <em>theories</em> such as integer arithmetic, arrays or fixed-width bit vectors, not just true and false variables). <strong>Z3</strong>, a theorem prover from Microsoft Research, is a widely used one. Its default input language is SMT-LIB2, the standard format of the <a href="https://smt-lib.org/">SMT-LIB</a> initiative. Machine integers are modelled as bit vectors, so arithmetic wraps exactly as it does in C.</p>
+<figure><pre><code>from z3 import BitVec, Solver, ULE, sat
+
+# Path to the bug in C:  uint32_t x = read_u32(input);
+#   if (x * 7 + 3 == 0x1A2B3C4D) { if (x &lt; 0x80000000) bug(); }
+x = BitVec(&quot;x&quot;, 32)            # 32-bit machine integer: arithmetic wraps mod 2^32
+s = Solver()
+s.add(x * 7 + 3 == 0x1A2B3C4D)
+s.add(ULE(x, 0x7FFFFFFF))      # unsigned x &lt;= 0x7FFFFFFF, i.e. x &lt; 0x80000000
+print(s.check())
+if s.check() == sat:
+    v = s.model()[x].as_long()
+    print(hex(v), (v * 7 + 3) % 2**32 == 0x1A2B3C4D)
+
+# real output (z3-solver 5.4 via pip):
+# sat
+# 0x4ce19ae6 True</code></pre><figcaption>The solver returns sat (satisfiable) and a model: x = 0x4ce19ae6. Because 7 is odd it has an inverse modulo 2 to the 32, so this is the only solution, and it happens to be below 0x80000000.</figcaption></figure>
+<figure><p><strong>Animation: Symbolic execution forks at each branch and solves each path</strong></p><ol><li>The input is a symbol, not a value. Every value of x is still possible.</li><li>At the first branch the engine forks. Each side carries its own path condition: x*7+3 == C on one side, its negation on the other.</li><li>The true side forks again. Reaching bug() needs both conditions: x*7+3 == C and x &lt; 0x80000000.</li><li>The solver turns each path condition into a concrete test input. For the bug path: x = 0x4ce19ae6. Running the real program on it reproduces the bug.</li></ol></figure>
+<p><strong>KLEE</strong>, by Cristian Cadar, Daniel Dunbar and Dawson Engler at Stanford (OSDI 2008), made symbolic execution work on real programs. It runs on LLVM bitcode and models the environment (files, command-line arguments) symbolically. Its results on all 89 stand-alone programs in GNU Coreutils: generated tests averaged over 90 percent line coverage per tool (median over 94 percent), beating the developers' own hand-written test suites. Applied to 452 applications (over 430,000 lines), it found 56 serious bugs, including three in Coreutils that had been missed for over 15 years.</p>
+<p>The paper also names the two classic problems. <strong>Path explosion</strong>: the number of paths grows exponentially with the number of branches, and loops make it unbounded. The <strong>environment problem</strong>: real code calls the operating system, the network and libraries whose behaviour must be modelled or executed concretely.</p>
+<p><strong>Concolic execution</strong> (concrete plus symbolic) is the practical compromise. Run the program on a real input, record the symbolic constraints along the path it actually took, then negate one branch condition and ask the solver for an input that goes the other way. Every new input is a real execution, so the environment problem shrinks. Microsoft Research's SAGE (Scalable Automated Guided Execution), which AFL's historical notes list among earlier solver-based work, worked this way.</p>
+<p>Modern practice mixes the approaches: a coverage-guided fuzzer explores cheaply, and when it stalls at a hard comparison, a solver crafts the input that gets past it. libFuzzer's comparison tracing (lesson 4) is a lightweight cousin of the same idea.</p>
+<aside><strong>Warn:</strong> <p>Symbolic execution is not magic search. It struggles with floating point, cryptographic hashes (a solver cannot invert SHA-256), huge loops and code it cannot see, such as system calls. Use it on the narrow, hard checks a fuzzer cannot pass, not as a replacement for fuzzing.</p></aside>
+<aside><strong>Key:</strong> <p>Symbolic execution turns 'find an input that reaches here' into a math problem: collect the path condition, give it to an SMT solver, get a concrete input. Concolic execution keeps one foot in real execution to stay practical.</p></aside>
+<section><p><strong>Quiz:</strong> A fuzzer stalls at the check <code>if (crc32(data) == header-&gt;crc)</code>. Why might symbolic execution also struggle here, while a FUZZING_BUILD_MODE build would not?</p><ol type="A"><li>Solving for data that hashes to a given CRC through symbolic expressions of a whole loop is expensive, while the fuzzing build simply skips the check</li><li>Symbolic execution cannot handle any checksums</li><li>Fuzzing builds compute CRCs faster</li><li>SMT solvers do not support integers</li></ol><details><summary>Answer</summary><p><strong>Solving for data that hashes to a given CRC through symbolic expressions of a whole loop is expensive, while the fuzzing build simply skips the check</strong>. CRC32 is linear and solvable in principle, but expressed symbolically over a long buffer it is a heavy constraint. Disabling the check in a fuzzing-only build is far cheaper. For true cryptographic hashes, solving is infeasible.</p></details></section>
+<section><p><strong>Quiz:</strong> What does a path condition contain?</p><ol type="A"><li>The list of functions called on the path</li><li>The concrete input that reached the path</li><li>The conjunction of branch conditions that must hold for execution to follow that path</li><li>The coverage bitmap for the path</li></ol><details><summary>Answer</summary><p><strong>The conjunction of branch conditions that must hold for execution to follow that path</strong>. Each branch adds its condition (or its negation). Any input satisfying all of them follows the path; the solver finds one such input.</p></details></section>
+<p><a href="/courses/fuzzing-vuln-research/12">← Protocol and stateful fuzzing, and the Broadcom Wi-Fi case</a>  ·  <a href="/courses/fuzzing-vuln-research/14">Variant analysis and patch diffing: one bug, many siblings →</a></p>
+</main></div>
+  </body>
+</html>

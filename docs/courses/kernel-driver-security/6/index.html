@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Inside a vulnerable IOCTL handler, and the fix (Windows kernel and driver security: BYOVD and kernel hardening, lesson 6) | DevDump</title>
+    <meta name="description" content="Plain idea. ToyFan v1 lets the fan app set the fan speed by writing a CPU register. The developer made it general: the caller names which register and what value. That one shortcut turns a fan utility into a tool that can rewrite any CPU configuration register for anyone who can open the device.…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/kernel-driver-security/6" />
+    <meta property="og:title" content="Inside a vulnerable IOCTL handler, and the fix (Windows kernel and driver security: BYOVD and kernel hardening, lesson 6)" />
+    <meta property="og:description" content="Plain idea. ToyFan v1 lets the fan app set the fan speed by writing a CPU register. The developer made it general: the caller names which register and what value. That one shortcut turns a fan utility into a tool that can rewrite any CPU configuration register for anyone who can open the device.…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/kernel-driver-security/6" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/kernel-driver-security.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Inside a vulnerable IOCTL handler, and the fix","url":"https://devdump.katkode.com/courses/kernel-driver-security/6","isPartOf":{"@type":"Course","name":"Windows kernel and driver security: BYOVD and kernel hardening","url":"https://devdump.katkode.com/courses/kernel-driver-security"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/kernel-driver-security.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/kernel-driver-security">Windows kernel and driver security: BYOVD and kernel hardening</a> · lesson 6 of 16</p><h1>Inside a vulnerable IOCTL handler, and the fix</h1>
+<p><strong>Plain idea.</strong> ToyFan v1 lets the fan app set the fan speed by writing a CPU register. The developer made it general: the caller names <em>which</em> register and <em>what</em> value. That one shortcut turns a fan utility into a tool that can rewrite any CPU configuration register for anyone who can open the device. This lesson reads the vulnerable handler, animates what goes wrong, and fixes it in four steps. ToyFan is made up; the pattern is the one Microsoft describes in its best-practices page, where an unconstrained <code>__writemsr</code> &quot;can result in abuse by malicious processes to elevate privilege&quot;.</p>
+<p>Two terms: a <strong>dispatch routine</strong> is the driver function the I/O manager calls for one kind of IRP, here <code>IRP_MJ_DEVICE_CONTROL</code>. <strong>SDDL</strong> (Security Descriptor Definition Language) is Windows' text format for a security descriptor, such as <code>D:P(A;;GA;;;SY)(A;;GA;;;BA)</code>, which means: a protected DACL (<code>D:P</code>) allowing (<code>A</code>) all access (<code>GA</code>, generic all) to SYSTEM (<code>SY</code>) and to built-in Administrators (<code>BA</code>).</p>
+<figure><pre><code>// ToyFan v1: made-up driver, pseudocode. THE VULNERABLE VERSION.
+// DriverEntry gave \Device\ToyFan an SDDL that lets Everyone open it,
+// and declared the IOCTL like this:
+//   IOCTL_TOYFAN_SET_REG = CTL_CODE(0x8001, 0x801, METHOD_BUFFERED, FILE_ANY_ACCESS)
+
+typedef struct { ULONG Reg; ULONG64 Value; } TOYFAN_REQ;
+
+NTSTATUS ToyFanDeviceControl(PDEVICE_OBJECT dev, PIRP irp)
+{
+    PIO_STACK_LOCATION sp = IoGetCurrentIrpStackLocation(irp);
+    TOYFAN_REQ *req = irp-&gt;AssociatedIrp.SystemBuffer;
+    NTSTATUS status;
+
+    switch (sp-&gt;Parameters.DeviceIoControl.IoControlCode) {
+    case IOCTL_TOYFAN_SET_REG:
+        // no input length check, no limit on Reg or Value
+        __writemsr(req-&gt;Reg, req-&gt;Value);
+        status = STATUS_SUCCESS;
+        break;
+    default:
+        status = STATUS_INVALID_DEVICE_REQUEST;
+    }
+    irp-&gt;IoStatus.Status = status;
+    IoCompleteRequest(irp, IO_NO_INCREMENT);
+    return status;
+}</code></pre><figcaption>Pseudocode in C for a made-up driver, written to show the bug. It is not a real product and not meant to be built.</figcaption></figure>
+<figure><p><strong>Animation: ToyFan v1 handling two requests</strong></p><ol><li>The fan app sends SET_REG with the fan's register and a speed. Nothing is checked, and this time nothing goes wrong: the caller happened to be honest.</li><li>The write happens with kernel privilege. The driver trusts the register number because the developer assumed only the fan app would call.</li><li>Any other process can open the device: v1's SDDL admits Everyone, and FILE_ANY_ACCESS lets every handle send the IOCTL. It names a different register.</li><li>Same line, same privilege, but now the kernel writes a CPU configuration register the vendor never meant to expose. The driver has become a confused deputy.</li><li>Also missing: the handler reads req before checking InputBufferLength, so a short buffer makes it read past the data the caller sent.</li></ol></figure>
+<figure><pre><code>// ToyFan v2: made-up driver, pseudocode. THE FIXED VERSION.
+// 1. Only SYSTEM and Administrators may open the device, and the ACL also
+//    covers names below \Device\ToyFan (FILE_DEVICE_SECURE_OPEN).
+DECLARE_CONST_UNICODE_STRING(sddl, L&quot;D:P(A;;GA;;;SY)(A;;GA;;;BA)&quot;);
+status = IoCreateDeviceSecure(drv, 0, &amp;name, 0x8001, FILE_DEVICE_SECURE_OPEN,
+                              FALSE, &amp;sddl, &amp;TOYFAN_CLASS_GUID, &amp;dev);
+
+// 2. The interface offers one narrow operation, and asks for write access.
+#define IOCTL_TOYFAN_SET_SPEED CTL_CODE(0x8001, 0x801, METHOD_BUFFERED, FILE_WRITE_DATA)
+typedef struct { ULONG Rpm; } TOYFAN_SPEED;
+
+case IOCTL_TOYFAN_SET_SPEED:
+    // 3. Check the buffer is big enough before reading it.
+    if (sp-&gt;Parameters.DeviceIoControl.InputBufferLength &lt; sizeof(TOYFAN_SPEED)) {
+        status = STATUS_BUFFER_TOO_SMALL; break;
+    }
+    TOYFAN_SPEED *s = irp-&gt;AssociatedIrp.SystemBuffer;
+    // 4. Constrain the value; the register is fixed by the driver, not the caller.
+    if (s-&gt;Rpm &gt; TOYFAN_MAX_RPM) { status = STATUS_INVALID_PARAMETER; break; }
+    __writemsr(TOYFAN_FAN_MSR, s-&gt;Rpm);
+    status = STATUS_SUCCESS;
+    break;</code></pre><figcaption>The fix, also pseudocode for the made-up driver. Each numbered comment closes one gap; IoCreateDeviceSecure, FILE_DEVICE_SECURE_OPEN, the SDDL string and CTL_CODE are documented names from the WDK (Windows Driver Kit).</figcaption></figure>
+<p><strong>Why each step works.</strong></p>
+<ol><li><strong>The device ACL.</strong> Microsoft's checklist says to secure named device objects with <code>IoCreateDeviceSecure</code> and an SDDL string (with a custom class GUID); KMDF drivers pass the same kind of string to <code>WdfDeviceInitAssignSDDLString</code>, and an INF file can set device security at install. <code>SDDL_DEVOBJ_SYS_ALL_ADM_ALL</code>, the string above, &quot;allows the kernel, system, and administrator complete control over the device. No other users may access the device.&quot; Without <code>FILE_DEVICE_SECURE_OPEN</code>, opens of names <em>below</em> the device, such as <code>\Device\ToyFan\x</code>, are not checked against the device ACL at all and are left to the driver.</li><li><strong>The Access bits.</strong> <code>FILE_WRITE_DATA</code> makes the I/O manager refuse the IOCTL on handles without write access. Microsoft's rule: &quot;Always specify a RequiredAccess value.&quot; Drivers can call <code>IoValidateDeviceIoControlAccess</code> for stricter checks.</li><li><strong>The length check.</strong> &quot;Never read or write more data than the buffer ... can contain&quot;; check <code>InputBufferLength</code> first.</li><li><strong>The constraint.</strong> The caller no longer chooses the register, and the value is bounded. This is the step that matters against BYOVD, because steps 1 and 2 do not stop an attacker who is already admin.</li></ol>
+<figure><pre><code># Simulation of a made-up driver, ToyFan, before and after its fix.
+# The &quot;kernel&quot; is a dict of registers; only FAN_REG is meant to be touched.
+FAN_REG = 0x40
+kernel = {0x40: 1200, 0x41: 0, 0x7F: 1}        # 0x7F: a made-up protection flag
+
+def open_device(caller, sddl_admins_only):
+    if sddl_admins_only and caller != &quot;admin&quot;:
+        return None                              # I/O manager denies the open
+    return {&quot;caller&quot;: caller, &quot;granted&quot;: {&quot;read&quot;, &quot;write&quot;} if caller == &quot;admin&quot; else {&quot;read&quot;}}
+
+def set_reg_v1(handle, reg, value):              # IOCTL declared FILE_ANY_ACCESS
+    kernel[reg] = value                          # no range check at all
+    return &quot;ok&quot;
+
+def set_reg_v2(handle, reg, value):              # IOCTL declared FILE_WRITE_DATA
+    if &quot;write&quot; not in handle[&quot;granted&quot;]:
+        return &quot;STATUS_ACCESS_DENIED&quot;            # I/O manager check
+    if reg != FAN_REG or not 0 &lt;= value &lt;= 3000:
+        return &quot;STATUS_INVALID_PARAMETER&quot;        # handler constrains its input
+    kernel[reg] = value
+    return &quot;ok&quot;
+
+h = open_device(&quot;user&quot;, sddl_admins_only=False)
+print(&quot;v1 user writes 0x7F:&quot;, set_reg_v1(h, 0x7F, 0), kernel[0x7F])
+kernel[0x7F] = 1
+print(&quot;v2 user open:&quot;, open_device(&quot;user&quot;, sddl_admins_only=True))
+h = open_device(&quot;admin&quot;, sddl_admins_only=True)
+print(&quot;v2 admin writes 0x7F:&quot;, set_reg_v2(h, 0x7F, 0), kernel[0x7F])
+print(&quot;v2 admin sets fan:&quot;, set_reg_v2(h, FAN_REG, 1800), kernel[FAN_REG])
+
+# Output:
+# v1 user writes 0x7F: ok 0
+# v2 user open: None
+# v2 admin writes 0x7F: STATUS_INVALID_PARAMETER 1
+# v2 admin sets fan: ok 1800</code></pre><figcaption>A runnable simulation of the two versions. The 'kernel' is a Python dict and the register numbers are made up; the point is which checks stop which caller.</figcaption></figure>
+<aside><strong>Key:</strong> <p>Access control decides <em>who</em> may ask; constraints decide <em>what</em> can be asked. An admin-only device still makes a perfect BYOVD tool if its handler writes any register or any address. A driver is safe to leave on a machine only when even an administrator cannot use it to do more than its job.</p></aside>
+<section><p><strong>Quiz:</strong> A vendor fixes a driver by changing the device ACL to SYSTEM and Administrators only, but keeps the IOCTL that copies memory between caller-supplied addresses. Is the driver still useful for BYOVD?</p><ol type="A"><li>No, because standard users can no longer open it</li><li>Yes, because a BYOVD attacker is already an administrator and the unconstrained copy is still there</li><li>No, because FILE_DEVICE_SECURE_OPEN blocks memory copies</li><li>Yes, but only if memory integrity is off</li></ol><details><summary>Answer</summary><p><strong>Yes, because a BYOVD attacker is already an administrator and the unconstrained copy is still there</strong>. BYOVD starts with admin rights, so an admin-only ACL does not stop it. Only removing or constraining the dangerous operation does. That is why Microsoft's best practices require constraining source and destination to expected ranges, and why WHCP requires new submissions to follow them.</p></details></section>
+<section><p><strong>Quiz:</strong> Without FILE_DEVICE_SECURE_OPEN, what happens when a caller opens a name under the device, such as a path below the device name?</p><ol type="A"><li>The open always fails</li><li>The device ACL is not checked for that open; security for names in the device's namespace is left to the driver</li><li>Windows applies the ACL of the parent directory</li><li>The open is converted to a read-only handle</li></ol><details><summary>Answer</summary><p><strong>The device ACL is not checked for that open; security for names in the device's namespace is left to the driver</strong>. Microsoft's page on device namespace access says that by default, security checks for file opens within the device's namespace are left entirely to the driver and the device object ACL is not checked. Setting FILE_DEVICE_SECURE_OPEN applies the device's security descriptor to all of them.</p></details></section>
+<p><a href="/courses/kernel-driver-security/5">← BYOVD: a signed driver with a dangerous interface</a>  ·  <a href="/courses/kernel-driver-security/7">Buffers, double fetches and Microsoft's driver security checklist →</a></p>
+</main></div>
+  </body>
+</html>

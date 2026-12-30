@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Capturing calls: glibc mtrace and LD_PRELOAD interposers (Allocation tracing and replay, lesson 2) | DevDump</title>
+    <meta name="description" content="To record a call you need code that runs on every allocation. There are two places to put it: inside the C library itself, or in a library that sits in front of it and interposes on the allocation functions, meaning it defines malloc and friends so the program's calls reach it first." />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/allocation-trace-replay/2" />
+    <meta property="og:title" content="Capturing calls: glibc mtrace and LD_PRELOAD interposers (Allocation tracing and replay, lesson 2)" />
+    <meta property="og:description" content="To record a call you need code that runs on every allocation. There are two places to put it: inside the C library itself, or in a library that sits in front of it and interposes on the allocation functions, meaning it defines malloc and friends so the program's calls reach it first." />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/allocation-trace-replay/2" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/allocation-trace-replay.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Capturing calls: glibc mtrace and LD_PRELOAD interposers","url":"https://devdump.katkode.com/courses/allocation-trace-replay/2","isPartOf":{"@type":"Course","name":"Allocation tracing and replay","url":"https://devdump.katkode.com/courses/allocation-trace-replay"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/allocation-trace-replay.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/allocation-trace-replay">Allocation tracing and replay</a> · lesson 2 of 8</p><h1>Capturing calls: glibc mtrace and LD_PRELOAD interposers</h1>
+<p>To record a call you need code that runs on every allocation. There are two places to put it: inside the C library itself, or in a library that sits in front of it and <strong>interposes</strong> on the allocation functions, meaning it defines <code>malloc</code> and friends so the program's calls reach it first.</p>
+<p>glibc, the GNU C library and the standard C library on most Linux systems, ships the first kind. A program calls <code>mtrace()</code>; it reads the environment variable <code>MALLOC_TRACE</code>, truncates that file and installs handlers that log <code>malloc</code>, <code>realloc</code> and <code>free</code>. If the variable is unset or the file is not writable, nothing happens, and set-user-ID programs are never traced. (A set-user-ID program runs with the privileges of its file's owner, often root, so letting any user's environment variable make it write a file would be a security hole.)</p>
+<p>Since glibc 2.34 this debugging code is no longer in the main C library: you must also preload <code>libc_malloc_debug.so</code> (a <code>.so</code> file is a shared object, a library loaded at run time), or <code>mtrace()</code> does nothing.</p>
+<figure><pre><code>/* leak.c */
+#include &lt;mcheck.h&gt;
+#include &lt;stdlib.h&gt;
+int main(void) {
+    mtrace();                 /* call first, never muntrace() */
+    void *p = malloc(100);
+    p = realloc(p, 200);
+    malloc(16);               /* leaked */
+    free(p);
+    return 0;
+}
+
+cc -g leak.c -o leak
+MALLOC_TRACE=/tmp/t LD_PRELOAD=libc_malloc_debug.so.0 ./leak
+mtrace ./leak /tmp/t        # Perl script: symbolizes and reports leaks</code></pre><figcaption>On glibc 2.34 or later the preload is required. The mtrace(1) script maps caller addresses to file:line when given the binary.</figcaption></figure>
+<p>The raw log is text meant for the script, not for you. In glibc's current source each line may begin with the caller as <code>@ ...</code>, then holds <code>+ ptr size</code> for an allocation, <code>- ptr</code> for a free, and for a successful realloc of an existing block, <code>&lt; old</code> followed by <code>&gt; new size</code> (written even when the block did not move). A failed realloc is <code>! ptr size</code>. The file is bracketed by <code>= Start</code> and <code>= End</code>.</p>
+<p>The glibc manual's advice: call <code>mtrace()</code> once at the start and never call <code>muntrace()</code>, the call that switches tracing off, because libraries free their memory only after <code>main</code> returns. Allocations made by constructors before <code>mtrace()</code> runs are still missed. Constructors here are initialization functions the loader runs before <code>main</code>, such as C++ global object constructors, so they allocate before your first line can turn tracing on.</p>
+<figure><p><strong>Animation: One malloc through an LD_PRELOAD interposer</strong></p><ol><li>LD_PRELOAD makes the dynamic linker load the interposer before every other library, so the program's call to malloc binds to the interposer's malloc, not libc's.</li><li>First call only: the interposer asks for the next definition of malloc in search order, dlsym(RTLD_NEXT, &quot;malloc&quot;), and caches the pointer.</li><li>It forwards the request to the real allocator and gets the pointer back. The allocator's behavior is unchanged; only a little time is added.</li><li>It writes a record (type, thread, size, result, optionally caller) and returns the pointer to the program, which never knows it was traced.</li><li>Later calls skip the lookup: free goes straight through and is recorded too.</li></ol></figure>
+<p>Two interposers appear in the rest of this course. glibc-malloc-trace-utils is a set of tools from glibc developers for tracing malloc calls and replaying them in a simulator; its tracer is <code>libmtrace.so</code>. heaptrack is a heap memory profiler for Linux from the KDE project. Both work this way. There is a bootstrap trap: <code>dlsym</code> itself may call <code>calloc</code>, which re-enters the interposer before it knows where the real <code>calloc</code> is. heaptrack answers those early calls from a static 1024-byte dummy pool; libmtrace keeps a recursion counter and refuses the nested call. Every interposer needs some such guard, and its own bookkeeping must not call <code>malloc</code> while tracing is on.</p>
+<figure><pre><code>MTRACE_CTL_VERBOSE=1 LD_PRELOAD=./libmtrace.so ls
+# stderr: mtrace: writing to /tmp/mtrace.mtr.706
+# stderr: mtrace: 3 entries recorded in /tmp/mtrace.mtr.706
+
+# heaptrack can launch the program or attach to a running one via gdb
+heaptrack ./server --port 8080
+heaptrack --pid `pidof server`</code></pre><figcaption>Commands from the glibc-malloc-trace-utils and heaptrack READMEs. MTRACE_CTL_FILE changes the output path; the PID is appended so many processes can be traced at once.</figcaption></figure>
+<aside><strong>Warn:</strong> <p>What interposition misses: statically linked programs (LD_PRELOAD is a feature of the dynamic linker), secure-execution binaries such as set-user-ID programs (the linker ignores LD_PRELOAD paths with slashes), and any memory that bypasses malloc: direct mmap, custom arenas and pools, GPU allocations. heaptrack's README notes pool allocators need code annotations to be profiled.</p></aside>
+<p>Three other routes come up in older guides and real deployments. Old recipes set glibc's <code>__malloc_hook</code>, <code>__realloc_hook</code>, <code>__memalign_hook</code> and <code>__free_hook</code> variables to intercept calls. glibc 2.34, the same release that moved mtrace into <code>libc_malloc_debug.so</code>, removed them from the API: they no longer affect the main library, and its release notes tell users to write and preload their own interposition library instead.</p>
+<p>A program that links jemalloc or tcmalloc into its executable has its calls bound to that copy when it is built, and LD_PRELOAD only overrides functions in other shared objects, so a preloaded tracer never sees them; use the allocator's own profiler, covered in the sampled heap profiling lesson. Finally, uprobes on <code>malloc</code> (bcc's memleak, bpftrace), breakpoints the kernel plants on a user-space function, need no restart or preload, but every call then traps into the kernel, a cost the sampled heap profiling lesson weighs (the optional ebpf-bpftrace course covers uprobes).</p>
+<p>Tracing is not free. Every call now also writes a record, and recording the caller costs more: libmtrace's <code>MTRACE_CTL_BACKTRACE=1</code> runs the unwinder (the code that walks the call stack frame by frame to recover each caller's return address) on every call and its README calls this very costly. heaptrack records full stacks but unwinds only at allocation calls, so pure computation runs at full speed, which its README contrasts with Valgrind's massif slowing everything down. Valgrind runs the whole program on a simulated processor so it can watch every instruction, and massif is its heap profiler; that simulation slows ordinary computation too, not just allocation calls.</p>
+<section><p><strong>Quiz:</strong> On a glibc 2.39 system, a program calls mtrace() first thing, MALLOC_TRACE=/tmp/t is set and /tmp is writable, but no trace appears. What is the most likely cause?</p><ol type="A"><li>mtrace() only works when the program is compiled with -g</li><li>libc_malloc_debug.so was not preloaded, so mtrace() is a no-op</li><li>The program must also call muntrace() to flush the file</li><li>MALLOC_TRACE must point to a directory, not a file</li></ol><details><summary>Answer</summary><p><strong>libc_malloc_debug.so was not preloaded, so mtrace() is a no-op</strong>. Since glibc 2.34, mtrace and the two heap-checking features mcheck and MALLOC_CHECK_ live in libc_malloc_debug.so and are disabled in the main library. -g only improves the file:line output, and the docs advise never calling muntrace().</p></details></section>
+<section><p><strong>Quiz:</strong> Your interposer's malloc wrapper calls fprintf to log each call. It hangs or overflows the stack on the first allocation. Why?</p><ol type="A"><li>fprintf may itself call malloc, which re-enters the wrapper, which calls fprintf again</li><li>fprintf cannot be called from a shared library</li><li>LD_PRELOAD forbids stdio in preloaded objects</li><li>The dynamic linker has not loaded libc yet when malloc is first called</li></ol><details><summary>Answer</summary><p><strong>fprintf may itself call malloc, which re-enters the wrapper, which calls fprintf again</strong>. Anything the tracer does while recording must not allocate through the traced path. Real tracers write fixed-size records into preallocated or mmap'd buffers and use recursion guards, like libmtrace's counter or heaptrack's dummy pool for dlsym.</p></details></section>
+<p><a href="/courses/allocation-trace-replay/1">← What an allocation trace records and why you would replay it</a>  ·  <a href="/courses/allocation-trace-replay/3">Trace formats and heap profiles: records, stacks, heaptrack →</a></p>
+</main></div>
+  </body>
+</html>

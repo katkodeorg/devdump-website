@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>XDP and AF_XDP: a fast path that keeps the kernel driver (Kernel bypass: driving NICs and NVMe from user space (DPDK, SPDK), lesson 8) | DevDump</title>
+    <meta name="description" content="A DNS server is hit by a flood of UDP packets to one port. You want to drop them at millions of packets per second, but the machine must keep its normal network stack, SSH, tcpdump and the DNS service itself. Full bypass would take the port away from Linux. XDP (eXpress Data Path) takes the…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/kernel-bypass/8" />
+    <meta property="og:title" content="XDP and AF_XDP: a fast path that keeps the kernel driver (Kernel bypass: driving NICs and NVMe from user space (DPDK, SPDK), lesson 8)" />
+    <meta property="og:description" content="A DNS server is hit by a flood of UDP packets to one port. You want to drop them at millions of packets per second, but the machine must keep its normal network stack, SSH, tcpdump and the DNS service itself. Full bypass would take the port away from Linux. XDP (eXpress Data Path) takes the…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/kernel-bypass/8" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/kernel-bypass.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"XDP and AF_XDP: a fast path that keeps the kernel driver","url":"https://devdump.katkode.com/courses/kernel-bypass/8","isPartOf":{"@type":"Course","name":"Kernel bypass: driving NICs and NVMe from user space (DPDK, SPDK)","url":"https://devdump.katkode.com/courses/kernel-bypass"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/kernel-bypass.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/kernel-bypass">Kernel bypass: driving NICs and NVMe from user space (DPDK, SPDK)</a> · lesson 8 of 11</p><h1>XDP and AF_XDP: a fast path that keeps the kernel driver</h1>
+<p>A DNS server is hit by a flood of UDP packets to one port. You want to drop them at millions of packets per second, but the machine must keep its normal network stack, SSH, tcpdump and the DNS service itself. Full bypass would take the port away from Linux. <strong>XDP</strong> (eXpress Data Path) takes the opposite route: it lets you run your own code <em>inside</em> the kernel's NIC driver, on each received frame, before the kernel has spent anything on it.</p>
+<p>The code is an <strong>eBPF</strong> program: a small program compiled to a kernel bytecode, checked by the kernel's verifier before loading which is designed so it cannot crash or corrupt the running kernel, and compiled just in time to machine code (the ebpf-bpftrace course covers eBPF itself). According to the XDP paper (Høiland-Jørgensen et al., CoNEXT 2018), the hook runs at the earliest point after a packet arrives from the hardware, before the kernel allocates its per-packet <code>sk_buff</code> or parses anything.</p>
+<p>The program reads the packet through a context <code>struct xdp_md</code> (pointers to the frame's start and end, plus the receive interface and queue), may rewrite it, and returns a verdict:</p>
+<ul><li><code>XDP_DROP</code>: free the frame right there.</li><li><code>XDP_PASS</code>: continue into the normal stack, as if XDP were not there.</li><li><code>XDP_TX</code>: send the frame back out of the interface it came in on.</li><li><code>XDP_REDIRECT</code>: send it to a target chosen through a map: another NIC (including the virtual NICs of VMs), another CPU, or an <strong>AF_XDP socket</strong> in user space.</li></ul>
+<p>Below is a complete drop filter, about 20 lines of logic. Every pointer is checked against <code>data_end</code> before use, because the verifier rejects any program that might read past the frame.</p>
+<figure><pre><code>#include &lt;linux/bpf.h&gt;
+#include &lt;linux/if_ether.h&gt;
+#include &lt;linux/ip.h&gt;
+#include &lt;linux/udp.h&gt;
+#include &lt;bpf/bpf_helpers.h&gt;
+#include &lt;bpf/bpf_endian.h&gt;
+
+#define BLOCKED_PORT 9999              /* the UDP port under attack */
+
+SEC(&quot;xdp&quot;)
+int drop_udp_flood(struct xdp_md *ctx)
+{
+    void *data     = (void *)(long)ctx-&gt;data;
+    void *data_end = (void *)(long)ctx-&gt;data_end;
+
+    struct ethhdr *eth = data;
+    if ((void *)(eth + 1) &gt; data_end)  /* the verifier insists on this */
+        return XDP_PASS;
+    if (eth-&gt;h_proto != bpf_htons(ETH_P_IP))
+        return XDP_PASS;
+
+    struct iphdr *ip = (void *)(eth + 1);
+    if ((void *)(ip + 1) &gt; data_end || ip-&gt;protocol != IPPROTO_UDP)
+        return XDP_PASS;
+
+    struct udphdr *udp = (void *)ip + ip-&gt;ihl * 4;
+    if ((void *)(udp + 1) &gt; data_end)
+        return XDP_PASS;
+
+    if (udp-&gt;dest == bpf_htons(BLOCKED_PORT))
+        return XDP_DROP;               /* gone before any sk_buff exists */
+    return XDP_PASS;                   /* everything else: normal stack */
+}
+
+char LICENSE[] SEC(&quot;license&quot;) = &quot;GPL&quot;;</code></pre><figcaption>Compiled for the BPF target with clang -O2 -target bpf against headers that copy enum xdp_action and struct xdp_md from the kernel's UAPI bpf.h. The output object holds 28 eBPF instructions.</figcaption></figure>
+<p>To attach it, iproute2 loads the object file: <code>ip link set dev eth0 xdp obj xdp_drop.o sec xdp</code>. If the driver has native XDP support the program runs in the driver (<code>xdpdrv</code> forces this and fails otherwise). If not, the kernel falls back to <strong>generic XDP</strong> (<code>xdpgeneric</code>), a slower driver-independent mode that runs after the sk_buff already exists, useful for testing but not for speed. A few NICs can even run the program on the card (<code>xdpoffload</code>). <code>ip link set dev eth0 xdp off</code> removes it.</p>
+<figure><p><strong>Animation: Where XDP sits in the receive path, and its four verdicts</strong></p><ol><li>Every frame from the NIC's receive queue runs the XDP program first, inside the kernel driver, before any sk_buff is allocated.</li><li>XDP_DROP: the flood packet is freed immediately. This is what makes XDP a strong DDoS filter: the expensive part of the stack never runs.</li><li>XDP_PASS: legitimate traffic continues into the normal stack and reaches its socket. SSH, tcpdump and firewalls keep working.</li><li>XDP_TX bounces a rewritten frame out of the same NIC (a load balancer or reflector). XDP_REDIRECT sends it elsewhere, for example to an AF_XDP socket.</li></ol></figure>
+<p><strong>AF_XDP</strong> is how XDP hands frames to a user-space program, and it is built from the same parts as a PMD. The application allocates a <strong>UMEM</strong>, a memory area divided into equal-sized frames, and registers it with the kernel. Frames are named by their offset in the UMEM. Four rings, all single-producer single-consumer and mapped into the process, pass ownership of frames:</p>
+<ul><li><strong>FILL</strong> (app to kernel): empty frames the kernel may receive into.</li><li><strong>RX</strong> (kernel to app): descriptors (offset, length) of received frames.</li><li><strong>TX</strong> (app to kernel): descriptors of frames to send.</li><li><strong>COMPLETION</strong> (kernel to app): frames the kernel has finished sending, free for reuse.</li></ul>
+<p>The socket is bound to one device and <strong>one queue id</strong>. The XDP program redirects frames into it through a map of type <code>XSKMAP</code>, and without a program and a socket in that map, nothing reaches user space.</p>
+<figure><p><strong>Animation: One frame's round trip through AF_XDP's four rings</strong></p><ol><li>An 8 KiB UMEM in 2 KiB frames, named by offset. The app produces the offsets of 3 frames onto FILL: producer 3, consumer 0, entries = 3 - 0 = 3.</li><li>A frame arrives. The driver takes offset 0 from FILL, the packet lands in frame 0 (by DMA in zero-copy mode, by a copy otherwise) and descriptor (0, 60 bytes) appears on RX.</li><li>The app consumes the RX descriptor, swaps the MAC addresses in place, and produces the same descriptor on TX. RX and TX share the UMEM, so nothing is copied.</li><li>The kernel sends the frame and produces offset 0 on COMPLETION. Completion returns ownership of the frame; it does not by itself prove the packet left successfully.</li><li>The app consumes the completion and puts offset 0 back on FILL. The frame went around FILL, RX, TX and COMPLETION without a copy or a kernel allocation.</li></ol></figure>
+<figure><pre><code class="language-latex">\text{entries} = \text{producer} - \text{consumer}, \qquad \text{free} = \text{RING\_SIZE} - (\text{producer} - \text{consumer})</code></pre><figcaption>The ring math in the kernel's AF_XDP docs: free-running 32-bit indexes, slot = index &amp; (RING_SIZE - 1), sizes a power of two. The same unsigned-wraparound idea as rte_ring in lesson 5.</figcaption></figure>
+<p>Two settings decide how close AF_XDP gets to a PMD. <strong>Copy versus zero-copy</strong>: on bind the kernel first tries zero-copy, where the NIC DMAs straight into UMEM frames, which needs explicit driver support. Otherwise it falls back to copy mode and copies each packet into the UMEM; the bind flags <code>XDP_ZEROCOPY</code> and <code>XDP_COPY</code> force one mode or fail. Without native XDP in the driver at all, AF_XDP runs on generic XDP over sk_buffs, the slowest fallback.</p>
+<p><strong>need_wakeup</strong>: with the <code>XDP_USE_NEED_WAKEUP</code> bind flag, the kernel sets a flag on the FILL and TX rings only when it must be woken by a system call. The app then calls <code>poll()</code> or <code>sendto()</code> only when the flag is set (<code>if (xsk_ring_prod__needs_wakeup(&amp;tx)) sendto(...)</code>), so a busy app makes almost no system calls. The kernel docs recommend always enabling it. For scale: the XDP paper, written as the first zero-copy driver support was being merged, reported early results of upwards of 20 Mpps to user space on one core.</p>
+<p>DPDK can drive AF_XDP too. Its <strong>AF_XDP PMD</strong> is a virtual device on top of a normal Linux interface: <code>--vdev net_af_xdp,iface=ens786f1,start_queue=0,queue_count=2</code> opens sockets on queues 0 and 1, and the application uses the ordinary <code>rte_eth_rx_burst</code> API. The port stays a Linux interface the whole time. Traffic only reaches the sockets' queues if you steer it there, for example with a flow rule, or by cutting the NIC to exactly the queues the sockets use: <code>ethtool -L ens786f1 combined 2</code> for this two-queue example, or <code>combined 1</code> for the default single socket on queue 0, as DPDK's guide shows.</p>
+<figure><p><strong>Animation: Single-core drop rate (XDP paper, CoNEXT 2018)</strong></p><ol><li>Packets dropped per second on one core of a 3.6 GHz Xeon E5-1650 v4 with a 100 Gbit/s ConnectX-5. Linux drops in iptables after connection tracking (conntrack) or in the raw table before it. XDP's 24 Mpps is five times raw mode; DPDK reaches 43.5.</li><li>Nanoseconds per packet: 555.6 and 208.3 (derived from their packet rates), 41.6 for XDP and 22.9 for DPDK (the paper's figures). The 18.7 ns gap is 67 cycles at 3.6 GHz; 10 driver function calls per packet account for 13 ns of it.</li></ol></figure>
+<section><p><strong>Predict:</strong> The same paper measured forwarding latency at a trickle of 100 packets per second and at 1 Mpps. Which do you expect to have lower average latency at 100 pps, XDP or DPDK?</p><details><summary>Answer</summary><p><strong>DPDK, by far: 2 us against 82 us.</strong> XDP runs when the driver handles an interrupt, and at low rates that interrupt processing dominates its latency, while DPDK's PMD is already spinning on the ring. At 1 Mpps the gap shrinks to 7 us versus 3 us. In exchange, the paper shows XDP's CPU use rising with load, while DPDK sits at 100% even with no traffic.</p></details></section>
+<aside><strong>Key:</strong> <p>XDP keeps the kernel driver in charge and runs a verified program before the stack: drop, bounce, pass or redirect. AF_XDP adds a UMEM and four single-producer rings to deliver chosen frames to user space. In the XDP paper's tests XDP was slower than DPDK per core, but the NIC remains a Linux interface with all its tools.</p></aside>
+<section><p><strong>Quiz:</strong> An AF_XDP receiver works for a while, then stops receiving although traffic keeps arriving. Its loop reads RX descriptors and processes them, but never touches the FILL ring. What is wrong?</p><ol type="A"><li>The XSKMAP entry expired</li><li>Frames are never returned on FILL, so the kernel runs out of empty frames to receive into; no frames on FILL means nothing can appear on RX</li><li>The socket switched itself from zero-copy to copy mode</li><li>The NIC's RSS key changed</li></ol><details><summary>Answer</summary><p><strong>Frames are never returned on FILL, so the kernel runs out of empty frames to receive into; no frames on FILL means nothing can appear on RX</strong>. FILL is how user space gives the kernel empty frames. The kernel docs say that if no frames have been passed via FILL, no descriptors will appear on RX. Recycle each frame to FILL after processing (or after its TX completion).</p></details></section>
+<section><p><strong>Quiz:</strong> You bind an AF_XDP socket without any mode flag, on a NIC whose driver has native XDP but no zero-copy support. What happens?</p><ol type="A"><li>The socket silently runs in generic XDP over sk_buffs</li><li>Packets bypass the XDP program and go straight to the socket</li><li>bind fails with an error</li><li>The kernel tries zero-copy, cannot use it, and falls back to copy mode: it works, with one copy per packet into the UMEM</li></ol><details><summary>Answer</summary><p><strong>The kernel tries zero-copy, cannot use it, and falls back to copy mode: it works, with one copy per packet into the UMEM</strong>. Without flags the kernel tries zero-copy and falls back to copy mode. Only the XDP_ZEROCOPY flag would make bind fail. Generic XDP (XDP_SKB) is used when the driver has no native XDP at all, or when it is chosen explicitly.</p></details></section>
+<p><a href="/courses/kernel-bypass/7">← No kernel, no TCP: user-space network stacks and dataplane designs</a>  ·  <a href="/courses/kernel-bypass/9">Worked example: how SPDK reaches 10 million IOPS on one thread →</a></p>
+</main></div>
+  </body>
+</html>

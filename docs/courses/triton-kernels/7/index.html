@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Autotuning, num_warps, num_stages and when to use Triton (Triton kernels: block-level GPU programming, lesson 7) | DevDump</title>
+    <meta name="description" content="A Triton kernel has two kinds of knobs. Meta-parameters are your tl.constexpr arguments, such as BLOCKSIZEM or GROUPSIZEM. Compilation options tell the compiler how to build each program: numwarps (how many warps of 32 threads run one program) and numstages (how many stages to use when…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/triton-kernels/7" />
+    <meta property="og:title" content="Autotuning, num_warps, num_stages and when to use Triton (Triton kernels: block-level GPU programming, lesson 7)" />
+    <meta property="og:description" content="A Triton kernel has two kinds of knobs. Meta-parameters are your tl.constexpr arguments, such as BLOCKSIZEM or GROUPSIZEM. Compilation options tell the compiler how to build each program: numwarps (how many warps of 32 threads run one program) and numstages (how many stages to use when…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/triton-kernels/7" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/triton-kernels.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Autotuning, num_warps, num_stages and when to use Triton","url":"https://devdump.katkode.com/courses/triton-kernels/7","isPartOf":{"@type":"Course","name":"Triton kernels: block-level GPU programming","url":"https://devdump.katkode.com/courses/triton-kernels"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/triton-kernels.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/triton-kernels">Triton kernels: block-level GPU programming</a> · lesson 7 of 9</p><h1>Autotuning, num_warps, num_stages and when to use Triton</h1>
+<p>A Triton kernel has two kinds of knobs. <strong>Meta-parameters</strong> are your <code>tl.constexpr</code> arguments, such as <code>BLOCK_SIZE_M</code> or <code>GROUP_SIZE_M</code>. <strong>Compilation options</strong> tell the compiler how to build each program: <code>num_warps</code> (how many warps of 32 threads run one program) and <code>num_stages</code> (how many stages to use when software-pipelining loops). The best values depend on the GPU and the problem shape, so Triton ships an autotuner.</p>
+<p><code>triton.Config(kwargs, num_warps=4, num_stages=3, ...)</code> bundles one candidate: its docs give those defaults, note that <code>num_warps=8</code> means 8 x 32 = 256 threads per program, and say <code>num_stages</code> is mostly useful for matmul on SM80+ GPUs. SM80 means compute capability 8.0, NVIDIA's version number for the Ampere generation (the A100), and the plus means Ampere and newer. <code>@triton.autotune(configs=..., key=[...])</code> benchmarks every config the first time it sees a new combination of the <code>key</code> arguments, then reuses the winner.</p>
+<figure><pre><code>@triton.autotune(
+    configs=[
+        triton.Config({&quot;BLOCK_SIZE_M&quot;: 128, &quot;BLOCK_SIZE_N&quot;: 256, &quot;BLOCK_SIZE_K&quot;: 64,
+                       &quot;GROUP_SIZE_M&quot;: 8}, num_stages=3, num_warps=8),
+        triton.Config({&quot;BLOCK_SIZE_M&quot;: 128, &quot;BLOCK_SIZE_N&quot;: 128, &quot;BLOCK_SIZE_K&quot;: 32,
+                       &quot;GROUP_SIZE_M&quot;: 8}, num_stages=4, num_warps=4),
+        triton.Config({&quot;BLOCK_SIZE_M&quot;: 64, &quot;BLOCK_SIZE_N&quot;: 32, &quot;BLOCK_SIZE_K&quot;: 32,
+                       &quot;GROUP_SIZE_M&quot;: 8}, num_stages=5, num_warps=2),
+    ],
+    key=[&quot;M&quot;, &quot;N&quot;, &quot;K&quot;],   # re-benchmark when any of these change
+)
+@triton.jit
+def matmul_kernel(a_ptr, b_ptr, c_ptr, M, N, K,
+                  stride_am, stride_ak, stride_bk, stride_bn,
+                  stride_cm, stride_cn,
+                  BLOCK_SIZE_M: tl.constexpr, BLOCK_SIZE_N: tl.constexpr,
+                  BLOCK_SIZE_K: tl.constexpr, GROUP_SIZE_M: tl.constexpr):
+    ...
+
+# the grid reads the chosen config's block sizes
+grid = lambda META: (triton.cdiv(M, META[&quot;BLOCK_SIZE_M&quot;])
+                     * triton.cdiv(N, META[&quot;BLOCK_SIZE_N&quot;]),)
+matmul_kernel[grid](a, b, c, M, N, K, a.stride(0), a.stride(1),
+                    b.stride(0), b.stride(1), c.stride(0), c.stride(1))</code></pre><figcaption>Three of the tutorial's CUDA configs. The grid is a function of META so it adapts to whichever block sizes win.</figcaption></figure>
+<p>Why does <code>num_stages</code> matter? In the K loop each iteration loads two tiles, then runs <code>tl.dot</code>. Without pipelining the math units wait for every load. With stages, the compiler issues the load for a later iteration into another buffer while the current one computes. Here is a simplified model: a load takes 3 time units, a dot takes 2, one load at a time, one buffer per stage.</p>
+<figure><p><strong>Animation: Software pipelining of 4 K-iterations (simplified model)</strong></p><ol><li>num_stages = 1: one buffer, so load k+1 cannot start until dot k has consumed the buffer. Each iteration costs 3 + 2 units: 20 in total.</li><li>num_stages = 2: load k+1 goes into the second buffer while dot k runs. Loads run back to back and the math hides behind them: 14 units, 30% less.</li><li>num_stages = 3 also gives 14 units here: memory was already busy every unit, so a third buffer has nothing to hide. Extra stages only help when there is latency left to cover.</li></ol></figure>
+<p>Stages are not free: each one holds its own copy of the A and B tiles in shared memory. A rough estimate of shared memory per program (smem) for fp16 operands (2 bytes each), writing $B_M$, $B_N$, $B_K$ for <code>BLOCK_SIZE_M</code>, <code>BLOCK_SIZE_N</code> and <code>BLOCK_SIZE_K</code>: each stage holds one A tile of $B_M \times B_K$ elements and one B tile of $B_K \times B_N$ elements.</p>
+<figure><pre><code class="language-latex">\text{smem} \approx \text{stages} \times (B_M B_K + B_K B_N) \times 2\ \text{bytes}</code></pre><figcaption>Simplified: the compiler may add buffers for layout conversion or the epilogue.</figcaption></figure>
+<p>For the first config above, 128 x 64 + 64 x 256 = 24,576 elements per stage, or 49,152 bytes; with 3 stages that is 147,456 bytes (144 KiB). The small 64 x 32 x 32 config needs 6,144 bytes per stage, 30 KiB for 5 stages. That is why the tutorial's big tiles come with fewer stages: a config that does not fit in the SM's shared memory cannot run.</p>
+<section><p><strong>Predict:</strong> A kernel adds partial results into its output with tl.atomic_add (an indivisible read-add-write, safe when many programs add to one address). You wrap it in @triton.autotune with 6 configs. The first call returns values far too large, often thousands of times the expected sum. Why?</p><details><summary>Answer</summary><p>Autotuning <strong>runs the kernel many times per config</strong> to time it (the default benchmarker, <code>triton.testing.do_bench</code>, warms up for 25 ms and then repeats the kernel for about 100 ms), and every run adds into the same output. The autotune docs warn about exactly this and provide <code>reset_to_zero=[&quot;out_ptr&quot;]</code> to zero the named arguments before each config is tried (and <code>restore_value</code> to restore them). Setting <code>TRITON_PRINT_AUTOTUNING=1</code> prints the time spent and the chosen config.</p></details></section>
+<aside><strong>Warn:</strong> <p>Autotuning has costs you do not see in steady state: the first call for each new <code>key</code> value compiles and benchmarks every config, and each distinct constexpr combination is a separate compiled kernel. Keep <code>key</code> to arguments that really change the best config, and use <code>prune_configs_by</code> to drop hopeless candidates.</p></aside>
+<p><strong>Is the kernel any good?</strong> A time alone does not say. <code>triton.testing.do_bench(fn)</code>, the same benchmarker the autotuner uses, does the 25 ms warmup and roughly 100 ms of timed runs described above and returns the mean in milliseconds (or quantiles if you ask). On NVIDIA it zeroes a 256 MB buffer before each run so inputs are not already in L2. The softmax tutorial turns the time into <strong>effective bandwidth</strong>: the minimum bytes the operation must move, divided by the time.</p>
+<figure><pre><code>x = torch.randn(4096, 1024, device=&quot;cuda&quot;, dtype=torch.float32)
+ms = triton.testing.do_bench(lambda: softmax(x))        # mean runtime in ms
+gbps = 2 * x.numel() * x.element_size() * 1e-9 / (ms * 1e-3)
+# bytes = read x once + write y once = 2 x 4096 x 1024 x 4 = 33.55 MB</code></pre><figcaption>The fused-softmax tutorial's benchmark.</figcaption></figure>
+<figure><p><strong>Animation: Softmax, M = 4096, N = 1024: published effective GB/s</strong></p><ol><li>From one build of the tutorial page (its GPU is not named): 1030.4, 1065.5 and 353.0 GB/s. Over 33.55 MB that is 32.6, 31.5 and 95.1 us.</li><li>Every bar divides the same 2MN bytes by its time, so the naive version scores low even though it really moves about 4.0x more bytes. Effective GB/s measures useful bytes per second.</li></ol></figure>
+<p>To judge a kernel, put its effective GB/s next to the bandwidth roof of the GPU you ran it on, ideally a measured copy-kernel bandwidth (roofline-model, lesson 3). The tutorial page does not name its GPU, so its numbers cannot be placed on a roof. A kernel far below the roof of its own GPU has room to improve; one near it does not. For example, if your run measured 1,022 GB/s and a copy kernel on the same GPU reached 3,000 GB/s, the kernel is at 34% of its roof and worth tuning; at 2,700 GB/s it would be at 90% and done. How to search configs systematically, including tuning kernels with side effects, is the subject of kernel-autotuning.</p>
+<p><strong>When to reach for Triton.</strong> It shines for operations no library fuses for you: a matmul with a custom activation applied while the accumulator is still in fp32 (the tutorial's <code>leaky_relu</code> epilogue), softmax and normalization variants, or attention variants. You often use Triton without writing it: PyTorch 2's TorchInductor, the default <code>torch.compile</code> backend, generates Triton kernels for GPUs (<a href="https://pytorch.org/assets/pytorch2-2.pdf">PyTorch 2 paper</a>). Vendor libraries remain strong on standard shapes; even the original paper found cuBLAS faster on shallow transformer layers. A practical workflow is the tutorial's: check against a PyTorch reference with <code>torch.allclose</code> (true when every element matches within a small tolerance), then benchmark with <code>triton.testing.do_bench</code> before trusting a speedup.</p>
+<aside><strong>Key:</strong> <p>Triton moves the hard parts of a CUDA kernel (coalescing, shared memory, barriers, pipelining) into the compiler, and leaves you the decisions that need knowledge of the problem: the tiling, the program-to-tile order, the masks, and a short list of configs to autotune.</p></aside>
+<section><p><strong>Quiz:</strong> A matmul config with BLOCK 128 x 256 x 64 in fp16 is extended from num_stages=3 to num_stages=6. Using the simplified estimate, what is the most likely result on a compute capability 9.0 GPU (228 KB of shared memory per SM, at most 227 KB per thread block)?</p><ol type="A"><li>A 2x speedup because twice as many loads overlap</li><li>No change, because num_stages only affects registers</li><li>It needs about 288 KiB of operand buffers, more than the SM has, so the config fails to launch or is unusable</li><li>The compiler automatically shrinks the tiles to fit</li></ol><details><summary>Answer</summary><p><strong>It needs about 288 KiB of operand buffers, more than the SM has, so the config fails to launch or is unusable</strong>. 6 x 49,152 bytes = 294,912 bytes (288 KiB) of operand buffers, beyond the 227 KB a thread block may use on compute capability 9.0. Even when stages fit, they help only while there is load latency left to hide; after that they just cost memory.</p></details></section>
+<section><p><strong>Quiz:</strong> A kernel is autotuned with key=[&quot;M&quot;, &quot;N&quot;, &quot;K&quot;]. You call it 1000 times with M = N = K = 4096, then once with K = 8192. How many times does it benchmark the full config list?</p><ol type="A"><li>Once, on the very first call only</li><li>Twice: on the first 4096 call and on the first call with K = 8192</li><li>1001 times, once per call</li><li>Never, configs are chosen at import time</li></ol><details><summary>Answer</summary><p><strong>Twice: on the first 4096 call and on the first call with K = 8192</strong>. Autotuning reruns whenever the values of the key arguments change. The first 4096 call benchmarks and caches the winner, the next 999 reuse it, and the new K value triggers one more round.</p></details></section>
+<p><a href="/courses/triton-kernels/6">← Tiled matmul: 2D pointer blocks, tl.dot and grouped ordering</a>  ·  <a href="/courses/triton-kernels/8">Debugging: the interpreter, device_print and the compiled IR →</a></p>
+</main></div>
+  </body>
+</html>

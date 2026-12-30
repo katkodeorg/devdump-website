@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Decoding CTC: prefix beam search and a language model (Speech-to-text: features, CTC, transducers, Whisper and WER, lesson 4) | DevDump</title>
+    <meta name="description" content="Lesson 3 ended with best path decoding: take the top symbol per frame, then collapse. It is fast, but the probability of a piece of text is spread over many paths, and the single best path can collapse to the wrong text. Here is a 3-frame toy over {-, a, b} where that happens. The top symbols are…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/speech-to-text/4" />
+    <meta property="og:title" content="Decoding CTC: prefix beam search and a language model (Speech-to-text: features, CTC, transducers, Whisper and WER, lesson 4)" />
+    <meta property="og:description" content="Lesson 3 ended with best path decoding: take the top symbol per frame, then collapse. It is fast, but the probability of a piece of text is spread over many paths, and the single best path can collapse to the wrong text. Here is a 3-frame toy over {-, a, b} where that happens. The top symbols are…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/speech-to-text/4" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/speech-to-text.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Decoding CTC: prefix beam search and a language model","url":"https://devdump.katkode.com/courses/speech-to-text/4","isPartOf":{"@type":"Course","name":"Speech-to-text: features, CTC, transducers, Whisper and WER","url":"https://devdump.katkode.com/courses/speech-to-text"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/speech-to-text.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/speech-to-text">Speech-to-text: features, CTC, transducers, Whisper and WER</a> · lesson 4 of 10</p><h1>Decoding CTC: prefix beam search and a language model</h1>
+<p>Lesson 3 ended with best path decoding: take the top symbol per frame, then collapse. It is fast, but the probability of a piece of text is spread over many paths, and the single best path can collapse to the wrong text.</p>
+<p>Here is a 3-frame toy over {-, a, b} where that happens. The top symbols are -, - and a, so best path decoding outputs <em>a</em>. Add up every path instead (the brute-force sum from lesson 3) and the ranking changes.</p>
+<figure><p><strong>Animation: Three frames where the best path is misleading</strong></p><ol><li>Made-up softmax outputs. Each column is a frame and sums to 1.</li><li>Best path: - - a, path probability 0.5 x 0.4 x 0.75 = 0.15, collapsing to a.</li><li>But b is almost as likely as blank in frames 1 and 2. Paths such as b - a, b b a and - b a all collapse to ba, and together they outweigh everything else.</li></ol></figure>
+<section><p><strong>Predict:</strong> Summing over all 27 frame paths, which text is most probable: <em>a</em>, <em>ba</em> or <em>b</em>?</p><details><summary>Answer</summary><p><strong>ba</strong>, with p = 0.4913, against 0.2846 for <em>a</em> and 0.1291 for <em>b</em> (exact sums over all 27 paths). Best path decoding outputs <em>a</em> because its one path (- - a, 0.15) is the single most likely path, while <em>ba</em>'s probability is split over several paths, none of which wins on its own. Graves et al. 2006 make the same point: best path decoding is not guaranteed to find the most probable labelling.</p></details></section>
+<p><strong>Prefix beam search</strong> (Hannun et al. 2014, Algorithm 1; the Distill article by Hannun 2017 explains it step by step) keeps a short list of candidate <em>prefixes</em>: collapsed text so far, not frame paths. Each prefix stores two numbers:</p>
+<ul><li>$p_b$: the probability of all paths that produce this prefix and end in a blank,</li><li>$p_{nb}$: the same for paths ending in the prefix's last symbol.</li></ul>
+<p>The split matters for repeats. Appending a to a prefix ending in a gives a new a only after a blank, so it uses $p_b$; without the blank it merges into the same a, so it uses $p_{nb}$. At every frame, each prefix is extended by every symbol, probabilities of identical prefixes are added, and only the top k (the <strong>beam width</strong>) survive.</p>
+<figure><pre><code class="language-latex">p_b(\ell) \mathrel{+}= y^t_{-}\,(p_b + p_{nb}), \qquad p_{nb}(\ell c) \mathrel{+}= y^t_c\,(p_b + p_{nb}) \ \ (c \ne \ell_{\text{end}}), \qquad p_{nb}(\ell c) \mathrel{+}= y^t_c\, p_b, \ \ p_{nb}(\ell) \mathrel{+}= y^t_c\, p_{nb} \ \ (c = \ell_{\text{end}})</code></pre><figcaption>The three cases at frame t for a prefix l with probabilities p_b and p_nb from frame t - 1: a blank keeps the prefix, a new symbol extends it, and a repeated symbol either extends it (after a blank) or merges.</figcaption></figure>
+<figure><p><strong>Animation: Prefix beam search with beam width 2</strong></p><ol><li>Frame 1: three candidates. The beam keeps the top 2, the empty prefix (0.5) and b (0.45); a (0.05) is pruned.</li><li>Frame 2: b gathers 0.5125 (paths ending in blank: 0.18; ending in b: 0.3325). Candidates a and ba are pruned, which is where this beam loses some probability.</li><li>Frame 3: a after b gives ba = 0.5125 x 0.75 = 0.3844, the winner. Best path decoding said a; the beam finds the more probable ba.</li></ol></figure>
+<aside><strong>Warn:</strong> <p>The beam's score is a lower bound. It gives <em>ba</em> 0.3844, but the exact sum is 0.4913, because paths through the pruned prefixes (a at frame 1, ba at frame 2) never come back. In this toy a beam of 4 recovers the exact value (0.4912 to rounding). Width 1 is not best path decoding either: it keeps only the empty prefix after frame 2 and also ends on <em>a</em>, at 0.15.</p></aside>
+<p>CTC's conditional independence means the acoustic model cannot know that <em>to bed</em> is a phrase and <em>to bad</em> is rare. A <strong>language model</strong> (LM) can: it assigns probabilities to word sequences, learned from text alone. An <strong>n-gram</strong> LM is the simplest: it estimates the probability of a word from the previous n - 1 words by counting a large text corpus, so a bigram model stores numbers like p(bed | to).</p>
+<p><strong>Shallow fusion</strong> multiplies the two models' scores during the beam search. Hannun et al. 2014 found a raw n-gram prior too constraining, so they down-weight it with an exponent $\alpha$ and add a <strong>word insertion bonus</strong> set by $\beta$ (their eq. 8 multiplies by $|W|^\beta$; Baidu's Deep Speech (late 2014) and Deep Speech 2 (eq. 12) add $\beta$ once per word instead, the form most decoders use and the one below). The LM term is applied when a prefix appends a space, that is, when a word is complete.</p>
+<figure><pre><code class="language-latex">\text{score}(W) = \ln p_{\text{ctc}}(W \mid X) + \alpha \ln p_{\text{lm}}(W) + \beta\, |W|</code></pre><figcaption>Deep Speech and Deep Speech 2 (Amodei et al. 2016, eq. 12) state this form, used by most decoders: beta is added once per word. Hannun et al. 2014 eq. 8 and Distill write p_net(W; X) p_lm(W)^alpha |W|^beta, whose log has beta ln|W|; both reward extra words. alpha and beta are tuned on held-out data.</figcaption></figure>
+<p>A toy where the LM fixes an acoustic confusion. The speaker said <em>to bed</em>; the vowel frame is ambiguous, with a at 0.5 and e at 0.4. The alphabet is {-, t, o, |, b, e, a, d}, where | marks the end of a word (torchaudio's wav2vec 2.0 ASR bundles, lesson 5's model, use the same convention). The made-up bigram LM has p(to | start) = 0.1, p(bed | to) = 0.05, p(bad | to) = 0.005, and 0.0001 for any other word.</p>
+<figure><p><strong>Animation: Toy posteriors for to bed with an a or e confusion</strong></p><ol><li>Eight invented frames. Each column sums to 1; most symbols are 0 in most frames to keep the search small.</li><li>The vowel frames: a scores 0.5 and 0.2, e scores 0.4 and 0.1. Acoustically, bad is ahead.</li><li>Beam search with no LM (alpha = 0) ends with to bad at 0.170 and to bed at 0.116. The acoustic model alone transcribes the wrong word.</li></ol></figure>
+<figure><p><strong>Animation: Fused scores of the final beams as the LM weight grows</strong></p><ol><li>Simplified: rescoring the final beams with their alpha = 0 acoustic log scores (-1.772, -2.153, -3.183). At alpha 0, to bad leads.</li><li>Each line slopes by its LM log probability: ln 0.1 + ln 0.005 = -7.60 for to bad, -5.30 for to bed. They cross at alpha = 0.381 / 2.303, about 0.165; beyond it to bed wins.</li><li>beta shifts each line by its word count, so it moves the two-word hypotheses together and only changes their standing against tobad, which has one word.</li></ol></figure>
+<p>The search itself also changes. With $\alpha = 2$ and $\beta = 0$ the decoder outputs <em>tobad</em>. At frame 4, the prefix <em>to|b</em> has acoustic probability 0.518, four times that of <em>tob</em>, but it has already paid for a finished word: $\ln 0.518 + 2 \ln 0.1 = -5.26$, against $-2.04$ for <em>tob</em>, which has not been scored yet. It falls out of the 4-wide beam and never returns.</p>
+<p>This is the bias Distill describes: LM scores are added only when a word completes, so the search prefers prefixes with fewer LM updates, and the insertion bonus compensates. With $\alpha = 2$, $\beta = 3$ the two-word prefixes survive and the output is <em>to bed</em> again.</p>
+<figure><pre><code>import math
+from collections import defaultdict
+syms = list(&quot;-to|bead&quot;)   # Y: 8 x 8 posteriors, one row per frame
+LM = {(&quot;&lt;s&gt;&quot;, &quot;to&quot;): 0.1, (&quot;to&quot;, &quot;bed&quot;): 0.05, (&quot;to&quot;, &quot;bad&quot;): 0.005}
+
+def lm_part(prefix, final):
+    words = [w for w in prefix.split(&quot;|&quot;) if w]
+    if not final and not prefix.endswith(&quot;|&quot;):
+        words = words[:-1]  # unfinished word
+    prev, s = &quot;&lt;s&gt;&quot;, 0.0
+    for w in words:
+        s += math.log(LM.get((prev, w), 1e-4)); prev = w
+    return s, len(words)
+
+def decode(Y, k, alpha, beta):
+    beams = {&quot;&quot;: (1.0, 0.0)}   # prefix: (p_b, p_nb)
+    def score(pre, p, final=False):
+        lm, n = lm_part(pre, final)
+        return math.log(sum(p)) + alpha * lm + beta * n
+    for row in Y:
+        nxt = defaultdict(lambda: [0.0, 0.0])
+        for pre, (pb, pnb) in beams.items():
+            for c, p in zip(syms, row):
+                if p == 0: continue
+                if c == &quot;-&quot;:
+                    nxt[pre][0] += p * (pb + pnb)
+                elif pre and c == pre[-1]:
+                    nxt[pre + c][1] += p * pb  # new copy after a blank
+                    nxt[pre][1] += p * pnb  # merges
+                elif not (c == &quot;|&quot; and pre[-1:] in (&quot;&quot;, &quot;|&quot;)):
+                    nxt[pre + c][1] += p * (pb + pnb)
+        live = [kv for kv in nxt.items() if sum(kv[1]) &gt; 0]
+        top = sorted(live, key=lambda kv: -score(*kv))[:k]
+        beams = {pre: tuple(p) for pre, p in top}
+    return max(beams, key=lambda pre: score(pre, beams[pre], True))
+
+for a, b in [(0, 0), (0.5, 1), (2, 0), (2, 3)]:
+    print(f&quot;alpha={a} beta={b}:&quot;, decode(Y, 4, a, b).replace(&quot;|&quot;, &quot; &quot;))</code></pre><figcaption>Prefix beam search with bigram shallow fusion, beam width 4; Y is the figure's matrix transposed, one row per frame. Output: alpha=0 beta=0: to bad; alpha=0.5 beta=1: to bed; alpha=2 beta=0: tobad; alpha=2 beta=3: to bed. Simplified: real decoders also score partial words.</figcaption></figure>
+<figure><p><strong>Animation: The same CTC network, three decoders (Hannun et al. 2014, Table 1)</strong></p><ol><li>Wall Street Journal eval92, one bidirectional network with 20.9M parameters, beam 200. WER (word error rate: the share of reference words wrong; lesson 7 defines it exactly) falls from 35.8 to 24.4 with a 20k-word lexicon, and to 14.1 with a bigram LM.</li><li>Character error rate barely moves with the lexicon (10.0 to 8.5): the characters were mostly right but spelled non-words, which WER counts as whole-word errors. The bigram LM brings it to 5.7.</li></ol></figure>
+<aside><strong>Key:</strong> <p>Best path picks one frame path; prefix beam search adds up paths per prefix and keeps the top k; shallow fusion adds alpha times the LM log probability for every finished word plus beta per word. Tune alpha and beta together on held-out audio: alpha alone pushes the search towards fewer, longer words.</p></aside>
+<section><p><strong>Quiz:</strong> A team adds a 3-gram LM to a CTC recognizer with alpha = 1.5 and beta = 0. The new transcripts often drop short words and glue neighbours together. What should they try first?</p><ol type="A"><li>Increase the beam width to 1000</li><li>Add a positive word insertion bonus beta and retune it with alpha</li><li>Lower the acoustic model's temperature</li><li>Switch back to best path decoding</li></ol><details><summary>Answer</summary><p><strong>Add a positive word insertion bonus beta and retune it with alpha</strong>. Every finished word costs alpha times a negative log probability, so a strong LM with no bonus makes fewer words look cheaper, the bias this lesson's tobad example shows. A positive beta pays for each word and counters it. A wider beam searches the same biased score more thoroughly. Best path decoding throws the LM away.</p></details></section>
+<section><p><strong>Quiz:</strong> In prefix beam search, the prefix <em>ca</em> has p_b = 0.2 and p_nb = 0.3. At the next frame, a has probability 0.5. What do the prefixes <em>ca</em> and <em>caa</em> receive from this extension?</p><ol type="A"><li>ca gets 0.25, caa gets 0</li><li>ca gets 0.10 and caa gets 0.15</li><li>caa gets 0.25 and ca nothing</li><li>ca gets 0.15 and caa gets 0.10</li></ol><details><summary>Answer</summary><p><strong>ca gets 0.15 and caa gets 0.10</strong>. A repeated a merges into the current a when the path did not pass through a blank: 0.5 x p_nb = 0.15 goes to ca. It becomes a second a only after a blank: 0.5 x p_b = 0.10 goes to caa. Mixing these up is the classic prefix beam search bug.</p></details></section>
+<p><a href="/courses/speech-to-text/3">← CTC: training without frame alignments, one table cell at a time</a>  ·  <a href="/courses/speech-to-text/5">Self-supervised speech encoders: wav2vec 2.0 and HuBERT →</a></p>
+</main></div>
+  </body>
+</html>

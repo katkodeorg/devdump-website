@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>A debugging recipe: loss at init, overfit one batch, read the curves (Training deep nets in practice: init, optimizers, schedules, debugging, lesson 8) | DevDump</title>
+    <meta name="description" content="Karpathy's essay A Recipe for Training Neural Networks starts from an uncomfortable observation: neural net training fails silently. A wrong flip in data augmentation (randomly flipping, cropping or otherwise altering training inputs to get more varied examples), a forgotten zerograd (the call…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/study-training-deep-nets-in-practice/8" />
+    <meta property="og:title" content="A debugging recipe: loss at init, overfit one batch, read the curves (Training deep nets in practice: init, optimizers, schedules, debugging, lesson 8)" />
+    <meta property="og:description" content="Karpathy's essay A Recipe for Training Neural Networks starts from an uncomfortable observation: neural net training fails silently. A wrong flip in data augmentation (randomly flipping, cropping or otherwise altering training inputs to get more varied examples), a forgotten zerograd (the call…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/study-training-deep-nets-in-practice/8" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/study-training-deep-nets-in-practice.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"A debugging recipe: loss at init, overfit one batch, read the curves","url":"https://devdump.katkode.com/courses/study-training-deep-nets-in-practice/8","isPartOf":{"@type":"Course","name":"Training deep nets in practice: init, optimizers, schedules, debugging","url":"https://devdump.katkode.com/courses/study-training-deep-nets-in-practice"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/study-training-deep-nets-in-practice.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/study-training-deep-nets-in-practice">Training deep nets in practice: init, optimizers, schedules, debugging</a> · lesson 8 of 9</p><h1>A debugging recipe: loss at init, overfit one batch, read the curves</h1>
+<p>Karpathy's essay <em>A Recipe for Training Neural Networks</em> starts from an uncomfortable observation: neural net training <em>fails silently</em>. A wrong flip in data augmentation (randomly flipping, cropping or otherwise altering training inputs to get more varied examples), a forgotten <code>zero_grad</code> (the call that clears the previous step's gradients), a misconfigured learning rate decay usually does not throw an exception; the model just trains a bit worse. The defense is a sequence of small checks, each of which has a known correct answer.</p>
+<figure><p><strong>Animation: The recipe: grow complexity one verified step at a time</strong></p><ol><li>Look at the data first: duplicates, label noise, class balance. Most bugs downstream are cheaper to find here.</li><li>Build the full train/eval loop with a simple model. Fix the random seed, verify the loss at init, and train an input-independent baseline (inputs set to zero) that the real model must beat.</li><li>Overfit a single batch of as few as two examples to near-zero loss as part of the skeleton, then make a model big enough to overfit the whole training set. If it cannot, there is a bug or too little capacity.</li><li>Only then trade training loss for validation loss: more data, augmentation, dropout, weight decay, early stopping. Then tune, and ensemble: average the predictions of several trained models.</li></ol></figure>
+<p><strong>Verify the loss at init.</strong> A classifier's final layer outputs <strong>logits</strong>, one raw score $z_i$ per class (the name is borrowed from logistic regression, where the score is the log-odds, or logit, of the probability). The <strong>softmax</strong> turns them into probabilities, $p_i = e^{z_i} / \sum_j e^{z_j}$: exponentiate so every score is positive, then divide by the total so they sum to 1. If the final layer is initialized so the logits are near zero, every $e^{z_i}$ is about 1, so each of the $C$ classes gets $1/C$, and the cross-entropy, minus the log probability of the correct class, is $-\ln(1/C) = \ln C$: 2.303 for 10 classes, 6.908 for 1000. This one number checks your loss function, your labels and your output layer at once.</p>
+<section><p><strong>Predict:</strong> A 10-class classifier starts at loss 7.97 instead of 2.30. In our simulation that is what you get when the initial logits have standard deviation 5. What does it tell you, and is it harmful?</p><details><summary>Answer</summary><p>The output layer is initialized too large, so the network starts out <em>confidently wrong</em> on most examples. The first many steps are spent shrinking the logits rather than learning features; Karpathy calls these hockey-stick loss curves: a steep early drop, then a long flat tail. Our simulation gives mean losses 2.30, 2.73, 7.97 and 15.6 for logit std 0.01, 1, 5 and 10. Scale down the last layer's init (or zero it) until the starting loss is about ln 10.</p></details></section>
+<p><strong>Overfit one batch.</strong> Take as few as two examples and train on them repeatedly with a big enough model. The loss should go to (nearly) zero. If it plateaus, something in the pipeline is broken: labels misaligned with inputs, a frozen layer, a wrong sign, or gradients that do not reach the weights. This test costs seconds and rules out a whole class of bugs before you spend hours on full runs.</p>
+<figure><p><strong>Animation: A missing zero_grad silently turns SGD into something else</strong></p><ol><li>The loss 0.5 (w - 3)^2 has gradient w - 3 and its minimum at w = 3. Step 1: grad = -2, w moves to 1.2, exactly as intended.</li><li>Step 2: backward() accumulates, as the PyTorch docs warn. The true gradient is -1.8, but w.grad becomes -2 + -1.8 = -3.8, so w jumps to 1.58 instead of the correct 1.38.</li><li>Step 3: w.grad = -3.8 + -1.42 = -5.22 and w = 2.10 (correct: 1.54). The stale sum acts like momentum with mu = 1; by step 5 w is 3.35, past the minimum, and it keeps oscillating.</li></ol></figure>
+<p>Put together, a correct training step has a fixed order. Each line below exists because of a lesson in this course.</p>
+<figure><pre><code>model = Net()
+for m in model.modules():
+    if isinstance(m, nn.Linear):
+        nn.init.kaiming_normal_(m.weight, nonlinearity='relu')  # lesson 1
+decay = [p for p in model.parameters() if p.ndim &gt;= 2]     # lesson 3:
+no_decay = [p for p in model.parameters() if p.ndim &lt; 2]   # no decay on
+opt = torch.optim.AdamW([{&quot;params&quot;: decay, &quot;weight_decay&quot;: 0.01},  # biases, norms
+                         {&quot;params&quot;: no_decay, &quot;weight_decay&quot;: 0.0}], lr=3e-4)
+
+def warmup_then_cosine(opt, warmup, total):  # lesson 4, floor eta_min = 0
+    def factor(step):
+        if step &lt; warmup:
+            return step / warmup
+        return 0.5 * (1 + math.cos(math.pi * (step - warmup) / (total - warmup)))
+    return torch.optim.lr_scheduler.LambdaLR(opt, factor)
+sched = warmup_then_cosine(opt, warmup=500, total=10_000)
+
+for x, y in train_loader:
+    model.train()                       # lesson 6: batch stats, dropout on
+    opt.zero_grad()
+    loss = F.cross_entropy(model(x), y)
+    loss.backward()
+    torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)  # lesson 4
+    opt.step()
+    sched.step()                        # once per step, not per epoch
+
+model.eval()                            # lesson 6: running stats, dropout off
+with torch.no_grad():
+    val_loss = sum(F.cross_entropy(model(x), y) for x, y in val_loader) / len(val_loader)</code></pre><figcaption>Sketch of a training loop. LambdaLR scales the base rate 3e-4 (Karpathy's safe starting point for Adam baselines) by factor(step): 0.5 at step 250, 1 at 500, 0.5 at 5,250, 0 at 10,000, as in lesson 4's plot. Lesson 5 adds mixed precision; lesson 7 shows how to pick the rate.</figcaption></figure>
+<p><strong>Read the curves.</strong> Plot training and validation loss on the same axes. Both high and flat means underfitting or a bug (go back to overfitting one batch). Training falling while validation turns upward means overfitting (regularize, or stop early on validation loss). Loss going to NaN or spiking means steps too large (lower the learning rate, add warmup or clipping). Karpathy also advises disabling learning rate decay while building baselines, because epoch-based defaults copied from another dataset can silently drive the rate to zero too early.</p>
+<aside><strong>Key:</strong> <p>Every check has a <strong>known right answer</strong>: loss at init equals $\ln C$, one batch overfits to about zero, the real model beats an input-independent baseline. Add one piece of complexity at a time and re-check, so when something breaks you know which change did it.</p></aside>
+<section><p><strong>Quiz:</strong> Your model cannot get the loss on a single batch of 2 examples below 2.1 (10 classes), even with a large model and many steps. What is the most likely conclusion?</p><ol type="A"><li>The model needs dropout</li><li>There is a bug in the pipeline, such as labels misaligned with inputs or gradients not reaching the weights</li><li>The learning rate schedule needs a longer cosine decay</li><li>The validation set is too small</li></ol><details><summary>Answer</summary><p><strong>There is a bug in the pipeline, such as labels misaligned with inputs or gradients not reaching the weights</strong>. A large model should memorize 2 examples almost perfectly. A loss stuck near ln 10 = 2.30 means it is learning almost nothing, which points to a bug in data, loss or gradient flow, not to regularization or tuning.</p></details></section>
+<section><p><strong>Quiz:</strong> Training loss keeps falling, but after epoch 12 validation loss rises steadily. What is the recipe's next move?</p><ol type="A"><li>Increase the learning rate to escape the minimum</li><li>Re-initialize with He init</li><li>Regularize: more data or augmentation, dropout, weight decay, or stop early at the best validation loss</li><li>Remove model.eval() so validation uses batch statistics</li></ol><details><summary>Answer</summary><p><strong>Regularize: more data or augmentation, dropout, weight decay, or stop early at the best validation loss</strong>. Diverging train and validation curves are overfitting, which is exactly what stage 4 (regularize) addresses. Early stopping on validation loss keeps the epoch-12 model while you try stronger regularization.</p></details></section>
+<section><p><strong>Quiz:</strong> You forgot <code>opt.zero_grad()</code>. Which symptom matches the codetrace above?</p><ol type="A"><li>Training raises an exception on the second step</li><li>Steps grow as stale gradients accumulate, acting like momentum with mu = 1, so the weight overshoots and oscillates</li><li>Gradients become zero after the first step</li><li>Nothing changes because SGD clears gradients itself</li></ol><details><summary>Answer</summary><p><strong>Steps grow as stale gradients accumulate, acting like momentum with mu = 1, so the weight overshoots and oscillates</strong>. PyTorch's backward() adds into .grad. Without zeroing, each step uses the sum of all past gradients, so on the quadratic w reaches 3.35 by step 5, past the minimum at 3, and no error is raised.</p></details></section>
+<p><a href="/courses/study-training-deep-nets-in-practice/7">← Batch size, gradient accumulation and tuning hyperparameters</a>  ·  <a href="/courses/study-training-deep-nets-in-practice/9">Instrumenting a run: gradient norms, update ratios, activation stats →</a></p>
+</main></div>
+  </body>
+</html>

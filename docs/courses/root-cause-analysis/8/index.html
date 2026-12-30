@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>When reverting the trigger does not end it: retries and metastability (Root cause analysis: from correlated alerts to the actual cause, lesson 8) | DevDump</title>
+    <meta name="description" content="A tiny example. A server can handle 1000 requests a second and receives 800. For five seconds a blip halves its capacity. Then capacity returns to 1000, and the server still serves nothing useful, for as long as you watch. Nothing is broken any more except the traffic itself. Every failure so far…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/root-cause-analysis/8" />
+    <meta property="og:title" content="When reverting the trigger does not end it: retries and metastability (Root cause analysis: from correlated alerts to the actual cause, lesson 8)" />
+    <meta property="og:description" content="A tiny example. A server can handle 1000 requests a second and receives 800. For five seconds a blip halves its capacity. Then capacity returns to 1000, and the server still serves nothing useful, for as long as you watch. Nothing is broken any more except the traffic itself. Every failure so far…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/root-cause-analysis/8" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/root-cause-analysis.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"When reverting the trigger does not end it: retries and metastability","url":"https://devdump.katkode.com/courses/root-cause-analysis/8","isPartOf":{"@type":"Course","name":"Root cause analysis: from correlated alerts to the actual cause","url":"https://devdump.katkode.com/courses/root-cause-analysis"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/root-cause-analysis.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/root-cause-analysis">Root cause analysis: from correlated alerts to the actual cause</a> · lesson 8 of 11</p><h1>When reverting the trigger does not end it: retries and metastability</h1>
+<p>A tiny example. A server can handle 1000 requests a second and receives 800. For five seconds a blip halves its capacity. Then capacity returns to 1000, and the server still serves nothing useful, for as long as you watch. Nothing is broken any more except the traffic itself.</p>
+<p>Every failure so far in this course stopped when its trigger was reverted. Many real postmortems describe incidents that outlived their trigger, and a team applying the revert-the-change playbook to one of them reverts the change, sees no recovery, and starts doubting a correct diagnosis.</p>
+<p>The SRE book's chapter on cascading failures gives the basic mechanism. Cluster A serves 1000 requests a second (QPS). Cluster B fails and A receives 1200. A's frontends run out of resources, crash or miss deadlines, so the rate of successful requests falls well below 1000, and the load balancer moves load to other clusters, which can overload them too.</p>
+<p>Resource exhaustion feeds itself. Slower requests mean more requests in flight at once, which consumes memory, threads and file descriptors. Health checks fail when a thread is stuck on a lock or the CPU is starved, so the load balancer removes servers that were still doing work, cutting capacity further. The chapter adds that once a service has started crashing at 11,000 QPS, dropping load to 9,000 QPS will almost certainly not stop the crashes, even if it was healthy at 10,000: there is now less capacity serving more demand.</p>
+<p>Retries make it worse by multiplying load exactly when the dependency can least afford it. If each layer retries on its own, the attempts multiply down the stack. The SRE chapter's example: backend, frontend and JavaScript layers each make up to 4 attempts, so one user action can become 64 attempts on the overloaded database. With 3 attempts at each of 3 layers it is 27. The AWS Builders' Library gives a five-deep call stack with three tries at each layer: 243 times the load on the database, which makes it unlikely to ever recover. Its advice is to retry at a single point in the stack.</p>
+<figure><pre><code class="language-latex">\text{attempts at the bottom} = \prod_{i=1}^{L} a_i: \qquad 3^3 = 27, \quad 4^3 = 64, \quad 3^5 = 243</code></pre><figcaption>With L layers that each make up to a_i attempts, a single top-level request can arrive at the lowest layer as many times as the product of the attempt counts.</figcaption></figure>
+<p>Bronson, Aghayev, Charapko and Zhu named the general pattern in 2021: a <strong>metastable failure</strong>. It occurs in an open system, one whose load comes from outside and does not slow down when the system does. A <strong>trigger</strong> pushes the system into a bad state that persists after the trigger is removed. In that state <em>goodput</em>, the throughput of useful work, is unusably low, and a <strong>sustaining effect</strong>, usually work amplification such as retries, keeps it there.</p>
+<p>The paper describes three states. <em>Stable</em>: a trigger cannot tip it over. <em>Vulnerable</em>: healthy, but a trigger can; many production systems run here on purpose because it is more efficient. <em>Metastable</em>: failed, and stuck. It also observes that such outages are commonly blamed on the trigger at first, while the true root cause is the sustaining effect. A later study by Lexiang Huang and colleagues (OSDI 2022) examined 22 metastable failures from 11 organizations and counted at least 4 of 15 major AWS outages in a decade among them.</p>
+<p>A worked model, simulated below. One first-in, first-out (FIFO) server has capacity 1000 requests a second; fresh load is 800 (utilization 0.8). Clients give up after 1 s and retry at once, up to 3 attempts. The trigger halves capacity to 500 from t = 10 s to t = 15 s.</p>
+<p>During the dip the queue grows by 300 a second. Once the wait passes 1 s, every request the server reaches belongs to a client that has already given up, so goodput falls to zero, and every fresh request now turns into 3 attempts: offered load is 2400 (utilization 2.4). At t = 15 s capacity is back at 1000, still far below 2400, so the queue never drains. The trigger is gone; the retries are the outage.</p>
+<figure><p><strong>Animation: Goodput after a 5 second capacity dip (dip from t=10 to 15 s)</strong></p><ol><li>Offered load with unlimited retries (up to 3 attempts). From t=14 s every fresh request becomes 3 attempts: 2400 offered against a capacity of 1000.</li><li>Goodput with unlimited retries. It falls to zero at t=13 s and stays there after capacity returns at t=15 s: the server only serves requests whose clients have already left.</li><li>With a 10 percent retry budget, offered load is capped near 889 rps, below capacity. The backlog drains at about 111 rps and goodput returns at t=27 s, 12 s after the trigger ended.</li><li>Unlimited retries, but the server skips requests whose client has given up. Useful work never stops, and by t=16 s the system is serving all fresh load again. Simplified: skipping is treated as free.</li></ol></figure>
+<figure><pre><code>from collections import deque
+def run(budget=None, drop_late=False, T=60):
+    q, out, credit, arr, win_req, win_retry = deque(), {}, 0.0, 0.0, 0.0, 0.0
+    for tick in range(T * 100):  # 10 ms ticks
+        t = tick / 100; cap = 500 if 10 &lt;= t &lt; 15 else 1000
+        s = out.setdefault(int(t), {&quot;offered&quot;: 0, &quot;good&quot;: 0})
+        arr += 8
+        while arr &gt;= 1:
+            arr -= 1; q.append([t, 1, False]); s[&quot;offered&quot;] += 1; win_req += 1
+        credit = min(credit + cap / 100, cap / 100 + 1)
+        while credit &gt;= 1 and q:
+            start, attempt, gave_up = q.popleft()
+            if gave_up and drop_late:
+                continue  # deadline check, free
+            credit -= 1
+            if not gave_up:
+                s[&quot;good&quot;] += 1
+        for e in list(q):  # just timed out
+            if not e[2] and t - e[0] &gt;= 1.0:
+                e[2] = True
+                ok = budget is None or win_retry &lt; budget * win_req
+                if e[1] &lt; 3 and ok:
+                    q.append([t, e[1] + 1, False]); s[&quot;offered&quot;] += 1
+                    win_req += 1; win_retry += 1
+        win_req *= 0.999; win_retry *= 0.999  # ~10 s window
+    return out
+
+for name, kw in [(&quot;no budget&quot;, {}), (&quot;10% retry budget&quot;, {&quot;budget&quot;: 0.1}),
+                 (&quot;drop past deadline&quot;, {&quot;drop_late&quot;: True})]:
+    r = run(**kw)
+    print(f&quot;{name:19s}&quot;, &quot; &quot;.join(f&quot;t={k}:{r[k]['offered']}/{r[k]['good']}&quot;
+                                  for k in (9, 12, 14, 20, 26, 28, 45)))</code></pre><figcaption>The simulation, run with Python 3. Output (offered/goodput per second): no budget t=14:2400/0, t=45:2400/0; 10% retry budget t=14:889/0, t=28:800/1000, t=45:800/800; drop past deadline t=14:1400/500, t=20:800/900.</figcaption></figure>
+<p>The budget run follows the SRE book's per-client retry budget: a request is retried only while retries are under 10 percent of recent requests. That caps offered load at 800 / 0.9, about 889 a second, which the book describes as reducing growth to about 1.1 times; below capacity, the backlog drains and the system recovers on its own. Dropping requests past their deadline works differently: the server stops spending capacity on work nobody is waiting for, so goodput never collapses.</p>
+<p>The model is simplified on purpose: one server, immediate retries, and free rejection. Real systems add backoff, many servers and rejection that costs something, which shift the numbers but not the shape: a vulnerable system, a trigger, and a sustaining loop.</p>
+<aside><strong>Key:</strong> <p>The trigger and the sustaining effect are different causes with different fixes. Reverting the trigger is not a mitigation for a metastable state. Reduce the load instead: disable or cap retries, shed at the edge, drop requests already past their deadline, then restore traffic gradually. The SRE chapter's version: fix the retry behavior, reduce load significantly, or cut requests off entirely.</p></aside>
+<p>A real one: Amazon DynamoDB in US-East on 20 September 2015. A brief network disruption at 2:19 PDT made some storage servers request their <em>membership</em> (which partitions they hold) from the metadata service. Adoption of Global Secondary Indexes (extra lookup keys on a table, each with its own partitions) had grown those lists until processing them took close to the time servers allowed. Simultaneous requests slowed it further and pushed responses past the limit; servers that timed out removed themselves from service and retried, keeping load high, and servers that were never disrupted began failing their routine renewals too. The customer error rate stabilized at about 55 percent.</p>
+<p>Adding capacity failed because the overloaded service could not process the administrative requests. At 5:06 the team paused requests to the metadata service, which cut the retries, then added capacity and restored service by 7:10. Trigger: a network blip. Sustaining effect: retried heavy requests. Vulnerability: list growth that no deploy log would show.</p>
+<p>Prevention is mostly about bounding the sustaining loop before it starts:</p>
+<ul><li><strong>Retry budgets and token buckets.</strong> <a href="https://grpc.io/docs/guides/retry/">gRPC's</a> <code>retryThrottling</code> keeps a token count per server, starting at <code>maxTokens</code>; each failed RPC subtracts 1, each success adds <code>tokenRatio</code>, and retries pause while the count is below half of <code>maxTokens</code>. AWS added a token bucket for retries to its SDKs in 2016.</li><li><strong>Exponential backoff with jitter</strong>: wait longer after each failure, with randomness so clients that failed together do not retry together.</li><li><strong>Deadline propagation</strong>: the whole RPC tree shares one absolute deadline. In the SRE example, if server A picks 30 s and works 7 s before calling B, B gets 23 s, and a server can drop work whose deadline has passed.</li><li><strong>Load shedding and graceful degradation</strong>: reject early and cheaply near overload, or serve cheaper results. The SRE book's <a href="https://sre.google/sre-book/handling-overload/">handling overload chapter</a> gives the retry budgets used above.</li></ul>
+<aside><strong>Warn:</strong> <p>Some failures hide from the frontier rule in lesson 4. Peng Huang and colleagues at Microsoft and Johns Hopkins call it <a href="https://pages.cs.wisc.edu/~ra/Classes/739-sp20/papers/grayfailure-hotos17.pdf">gray failure</a>: the system's failure detector sees a component as healthy while the applications using it see failure. Their example is a request-handling module that is stuck while the heartbeat module still answers. The broken node looks green, so judge health from what callers observe.</p></aside>
+<section><p><strong>Quiz:</strong> Suppose catalog's callers retried each failed call twice and catalog had tipped into a metastable state. At 20:27 you revert the config, but errors stay high and catalog's queue does not drain. What do you do next?</p><ol type="A"><li>Reduce the load on catalog: disable pricing's retries or shed at the edge until the queue drains, then restore traffic gradually</li><li>Revert the cart deploy as well, because the catalog revert did not work</li><li>Wait, because a queue always drains once its trigger is gone</li><li>Roll the config forward to a pool of 128 to add margin</li></ol><details><summary>Answer</summary><p><strong>Reduce the load on catalog: disable pricing's retries or shed at the edge until the queue drains, then restore traffic gradually</strong>. A revert that does not end the symptom, together with high retry traffic, is the signature of a sustaining effect. The fix is less load, not another change to the trigger. Reverting cart adds a change without a hypothesis. Waiting fails because offered load with retries exceeds capacity with the trigger gone. A larger pool is an untested value, and as DynamoDB found, adding capacity to an overloaded service can itself fail.</p></details></section>
+<section><p><strong>Quiz:</strong> A request passes through four layers, and each layer makes up to 3 attempts on failure. During an overload, how many attempts can one user request create at the bottom layer?</p><ol type="A"><li>12 attempts: 3 per layer, added up</li><li>27 attempts, as with three layers</li><li>81 attempts: 3 to the power 4</li><li>4 attempts, one per layer</li></ol><details><summary>Answer</summary><p><strong>81 attempts: 3 to the power 4</strong>. Each attempt at one layer is a fresh call into the next layer, which makes its own up to 3 attempts, so the counts multiply: 3 x 3 x 3 x 3 = 81. Adding them up is the common mistake. This is why the AWS Builders' Library and the SRE book recommend retrying at a single layer.</p></details></section>
+<p><a href="/courses/root-cause-analysis/7">← What touched it last: change correlation and bisection</a>  ·  <a href="/courses/root-cause-analysis/9">MTTR: detect, triage, mitigate, resolve →</a></p>
+</main></div>
+  </body>
+</html>

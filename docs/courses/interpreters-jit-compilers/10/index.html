@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>On-stack replacement: switching to compiled code mid-loop (Interpreters and JIT compilers: bytecode, inline caches, tiers, deopt, lesson 10) | DevDump</title>
+    <meta name="description" content="Plain idea: tiering by call counts has a blind spot. A function called once that loops a billion times never gets a second call, so it never reaches the compiled version through the normal entrance. The VM must switch it to compiled code while it is running, in the middle of the loop. That switch…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/interpreters-jit-compilers/10" />
+    <meta property="og:title" content="On-stack replacement: switching to compiled code mid-loop (Interpreters and JIT compilers: bytecode, inline caches, tiers, deopt, lesson 10)" />
+    <meta property="og:description" content="Plain idea: tiering by call counts has a blind spot. A function called once that loops a billion times never gets a second call, so it never reaches the compiled version through the normal entrance. The VM must switch it to compiled code while it is running, in the middle of the loop. That switch…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/interpreters-jit-compilers/10" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/interpreters-jit-compilers.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"On-stack replacement: switching to compiled code mid-loop","url":"https://devdump.katkode.com/courses/interpreters-jit-compilers/10","isPartOf":{"@type":"Course","name":"Interpreters and JIT compilers: bytecode, inline caches, tiers, deopt","url":"https://devdump.katkode.com/courses/interpreters-jit-compilers"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/interpreters-jit-compilers.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/interpreters-jit-compilers">Interpreters and JIT compilers: bytecode, inline caches, tiers, deopt</a> · lesson 10 of 15</p><h1>On-stack replacement: switching to compiled code mid-loop</h1>
+<p>Plain idea: tiering by call counts has a blind spot. A function called once that loops a billion times never gets a second call, so it never reaches the compiled version through the normal entrance. The VM must switch it to compiled code <em>while it is running</em>, in the middle of the loop.</p>
+<p>That switch is <strong>on-stack replacement</strong> (OSR). HotSpot's glossary defines it: the interpreter &quot;discovers that a method is looping, requests the compiler to generate a special nmethod with an entry point somewhere in the loop (specifically, at a backward branch), and transfers control to that nmethod&quot;. An <strong>nmethod</strong> is HotSpot's name for a compiled method in its code cache.</p>
+<figure><pre><code>static long f(int n) { long s = 0; for (int i = 0; i &lt; n; i++) s += i % 7; return s; }
+
+$ javap -c Loop        (bytecode of f, trimmed)
+   4: iload_3            // loop head: i
+   5: iload_0            // n
+   6: if_icmpge  23      // exit when i &gt;= n
+   ...
+  17: iinc       3, 1
+  20: goto       4       // the backedge
+
+$ java -XX:+PrintCompilation Loop 20000000   (lines for f)
+28    8 %     3       Loop::f @ 4 (25 bytes)
+28    9       3       Loop::f (25 bytes)
+28   10 %     4       Loop::f @ 4 (25 bytes)
+30    8 %     3       Loop::f @ 4 (25 bytes)   made not entrant: OSR invalidation of lower level
+52   10 %     4       Loop::f @ 4 (25 bytes)   made not entrant: uncommon trap</code></pre><figcaption>JDK 27, real output. Columns: milliseconds since start, compile id, % marks an OSR compile, tier level, method, and @ 4 is the bytecode index of the OSR entry: the loop head that the goto at index 20 jumps back to.</figcaption></figure>
+<p>Reading the log: the loop's backedge counter passed the OSR threshold (the source says OSR transitions use <code>b &gt; TierXBackEdgeThreshold * s</code>; 60,000 for level 3 and 40,000 for level 4 here), so HotSpot compiled <code>f</code> from the loop head at level 3, then again at level 4. Once the level 4 OSR code existed, the level 3 OSR code was retired (&quot;made not entrant&quot; means new executions may no longer enter it). The whole 20-million-iteration loop then ran in C2 code entered through the side door at bytecode 4.</p>
+<p>The OSR code must start from the interpreter's state: the current values of <code>s</code>, <code>i</code> and <code>n</code> sitting in the interpreter frame. So an OSR entry first copies those values into the registers and stack slots the compiled code expects, then jumps into the compiled loop.</p>
+<figure><p><strong>Animation: Which code runs Loop::f over time (simplified from the log)</strong></p><ol><li>The JVM starts and f begins its loop in the interpreter, counting backedges as it goes.</li><li>Around 28 ms the counters cross the thresholds: level 3 OSR code is compiled and entered at bytecode 4, and C2 starts compiling its own OSR version from the profile.</li><li>By 30 ms the level 4 OSR code runs the loop and the level 3 version is retired. Timestamps are when each log line was printed, at 1 ms resolution.</li><li>At 52 ms the loop finally exits, and the C2 code is made not entrant with reason &quot;uncommon trap&quot;. Execution of f finishes back in the interpreter.</li></ol></figure>
+<section><p><strong>Predict:</strong> The C2 OSR code was thrown away with &quot;uncommon trap&quot; at the exact moment the loop ended. What do you think C2 assumed about the loop exit branch?</p><details><summary>Answer</summary><p>That it never happens. Running with <code>-Xlog:deoptimization=debug</code> printed <code>trap_bci=6 osr_bci=4 unstable_if</code>: bytecode 6 is the <code>if_icmpge</code> loop exit. When C2 compiled, the profile showed that branch had never been taken, so instead of compiling the code after the loop it compiled a trap that returns to the interpreter. HotSpot's glossary describes this: &quot;C2 typically compiles for the common case&quot;. The trap fired once, at the very end, which costs almost nothing here. Lessons 11 and 12 explain this pattern in general.</p></details></section>
+<p><strong>OSR elsewhere.</strong> V8 does the same: our <code>node --trace-opt</code> run of a script with one long top-level loop printed <code>compiling method ... (target TURBOFAN) OSR</code>. V8's Sparkplug post explains a design choice that makes this easy: Sparkplug keeps &quot;interpreter-compatible stack frames&quot;, the same layout Ignition uses, so &quot;any OSR logic that works for the interpreter will work for Sparkplug&quot; and the VM can swap between the two &quot;with almost zero frame translation overhead&quot;.</p>
+<p>The idea of switching only at certain points goes back to Self: Hölzle, Chambers and Ungar (PLDI 1992) let optimized code be interrupted only at <strong>interrupt points</strong>: method prologues and &quot;the end of loop bodies (backward branches)&quot;, so that the state to translate is well defined there. Loop backedges are still where VMs check counters and enter OSR code.</p>
+<aside><strong>Key:</strong> <p>OSR lets a running activation move from the interpreter into compiled code at a loop backedge. The compiled OSR entry takes the interpreter frame's live values as input. It is the reverse direction of deoptimization, which moves an activation from compiled code back to the interpreter.</p></aside>
+<section><p><strong>Quiz:</strong> Why can call-count thresholds alone never compile <code>main()</code> that contains a single long-running loop?</p><ol type="A"><li>main() runs once, so its invocation counter never reaches the threshold; only backedge counting plus OSR can move the running loop to compiled code</li><li>main() is always interpreted by law of the JVM specification</li><li>Loops cannot be compiled, only straight-line code</li><li>The JIT only compiles methods with arguments</li></ol><details><summary>Answer</summary><p><strong>main() runs once, so its invocation counter never reaches the threshold; only backedge counting plus OSR can move the running loop to compiled code</strong>. Invocation counters measure calls. A method entered once and looping forever is hot but rarely called, so the VM counts backedges and compiles an OSR version entered mid-loop at a backward branch.</p></details></section>
+<section><p><strong>Quiz:</strong> In PrintCompilation output, what does <code>10 %     4       Loop::f @ 4</code> tell you?</p><ol type="A"><li>Compile number 10 is a level 4 (C2) on-stack-replacement compile of Loop::f, entered at bytecode index 4</li><li>Loop::f took 10% of run time at level 4</li><li>Loop::f was deoptimized 4 times</li><li>Line 4 of the source was compiled 10 times</li></ol><details><summary>Answer</summary><p><strong>Compile number 10 is a level 4 (C2) on-stack-replacement compile of Loop::f, entered at bytecode index 4</strong>. The columns are compile id, flags (% marks OSR), tier level, method and, for OSR compiles, the bytecode index of the entry point. HotSpot's compileTask.cpp prints % when the method is an OSR compile.</p></details></section>
+<p><a href="/courses/interpreters-jit-compilers/9">← When to compile: counters, tiers and the price of waiting</a>  ·  <a href="/courses/interpreters-jit-compilers/11">Speculative optimization: type feedback, guards and inlining →</a></p>
+</main></div>
+  </body>
+</html>

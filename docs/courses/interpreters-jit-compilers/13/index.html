@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Tracing JITs: compiling the path a loop actually takes (Interpreters and JIT compilers: bytecode, inline caches, tiers, deopt, lesson 13) | DevDump</title>
+    <meta name="description" content="Plain idea: instead of compiling whole functions, record what the program does during one trip around a hot loop, including inside any calls, and compile that straight-line recording. The recording is a trace. Every if along the way becomes a guard that leaves the trace if the program goes the…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/interpreters-jit-compilers/13" />
+    <meta property="og:title" content="Tracing JITs: compiling the path a loop actually takes (Interpreters and JIT compilers: bytecode, inline caches, tiers, deopt, lesson 13)" />
+    <meta property="og:description" content="Plain idea: instead of compiling whole functions, record what the program does during one trip around a hot loop, including inside any calls, and compile that straight-line recording. The recording is a trace. Every if along the way becomes a guard that leaves the trace if the program goes the…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/interpreters-jit-compilers/13" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/interpreters-jit-compilers.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Tracing JITs: compiling the path a loop actually takes","url":"https://devdump.katkode.com/courses/interpreters-jit-compilers/13","isPartOf":{"@type":"Course","name":"Interpreters and JIT compilers: bytecode, inline caches, tiers, deopt","url":"https://devdump.katkode.com/courses/interpreters-jit-compilers"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/interpreters-jit-compilers.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/interpreters-jit-compilers">Interpreters and JIT compilers: bytecode, inline caches, tiers, deopt</a> · lesson 13 of 15</p><h1>Tracing JITs: compiling the path a loop actually takes</h1>
+<p>Plain idea: instead of compiling whole functions, record what the program <em>does</em> during one trip around a hot loop, including inside any calls, and compile that straight-line recording. The recording is a <strong>trace</strong>. Every <code>if</code> along the way becomes a guard that leaves the trace if the program goes the other way.</p>
+<p>Bolz, Cuni, Fijalkowski and Rigo (&quot;Tracing the Meta-Level: PyPy's Tracing JIT Compiler&quot;, 2009) give the two assumptions behind it: &quot;programs spend most of their runtime in loops&quot; and &quot;several iterations of the same loop are likely to take similar code paths&quot;. They trace the idea back to the Dynamo project, which optimized machine code at run time, and later Java and JavaScript VMs, including Mozilla's TraceMonkey.</p>
+<p><strong>The phases</strong> (from the same paper): interpret and profile, counting backward jumps to find hot loops; trace, recording every operation with its actual operands for one iteration until execution returns to the same position (the <strong>position key</strong>, such as function plus program counter); compile the trace, which is a loop with no internal branches; run it until a guard fails, then fall back to the interpreter. Calls are inlined into the trace for free, because the recorder simply follows execution into them.</p>
+<p>LuaJIT, Mike Pall's JIT for Lua, is the best-known production tracing JIT. Its documentation lists the knobs: a loop or call is hot after <strong>hotloop = 56</strong> iterations, and a side exit that is taken <strong>hotexit = 10</strong> times gets its own <strong>side trace</strong>.</p>
+<figure><pre><code>local s = 0
+for i = 1, 1000 do
+  if i % 4 == 0 then s = s + 1000 else s = s + i end
+end
+print(s)
+
+$ luajit -jv side.lua
+[TRACE   1 side.lua:2 loop]
+[TRACE   2 (1/5) side.lua:3 -&gt; 1]
+625000</code></pre><figcaption>LuaJIT 2.1, real output. Trace 1 is the loop. Trace 2 is a side trace attached to exit 5 of trace 1, at line 3, which jumps back to trace 1 when it ends.</figcaption></figure>
+<figure><pre><code>$ luajit -jdump=bitsx side.lua      (trace 1, colors removed, trimmed)
+---- TRACE 1 start side.lua:2
+0006  MODVN    5   4   0  ; 4
+0007  ISNEN    5   1      ; 0
+0008  JMP      5 =&gt; 0011
+0011  ADDVV    0   0   4
+0012  FORL     1 =&gt; 0006
+---- TRACE 1 IR
+0008 ------ LOOP ------------
+0009    int BAND   0006  +3
+0010 &gt;  int NE     0009  +0          &lt;- guard: i % 4 ~= 0 (this is exit 5)
+0011 &gt;+ int ADDOV  0006  0005        &lt;- s = s + i, guard: no overflow
+0012  + int ADD    0006  +1
+0013 &gt;  int LE     0012  +1000       &lt;- guard: loop continues
+---- TRACE 1 stop -&gt; loop
+---- TRACE 1 exit 5                 (printed 10 times, then:)
+---- TRACE 2 start 1/5 side.lua:3</code></pre><figcaption>Real output, colors and snapshot lines removed, annotations added. Lines marked &gt; are guards. The recorder saw an iteration where i % 4 was not 0, so the else branch is the trace and the then branch is a guard exit.</figcaption></figure>
+<p><strong>Reading the trace.</strong> The recorded iteration took the <code>else</code> path, so trace 1 contains only <code>s = s + i</code>. The <code>i % 4 == 0</code> test became a guard, <code>NE</code>, and LuaJIT even replaced the modulo with <code>BAND +3</code> (bitwise and with 3), which is equal for a non-negative integer counter. <code>ADDOV</code> is an add with an overflow guard: LuaJIT is using integers here and must leave if the sum would not fit.</p>
+<p>Every fourth iteration, guard 0010 fails and the trace exits to the interpreter through exit 5. After 10 such exits (hotexit), LuaJIT recorded trace 2 for the <code>then</code> path, starting at that exit and linking back into trace 1. Now both paths run as machine code; the guard failure becomes a jump between traces instead of a trip through the interpreter.</p>
+<figure><p><strong>Animation: A root trace, a hot exit and its side trace</strong></p><ol><li>The interpreter counts loop iterations; once hot, LuaJIT records one iteration and compiles it as trace 1.</li><li>Three iterations in four pass the guard and loop inside trace 1 without leaving machine code.</li><li>Every fourth iteration the guard fails: exit 5 restores the interpreter state from a snapshot (LuaJIT's deopt metadata: where each interpreter slot's value lives at that exit) and the interpreter runs that iteration.</li><li>After the exit has been taken 10 times, LuaJIT records a side trace from it. Exits now jump to trace 2, which jumps back to trace 1: the whole loop runs compiled.</li></ol></figure>
+<p><strong>Meta-tracing.</strong> PyPy applies tracing &quot;one level down&quot;: it traces the <em>interpreter</em> while it runs the user's program. Naively that traces one iteration of the interpreter's dispatch loop, which is useless, so the interpreter author adds two hints, notably <code>jit_merge_point</code> at the top of the dispatch loop, telling the tracer that the user program's position (not the interpreter's) is the position key. The tracer then unrolls the dispatch loop and constant-folds the bytecode away, so writing an interpreter yields a JIT.</p>
+<p><strong>Tradeoffs.</strong> Traces are excellent for loop-heavy code with stable paths and give inlining for free. Code with many unpredictable branches creates many side traces and repeated recording, so tracing VMs bound the work: LuaJIT's documented limits include at most 1000 traces and 100 side traces per root trace. A different route from interpreter to JIT is <a href="https://www.graalvm.org/latest/graalvm-as-a-platform/language-implementation-framework/">GraalVM Truffle</a>, which derives compiled code from an interpreter by partial evaluation instead of tracing.</p>
+<aside><strong>Warn:</strong> <p>Misconception: &quot;a trace compiles the code the programmer wrote.&quot; It compiles one <em>execution</em>: whichever iteration was recorded. In our example the recorded path was the common one, but the recorder takes whatever iteration it lands on; a rare path becomes the main trace if it happens to be recorded, and the common path then runs through a side trace.</p></aside>
+<aside><strong>Key:</strong> <p>A tracing JIT records one iteration of a hot loop across calls and compiles it as straight-line code with guards; hot guard exits grow side traces. Method JITs compile functions with all their branches. Both speculate, both need a way back to the interpreter.</p></aside>
+<section><p><strong>Quiz:</strong> A tracing JIT compiles a loop whose body calls a small helper. Where does the helper's code end up?</p><ol type="A"><li>Inlined into the loop trace, because the recorder followed execution into the call</li><li>In a separate trace that is called from the loop trace</li><li>It stays interpreted, because traces cannot contain calls</li><li>It is compiled by a separate method JIT</li></ol><details><summary>Answer</summary><p><strong>Inlined into the loop trace, because the recorder followed execution into the call</strong>. The recorder logs every operation executed during the iteration, including those inside calls, so the trace naturally contains the helper's body. The PyPy paper's example shows exactly this: &quot;The call to f is inlined into the trace&quot;.</p></details></section>
+<section><p><strong>Quiz:</strong> In LuaJIT's default settings, what turns a frequently failing guard into machine code?</p><ol type="A"><li>Nothing: failing guards always return to the interpreter</li><li>After 10 exits through it (hotexit), LuaJIT records a side trace starting at that exit</li><li>The whole root trace is discarded and recompiled after 56 exits</li><li>The guard is removed after it fails once</li></ol><details><summary>Answer</summary><p><strong>After 10 exits through it (hotexit), LuaJIT records a side trace starting at that exit</strong>. hotexit = 10 is the &quot;Number of taken exits to start a side trace&quot;. Our -jdump output shows exactly 10 &quot;TRACE 1 exit 5&quot; lines before &quot;TRACE 2 start 1/5&quot;.</p></details></section>
+<p><a href="/courses/interpreters-jit-compilers/12">← Deoptimization: bailing out without losing your place</a>  ·  <a href="/courses/interpreters-jit-compilers/14">Emitting machine code: templates, copy-and-patch, executable memory →</a></p>
+</main></div>
+  </body>
+</html>

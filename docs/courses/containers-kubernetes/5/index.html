@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Container networking on one host: veth, bridges and published ports (Containers and Kubernetes: namespaces, cgroups and scheduling, lesson 5) | DevDump</title>
+    <meta name="description" content="Lesson 1 said each container has its own network namespace, which is why two of them can both bind port 80. The flip side is less obvious. A brand new network namespace contains only a loopback interface, and it starts down, which is why the examples in ip-netns(8) bring it up right after creating…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/containers-kubernetes/5" />
+    <meta property="og:title" content="Container networking on one host: veth, bridges and published ports (Containers and Kubernetes: namespaces, cgroups and scheduling, lesson 5)" />
+    <meta property="og:description" content="Lesson 1 said each container has its own network namespace, which is why two of them can both bind port 80. The flip side is less obvious. A brand new network namespace contains only a loopback interface, and it starts down, which is why the examples in ip-netns(8) bring it up right after creating…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/containers-kubernetes/5" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/containers-kubernetes.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Container networking on one host: veth, bridges and published ports","url":"https://devdump.katkode.com/courses/containers-kubernetes/5","isPartOf":{"@type":"Course","name":"Containers and Kubernetes: namespaces, cgroups and scheduling","url":"https://devdump.katkode.com/courses/containers-kubernetes"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/containers-kubernetes.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/containers-kubernetes">Containers and Kubernetes: namespaces, cgroups and scheduling</a> · lesson 5 of 15</p><h1>Container networking on one host: veth, bridges and published ports</h1>
+<p>Lesson 1 said each container has its own network namespace, which is why two of them can both bind port 80. The flip side is less obvious. A brand new network namespace contains only a loopback interface, and it starts down, which is why the examples in <a href="https://man7.org/linux/man-pages/man8/ip-netns.8.html">ip-netns(8)</a> bring it up right after creating one. A process in it cannot reach the host, other containers or the internet, and nothing can reach it. Every container network is built up from that empty state.</p>
+<p><a href="https://man7.org/linux/man-pages/man7/network_namespaces.7.html">network_namespaces(7)</a> lists what the namespace isolates: network devices, IPv4 and IPv6 stacks, routing tables, firewall rules and port numbers. It also says a physical device lives in exactly one namespace at a time, so the host cannot simply lend its network card to each container.</p>
+<p>The building block is the <strong>veth</strong> pair (<a href="https://man7.org/linux/man-pages/man4/veth.4.html">veth(4)</a>): two virtual Ethernet devices created together, where a packet sent into one end is immediately received on the other. Put one end inside the container's namespace and keep the other on the host, and you have a cable through the namespace wall.</p>
+<p>One cable per container is not a network yet. A <strong>bridge</strong> is a software Ethernet switch inside the host kernel: attach every host-side veth end to it and the containers share one layer 2 segment, the same broadcast domain a physical switch gives machines plugged into it. Give the bridge itself an address and it doubles as the containers' gateway, the next hop for anything not on their subnet. Docker's default network is exactly this shape: its <a href="https://docs.docker.com/engine/network/drivers/bridge/">bridge driver</a> lets containers on one bridge reach each other, blocks other access, and uses masquerading for outbound traffic.</p>
+<figure><pre><code># Linux VM, as root. Two &quot;containers&quot; are two network namespaces.
+ip netns add red
+ip netns add blue
+ip netns exec red ip link        # only lo, and it is DOWN
+
+ip link add br0 type bridge      # the host's software switch
+ip addr add 10.10.0.1/24 dev br0
+ip link set br0 up
+for ns in red blue; do
+  ip link add veth-$ns type veth peer name ceth-$ns   # a cable with two ends
+  ip link set ceth-$ns netns $ns                      # one end into the container
+  ip link set veth-$ns master br0 up                  # other end into the switch
+  ip netns exec $ns ip link set lo up
+  ip netns exec $ns ip link set ceth-$ns up
+done
+ip netns exec red  ip addr add 10.10.0.2/24 dev ceth-red
+ip netns exec blue ip addr add 10.10.0.3/24 dev ceth-blue
+ip netns exec red  ping -c1 10.10.0.3                 # red to blue, via br0
+
+# outbound: route via the bridge, let the host forward, rewrite the source
+ip netns exec red ip route add default via 10.10.0.1
+sysctl -w net.ipv4.ip_forward=1
+iptables -t nat -A POSTROUTING -s 10.10.0.0/24 ! -o br0 -j MASQUERADE
+
+# inbound: publish red's port 80 as the host's port 8080
+iptables -t nat -A PREROUTING -p tcp --dport 8080 \
+         -j DNAT --to-destination 10.10.0.2:80
+</code></pre><figcaption>Device commands follow veth(4) and ip-netns(8); the NAT targets are from iptables-extensions(8). On hosts whose FORWARD chain policy is DROP, matching ACCEPT rules are also needed.</figcaption></figure>
+<figure><p><strong>Animation: Two namespaces, one bridge, and the host's NAT rules</strong></p><ol><li>The layout after the commands. Each namespace holds one end of a veth pair; the host ends hang off br0. The host's address is an example from a documentation range.</li><li>red pings blue: both are on 10.10.0.0/24, so the frame crosses the bridge like a switch and never touches routing or NAT.</li><li>red fetches a web page: its default route points at 10.10.0.1, the host forwards, and MASQUERADE rewrites the source to the address of the outgoing interface. The far end sees only the host.</li><li>A client connects to 203.0.113.5:8080. The DNAT rule rewrites the destination to 10.10.0.2:80 before routing, so the packet goes to red. Without that rule nothing outside could address red at all.</li></ol></figure>
+<p>Outbound traffic needs three things. A default route in the container sends unknown destinations to the bridge address. IP forwarding lets the host pass packets between interfaces. And <a href="https://man7.org/linux/man-pages/man8/iptables-extensions.8.html">MASQUERADE</a>, valid in the nat table's POSTROUTING chain, maps the source address to that of the interface the packet leaves by. The rewrite is necessary because 10.10.0.0/24 is private to this host: replies addressed to 10.10.0.2 would never find their way back across the internet.</p>
+<p>Inbound is the reverse problem. Nobody outside can route to 10.10.0.2, so a container is unreachable until the host rewrites a destination. <strong>DNAT</strong>, valid in PREROUTING and OUTPUT, does that, and the man page adds the detail that matters most: all future packets in this connection are rewritten too. Docker's <code>-p 8080:80</code> is this mapping, and its <a href="https://docs.docker.com/engine/network/port-publishing/">port publishing</a> page describes it as firewall rules performing NAT, port address translation and masquerading.</p>
+<figure><p><strong>Animation: One published-port connection, both directions</strong></p><ol><li>The client knows only the host's address and the published port. Its SYN, the first packet of a TCP connection, arrives at 203.0.113.5:8080.</li><li>PREROUTING matches the DNAT rule. The kernel rewrites the destination to 10.10.0.2:80 and records the mapping for this connection.</li><li>red replies from 10.10.0.2:80. On the way out the host reverses the recorded translation, so the client sees an answer from the address it called. Without that the reply would be dropped as unexpected.</li><li>Every later packet of this connection follows the stored mapping instead of re-running the rules. Lesson 11 shows why that one property explains Service behavior in Kubernetes.</li></ol></figure>
+<section><p><strong>Predict:</strong> red can download packages from the internet, yet a client on another machine cannot open red's port 80 until the DNAT rule is added. Both directions cross the same bridge and the same host. Why is one automatic and the other not?</p><details><summary>Answer</summary><p>Outbound, red starts the connection, so the host learns the mapping from red's first packet: masquerade rewrites the source and remembers the connection, and replies are translated back. Inbound, the client must name a destination it can route to, and 10.10.0.2 is a private address that exists only on this host. Until a DNAT rule ties a reachable address and port to red, there is nothing for the client to aim at.</p>
+<p>The same asymmetry is why publishing a port is an explicit choice, and why Docker's documentation warns that a published port is reachable from outside the host unless you bind it to a loopback address.</p></details></section>
+<p>There is an opt-out. With <strong>host networking</strong> a container skips the network namespace and joins the host's: Docker's <a href="https://docs.docker.com/engine/network/drivers/host/">host driver</a> says the container gets no IP address of its own and shares the host's networking namespace, while staying isolated in other respects. No veth, no bridge and no NAT means no translation cost, but the container now competes for the host's port space. That is the collision from lesson 1's predict block: two host-network containers that both want port 80 cannot both have it.</p>
+<aside><strong>Key:</strong> <p>Container networking on one host is three kernel features: a veth pair through the namespace wall, a bridge joining the host ends, and NAT at the edge, masquerade outbound and DNAT for each published port. NAT decides once per connection and then reuses that decision for every later packet.</p></aside>
+<section><p><strong>Quiz:</strong> A container on the default bridge can reach the internet but a colleague's laptop cannot reach its web server on port 80. The container is healthy and listening. What is missing?</p><ol type="A"><li>A second veth pair dedicated to inbound traffic</li><li>IP forwarding, which only affects inbound packets</li><li>A published port: a DNAT rule mapping a host address and port to the container's private address</li><li>A MASQUERADE rule for inbound connections</li></ol><details><summary>Answer</summary><p><strong>A published port: a DNAT rule mapping a host address and port to the container's private address</strong>. Outbound works because the container initiates and masquerade records the mapping. The laptop cannot route to the bridge's private subnet at all, so it needs a reachable host address and port that the host rewrites to the container, which is what publishing a port installs. Forwarding is already on, or outbound would fail too, and masquerade rewrites sources of outgoing packets, not destinations of incoming ones.</p></details></section>
+<section><p><strong>Quiz:</strong> You remove the DNAT rule while a client is in the middle of a long download through the published port. New connections now fail. What happens to the download already in progress?</p><ol type="A"><li>It continues: its packets follow the translation recorded when the connection started</li><li>It stops at once, because every packet is checked against the current rules</li><li>It is redirected to another container on the bridge</li><li>It continues only if the container also has host networking</li></ol><details><summary>Answer</summary><p><strong>It continues: its packets follow the translation recorded when the connection started</strong>. DNAT is applied when a connection is first seen, and the kernel keeps rewriting that connection's packets from the stored mapping without consulting the rule again. Deleting the rule stops new connections only. Lesson 11 meets the same behavior in kube-proxy, where it decides how traffic leaves a pod that was removed from a Service.</p></details></section>
+<p><a href="/courses/containers-kubernetes/4">← Build it: a container from scratch, then the runtime stack</a>  ·  <a href="/courses/containers-kubernetes/6">Kubernetes: pods, requests versus limits, and placement →</a></p>
+</main></div>
+  </body>
+</html>

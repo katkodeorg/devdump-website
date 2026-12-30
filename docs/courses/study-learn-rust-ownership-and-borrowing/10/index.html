@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Closures and threads: moving ownership to another thread (Rust ownership and borrowing: memory safety without free() or a GC, lesson 10) | DevDump</title>
+    <meta name="description" content="Lesson 4 justified shared XOR mutable with data races, yet every example so far ran on one thread. This lesson starts threads and shows ownership deciding what each one may touch. First the tool a thread runs: a closure, an anonymous function that can use variables from the scope where it is…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/study-learn-rust-ownership-and-borrowing/10" />
+    <meta property="og:title" content="Closures and threads: moving ownership to another thread (Rust ownership and borrowing: memory safety without free() or a GC, lesson 10)" />
+    <meta property="og:description" content="Lesson 4 justified shared XOR mutable with data races, yet every example so far ran on one thread. This lesson starts threads and shows ownership deciding what each one may touch. First the tool a thread runs: a closure, an anonymous function that can use variables from the scope where it is…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/study-learn-rust-ownership-and-borrowing/10" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/study-learn-rust-ownership-and-borrowing.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Closures and threads: moving ownership to another thread","url":"https://devdump.katkode.com/courses/study-learn-rust-ownership-and-borrowing/10","isPartOf":{"@type":"Course","name":"Rust ownership and borrowing: memory safety without free() or a GC","url":"https://devdump.katkode.com/courses/study-learn-rust-ownership-and-borrowing"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/study-learn-rust-ownership-and-borrowing.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/study-learn-rust-ownership-and-borrowing">Rust ownership and borrowing: memory safety without free() or a GC</a> · lesson 10 of 10</p><h1>Closures and threads: moving ownership to another thread</h1>
+<p>Lesson 4 justified shared XOR mutable with data races, yet every example so far ran on one thread. This lesson starts threads and shows ownership deciding what each one may touch. First the tool a thread runs: a <strong>closure</strong>, an anonymous function that can use variables from the scope where it is written. <code>|x: i32| x + 1</code> takes <code>x</code> and returns <code>x + 1</code>; parameters go between the bars, and the body follows.</p>
+<p>When a closure mentions a local variable it <strong>captures</strong> it. The Book lists three ways, matching the three ways a function can take a parameter: borrowing immutably, borrowing mutably, and taking ownership. The compiler picks the weakest one the body needs. Writing <code>move</code> before the bars forces ownership: every captured variable is moved into the closure (or copied, for <code>Copy</code> types). A captured borrow is an ordinary borrow, so while <code>grow</code> below still holds <code>&amp;mut list</code> and will be called again, printing <code>list</code> is E0502.</p>
+<figure><pre><code>let add_one = |x: i32| x + 1;        // captures nothing
+println!(&quot;{}&quot;, add_one(4));          // 5
+
+let mut list = vec![1, 2, 3];
+let show = || println!(&quot;{list:?}&quot;);  // captures &amp;list
+show();                              // [1, 2, 3]
+let mut grow = || list.push(7);      // captures &amp;mut list
+grow();
+println!(&quot;{list:?}&quot;);                // [1, 2, 3, 7]
+
+let owns = move || list.len();       // move: list is moved in
+println!(&quot;{}&quot;, owns());              // 4</code></pre><figcaption>Inside main, output checked with rustc.</figcaption></figure>
+<figure><p><strong>Animation: Three ways a closure captures list</strong></p><ol><li><code>show</code> only reads <code>list</code>, so it captures a shared reference. Any number of readers could coexist with it.</li><li><code>grow</code> calls <code>push</code>, which needs <code>&amp;mut list</code>, so the closure captures a mutable borrow. While <code>grow</code> may still be called, nothing else may use <code>list</code>.</li><li><code>move</code> makes <code>owns</code> take the Vec itself. Main no longer owns <code>list</code>, and the Vec is dropped when the closure is.</li></ol></figure>
+<p><a href="https://doc.rust-lang.org/std/thread/fn.spawn.html"><code>std::thread::spawn</code></a> starts an operating system thread running a closure and returns a <code>JoinHandle</code>; calling <code>join()</code> on the handle waits for the thread to finish. The Book notes that when the main thread ends, all spawned threads are shut down whether or not they have finished. Here is the ownership catch: the new thread may run longer than the function that spawned it, so <code>spawn</code> requires its closure to be <code>'static</code>, lesson 8's bound. The closure may not hold borrows of local variables.</p>
+<figure><pre><code>use std::thread;
+
+fn main() {
+    let v = vec![1, 2, 3];
+    let handle = thread::spawn(|| {
+        println!(&quot;{v:?}&quot;);
+    });
+    handle.join().unwrap();
+}
+// error[E0373]: closure may outlive the current function, but it borrows `v`,
+//               which is owned by the current function
+// note: function requires argument type to outlive `'static`
+// help: to force the closure to take ownership of `v` (and any other
+//       referenced variables), use the `move` keyword</code></pre><figcaption>Real rustc output, abbreviated. Inside main the closure only reads <code>v</code>, so it captures <code>&amp;v</code>, and that borrow could outlive <code>v</code>.</figcaption></figure>
+<section><p><strong>Predict:</strong> Follow rustc's help and write <code>thread::spawn(move || { println!(&quot;{v:?}&quot;); })</code>. It compiles. What happens if main then prints <code>v</code> before joining?</p><details><summary>Answer</summary><p><strong>E0382</strong>, borrow of moved value. <code>move</code> transferred the Vec into the closure and with it into the new thread, so main no longer owns it. That is the whole idea: a value has one owner, so if the thread owns it, no other thread can reach it, and there is nothing to race on.</p></details></section>
+<p>Ownership can travel back, too. The closure's return value comes out of <code>join()</code>, which returns a <code>Result</code>: <code>Ok</code> with the value, or <code>Err</code> if the thread panicked. Here the thread takes the Vec, adds up its elements with <code>v.iter().sum()</code>, and returns both the Vec and the sum as a tuple:</p>
+<figure><pre><code>use std::thread;
+
+fn main() {
+    let v = vec![1, 2, 3];
+    let handle = thread::spawn(move || {   // v moves into the thread
+        let total: i32 = v.iter().sum();   // add up the elements
+        (v, total)                         // hand v back, plus a result
+    });
+    // println!(&quot;{v:?}&quot;);                  // error[E0382]: v was moved
+    let (v, total) = handle.join().unwrap();
+    println!(&quot;{v:?} {total}&quot;);             // [1, 2, 3] 6
+}</code></pre><figcaption>Checked with rustc. Uncommenting the println! line gives E0382.</figcaption></figure>
+<p>For a stream of values between threads, the standard library has <strong>channels</strong>. <code>mpsc::channel()</code> returns a sending end <code>tx</code> and a receiving end <code>rx</code>; mpsc stands for multiple producer, single consumer. <code>send</code> takes ownership of the value, and <code>recv</code> hands it to the receiving thread, so the sender cannot touch a message once it has gone. Using <code>msg</code> after <code>tx.send(msg)</code> is E0382, a concurrency mistake the Book shows being caught at compile time.</p>
+<figure><pre><code>use std::sync::mpsc;
+use std::thread;
+
+fn main() {
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let msg = String::from(&quot;hi&quot;);
+        tx.send(msg).unwrap();      // msg moves into the channel
+        // println!(&quot;{msg}&quot;);       // error[E0382]: borrow of moved value: `msg`
+    });
+    let got: String = rx.recv().unwrap(); // main now owns the String
+    println!(&quot;got {got}&quot;);                // got hi
+}</code></pre><figcaption>Output checked with rustc. <code>tx</code> itself is moved into the spawned thread, and <code>recv()</code> blocks until a message arrives.</figcaption></figure>
+<figure><p><strong>Animation: A String changes owner through a channel</strong></p><ol><li>Main creates the channel and spawns the worker with a <code>move</code> closure, so the worker owns <code>tx</code>. Main keeps <code>rx</code>.</li><li>The worker builds <code>msg</code> and owns it. <code>tx.send(msg)</code> moves the String into the channel; the worker's <code>msg</code> is now moved-from.</li><li><code>rx.recv()</code> hands the same String to main, which now owns it and prints got hi. One owner at every moment, so no lock was needed.</li><li>If the worker used <code>msg</code> after sending, the two threads could reach the same String at once. The compiler refuses it with E0382 instead.</li></ol></figure>
+<p>And two threads changing the same value, the data race from lesson 4? The rules you know refuse it. A plain spawned closure cannot borrow a local at all (E0373 above). <code>std::thread::scope</code> can, because it joins every thread it started before it returns, and there shared XOR mutable applies across threads exactly as on one:</p>
+<pre><code>let mut counter = 0;
+thread::scope(|s| {
+    s.spawn(|| counter += 1);
+    s.spawn(|| counter += 1); // error[E0499]
+});</code></pre>
+<p>Both closures need <code>&amp;mut counter</code> while both threads may run: two live mutable borrows, so rustc reports E0499. Sharing needs types built for it: <code>Arc&lt;T&gt;</code> (lesson 9's thread-safe Rc) for several owners and <code>Mutex&lt;T&gt;</code> for one writer at a time. The compiler tracks which types may cross threads with two marker traits, <code>Send</code> and <code>Sync</code>, which is why an <code>Rc</code> moved into a thread is rejected (E0277). Those types are the subject of a later course that builds on this one (<em>C and Rust</em>).</p>
+<aside><strong>Key:</strong> <p>A thread gets values by ownership: <code>move</code> them into its closure, <code>send</code> them through a channel, get them back from <code>join</code>. Since every value has one owner, two threads cannot both reach it unless a type built for sharing is in between.</p></aside>
+<aside><strong>Warn:</strong> <p>Adding <code>move</code> fixes E0373 by handing the value over, not by sharing it: the spawning function loses access. If both sides need the data, clone it before the spawn, or share it with <code>Arc</code>.</p></aside>
+<section><p><strong>Quiz:</strong> Why is <code>thread::spawn(|| println!(&quot;{v:?}&quot;))</code> rejected when <code>v</code> is a local Vec, while calling the same closure directly in <code>main</code> works?</p><ol type="A"><li>Closures cannot capture a Vec</li><li><code>println!</code> is not thread safe</li><li>Vec cannot be used from more than one thread</li><li>The new thread may outlive main's local <code>v</code>, and <code>spawn</code> requires a <code>'static</code> closure, which cannot borrow locals</li></ol><details><summary>Answer</summary><p><strong>The new thread may outlive main's local <code>v</code>, and <code>spawn</code> requires a <code>'static</code> closure, which cannot borrow locals</strong>. The closure captures <code>&amp;v</code>. Called directly, the borrow ends before <code>v</code> is dropped. Passed to <code>spawn</code>, the thread could still be running after <code>v</code> is gone, so the <code>'static</code> bound rejects the borrow with E0373. <code>move</code> fixes it by giving the thread its own Vec.</p></details></section>
+<section><p><strong>Quiz:</strong> After <code>tx.send(msg).unwrap();</code> where <code>msg</code> is a String, which statement is true?</p><ol type="A"><li><code>msg</code> was moved into the channel; using it again on the sending thread is E0382</li><li><code>msg</code> can still be read on the sending thread until the receiver calls <code>recv</code></li><li><code>send</code> copied the String, so both threads now have one</li><li>The String is dropped as soon as <code>send</code> returns</li></ol><details><summary>Answer</summary><p><strong><code>msg</code> was moved into the channel; using it again on the sending thread is E0382</strong>. <code>send</code> takes its argument by value. The String now belongs to the channel, and <code>recv</code> hands it to the receiver; it is dropped when its new owner on the receiving side goes out of scope. Nothing is copied, and the compiler forbids any further use on the sending side.</p></details></section>
+<p><a href="/courses/study-learn-rust-ownership-and-borrowing/9">← When the checker says no: clone, Rc and RefCell</a>  </p>
+</main></div>
+  </body>
+</html>

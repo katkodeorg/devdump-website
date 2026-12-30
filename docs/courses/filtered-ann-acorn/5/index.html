@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Lab: build ACORN and measure it against filtered HNSW (Filtered ANN with ACORN: predicate subgraph traversal, lesson 5) | DevDump</title>
+    <meta name="description" content="Time to test the central claim yourself: on a graph whose predicate subgraph stays connected, search computes distances only for passing nodes and still finds the true filtered neighbors. The lab uses SIFT1M from lesson 2, but only its first 100,000 vectors (128 dimensions) and its first 100 query…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/filtered-ann-acorn/5" />
+    <meta property="og:title" content="Lab: build ACORN and measure it against filtered HNSW (Filtered ANN with ACORN: predicate subgraph traversal, lesson 5)" />
+    <meta property="og:description" content="Time to test the central claim yourself: on a graph whose predicate subgraph stays connected, search computes distances only for passing nodes and still finds the true filtered neighbors. The lab uses SIFT1M from lesson 2, but only its first 100,000 vectors (128 dimensions) and its first 100 query…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/filtered-ann-acorn/5" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/filtered-ann-acorn.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Lab: build ACORN and measure it against filtered HNSW","url":"https://devdump.katkode.com/courses/filtered-ann-acorn/5","isPartOf":{"@type":"Course","name":"Filtered ANN with ACORN: predicate subgraph traversal","url":"https://devdump.katkode.com/courses/filtered-ann-acorn"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/filtered-ann-acorn.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/filtered-ann-acorn">Filtered ANN with ACORN: predicate subgraph traversal</a> · lesson 5 of 7</p><h1>Lab: build ACORN and measure it against filtered HNSW</h1>
+<p>Time to test the central claim yourself: on a graph whose predicate subgraph stays connected, search computes distances only for passing nodes and still finds the true filtered neighbors. The lab uses <strong>SIFT1M</strong> from lesson 2, but only its first 100,000 vectors (128 dimensions) and its first 100 query vectors. As in the paper, every vector gets a random label from 1 to 12 and every query asks for one label, so $s = 1/12$. Ground truth is pre-filtering: brute force over the passing vectors, 8,334 distances per query on average.</p>
+<p>Every number in this lesson comes from running the lab once, in one Python process (NumPy, two threads). It counts <strong>distance computations</strong> and <strong>predicate checks</strong> rather than time, because Python overhead would swamp the comparison a C++ engine makes.</p>
+<p>All methods share one HNSW-style level assignment ($M = 32$; levels of 100,000, 3,086, 88 and 5 nodes) and one fixed entry point:</p>
+<ul><li><strong>Strict filtered HNSW</strong>: an HNSW graph with the usual neighbor pruning (16.4 links per node on level 0), searched over passing nodes only.</li><li><strong>Traverse-through</strong>: the same graph, walking through failing nodes but returning only passing ones, which is how hnswlib's filter works.</li><li><strong>ACORN-$\gamma$</strong>, $\gamma = 12$: each list holds the $M\gamma = 384$ nearest nodes on its level, uncompressed.</li><li><strong>ACORN-1</strong>: lists of the $2M = 64$ nearest nodes on level 0 ($M$ above), no pruning, searched with the two-hop lookup.</li><li><strong>ACORN-1 on the pruned graph</strong>: the same two-hop lookup over the strict method's HNSW graph.</li></ul>
+<p>Simplification: the lists come from exact nearest neighbors computed offline, not from the insert-by-search build a real index uses.</p>
+<figure><pre><code>import numpy as np
+
+def lookup_gamma(nbrs, v, passes, keep):
+    &quot;&quot;&quot;ACORN-gamma: filter the stored list of M*gamma, keep the first `keep`&quot;&quot;&quot;
+    lst = nbrs[v]                      # nearest first
+    return lst[passes[lst]][:keep]     # checks: len(lst); distances: &lt;= keep
+
+def lookup_acorn1(nbrs, v, passes, keep):
+    &quot;&quot;&quot;ACORN-1: one-hop and two-hop neighbours, filter, keep the first `keep`&quot;&quot;&quot;
+    out, seen = [], {v}
+    for u in nbrs[v]:
+        for w in [u, *nbrs[u]]:        # u itself, then u's own list
+            if w in seen:
+                continue
+            seen.add(w)                # one predicate check
+            if passes[w]:              # u may fail: its list is read anyway
+                out.append(w)
+                if len(out) == keep:
+                    return out
+    return out</code></pre><figcaption>The two lookups from the lab. The paper's Algorithm 2 keeps M passing neighbors; the reference code stops at 2M on level 0, HNSW's bottom-level degree, and the lab follows the code: keep = 64 on level 0, 32 above.</figcaption></figure>
+<figure><pre><code>import heapq
+
+def search_level0(q, ep, ef, lookup, passes, X, stats):
+    d0 = ((X[ep] - q) ** 2).sum(); stats[&quot;dist&quot;] += 1
+    C, T = [(d0, ep)], {ep}               # candidates, visited
+    W = [(-d0, ep)] if passes[ep] else [] # results: passing nodes only
+    while C:
+        dc, c = heapq.heappop(C)
+        if len(W) &gt;= ef and dc &gt; -W[0][0]:
+            break                         # closest candidate is too far
+        new = [w for w in lookup(c) if w not in T]
+        if not new:
+            continue
+        d = ((X[new] - q) ** 2).sum(1); stats[&quot;dist&quot;] += len(new)
+        for w, dw in zip(new, d):
+            T.add(w)
+            if len(W) &lt; ef or dw &lt; -W[0][0]:
+                heapq.heappush(C, (dw, w))
+                if passes[w]:
+                    heapq.heappush(W, (-dw, w))
+                    if len(W) &gt; ef:
+                        heapq.heappop(W)
+    return [w for _, w in sorted((-d, w) for d, w in W)][:10]</code></pre><figcaption>Level-0 beam search (the paper's Algorithm 2) with distance counting. Upper levels: greedy descent (ef = 1, lesson 2's rule) with each method's own lookup; ACORN-1 uses the two-hop lookup over 32-entry lists. This function then rescores the entry node, so subtract 1 from the total count.</figcaption></figure>
+<section><p><strong>Predict:</strong> Strict filtered HNSW only steps onto passing nodes of a normal pruned HNSW graph. At s = 1/12, what recall@10 do you expect as ef grows from 10 to 160?</p><details><summary>Answer</summary><p>Almost none: 0.008 at ef = 10 and 0.107 at ef = 160, with only 20 to 170 distances computed. A node has about 16.4 links, so it expects $16.4/12 \approx 1.4$ passing neighbors. The walk is trapped in a small fragment of the predicate subgraph, and a bigger ef has nothing more to add. Lesson 1 drew the same failure on ten points.</p></details></section>
+<figure><p><strong>Animation: Five methods on 100k SIFT vectors at s = 1/12</strong></p><ol><li>Recall@10 in percent at ef = 40, from the lab run: 3.7, 100, 92.1, 96.7 and 96.0. Every method except strict traversal finds nearly all true filtered neighbors.</li><li>Distance computations per query at the same ef = 40: 57, 3,877, 712, 591 and 481. Traverse-through pays for every failing node it walks through.</li><li>Distances at the cheapest measured ef with recall@10 of at least 0.9: strict never gets there (0 shown), traverse-through 1,311 (ef 10), ACORN-1 712 (ef 40), ACORN-1 on HNSW 395 and ACORN-gamma 349 (ef 20). Pre-filtering needs 8,334.</li></ol></figure>
+<p>Reading the run:</p>
+<ul><li>Strict traversal is cheap and useless, exactly as predicted.</li><li>Traverse-through is accurate but already spends 1,311 distances at ef = 10. With random labels about 11 of every 12 of them go to nodes that can never be returned.</li><li>ACORN-$\gamma$ reaches 0.926 recall with 349 distances and 0.986 with 994, against 8,334 for pre-filtering.</li><li>ACORN-1 on its unpruned graph needs about twice ACORN-$\gamma
+  </body>
+</html>
+s distances for 0.9, the same direction as the paper's Table 3 (999.6 vs 611 for 0.8 on SIFT1M).</li><li>ACORN-1 over the <em>pruned</em> graph matched ACORN-$\gamma$ here (0.925 at 395, 0.994 at 902). A likely reason: pruning spreads a node's links in different directions, so their two-hop neighborhoods cover more ground than a plain nearest-neighbor list. Engines ship this variant (lesson 7).</li></ul>
+<figure><p><strong>Animation: ACORN-1 at s = 1/12: predicate checks vs distances</strong></p><ol><li>Distance computations per query: 378, 516, 712, 998, 1,369. They grow with ef, but only passing nodes are ever scored.</li><li>Predicate checks per query: 9,452 to 119,092. Every two-hop lookup reads up to 64 lists of 64 entries and tests each id against the filter.</li><li>Checks per distance: 25, 32, 43, 60 and 87. Traverse-through, counting every list entry it reads, makes 1.6 to 3.4 (2.3 at ef 40). ACORN trades many cheap checks for few expensive distances.</li></ol></figure>
+<p>Now drop to $s = 1/50$ (random labels 1 to 50) on the same $\gamma = 12$ index, so $s$ is below $s_{\min} = 1/12$. A 384-entry list now expects only $384/50 \approx 7.7$ passing neighbors, well under $M$. ACORN-$\gamma
+  </body>
+</html>
+s recall falls to 0.448 at ef = 10 and only 0.760 at ef = 160. Strict HNSW returns nothing: the entry region has no passing neighbors at all. Traverse-through stays accurate but costs 4,134 to 24,533 distances, more than the 1,998 a pre-filter scan needs. At $s = 1/12$ it was still cheaper than pre-filtering (1,311 vs 8,334 at ef = 10), so in this run the crossover sits between 0.02 and 0.083, below the previous course's 0.15 on 10,000 vectors, as its cost model predicts for larger $n$. Rebuilding with $\gamma = 50$ (lists of 1,600, so $s_{\min} = 1/50$) restores the graph: 0.909 at ef = 10 and 0.990 at ef = 40 with 360 distances.</p>
+<figure><p><strong>Animation: Below s_min: s = 1/50 on 100k SIFT vectors</strong></p><ol><li>Recall@10 in percent at ef = 40: 63.3, 99.0, 74.9, 64.9 and 100. The gamma = 12 graph is used below its s_min and loses a third of the neighbors.</li><li>Distances per query at ef = 40: 158, 360, 336, 187 and 10,526. Traverse-through is exact but costs five times a pre-filter scan (1,998).</li><li>Recall at ef = 160: 76.0, 100, 86.1, 79.5 and 100. Raising ef helps the under-dense graphs slowly; gamma = 50 was already at 99 percent with ef = 40.</li></ol></figure>
+<p>Last, a <strong>negatively correlated</strong> workload: labels follow 12 k-means clusters of the vectors, and each query asks for one of the six clusters farthest from it (mean $s = 0.094$). Traverse-through now walks across the dataset, computing 44,000 to 55,500 distances per query, 44 to 56 percent of all vectors: the $O(n)$ worst case from lesson 1. ACORN-1 on the pruned graph needed 1,504 distances for 0.867 recall and 3,538 for 0.983; ACORN-$\gamma$ reached 0.862 at 3,067. Pre-filtering costs 9,349, exact.</p>
+<p>Clustering also breaks the independence assumption behind $\gamma$. Inside the target cluster nearly every stored neighbor passes, so ACORN-$\gamma
+  </body>
+</html>
+s lookup keeps just the nearest 64 of 384, a plain nearest-neighbor list; that probably explains why it trailed here.</p>
+<aside><strong>Key:</strong> <p>In ACORN, predicate checks and distance computations come apart. In the run ACORN-1 made 25 to 87 predicate checks per distance; traverse-through, counting every list entry it read, made 1.6 to 3.4 (hnswlib itself calls its filter less often than it computes distances). A check can be one bit in a bitset once the filter has been materialized (an allow list built from the filter indexes); a distance reads a 512-byte vector and does 128 multiply-adds. Trading many checks for few distances is the whole method, and it only pays while the graph stays dense enough (s at least s_min).</p></aside>
+<section><p><strong>Quiz:</strong> In the lab run, ACORN-gamma built with gamma = 12 gives 0.96 recall@10 at s = 1/12 but only 0.63 at s = 1/50 (ef = 40). Which two knobs fix the s = 1/50 queries?</p><ol type="A"><li>Raise M to 64 at build time, since more links per node can replace gamma</li><li>Raise ef to 1,000 on the same index; ef alone recovers the missing neighbors</li><li>Switch those queries to traverse-through, which is exact and cheaper than pre-filtering</li><li>Rebuild with gamma = 50 so s_min = 1/50, or send queries estimated below 1/12 to pre-filtering</li></ol><details><summary>Answer</summary><p><strong>Rebuild with gamma = 50 so s_min = 1/50, or send queries estimated below 1/12 to pre-filtering</strong>. s = 1/50 is below s_min = 1/12, so a 384-entry list expects 7.7 passing neighbors. gamma = 50 gave 0.990 at 360 distances; pre-filtering is exact at 1,998. ef helps slowly (0.760 at ef 160). Traverse-through needed 10,526 distances at ef = 40, about 5x a pre-filter scan. Raising M also flattens the hierarchy (lesson 2).</p></details></section>
+<section><p><strong>Quiz:</strong> Traverse-through and ACORN-1 both read failing nodes' neighbor lists. What does ACORN-1 avoid that traverse-through pays for?</p><ol type="A"><li>Distance computations for failing nodes: it only checks the predicate on the ids it finds</li><li>Predicate checks: ACORN-1 evaluates fewer predicates per query</li><li>Reading the graph: ACORN-1 never touches a failing node</li><li>The descent: ACORN-1 starts at a passing node chosen at build time</li></ol><details><summary>Answer</summary><p><strong>Distance computations for failing nodes: it only checks the predicate on the ids it finds</strong>. In the lab run at s = 1/12 and ef = 40, ACORN-1 made 30,653 predicate checks but only 712 distances; traverse-through made 8,756 checks and 3,877 distances. ACORN-1 does more checks, not fewer, and it reads failing nodes' lists to find two-hop neighbors. Both start from the same fixed entry point.</p></details></section>
+<p><a href="/courses/filtered-ann-acorn/4">← ACORN-1: expand at search time instead of build time</a>  ·  <a href="/courses/filtered-ann-acorn/6">Choosing gamma, falling back to pre-filter, and real results →</a></p>
+</main></div>
+  </body>
+</html>

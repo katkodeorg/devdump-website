@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Lab: crash a toy 2PC and a toy Percolator (Distributed transactions: 2PC, Percolator and Spanner, lesson 14) | DevDump</title>
+    <meta name="description" content="Time to break things. This lab has two small Python programs (standard library only, Python 3.10 or later). The first is a 2PC coordinator and two participants with crash points injected at the two interesting moments. The second is a Percolator store in dictionaries, with a client that dies…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/distributed-transactions/14" />
+    <meta property="og:title" content="Lab: crash a toy 2PC and a toy Percolator (Distributed transactions: 2PC, Percolator and Spanner, lesson 14)" />
+    <meta property="og:description" content="Time to break things. This lab has two small Python programs (standard library only, Python 3.10 or later). The first is a 2PC coordinator and two participants with crash points injected at the two interesting moments. The second is a Percolator store in dictionaries, with a client that dies…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/distributed-transactions/14" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/distributed-transactions.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Lab: crash a toy 2PC and a toy Percolator","url":"https://devdump.katkode.com/courses/distributed-transactions/14","isPartOf":{"@type":"Course","name":"Distributed transactions: 2PC, Percolator and Spanner","url":"https://devdump.katkode.com/courses/distributed-transactions"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/distributed-transactions.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/distributed-transactions">Distributed transactions: 2PC, Percolator and Spanner</a> · lesson 14 of 14</p><h1>Lab: crash a toy 2PC and a toy Percolator</h1>
+<p>Time to break things. This lab has two small Python programs (standard library only, Python 3.10 or later). The first is a 2PC coordinator and two participants with crash points injected at the two interesting moments. The second is a Percolator store in dictionaries, with a client that dies mid-commit and readers that clean up after it.</p>
+<p>Both are simplifications: there is no network or disk, a dictionary assignment stands for a forced log write or a Bigtable row transaction, and the Percolator readers clean up immediately instead of first checking that the lock's owner is dead.</p>
+<figure><pre><code>class Crash(Exception): pass
+
+class Participant:
+    def __init__(s, name):
+        s.name, s.log, s.locked = name, [], False
+    def prepare(s, tid):
+        s.locked = True                       # keep locks until the outcome
+        s.log.append((&quot;prepare&quot;, tid))        # forced before voting YES
+        return &quot;YES&quot;
+    def finish(s, tid, outcome):
+        s.log.append((outcome, tid)); s.locked = False
+    def state(s):
+        return s.log[-1][0] if s.log else &quot;working&quot;
+
+class Coordinator:
+    def __init__(s): s.log = {}               # tid -&gt; decision (stable storage)
+    def run(s, tid, parts, crash_at=None):
+        votes = [p.prepare(tid) for p in parts]
+        if crash_at == &quot;after_votes&quot;: raise Crash
+        s.log[tid] = &quot;commit&quot; if all(v == &quot;YES&quot; for v in votes) else &quot;abort&quot;
+        if crash_at == &quot;after_decision&quot;: raise Crash
+        for p in parts: p.finish(tid, s.log[tid])
+    def inquire(s, tid):                      # presumed abort: no record means abort
+        return s.log.get(tid, &quot;abort&quot;)</code></pre><figcaption>lab_2pc.py: participants log a prepare record and keep locks; the coordinator logs its decision and answers inquiries with presumed abort.</figcaption></figure>
+<figure><pre><code>from lab_2pc import Participant, Coordinator, Crash
+
+for crash_at in [None, &quot;after_votes&quot;, &quot;after_decision&quot;]:
+    a, b, tc = Participant(&quot;A&quot;), Participant(&quot;B&quot;), Coordinator()
+    try:
+        tc.run(&quot;t1&quot;, [a, b], crash_at)
+    except Crash:
+        print(f&quot;{crash_at}: coordinator down, A={a.state()} B={b.state()},&quot;
+              f&quot; locks held={a.locked and b.locked}&quot;)
+        # The coordinator restarts with its log; prepared participants ask it.
+        for p in (a, b):
+            if p.state() == &quot;prepare&quot;:
+                p.finish(&quot;t1&quot;, tc.inquire(&quot;t1&quot;))
+    print(f&quot;{crash_at}: final A={a.state()} B={b.state()}&quot;)</code></pre><figcaption>lab_2pc_run.py: run the protocol three times, crashing the coordinator at a different point each time.</figcaption></figure>
+<section><p><strong>Predict:</strong> Before running it: for <code>after_votes</code> (both voted YES, no decision logged) and <code>after_decision</code> (commit logged, nobody told), what will each participant end up with once the coordinator restarts?</p><details><summary>Answer</summary><p><code>after_votes</code>: both participants sit prepared with locks held. On restart the coordinator has no record of t1, so under presumed abort it answers <strong>abort</strong>, and both abort. Safe: nobody can have committed.</p>
+<p><code>after_decision</code>: also both prepared and blocked, but now the coordinator's log says commit, so both <strong>commit</strong>. In both cases the participants could do nothing useful while the coordinator was down.</p></details></section>
+<figure><pre><code>None: final A=commit B=commit
+after_votes: coordinator down, A=prepare B=prepare, locks held=True
+after_votes: final A=abort B=abort
+after_decision: coordinator down, A=prepare B=prepare, locks held=True
+after_decision: final A=commit B=commit</code></pre><figcaption>Real output of python3 lab_2pc_run.py.</figcaption></figure>
+<p>Now Percolator. <code>lab_perc.py</code> holds the three columns as dictionaries keyed by (key, timestamp), plus <code>get</code> and <code>prewrite</code> following the paper's pseudocode. <code>lab_perc2.py</code> adds lazy cleanup and a <code>transfer</code> that can crash right after committing the primary. The oracle starts at 5, so the timestamps come out exactly as in the paper's Figure 4.</p>
+<figure><pre><code>import itertools
+oracle = itertools.count(5)                    # strictly increasing timestamps
+data, lock, write = {}, {}, {}                 # (key, ts) -&gt; value; each op on one key is &quot;a row txn&quot;
+
+def latest(col, key, lo, hi):
+    ts = [t for (k, t) in col if k == key and lo &lt;= t &lt;= hi]
+    return max(ts) if ts else None
+
+def get(key, start):
+    while True:
+        lt = latest(lock, key, 0, start)
+        if lt is None: break
+        cleanup(key, lt)                       # assume the lock owner died
+    wt = latest(write, key, 0, start)
+    return None if wt is None else data[(key, write[(key, wt)])]
+
+def prewrite(key, val, start, primary):
+    if latest(write, key, start, 10**9) is not None: return False
+    if latest(lock, key, 0, 10**9) is not None: return False
+    data[(key, start)] = val; lock[(key, start)] = primary
+    return True
+
+def commit_key(key, start, commit):
+    write[(key, commit)] = start; del lock[(key, start)]</code></pre><figcaption>lab_perc.py: storage, reads and prewrite.</figcaption></figure>
+<figure><pre><code>from lab_perc import *
+import lab_perc as P
+
+def cleanup(key, start):
+    pk = lock[(key, start)]
+    committed = [c for (k, c), s in write.items() if k == pk and s == start]
+    if committed:                              # primary has a write record: roll forward
+        commit_key(key, start, committed[0]); print(f&quot;  roll forward {key}@{start}&quot;)
+    else:                                      # primary still locked (or gone): roll back
+        lock.pop((pk, start), None)            # erase the primary first
+        lock.pop((key, start), None); print(f&quot;  roll back {key}@{start}&quot;)
+P.cleanup = cleanup
+
+def transfer(writes, crash_after_primary=False):
+    start = next(oracle); (pk, _), *rest = writes
+    for k, v in writes:
+        if not prewrite(k, v, start, pk): return &quot;conflict&quot;
+    c = next(oracle)
+    if (pk, start) not in lock: return &quot;aborted by cleanup&quot;
+    commit_key(pk, start, c)                   # the commit point
+    if crash_after_primary: return f&quot;crashed after primary, start={start} commit={c}&quot;
+    for k, _ in rest: commit_key(k, start, c)
+    return f&quot;committed start={start} commit={c}&quot;</code></pre><figcaption>lab_perc2.py: cleanup decides roll forward or roll back by looking at the primary; transfer is the client side of commit.</figcaption></figure>
+<figure><p><strong>Animation: lab_perc_run.py, with its real output</strong></p><ol><li>Load Bob 10 and Joe 2 with start timestamp 5 and commit timestamp 6, as in the paper.</li><li>The transfer prewrites both keys at 7, commits the primary at 8 and crashes. Joe's lock is stranded, but the transaction is committed.</li><li>A reader at 9 finds Joe's lock, sees the primary's write record and rolls Joe forward. It reads the new balances.</li><li>A second client prewrites both keys at 10, then dies before committing anything.</li><li>The reader at 11 finds Bob's primary lock still there: not committed, so roll back. Joe's lock then points at a primary with no lock and no write record: roll back too. The old balances survive.</li></ol></figure>
+<p>Exercises, in rising difficulty:</p>
+<ol><li>Add a third participant to the 2PC toy that votes NO, and check that nobody commits whatever the crash point.</li><li>Add a <code>wall_time</code> to each Percolator lock and make <code>cleanup</code> skip locks younger than a threshold. Show that a live but slow client can still commit.</li><li>In the toy, prewrite a secondary before the primary and crash in between. What does a reader that finds the secondary lock do? This is the case TiKV's parallel prewrite must handle.</li><li>Make <code>transfer</code> request its commit timestamp <em>before</em> prewriting. Construct a reader whose snapshot then misses a committed write (lesson 8's argument, broken).</li></ol>
+<section><p><strong>Quiz:</strong> In the second Percolator scenario, why are both locks rolled back rather than rolled forward?</p><ol type="A"><li>Because the reader's timestamp 11 is larger than the lock's 10</li><li>Because the primary (Bob) still had its lock and no write record, so the transaction had not reached its commit point</li><li>Because rolling forward is only allowed for the primary</li><li>Because the oracle restarted</li></ol><details><summary>Answer</summary><p><strong>Because the primary (Bob) still had its lock and no write record, so the transaction had not reached its commit point</strong>. The decision always comes from the primary. A lock still on the primary means the commit point was never reached, so every lock of that transaction must be rolled back.</p></details></section>
+<section><p><strong>Quiz:</strong> Setting aside the missing network and disk, which simplification in the toy Percolator would cause real harm in production?</p><ol type="A"><li>Using dictionaries instead of Bigtable</li><li>Starting the oracle at 5</li><li>Printing each cleanup</li><li>Cleaning up any lock immediately, without checking that its owner is dead, which would abort live transactions constantly</li></ol><details><summary>Answer</summary><p><strong>Cleaning up any lock immediately, without checking that its owner is dead, which would abort live transactions constantly</strong>. Cleanup of a live transaction's lock is safe (the primary decides the race) but forces that transaction to abort. Percolator only cleans locks whose owner seems dead (no Chubby token) or stuck (old wall time).</p></details></section>
+<p><a href="/courses/distributed-transactions/13">← Across systems: XA, prepared transactions and sagas</a>  </p>
+</main></div>
+  </body>
+</html>

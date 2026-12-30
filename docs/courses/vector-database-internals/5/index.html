@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Batching queries: from memory-bound scans to matrix multiply (Vector database internals: SIMD kernels, segments and disk, lesson 5) | DevDump</title>
+    <meta name="description" content="Everything so far assumed one query at a time: each stored vector is fetched, used once and dropped. But a busy service has many queries in flight, and offline jobs (computing exact ground truth for a recall test, building a k-nearest-neighbor graph) have thousands at once. If 8 queries are…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/vector-database-internals/5" />
+    <meta property="og:title" content="Batching queries: from memory-bound scans to matrix multiply (Vector database internals: SIMD kernels, segments and disk, lesson 5)" />
+    <meta property="og:description" content="Everything so far assumed one query at a time: each stored vector is fetched, used once and dropped. But a busy service has many queries in flight, and offline jobs (computing exact ground truth for a recall test, building a k-nearest-neighbor graph) have thousands at once. If 8 queries are…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/vector-database-internals/5" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/vector-database-internals.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Batching queries: from memory-bound scans to matrix multiply","url":"https://devdump.katkode.com/courses/vector-database-internals/5","isPartOf":{"@type":"Course","name":"Vector database internals: SIMD kernels, segments and disk","url":"https://devdump.katkode.com/courses/vector-database-internals"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/vector-database-internals.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/vector-database-internals">Vector database internals: SIMD kernels, segments and disk</a> · lesson 5 of 9</p><h1>Batching queries: from memory-bound scans to matrix multiply</h1>
+<p>Everything so far assumed one query at a time: each stored vector is fetched, used once and dropped. But a busy service has many queries in flight, and offline jobs (computing exact ground truth for a recall test, building a k-nearest-neighbor graph) have thousands at once. If 8 queries are compared with the same stored vector while it sits in cache, its 3,072 bytes are paid for once and used 8 times.</p>
+<figure><pre><code class="language-latex">I(Q) = \frac{2dQ\ \text{FLOPs}}{4d\ \text{bytes}} = \frac{Q}{2}\ \tfrac{\text{FLOP}}{\text{byte}}</code></pre><figcaption>Q queries share each fetched fp32 vector (the queries themselves stay in cache). Intensity grows linearly with the batch: 0.5 for one query, 4 for 8, 32 for 64, 256 for 512.</figcaption></figure>
+<figure><p><strong>Animation: Placing query batches on a roofline</strong></p><ol><li>Measured roofs from lesson 1 (two cores): 179 GFLOP/s and 97.5 GB/s, ridge 1.8. One query (intensity 0.5) can reach at most 49 GFLOP/s; from 4 queries on (intensity 2, past the 1.8 ridge), the model says compute is the limit.</li><li>The assumed server core from the first lesson: 192 GFLOP/s and 20 GB/s, ridge 9.6. One query gets 10 GFLOP/s, a batch of 8 still only 80; a batch of 20 or more reaches the compute roof.</li><li>The lower the bandwidth per core, the further right the ridge and the more a batch is worth. Simplified: real GEMM libraries also lose efficiency on very thin batches.</li></ol></figure>
+<p>Squared L2 batches the same way once it is expanded: $\|q - x\|^2 = \|q\|^2 + \|x\|^2 - 2\, q \cdot x$. The norms $\|x\|^2$ are computed once per stored vector and kept, $\|q\|^2$ once per query, and all the $q \cdot x$ for a batch form one matrix product $Q X^\top$: a <strong>GEMM</strong> (general matrix multiply), the most heavily optimized routine in any BLAS library (Basic Linear Algebra Subprograms, the standard interface for vector and matrix math).</p>
+<figure><pre><code class="language-latex">D_{ij} = \|q_i\|^2 + \|x_j\|^2 - 2\,(Q X^{\top})_{ij}</code></pre><figcaption>The whole distance matrix of a batch: two precomputed norm vectors plus one GEMM. Only the GEMM costs O(Q N d).</figcaption></figure>
+<p>This is how Faiss runs exact search. Its <a href="https://github.com/facebookresearch/faiss/wiki/Implementation-notes">implementation notes</a> describe two paths: a direct loop over queries, vectors and dimensions, and the expansion with the inner products handed to BLAS. The source switches to BLAS when nq x d reaches <code>distance_compute_blas_threshold</code> (128,000, chosen by experiment), which at d = 768 means 167 or more queries. It computes the product in tiles of 4,096 queries by 1,024 database vectors (one <code>sgemm_</code> call per tile), turns each tile into distances and hands them to the top-k collector before the next tile, so the full distance matrix never exists. Recent Faiss adds a third, database-parallel path for large databases and few queries: each thread scans its own slice of the database, still with <code>sgemm_</code> on blocks of up to 1,024 vectors, so even one query uses every core's bandwidth. A search with a general id filter takes the direct path (an id range is narrowed first and still uses BLAS).</p>
+<p><strong>Worked example.</strong> 1,000 queries against 100,000 vectors of 768-d fp32 (307 MB). Arithmetic: $2 \times 1{,}000 \times 100{,}000 \times 768 = 1.536 \times 10^{11}$ FLOPs. One query at a time, each scan reads all 307 MB: 307 GB in total, or 3.15 s at the measured 97.5 GB/s. Batched, the database is read once (1,000 queries fit in one 4,096-query tile) and the work is compute-bound: $1.536 \times 10^{11}$ / 179 GFLOP/s = 0.86 s, about 3.7x faster, which is the ridge (1.84) divided by one query's intensity (0.5). Materializing every distance would take 1,000 x 100,000 x 4 bytes = 400 MB; Faiss holds one tile at a time, here 1,000 x 1,024 x 4 bytes = 4.1 MB (a full 4,096 x 1,024 tile is 16.8 MB).</p>
+<figure><pre><code>import time, numpy as np
+# Split one brute-force batch into: GEMM (q.x for every pair) and top-k selection.
+rng = np.random.default_rng(0)
+N, d, k = 100_000, 768, 10
+X = rng.standard_normal((N, d), dtype=np.float32)
+xn = (X * X).sum(1)
+Q = rng.standard_normal((512, d), dtype=np.float32)
+
+def best(f, reps):
+    f(); ts = []
+    for _ in range(reps):
+        t = time.perf_counter(); f(); ts.append(time.perf_counter() - t)
+    return min(ts)
+
+for B in (1, 8, 64, 512):
+    q = Q[:B]; reps = max(3, 256 // B)
+    t_gemm = best(lambda: q @ X.T, reps)
+    ip = q @ X.T
+    t_sel = best(lambda: np.argpartition(xn[None, :] - 2 * ip, k, axis=1)[:, :k], reps)
+    tot = t_gemm + t_sel
+    print(f&quot;B={B:4d}  gemm {t_gemm*1e3:7.1f} ms  ({2*B*N*d/t_gemm/1e9:6.1f} GFLOP/s)&quot;
+          f&quot;  top-k {t_sel*1e3:7.1f} ms  -&gt;  {B/tot:6.0f} queries/s&quot;)</code></pre><figcaption>Run with OMP_NUM_THREADS=2 and OPENBLAS_NUM_THREADS=2 (numpy with OpenBLAS 0.3.34); the output is charted below. Reruns under load from other jobs gave about 46, 46, 117 and 140 GFLOP/s: same shape, lower roof.</figcaption></figure>
+<figure><p><strong>Animation: Measured: exact search over 100,000 x 768 fp32, two cores</strong></p><ol><li>GEMM throughput in GFLOP/s: 60, 65, 157 and 172. Batching lifts the arithmetic toward the 179 GFLOP/s roof, but only from 64 queries on. Batch 1 even beat the 49 GFLOP/s memory roof: a one-off bandwidth measurement is a rough roof.</li><li>End-to-end queries per second: 303, 332, 567 and 626, about 2.1x from batch 1 to 512, not the 2.9x the GEMM alone gained.</li><li>Share of time spent in top-k selection after the GEMM: 24%, 22%, 44% and 44%. Once the multiply is fast, picking the best 10 of 100,000 per query is almost half the work.</li></ol></figure>
+<p>Two things the simple model missed. First, a batch of 8 barely helped: OpenBLAS ran the 8-row product at about the same 65 GFLOP/s as one row, and the gain arrived only by 64. Libraries choose different kernels for thin matrices, so measure your own batch sizes. Second, <strong>top-k selection</strong> over the distance matrix grows into a large share of the time. The GPU brute-force paper by Johnson, Douze and Jegou (<a href="https://arxiv.org/abs/1702.08734">Billion-scale similarity search with GPUs</a>) makes the same point: prior GPU methods were bottlenecked by steps with little parallelism, such as k-selection, or by poor use of the memory hierarchy, and their selection design runs at up to 55% of theoretical peak, making their nearest-neighbor search 8.5x faster than the previous GPU state of the art.</p>
+<section><p><strong>Predict:</strong> A query is a near-copy of a stored 768-d vector x (each coordinate perturbed by about 0.001; $\|x\|^2 = 732$). Both the direct loop $\sum (q_i - x_i)^2$ and the BLAS expansion run in fp32. Will they agree on the distance?</p><details><summary>Answer</summary><p>No. With a fixed seed the true squared distance is 0.00069783; the direct fp32 loop gives 0.00069783, the expansion 0.000610352, 12.5% off. With a 0.0001 perturbation the truth is 0.0000080 and the expansion returns exactly 0. The expansion subtracts two numbers near 1,464 whose difference is tiny, and fp32 values near 1,464 are spaced 0.000122 apart, so the answer can only be a multiple of that: <strong>catastrophic cancellation</strong>. Faiss clamps negative results to 0, and its notes warn the BLAS path is less stable for vectors of very different magnitudes. Near-duplicate detection should re-rank with the direct formula.</p></details></section>
+<p>Why graph indexes do not batch this way: in HNSW each query's next hop depends on the distances it just computed, so two queries diverge after the first few hops and rarely need the same vector at the same moment. There is no shared matrix to multiply. Graph engines get parallelism differently, by running many queries on different cores, or on a GPU by giving each query its own group of threads (the DiskANN and CAGRA course shows how CAGRA does it). Batching into GEMM is for flat scans: exact search over small segments and offline jobs. The GPU paper above built a k-nearest-neighbor graph over 95 million images in 35 minutes.</p>
+<aside><strong>Key:</strong> <p>Batching Q queries raises intensity from 0.5 to Q/2 FLOP per byte by reusing each fetched vector. It turns a flat scan into a GEMM plus a top-k selection, and the selection becomes the next bottleneck. It does nothing for a single query, and graph walks cannot share fetches this way.</p></aside>
+<aside><strong>Warn:</strong> <p>The norm expansion is not a free rewrite. For near-duplicates it can lose most of its precision in fp32 and even go negative. Use it to shortlist, and compute final distances directly when small gaps matter.</p></aside>
+<section><p><strong>Quiz:</strong> A service receives one query at a time and must answer each within 5 ms using an exact flat scan over fp32 vectors that do not fit in cache. Will switching the scan to a BLAS call help?</p><ol type="A"><li>Yes, BLAS is always faster than a hand-written loop</li><li>Yes, because a GEMM removes the top-k step</li><li>Not much: with one query it is a matrix-vector product at 0.5 FLOP per byte, still memory-bound; only collecting a batch would help, and waiting for one adds latency</li><li>No, because BLAS cannot compute dot products</li></ol><details><summary>Answer</summary><p><strong>Not much: with one query it is a matrix-vector product at 0.5 FLOP per byte, still memory-bound; only collecting a batch would help, and waiting for one adds latency</strong>. BLAS cannot change the intensity of a single query: every stored vector is still read for one use. Splitting the scan over threads, as Faiss's database-parallel path does, adds bandwidth, not reuse. Batching helps throughput, at the cost of the time spent waiting to fill a batch.</p></details></section>
+<section><p><strong>Quiz:</strong> On the assumed server core (192 GFLOP/s peak, 20 GB/s), what is the smallest batch of fp32 dot-product queries that reaches the compute roof?</p><ol type="A"><li>20</li><li>8</li><li>2</li><li>512</li></ol><details><summary>Answer</summary><p><strong>20</strong>. The ridge is 192 / 20 = 9.6 FLOP per byte, and a batch of Q has intensity Q/2. Q/2 reaches 9.6 at Q = 19.2, so 20 queries. A batch of 8 reaches only 4 FLOP per byte, 80 GFLOP/s. Batches beyond 20 add no more speed in this model.</p></details></section>
+<p><a href="/courses/vector-database-internals/4">← Graph traversal: memory layout, cache misses and prefetching</a>  ·  <a href="/courses/vector-database-internals/6">Segments: immutable indexes, a write buffer, tombstones and merges →</a></p>
+</main></div>
+  </body>
+</html>

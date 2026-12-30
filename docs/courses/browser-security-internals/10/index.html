@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Containing the engine: pointer cages, the V8 sandbox and JIT policy (Browser security internals: architecture, sandboxes and patch gaps, lesson 10) | DevDump</title>
+    <meta name="description" content="Plain idea: if V8 bugs will keep happening, make the memory a V8 bug can corrupt smaller. Instead of letting a corrupted field point anywhere in the process, store fields so that, however they are corrupted, they can only point into one reserved region. A bug then corrupts V8's own heap but cannot…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/browser-security-internals/10" />
+    <meta property="og:title" content="Containing the engine: pointer cages, the V8 sandbox and JIT policy (Browser security internals: architecture, sandboxes and patch gaps, lesson 10)" />
+    <meta property="og:description" content="Plain idea: if V8 bugs will keep happening, make the memory a V8 bug can corrupt smaller. Instead of letting a corrupted field point anywhere in the process, store fields so that, however they are corrupted, they can only point into one reserved region. A bug then corrupts V8's own heap but cannot…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/browser-security-internals/10" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/browser-security-internals.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Containing the engine: pointer cages, the V8 sandbox and JIT policy","url":"https://devdump.katkode.com/courses/browser-security-internals/10","isPartOf":{"@type":"Course","name":"Browser security internals: architecture, sandboxes and patch gaps","url":"https://devdump.katkode.com/courses/browser-security-internals"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/browser-security-internals.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/browser-security-internals">Browser security internals: architecture, sandboxes and patch gaps</a> · lesson 10 of 15</p><h1>Containing the engine: pointer cages, the V8 sandbox and JIT policy</h1>
+<p>Plain idea: if V8 bugs will keep happening, make the memory a V8 bug can corrupt smaller. Instead of letting a corrupted field point anywhere in the process, store fields so that, however they are corrupted, they can only point into one reserved region. A bug then corrupts V8's own heap but cannot directly reach the rest of the renderer.</p>
+<p>Tiny example: a field holds a full 64-bit address, and an attacker overwrites it with the address of some other library's data. If the field instead holds a 40-bit <em>offset</em> from a fixed base, the worst the attacker can write still lands inside the reserved region.</p>
+<p><strong>Step 1: pointer compression.</strong> Igor Sheludko and Santiago Aboy Solanes described it in <a href="https://v8.dev/blog/pointer-compression">March 2020</a>: V8 allocates all of a heap's objects inside one 4 GB region and stores pointers as 32-bit offsets from its base. It was done to save memory (V8 heap size down by up to 43%, renderer memory by up to 20% on desktop), but it created the idea of a <strong>cage</strong>: a region all heap references are relative to.</p>
+<p><strong>Step 2: the V8 sandbox.</strong> Samuel Gross's <a href="https://v8.dev/blog/sandbox">April 2024 post</a> extends the idea to a 1 TB reserved region. Every field that could reach outside memory is replaced: pointers into the sandbox become 40-bit offsets from its base, and references to objects outside it (owned by Blink, for example) go through a <strong>pointer table</strong>, so in-sandbox data holds only an index. The V8 sandbox's <a href="https://chromium.googlesource.com/v8/v8.git/+/refs/heads/main/src/sandbox/README.md">design notes</a> state the attacker model plainly: the attacker can arbitrarily and concurrently modify any memory inside the sandbox. Objects that must not be corrupted, such as bytecode containers and metadata for JIT code, are moved to a <strong>trusted space</strong> outside the sandbox and reached through another table indirection, with a dedicated <strong>code pointer table</strong> for machine-code pointers.</p>
+<figure><pre><code># Toy V8-style sandbox: a 64 KiB region (real V8: 1 TB, 40-bit offsets).
+SANDBOX_BASE = 0x7F0000000000
+OFFSET_BITS = 16
+SIZE = 1 &lt;&lt; OFFSET_BITS
+
+def decode_raw_pointer(field):            # before: field is a full address
+    return field
+
+def decode_sandboxed(field):              # after: field is an offset
+    return SANDBOX_BASE + (field &amp; (SIZE - 1))
+
+# Pointers to objects outside the sandbox go through a table of
+# (type tag, address); in-sandbox data holds only an index.
+EXTERNAL_TABLE = [(&quot;FileHandle&quot;, 0x5551000), (&quot;AudioBuffer&quot;, 0x5552000)]
+
+def decode_external(index, expected_type):
+    tag, addr = EXTERNAL_TABLE[index % len(EXTERNAL_TABLE)]
+    if tag != expected_type:              # wrong tag: unusable pointer
+        return addr | 0xFFFF000000000000  # faults if dereferenced
+    return addr
+
+corrupted = 0x00005551000             # attacker overwrote a field in the sandbox
+print(&quot;raw pointer     -&gt;&quot;, hex(decode_raw_pointer(corrupted)))
+addr = decode_sandboxed(corrupted)
+print(&quot;sandboxed offset-&gt;&quot;, hex(addr),
+      &quot;inside&quot; if SANDBOX_BASE &lt;= addr &lt; SANDBOX_BASE + SIZE else &quot;OUTSIDE&quot;)
+print(&quot;external, right -&gt;&quot;, hex(decode_external(1, &quot;AudioBuffer&quot;)))
+print(&quot;external, wrong -&gt;&quot;, hex(decode_external(0, &quot;AudioBuffer&quot;)))</code></pre><figcaption>Toy: a corrupted raw pointer reaches anywhere; the same bits decoded as a sandbox offset land inside; an external-table entry with the wrong type tag decodes to an unusable pointer.</figcaption></figure>
+<figure><pre><code>raw pointer     -&gt; 0x5551000
+sandboxed offset-&gt; 0x7f0000001000 inside
+external, right -&gt; 0x5552000
+external, wrong -&gt; 0xffff000005551000</code></pre><figcaption>Output of python3 l10_cage.py.</figcaption></figure>
+<figure><p><strong>Animation: One corrupted field, before and after the sandbox (simplified)</strong></p><ol><li>Simplified address space: the V8 sandbox is a reserved block (SB), with Blink's heap, libraries, the external pointer table (EPT) and trusted space outside it.</li><li>Without the sandbox, a heap field holds a full address. After a V8 bug overwrites it, it can point at Blink's heap or a library: corruption spreads beyond V8.</li><li>With the sandbox, the same field is an offset from the sandbox base. Whatever value is written, base plus offset lands inside SB.</li><li>Objects outside the sandbox are reached by index through the EPT, whose entries carry a type tag. A swapped index with the wrong tag yields an invalid pointer that faults if used.</li><li>Bytecode containers and JIT metadata live in trusted space, outside the attacker-writable region. To escape, an attacker now needs a second bug: a sandbox bypass.</li></ol></figure>
+<p><strong>Does it hold?</strong> The post reports an overhead of around 1% or less on typical workloads, says the sandbox had been on by default on 64-bit Chrome builds for about two years, and treats Chrome 123 as a kind of beta release of its security guarantees. The attacker model is testable: V8 can be built with <code>v8_enable_memory_corruption_api</code>, which emulates arbitrary read and write inside the sandbox, so researchers can try to escape without first finding a V8 bug. The sandbox entered Chrome's Vulnerability Reward Program, and Google's <a href="https://blog.google/security/vulnerability-reward-program-2024-in/">2024 VRP review</a> records dedicated V8 Sandbox Bypass rewards launched that year.</p>
+<p>The same table design appears in V8's source: each <a href="https://chromium.googlesource.com/v8/v8.git/+/refs/heads/main/src/sandbox/external-pointer-table.h">external pointer table</a> entry stores the pointer together with a type tag, and if the tag the reader expects does not match, &quot;the resulting pointer will be invalid and cannot be dereferenced&quot;.</p>
+<p><strong>JIT policy: removing the compiler from the attack surface.</strong> Recall W^X from <strong>Exploit mitigations: ASLR, DEP, canaries and CFI</strong>: a JIT must write machine code and then make it executable. V8 can also run with no JIT at all. The <a href="https://v8.dev/blog/jitless">jitless mode</a> (V8 7.4, March 2019) allocates no executable memory at run time and interprets everything with Ignition. Its measured cost: Speedometer 2.0 about 40% slower and the Web Tooling Benchmark about 80% slower, but only about 6% slower JavaScript in a simulated YouTube TV session.</p>
+<p>Chrome exposes this to administrators as the <a href="https://chromium.googlesource.com/chromium/src/+/main/components/policy/resources/templates/policy_definitions/ContentSettings/DefaultJavaScriptJitSetting.yaml"><code>DefaultJavaScriptJitSetting</code></a> policy (since Chrome 93), with <code>JavaScriptJitAllowedForSites</code> and <code>JavaScriptJitBlockedForSites</code> for exceptions. Its description says disabling the JIT may make rendering slower and may disable parts of JavaScript including WebAssembly, and &quot;may allow&quot; Chrome to render content in a more secure configuration.</p>
+<aside><strong>Tip:</strong> <p>A practical pattern for high-risk users: block the JIT by default and allow it only for the business web apps that need speed. Every unknown site then runs through the interpreter, removing the optimizing compilers (where bugs like lesson 9's live) from what a drive-by page can reach.</p></aside>
+<section><p><strong>Quiz:</strong> An attacker has a V8 bug that lets them overwrite any field inside V8's heap. With the V8 sandbox on, what do they still need to corrupt memory outside it, such as Blink objects?</p><ol type="A"><li>A second bug: a sandbox bypass, because in-sandbox fields are offsets or table indices that cannot name outside memory</li><li>Nothing: the sandbox only slows them down</li><li>Administrator rights</li><li>A Spectre gadget</li></ol><details><summary>Answer</summary><p><strong>A second bug: a sandbox bypass, because in-sandbox fields are offsets or table indices that cannot name outside memory</strong>. The sandbox's attacker model already assumes arbitrary writes inside it. Fields that point out are offsets or table indexes with type tags, so escaping requires a separate bypass bug, which Chrome's VRP pays for separately.</p></details></section>
+<section><p><strong>Quiz:</strong> What does blocking the JavaScript JIT with enterprise policy trade?</p><ol type="A"><li>Nothing: it is free</li><li>Site isolation for speed</li><li>Speed (large on JavaScript-heavy benchmarks) and possibly WebAssembly support, for a smaller attack surface</li><li>It disables JavaScript entirely</li></ol><details><summary>Answer</summary><p><strong>Speed (large on JavaScript-heavy benchmarks) and possibly WebAssembly support, for a smaller attack surface</strong>. The policy description says pages may render more slowly and parts of JavaScript including WebAssembly may be disabled. Jitless measurements show large benchmark slowdowns but small ones on lighter sites. JavaScript still runs, in the interpreter.</p></details></section>
+<p><a href="/courses/browser-security-internals/9">← Bounds-check elimination: when the optimizer proves the wrong thing</a>  ·  <a href="/courses/browser-security-internals/11">Memory safety strategy: the Rule of 2, MiraclePtr, Rust and RLBox →</a></p>
+</main></div>
+  </body>
+</html>

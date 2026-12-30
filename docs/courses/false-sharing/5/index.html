@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Measure C yourself: core-to-core latency and placement (False sharing and cache-line padding, lesson 5) | DevDump</title>
+    <meta name="description" content="Lesson 4's model has one number you cannot look up: $C$, the cost of moving a line from one core's cache to another's. You can measure it with a game of ping-pong. Two threads share one atomic integer on its own line. Thread A waits until the value is even and writes the next odd number; thread B…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/false-sharing/5" />
+    <meta property="og:title" content="Measure C yourself: core-to-core latency and placement (False sharing and cache-line padding, lesson 5)" />
+    <meta property="og:description" content="Lesson 4's model has one number you cannot look up: $C$, the cost of moving a line from one core's cache to another's. You can measure it with a game of ping-pong. Two threads share one atomic integer on its own line. Thread A waits until the value is even and writes the next odd number; thread B…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/false-sharing/5" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/false-sharing.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Measure C yourself: core-to-core latency and placement","url":"https://devdump.katkode.com/courses/false-sharing/5","isPartOf":{"@type":"Course","name":"False sharing and cache-line padding","url":"https://devdump.katkode.com/courses/false-sharing"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/false-sharing.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/false-sharing">False sharing and cache-line padding</a> · lesson 5 of 9</p><h1>Measure C yourself: core-to-core latency and placement</h1>
+<p>Lesson 4's model has one number you cannot look up: $C$, the cost of moving a line from one core's cache to another's. You can measure it with a game of ping-pong. Two threads share one atomic integer on its own line. Thread A waits until the value is even and writes the next odd number; thread B waits for odd and writes the next even one. Every write must travel to the other core before that core can see it, so N round trips take $2N$ one-way transfers.</p>
+<p>That is exactly how Erik Rigtorp's <code>c2clat</code> and the Rust tool <code>core-to-core-latency</code> by Nicolas Viennot work: pin the two threads to cores i and j, time many round trips, divide by two. <code>c2clat</code> keeps the fastest of 1,000 samples of 100 round trips; <code>core-to-core-latency</code> reports the median and uses compare-and-swap.</p>
+<figure><pre><code>alignas(128) std::atomic&lt;long&gt; flag{0};   // starts its own 128-byte block
+
+double one_way_ns(long n) {
+    flag.store(0);
+    std::chrono::steady_clock::time_point t0, t1;
+    std::thread b([&amp;] {                    // Linux: pin here with
+        for (long i = 0; i &lt; n; ++i) {     // pthread_setaffinity_np
+            while (flag.load(std::memory_order_acquire) != 2 * i + 1) {}
+            flag.store(2 * i + 2, std::memory_order_release);
+        }
+    });
+    std::thread a([&amp;] {
+        t0 = std::chrono::steady_clock::now();
+        for (long i = 0; i &lt; n; ++i) {
+            while (flag.load(std::memory_order_acquire) != 2 * i) {}
+            flag.store(2 * i + 1, std::memory_order_release);
+        }
+        while (flag.load(std::memory_order_acquire) != 2 * n) {}
+        t1 = std::chrono::steady_clock::now();
+    });
+    a.join(); b.join();
+    return std::chrono::duration&lt;double, std::nano&gt;(t1 - t0).count() / (2.0 * n);
+}</code></pre><figcaption>The ping-pong core used here (clang++ -O2). A waits for even and writes odd, B the reverse; total time over 2n is the one-way latency.</figcaption></figure>
+<p>Pinning is the part a Mac cannot do. macOS has no <code>sched_setaffinity</code>. Its <code>THREAD_AFFINITY_POLICY</code> is documented in the SDK header as an experimental hint to share an L2, and in one run the call returned <code>46 ((os/kern) service not supported)</code>. So the scheduler picks the cores, and the result is a sample of wherever it put the pair. Measured on a shared machine, 3 runs of 40 trials of 200,000 round trips each:</p>
+<pre><code>thread_policy_set(AFFINITY) returned 46 ((os/kern) service not supported)
+min 53.7  median 55.0  max 63.6 ns one-way
+min 53.5  median 54.6  max 57.4 ns one-way
+min 54.0  median 55.1  max 56.9 ns one-way</code></pre>
+<p>The same program with both threads at background QoS (a macOS quality-of-service class, a priority hint that steers them toward the slower of the chip's two core types; on the chip measured, 12 Performance cores next to 6 Super cores) gave medians of 191.5 and 172.0 ns. Which cores those were cannot be checked from user space.</p>
+<figure><p><strong>Animation: Example c2clat latency matrix, ns one-way (CPU not named)</strong></p><ol><li>The example output in the c2clat README: entry (i, j) is the one-way latency between logical CPUs i and j. The README does not say which processor produced it.</li><li>Four pairs stand out at 13 to 16 ns: (0,4), (1,5), (2,6), (3,7). That pattern fits SMT siblings, two hardware threads of one core sharing its L1, numbered n and n+4.</li><li>Everything else is 48 to 66 ns: the line crosses between two physical cores through a shared cache. One outlier, CPU 0 to 1 at 92 ns, is a reminder that one sample can be noisy.</li></ol></figure>
+<p>Bigger machines show more clusters. The <code>core-to-core-latency</code> README reports medians such as these:</p>
+<ul><li>Intel Xeon Gold 6242: 7.4 ns between hyperthreads of one core, 48 ns within one socket, 136 ns across two sockets.</li><li>AMD Ryzen 9 5950X: 17 ns inside each group of 8 cores and 85 ns between the two groups.</li><li>Apple M1 Pro: 40 ns inside each group of 3 performance cores, 53 ns between the 2 efficiency cores, and about 145 ns across groups, which the README compares to multi-socket latency.</li></ul>
+<p>To name the clusters on Linux, read the topology recalled from cache-hierarchy: <code>shared_cpu_list</code> in each cache's sysfs directory, and <code>core_cpus_list</code> (old name <code>thread_siblings_list</code>) under <code>/sys/devices/system/cpu/cpuN/topology/</code> for SMT siblings.</p>
+<figure><p><strong>Animation: Lesson 4's slowdown with measured C values (Xeon Gold 6242)</strong></p><ol><li>Illustrative h = 1 ns per write and b = 10, so S = k(1 + C/10). Hyperthreads of one core, C = 7.4 ns: S = 3.5 at k = 2. Sharing an L1 keeps transfers cheap.</li><li>Two cores of one socket, C = 48 ns: S = 11.6 at k = 2. Same bug, same code, more than three times worse.</li><li>Two sockets, C = 136 ns: S = 29.2 at k = 2. This is Drepper's 4-socket result versus the mild Core 2 result in lesson 4, now as numbers you can measure.</li></ol></figure>
+<p>Now measure the bug itself. Lesson 1's program, cut to 20 million relaxed <code>fetch_add</code>s per thread on its own counter, run with 1, 2 or 4 threads, with the counters either 8 bytes apart or 128 bytes apart. Five runs each, threads not pinned:</p>
+<pre><code>threads  spacing  ms (5 runs)                        median
+1        128      30.8 30.9 31.4 32.7 36.1           31.4
+2        8        216.6 222.5 225.5 227.5 227.6      225.5
+2        128      31.4 31.4 31.4 31.4 31.5           31.4
+4        8        470.1 470.7 470.8 470.9 472.5      470.8
+4        128      32.8 33.0 33.1 33.1 33.4           33.1</code></pre>
+<p>Packed is 7.2 times slower than padded with 2 threads (range 6.9 to 7.2 across runs) and 14.2 times with 4 (range 14.1 to 14.4). With 4 threads the packed version is also about 3.8 times slower than one thread doing all 80 million adds (123 ms when run).</p>
+<section><p><strong>Predict:</strong> Fit lesson 4's model to those numbers. The padded write costs $h = 33.1 \text{ ms} / 2 \times 10^7 = 1.655$ ns, the measured $C$ is about 55 ns and $k = 4$ gives $S = 14.2$. How many writes $b$ does a core get per visit of the line?</p><details><summary>Answer</summary><p>Solve $S = k(1 + C/(b h))$ for $b$: $14.2 / 4 = 3.55 = 1 + 55 / (1.655\, b)$, so $b = 55 / (1.655 \times 2.55) \approx 13$. The 2-thread run gives $b \approx 13.5$ the same way. So each core gets about 13 atomic adds in before the line is taken away. The worst case $b = 1$ would predict $S = 137$, ten times what was measured. This is a fit of a simplified model on an unpinned, shared machine, not a hardware constant.</p></details></section>
+<p>One more measurement is surprising. On the ARM CPU measured, <code>sysctl hw.cachelinesize</code> reports 128 bytes, and cache-hierarchy's lab on the same chip used 128. Yet with two threads, counters 8, 40 or 48 bytes apart were slow (about 230 ms) while counters 64, 72, 80, 96, 136 or 192 bytes apart were fast (about 33 ms), in three runs of each. The boundary for this atomic test was 64 bytes. No Apple documentation found for this course explains it. The separate atomics-cas course saw the same 64-byte granule on the same chip from another angle: unaligned 8-byte reads tore only where they crossed a 64-byte boundary. Treat it as a measured fact about one test on one chip, and keep padding to 128 on aarch64 as crossbeam does: it is cheap insurance, and other Arm cores differ.</p>
+<aside><strong>Tip:</strong> <p>Rigor for these numbers (warm-up, repetition, reporting spread, frequency changes) is in the separate microbenchmarking-pitfalls course (not a prerequisite); here, the first trial of a ping-pong run was sometimes slower (up to about 65 ns against a median of 55) before the cores settled. Pin threads where the OS allows it, and say so when it does not.</p></aside>
+<aside><strong>Key:</strong> <p>C is not one number per machine. It depends on how far apart the two cores are: same core (SMT), same cluster or cache, another cluster, another socket. Measure it, and remember that the same false-sharing bug can cost several times more on a bigger machine than on your laptop.</p></aside>
+<section><p><strong>Quiz:</strong> A ping-pong between CPUs 3 and 7 reports 13 ns, and between CPUs 3 and 4 reports 53 ns. What is the most likely explanation?</p><ol type="A"><li>CPU 4 is overheating</li><li>CPUs 3 and 7 are two hardware threads of one core and share its L1; 3 and 4 are separate cores</li><li>The benchmark measured memory latency, not cache-to-cache latency</li><li>CPUs 3 and 7 are on different sockets</li></ol><details><summary>Answer</summary><p><strong>CPUs 3 and 7 are two hardware threads of one core and share its L1; 3 and 4 are separate cores</strong>. Hardware threads of one core share the L1, so the line never leaves the core and the hand-off is fastest. Cross-socket would be the slowest pair, not the fastest. Check core_cpus_list (old name thread_siblings_list) to confirm.</p></details></section>
+<section><p><strong>Quiz:</strong> You measure your false-sharing fix on a laptop and see a 2x gain. Production runs on two sockets. What should you expect there?</p><ol type="A"><li>The same 2x, because the bug is in the code</li><li>No gain, because sockets do not share caches</li><li>A larger gain, because the transfer cost C across sockets is several times larger, so the unfixed version is worse there</li><li>A smaller gain, because cross-socket lines are never shared</li></ol><details><summary>Answer</summary><p><strong>A larger gain, because the transfer cost C across sockets is several times larger, so the unfixed version is worse there</strong>. S grows with C. The core-to-core-latency data shows cross-socket transfers about 2 to 3 times slower than within a socket on the Xeons it lists, so the bug costs more there and the fix gains more.</p></details></section>
+<p><a href="/courses/false-sharing/4">← Putting a price on the ping-pong</a>  ·  <a href="/courses/false-sharing/6">Fixing it: pad, align, or stop sharing writes →</a></p>
+</main></div>
+  </body>
+</html>

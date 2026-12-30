@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Fewer bytes per weight: number formats and weight-only quantization (GPU and inference basics, lesson 4) | DevDump</title>
+    <meta name="description" content="The decode floor of the last lesson is a fraction: weight bytes over bandwidth. You cannot change the A100's 2,039 GB/s or LLaMA-7B's 6.7 billion parameters, but you can change how many bytes each parameter takes. Tiny example: four weights 0.12, -0.50, 0.33, 0.07 cost 8 bytes in FP16. Instead…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/study-gpu-and-inference-basics/4" />
+    <meta property="og:title" content="Fewer bytes per weight: number formats and weight-only quantization (GPU and inference basics, lesson 4)" />
+    <meta property="og:description" content="The decode floor of the last lesson is a fraction: weight bytes over bandwidth. You cannot change the A100's 2,039 GB/s or LLaMA-7B's 6.7 billion parameters, but you can change how many bytes each parameter takes. Tiny example: four weights 0.12, -0.50, 0.33, 0.07 cost 8 bytes in FP16. Instead…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/study-gpu-and-inference-basics/4" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/study-gpu-and-inference-basics.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Fewer bytes per weight: number formats and weight-only quantization","url":"https://devdump.katkode.com/courses/study-gpu-and-inference-basics/4","isPartOf":{"@type":"Course","name":"GPU and inference basics","url":"https://devdump.katkode.com/courses/study-gpu-and-inference-basics"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/study-gpu-and-inference-basics.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/study-gpu-and-inference-basics">GPU and inference basics</a> · lesson 4 of 8</p><h1>Fewer bytes per weight: number formats and weight-only quantization</h1>
+<p>The decode floor of the last lesson is a fraction: weight bytes over bandwidth. You cannot change the A100's 2,039 GB/s or LLaMA-7B's 6.7 billion parameters, but you can change how many bytes each parameter takes.</p>
+<p>Tiny example: four weights 0.12, -0.50, 0.33, 0.07 cost 8 bytes in FP16. Instead store one shared FP16 <strong>scale</strong>, the largest magnitude over 7, here $0.50/7\approx0.0714$, and each weight as a 4-bit integer from -8 to 7: round 0.12/0.0714 and so on to get 2, -7, 5, 1. That is 2 bytes of integers plus 2 bytes of scale, 4 bytes in all. Multiplying back gives 0.143, -0.500, 0.357, 0.071: close, not exact.</p>
+<p>That is <strong>quantization</strong>: storing values as small integers plus a scale. Rounding each value to the nearest integer step, as above, is called <strong>round to nearest</strong> (RTN). Bytes per parameter for the common formats:</p>
+<ul><li>FP32: 4 bytes. BF16 or FP16: 2 bytes (both 16-bit floats; BF16 trades mantissa bits for FP32's exponent range).</li><li>FP8 or INT8: 1 byte.</li><li>INT4: 0.5 bytes, plus the scales. One FP16 scale per <strong>group</strong> of 128 weights adds $16/128 = 0.125$ bits, so 4.125 bits per weight.</li></ul>
+<p>The bit layouts of FP8 and FP4 belong to the <em>FP8 and FP4 training</em> course; here only the byte count matters.</p>
+<figure><pre><code class="language-latex">\text{weight bytes} = N\times\frac{\text{bits per weight}}{8},\qquad t_{\text{decode}}\gtrsim\frac{\text{weight bytes}}{\text{bandwidth}}</code></pre><figcaption>The same floor as lesson 3, with the bytes per weight made explicit. N = 6.7 billion for LLaMA-7B.</figcaption></figure>
+<figure><p><strong>Animation: LLaMA-7B on one A100: weight size and batch-1 decode floor per format</strong></p><ol><li>Weight memory in GB: 26.8, 13.4, 6.7 and 3.45. The INT4 bar includes the scales (4.125 bits per weight).</li><li>Decode floor in ms per token at 2,039 GB/s: 13.1, 6.57, 3.29 and 1.69. Each halving of bytes halves the floor.</li><li>The same floor as tokens per second for one user: about 76, 152, 304 and 590. Real kernels reach less (see the measured numbers below).</li></ol></figure>
+<section><p><strong>Predict:</strong> At batch 1, a decode step does about $2N$ FLOPs. On the roofline of lesson 2, where does the point for FP16, INT8 and INT4 weights sit?</p><details><summary>Answer</summary><p>Intensity is FLOPs over bytes. FLOPs stay $2N$; bytes fall from $2N$ to $N$ to about $0.52N$. So intensity goes from <strong>1</strong> to <strong>2</strong> to about <strong>3.9</strong> FLOP/B. The point slides right along the sloped, memory-bound part of the roof and its attainable FLOP/s rises in proportion, from about 2 to about 8 TFLOP/s. It is still far left of the ridge at 153: quantized decode is still memory-bound, just with fewer bytes.</p></details></section>
+<p>How can the matmul use 4-bit weights? In <strong>weight-only quantization</strong> the weights sit in HBM in low-bit form. The kernel loads the packed integers, multiplies them by their scale in registers (<strong>dequantizes</strong>) and does the math in 16-bit; activations stay 16-bit throughout. The write-up of gpt-fast, the PyTorch team's small reference implementation of LLM inference in plain PyTorch, says exactly this of its INT8 path: only the weights are quantized, and the computation itself is still done in BF16. Bytes fall, FLOPs do not, so it helps memory-bound decode and does almost nothing for compute-bound prefill.</p>
+<p>The dequantize step must happen inside the matmul kernel. gpt-fast found INT8 weights without a fused kernel ran slower than FP16; the <em>Kernel fusion</em> course explains why steps left in separate kernels cost extra HBM traffic and launches.</p>
+<p>To speed up prefill you must also quantize the activations, so the multiply itself runs in low precision. With INT8 weights and INT8 activations (W8A8), the A100's INT8 Tensor Cores are rated at 624 TOPS (tera integer operations per second) dense, twice the 312 TFLOP/s of FP16 (not the sparse FP16 624 of lesson 1). That raises the flat part of the roof, which is what a math-bound prefill needs.</p>
+<figure><p><strong>Animation: Batch-1 decode ceiling for LLaMA-7B vs bits per weight</strong></p><ol><li>Tokens per second is inversely proportional to bits per weight. Going from 16 to 8 bits gains 152 tokens/s; going from 8 to 4.125 gains another 286.</li><li>A chip with 3.35 TB/s lifts the whole curve by the bandwidth ratio. Quantization and faster memory multiply together.</li></ol></figure>
+<p>Try it on CPU. The script below applies round to nearest to a random $4096\times4096$ matrix and to one real layer of Qwen2.5-0.5B (a 0.5-billion-parameter open model from Alibaba's Qwen team), as INT8 with one scale per row and as INT4 with one scale per 128 weights, and reports the error of $y = Wx$ relative to $\lVert y\rVert$. It stores the integers unpacked for clarity; the byte count assumes they are packed.</p>
+<figure><pre><code>import torch
+torch.manual_seed(0)
+
+def quantize(W, bits, group):
+    # round to nearest, one FP16 scale per `group` weights of a row
+    qmax = 2 ** (bits - 1) - 1                  # 7 for int4, 127 for int8
+    Wg = W.reshape(W.shape[0], -1, group)
+    scale = (Wg.abs().amax(-1, keepdim=True) / qmax).half()
+    q = torch.clamp(torch.round(Wg / scale.float()), -qmax - 1, qmax)
+    return (q * scale.float()).reshape(W.shape), scale.numel()
+
+def report(name, W):
+    x = torch.randn(W.shape[1])
+    y = W @ x
+    for bits, group in [(8, W.shape[1]), (4, 128)]:
+        Wq, n_scales = quantize(W, bits, group)
+        nbytes = W.numel() * bits / 8 + n_scales * 2
+        err = ((W @ x - Wq @ x).norm() / y.norm()).item()
+        print(f&quot;{name} int{bits} group {group}: &quot;
+              f&quot;{8 * nbytes / W.numel():.3f} bits/weight, &quot;
+              f&quot;{nbytes / (W.numel() * 2):.3f} of FP16 bytes, &quot;
+              f&quot;error of Wx {err:.4f}&quot;)
+
+report(&quot;random 4096x4096&quot;, torch.randn(4096, 4096) * 0.02)
+
+from safetensors import safe_open    # a real layer, if the model is cached
+from huggingface_hub import hf_hub_download
+path = hf_hub_download(&quot;Qwen/Qwen2.5-0.5B&quot;, &quot;model.safetensors&quot;)
+with safe_open(path, &quot;pt&quot;) as f:
+    W = f.get_tensor(&quot;model.layers.0.mlp.down_proj.weight&quot;).float()
+report(f&quot;Qwen2.5-0.5B down_proj {tuple(W.shape)}&quot;, W)</code></pre><figcaption>Round-to-nearest quantization of one matrix. Run with PyTorch 2.15 on CPU; the layer comes from the cached Qwen2.5-0.5B checkpoint.</figcaption></figure>
+<p>Output from the run:</p>
+<pre><code>random 4096x4096 int8 group 4096: 8.004 bits/weight, 0.500 of FP16 bytes, error of Wx 0.0089
+random 4096x4096 int4 group 128: 4.125 bits/weight, 0.258 of FP16 bytes, error of Wx 0.1210
+Qwen2.5-0.5B down_proj (896, 4864) int8 group 4864: 8.003 bits/weight, 0.500 of FP16 bytes, error of Wx 0.0119
+Qwen2.5-0.5B down_proj (896, 4864) int4 group 128: 4.125 bits/weight, 0.258 of FP16 bytes, error of Wx 0.1342</code></pre>
+<p>INT8 with a scale per row costs half the bytes and moves $y$ by about 1%. INT4 with group 128 costs about a quarter of the bytes, but each layer's output moves by 12 to 13% on a random input. Whether the whole model still answers well has to be measured end to end; this per-layer error is what better methods attack.</p>
+<p>Better methods, in one line each:</p>
+<ul><li><a href="https://arxiv.org/abs/2208.07339">LLM.int8()</a>: large models have a few <strong>outlier feature</strong> dimensions; it multiplies those in 16-bit and more than 99.9% of values in 8-bit.</li><li><a href="https://arxiv.org/abs/2210.17323">GPTQ</a>: uses approximate second-order information to choose 3 or 4-bit weights that keep each layer's output close; a 175B model quantizes in about four GPU hours.</li><li><a href="https://arxiv.org/abs/2306.00978">AWQ</a>: protecting about 1% of salient weight channels, found from activation magnitudes, cuts the error; it protects them by scaling, not by keeping them in higher precision.</li></ul>
+<p>The <em>Edge AI</em> course teaches the scale-and-zero-point quantization, per-channel scales and calibration these methods build on (lessons 2 to 4), and works through GPTQ, AWQ and llama.cpp formats for on-device models in lesson 9. Serving engines load such checkpoints directly:</p>
+<figure><pre><code># Hugging Face: the method is read from the checkpoint's config.json
+from transformers import AutoModelForCausalLM
+model = AutoModelForCausalLM.from_pretrained(&quot;TheBloke/zephyr-7B-alpha-AWQ&quot;, device_map=&quot;auto&quot;)
+
+# vLLM
+from vllm import LLM
+llm = LLM(model=&quot;TheBloke/Llama-2-7b-Chat-AWQ&quot;, quantization=&quot;auto_awq&quot;)</code></pre><figcaption>Not run here (needs an NVIDIA GPU). From the Hugging Face quantization overview and vLLM's AutoAWQ page.</figcaption></figure>
+<p>Published measurements show the effect. PyTorch's gpt-fast ran a 7B Llama at batch 1 on an A100-80GB (power-limited to 330 W): 107 tokens/s in 16-bit after compilation, 157.4 with INT8 weight-only quantization (one scale per row) and 202.1 with INT4 (GPTQ, groups of 32 weights). Faster each time, but not 2x and 4x: the floors at those sizes are about 304 and 487 tokens/s. The INT4 floor assumes 5 bits, not 4.5: each group of 32 stores a BF16 scale and a BF16 <strong>zero point</strong>, an offset that lets the 16 integer levels span the group's own minimum to maximum instead of a range centred on zero. That is $4 + 32/32 = 5$ bits per weight. Lesson 8 explains how to read that gap.</p>
+<aside><strong>Warn:</strong> <p>Quality loss depends on the model, the task and the method. gpt-fast saw no perceptible loss from INT8 weights but a measurable one at INT4, and Databricks warns that naive quantization can degrade quality substantially. Measure perplexity and a downstream task before shipping.</p></aside>
+<aside><strong>Key:</strong> <p>Decode time per token is about weight bytes over bandwidth, so halving bits per weight roughly halves it. Weight-only quantization cuts bytes, not FLOPs: it speeds decode, not prefill.</p></aside>
+<section><p><strong>Quiz:</strong> LLaMA-7B moves from FP16 to INT4 weight-only quantization on an A100. Roughly what happens to the time to first token for a 4,000-token prompt?</p><ol type="A"><li>It drops about 4x, like the decode floor</li><li>Almost nothing: prefill needs about 53.6 TFLOP, about 172 ms of math, and weight reads (6.6 ms in FP16) were already hidden under it</li><li>It doubles, because dequantizing costs extra FLOPs</li><li>It drops 2x, because INT4 math is twice as fast</li></ol><details><summary>Answer</summary><p><strong>Almost nothing: prefill needs about 53.6 TFLOP, about 172 ms of math, and weight reads (6.6 ms in FP16) were already hidden under it</strong>. Prefill of 4,000 tokens is $2\times6.7\times10^9\times4000\approx53.6$ TFLOP, about 172 ms at 312 TFLOP/s. Reading the weights took only 6.6 ms in FP16 and is overlapped with that math. Weight-only INT4 still computes in 16-bit, so the math is unchanged. Speeding up prefill needs low-precision compute: W8A8 on an A100, or FP8 on Hopper and newer GPUs.</p></details></section>
+<section><p><strong>Quiz:</strong> A capacity script estimates INT4 weight memory as parameters x 0.5 bytes. For LLaMA-7B quantized with one FP16 scale per 32 weights, what does it miss?</p><ol type="A"><li>Nothing: scales are stored in host memory</li><li>The KV cache, which is part of the weights</li><li>INT4 is padded to 8 bits in HBM, so it is really 6.7 GB</li><li>The scales: 16/32 = 0.5 extra bits per weight, so 4.5 bits and about 3.77 GB, not 3.35 GB</li></ol><details><summary>Answer</summary><p><strong>The scales: 16/32 = 0.5 extra bits per weight, so 4.5 bits and about 3.77 GB, not 3.35 GB</strong>. Each group of 32 weights carries a 16-bit scale, 0.5 extra bits per weight. That is 12.5% more bytes, and also a 12.5% slower decode floor. Smaller groups are more accurate and cost more. Storing a 16-bit zero point per group as well, as gpt-fast's INT4 does, adds another 0.5 bits: 5 bits, about 4.19 GB.</p></details></section>
+<p><a href="/courses/study-gpu-and-inference-basics/3">← Prefill and decode: FLOPs and bytes per generated token</a>  ·  <a href="/courses/study-gpu-and-inference-basics/5">The KV cache: why memory grows with every token →</a></p>
+</main></div>
+  </body>
+</html>

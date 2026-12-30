@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>mimalloc: three free lists per page (jemalloc, mimalloc and tcmalloc internals, lesson 3) | DevDump</title>
+    <meta name="description" content="mimalloc's starting observation (Leijen, Zorn and de Moura, Microsoft Research technical report MSR-TR-2019-18): one free list per size class lets a program's consecutive allocations land all over the heap, which hurts locality. Its fix is free list sharding: a free list per mimalloc page, where a…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/jemalloc-mimalloc-tcmalloc/3" />
+    <meta property="og:title" content="mimalloc: three free lists per page (jemalloc, mimalloc and tcmalloc internals, lesson 3)" />
+    <meta property="og:description" content="mimalloc's starting observation (Leijen, Zorn and de Moura, Microsoft Research technical report MSR-TR-2019-18): one free list per size class lets a program's consecutive allocations land all over the heap, which hurts locality. Its fix is free list sharding: a free list per mimalloc page, where a…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/jemalloc-mimalloc-tcmalloc/3" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/jemalloc-mimalloc-tcmalloc.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"mimalloc: three free lists per page","url":"https://devdump.katkode.com/courses/jemalloc-mimalloc-tcmalloc/3","isPartOf":{"@type":"Course","name":"jemalloc, mimalloc and tcmalloc internals","url":"https://devdump.katkode.com/courses/jemalloc-mimalloc-tcmalloc"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/jemalloc-mimalloc-tcmalloc.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/jemalloc-mimalloc-tcmalloc">jemalloc, mimalloc and tcmalloc internals</a> · lesson 3 of 8</p><h1>mimalloc: three free lists per page</h1>
+<p>mimalloc's starting observation (Leijen, Zorn and de Moura, Microsoft Research technical report MSR-TR-2019-18): one free list per size class lets a program's consecutive allocations land all over the heap, which hurts locality. Its fix is <strong>free list sharding</strong>: a free list <em>per mimalloc page</em>, where a page holds blocks of one size and is usually <strong>64 KiB</strong> for small objects. malloc keeps allocating inside one page until it is exhausted, so things allocated close in time sit close in memory.</p>
+<p>The report says that in the compiler for Lean (a theorem prover and functional programming language whose runtime allocates many small objects), replacing a single free list with a free list per page alone gave over 25 percent speedups on some benchmarks with a 1 GiB heap.</p>
+<p>Each page then shards its free list once more, into <strong>three lists</strong>:</p>
+<ol><li><code>free</code>: blocks malloc pops from. Only the owning thread touches it.</li><li><code>local_free</code>: blocks the owning thread frees. They are <em>not</em> pushed onto <code>free</code>.</li><li><code>thread_free</code>: blocks other threads free, pushed with an atomic compare-and-swap (CAS): the processor replaces the list head with the new block only if the head still holds the value the thread read, and otherwise the thread rereads and retries.</li></ol>
+<p>Pages belong to one thread's heap, so the owner never needs a lock. Splitting off <code>local_free</code> looks pointless until you see what it buys: <code>free</code> is guaranteed to run empty after a bounded number of allocations, which forces a visit to the slow path on a regular <strong>cadence</strong>.</p>
+<figure><p><strong>Animation: One mimalloc page with 6 blocks, three free lists</strong></p><ol><li>A fresh page: every block is on free. (Simplified: real small pages hold hundreds or thousands of blocks; 64 KiB of 48-byte blocks is 1,365.)</li><li>The owner mallocs 3 times. Each malloc is one load, one null test and one pop from free. b0, b1, b2 are in use.</li><li>The owner frees b1. It goes on local_free, not free, with a plain store: no atomics.</li><li>Another thread frees b0. It cannot touch the owner's lists, so it pushes b0 onto thread_free with one CAS. Threads freeing into different pages never contend.</li><li>Three more mallocs take b3, b4, b5. free is now empty even though two blocks are reusable: they sit on the other lists.</li><li>The next malloc finds free empty and takes the slow path: thread_free is swapped out atomically and put in front of local_free, and the combined list becomes free. b0 is returned; b1 waits on free.</li></ol></figure>
+<figure><pre><code>// Fast paths, after the mimalloc technical report (simplified)
+void* malloc_small(size_t n) {               // 0 &lt; n &lt;= 1024
+  heap_t*  heap  = tlb;                      // thread-local heap
+  page_t*  page  = heap-&gt;pages_direct[(n + 7) &gt;&gt; 3];
+  block_t* block = page-&gt;free;
+  if (block == NULL) return malloc_generic(heap, n);  // slow path
+  page-&gt;free = block-&gt;next;
+  page-&gt;used++;
+  return block;
+}
+
+void free(void* p) {
+  segment_t* seg  = (segment_t*)((uintptr_t)p &amp; ~(SEGMENT_SIZE - 1));
+  page_t*    page = &amp;seg-&gt;pages[((uintptr_t)p - (uintptr_t)seg) &gt;&gt; seg-&gt;page_shift];
+  block_t*   b    = (block_t*)p;
+  if (thread_id() == seg-&gt;thread_id) {       // local free: plain stores
+    b-&gt;next = page-&gt;local_free;
+    page-&gt;local_free = b;
+    page-&gt;used--;
+  } else {                                   // remote free: one CAS loop
+    atomic_push(&amp;page-&gt;thread_free, b);
+  }
+}</code></pre><figcaption>One branch on each fast path. The segment is found by masking the pointer, the page by a shift. The report's pages_direct is today's pages_free_direct (lesson 1).</figcaption></figure>
+<p><code>free</code> must find a page's metadata from a bare pointer. In the report's layout (mimalloc v1), pages live in <strong>segments</strong> of 4 MiB aligned to 4 MiB, and the segment header holds the page descriptors. Clearing the low 22 bits of any pointer gives its segment; the offset shifted right by 16 (64 KiB pages) gives the page index.</p>
+<p>Worked example: <code>p = 0x7f3a12c4d3a0</code>. Masking gives segment <code>0x7f3a12c00000</code>; the offset is <code>0x4d3a0</code>, and <code>0x4d3a0 &gt;&gt; 16 = 4</code>, so <code>p</code> is in page 4. Large and huge pages use shift 22, so their index is always 0: one formula with no special case.</p>
+<p>Later versions keep the three lists but changed the OS layer: v2 uses 32 MiB segments built from 64 KiB slices, and v3 drops segments for arenas plus a <strong>page map</strong> that maps each arena slice of address space (64 KiB by default) to its page.</p>
+<section><p><strong>Quiz:</strong> The report prints the segment computation as <code>(uintptr_t)p &amp; ~(4*MB)</code>. For <code>p = 0x7f3a12c4d3a0</code>, what goes wrong?</p><ol type="A"><li>Nothing, it equals 0x7f3a12c00000</li><li>It clears only bit 22, giving 0x7f3a1284d3a0, an address in the middle of the segment rather than its start</li><li>It clears every bit above bit 22</li><li>It rounds p up to the next segment</li></ol><details><summary>Answer</summary><p><strong>It clears only bit 22, giving 0x7f3a1284d3a0, an address in the middle of the segment rather than its start</strong>. <code>~(4*MB)</code> is all ones except bit 22. Masking with it clears one bit, and p happens to have bit 22 set, so the result is 0x7f3a1284d3a0: not even aligned. The intended mask is <code>~(4*MB - 1)</code>, which clears the low 22 bits and gives 0x7f3a12c00000. Alignment masks are always size minus one.</p></details></section>
+<p>The slow path, <code>malloc_generic</code>, does all the batched work in one place. It atomically swaps <code>thread_free</code> to empty, links those blocks in front of <code>local_free</code>, moves the combined list to <code>free</code>, frees pages whose blocks are all free, calls an optional deferred-free hook, and if needed takes a fresh page. Because <code>local_free</code> guarantees <code>free</code> empties regularly, this runs on a predictable cadence even in a loop that frees and reallocates the same block forever. The report's authors use that cadence for deferred reference-count decrements in the Lean and Koka runtimes (Koka is a research functional language from Microsoft Research) and as a deterministic heartbeat.</p>
+<p>Remote frees are batched for free as well: the owner collects the whole <code>thread_free</code> list with a single atomic swap, however many threads pushed onto it.</p>
+<figure><p><strong>Animation: A cross-thread free in mimalloc</strong></p><ol><li>Thread A allocates from its own page by popping free. No atomics are involved.</li><li>Thread B frees two of those blocks. Each free is a CAS loop on this page's thread_free head, the only contended word, and only for frees into this page.</li><li>A's free list runs dry. In the slow path A swaps thread_free to NULL in one atomic step and appends both blocks to free: two remote frees cost A one atomic.</li></ol></figure>
+<p>One more case: if a page is <strong>full</strong>, mimalloc moves it to a separate full list so the slow path does not rescan it (the report describes a run of the gcc benchmark, the GNU C compiler, from SPEC CPU, the standard processor benchmark suite, with over 18,000 full pages). A remote free into a full page must then tell the owner the page has space again. mimalloc encodes a small state in the low bits of the <code>thread_free</code> pointer; in the delayed state the first remote free goes onto the owning heap's delayed-free list instead, and the state then returns to normal, so only one free per page pays that extra cost. That is the report's design. In v3 a full page is usually <strong>abandoned</strong> instead: its thread gives up ownership and the page waits in the arena, where a later free or a search for a fresh page reclaims it (by default only for its original heap). That is why the lab in lesson 8 counts many abandoned pages while every thread is still alive.</p>
+<aside><strong>Key:</strong> <p>mimalloc replaces a per-thread cache with ownership: the thread that owns a page allocates and frees into it with plain loads and stores, and everyone else uses a per-page atomic list that the owner drains in batches.</p></aside>
+<section><p><strong>Quiz:</strong> A loop does <code>p = malloc(48); free(p);</code> a billion times on one thread. Without <code>local_free</code> (frees pushed straight onto <code>free</code>), what would mimalloc lose?</p><ol type="A"><li>The guarantee that the slow path runs regularly, so remote frees and deferred work could wait forever</li><li>Correctness: blocks would be handed out twice</li><li>Locality, because blocks would come from other pages</li><li>Nothing; local_free exists only for debugging</li></ol><details><summary>Answer</summary><p><strong>The guarantee that the slow path runs regularly, so remote frees and deferred work could wait forever</strong>. With one list, the same block is pushed and popped forever and free never empties, so malloc_generic never runs. thread_free would never be collected and deferred-free callbacks would never fire. local_free makes free run dry after a bounded number of allocations.</p></details></section>
+<p><a href="/courses/jemalloc-mimalloc-tcmalloc/2">← jemalloc: arenas, tcache, bitmap slabs and decay purging</a>  ·  <a href="/courses/jemalloc-mimalloc-tcmalloc/4">tcmalloc: per-CPU slabs, the middle-end and spans →</a></p>
+</main></div>
+  </body>
+</html>

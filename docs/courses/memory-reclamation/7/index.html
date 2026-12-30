@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>RCU in practice: protected lists, call_rcu and rcu_barrier (Memory reclamation: epochs, hazard pointers, RCU, lesson 7) | DevDump</title>
+    <meta name="description" content="Lesson 6 protected one global pointer. Most kernel RCU protects lists. The best-known case is the list of every process in the system: foreachprocess() walks it under rcureadlock() while processes are created and exit in parallel, and an exiting task is unlinked under tasklistlock and freed later…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/memory-reclamation/7" />
+    <meta property="og:title" content="RCU in practice: protected lists, call_rcu and rcu_barrier (Memory reclamation: epochs, hazard pointers, RCU, lesson 7)" />
+    <meta property="og:description" content="Lesson 6 protected one global pointer. Most kernel RCU protects lists. The best-known case is the list of every process in the system: foreachprocess() walks it under rcureadlock() while processes are created and exit in parallel, and an exiting task is unlinked under tasklistlock and freed later…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/memory-reclamation/7" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/memory-reclamation.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"RCU in practice: protected lists, call_rcu and rcu_barrier","url":"https://devdump.katkode.com/courses/memory-reclamation/7","isPartOf":{"@type":"Course","name":"Memory reclamation: epochs, hazard pointers, RCU","url":"https://devdump.katkode.com/courses/memory-reclamation"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/memory-reclamation.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/memory-reclamation">Memory reclamation: epochs, hazard pointers, RCU</a> · lesson 7 of 10</p><h1>RCU in practice: protected lists, call_rcu and rcu_barrier</h1>
+<p>Lesson 6 protected one global pointer. Most kernel RCU protects <strong>lists</strong>. The best-known case is the list of every process in the system: <code>for_each_process()</code> walks it under <code>rcu_read_lock()</code> while processes are created and exit in parallel, and an exiting task is unlinked under <code>tasklist_lock</code> and freed later with <code>call_rcu()</code>.</p>
+<p>The tiny example for this lesson: a list A, B, C, D, a reader currently standing on B, and an updater that deletes B. The reader must be able to finish its walk, and B must not be freed until it has.</p>
+<p>The kernel's RCU list API, from <code>rculist.h</code> and the kernel's listRCU guide:</p>
+<ul><li><strong>Readers</strong> use <code>list_for_each_entry_rcu()</code> inside <code>rcu_read_lock()</code>. It is the ordinary iterator plus <code>READ_ONCE()</code> loads and debug checks that complain when it is used outside a read-side critical section.</li><li><strong>Updaters</strong> use <code>list_add_rcu()</code>, <code>list_add_tail_rcu()</code>, <code>list_del_rcu()</code> and <code>list_replace_rcu()</code>, and still exclude each other with a lock (or another rule, such as a single updater). The <code>_rcu</code> forms add the memory barriers weakly ordered CPUs need.</li><li><code>list_add_rcu()</code> fills in the new entry's own pointers first and only then publishes it with <code>rcu_assign_pointer()</code>, so a reader that finds the entry sees it complete.</li><li><code>list_replace_rcu(old, new)</code> swaps a modified copy in for one entry: read, copy, update on a single element.</li></ul>
+<figure><p><strong>Animation: list_del_rcu(B) while a reader stands on B</strong></p><ol><li>A reader inside rcu_read_lock() walks the list with list_for_each_entry_rcu() and has just arrived at B. Its pointer to B is private: nothing in the list records it.</li><li>The updater takes its lock and calls list_del_rcu(B): A.next now skips to C (and C.prev back to A). New readers can no longer find B.</li><li>list_del_rcu poisons only B.prev. B.next still points to C, so the reader already on B steps to C and finishes a normal walk. Poisoning next would crash it.</li><li>The updater must not free B yet. It queues call_rcu on B's embedded rcu_head, which returns at once; the callback will run after a grace period, when every reader that might hold B has finished.</li><li>After the grace period the callback runs and frees B. The list is A, C, D.</li></ol></figure>
+<figure><pre><code>static inline void __list_add_rcu(struct list_head *new,
+		struct list_head *prev, struct list_head *next)
+{
+	if (!__list_add_valid(new, prev, next))
+		return;
+
+	new-&gt;next = next;
+	new-&gt;prev = prev;
+	rcu_assign_pointer(list_next_rcu(prev), new);
+	next-&gt;prev = new;
+}
+
+/* ... we can not poison the forward pointers that may still be
+ * used for walking the list. ... */
+static inline void list_del_rcu(struct list_head *entry)
+{
+	__list_del_entry(entry);
+	entry-&gt;prev = LIST_POISON2;
+}</code></pre><figcaption>From include/linux/rculist.h (Linux kernel source, not run). Insertion initializes before it publishes; deletion unlinks and poisons only the backward pointer.</figcaption></figure>
+<figure><pre><code>struct foo {
+        struct list_head list;
+        int key;
+        struct rcu_head rcu;              /* handle for call_rcu */
+};
+static LIST_HEAD(foo_list);
+static DEFINE_SPINLOCK(foo_lock);         /* updaters only */
+
+bool foo_present(int key)                 /* reader: no lock, no writes */
+{
+        struct foo *p;
+        bool found = false;
+
+        rcu_read_lock();
+        list_for_each_entry_rcu(p, &amp;foo_list, list)
+                if (p-&gt;key == key) { found = true; break; }
+        rcu_read_unlock();
+        return found;
+}
+
+static void foo_free_cb(struct rcu_head *rp)
+{
+        kfree(container_of(rp, struct foo, rcu));
+}
+
+void foo_del(struct foo *p)               /* updater */
+{
+        spin_lock(&amp;foo_lock);
+        list_del_rcu(&amp;p-&gt;list);           /* readers may still be on p */
+        spin_unlock(&amp;foo_lock);
+        call_rcu(&amp;p-&gt;rcu, foo_free_cb);   /* same as: kfree_rcu(p, rcu); */
+}</code></pre><figcaption>Kernel code in the pattern of the kernel's whatisRCU, listRCU and rcubarrier documents; not run (it needs a kernel module build).</figcaption></figure>
+<p>Three details in that code are the asynchronous-free API:</p>
+<ul><li><code>struct rcu_head</code> is embedded in the object. <code>call_rcu(head, func)</code> queues it and returns immediately, so it is safe even in interrupt context; after a grace period RCU calls <code>func(head)</code>.</li><li>The callback receives a pointer to the <code>rcu_head</code>, not to the object. <code>container_of(ptr, type, member)</code> subtracts the member's offset to recover the enclosing <code>struct foo</code>.</li><li>Callbacks may run in softirq context (deferred interrupt work that runs outside any task, so it cannot sleep), so they must not block. When the callback would only call <code>kfree()</code>, <code>kfree_rcu(p, rcu)</code> does it for you; <code>kfree_rcu_mightsleep(p)</code> needs no <code>rcu_head</code> but may sleep, falling back to <code>synchronize_rcu()</code> if allocation fails.</li></ul>
+<p>Callbacks create a lifecycle problem. Suppose a module (kernel code that can be loaded and unloaded) has callbacks still queued when it is unloaded: when they run, they jump into code that no longer exists.</p>
+<p><code>synchronize_rcu()</code> does not fix this. It waits for a grace period, meaning for <strong>readers</strong>, not for queued callbacks to finish, and under heavy callback load RCU may defer callbacks, as real-time kernels must. <code>rcu_barrier()</code> is the opposite: it waits until every callback already queued has <strong>run</strong>, and it does not imply a grace period; with nothing queued it may return immediately. The documented module-exit recipe:</p>
+<ol><li>Stop posting new callbacks.</li><li>Call <code>rcu_barrier()</code>.</li><li>Allow the module to unload.</li></ol>
+<p>SRCU has its own <code>srcu_barrier()</code>, one call per <code>srcu_struct</code> the module used.</p>
+<figure><p><strong>Animation: synchronize_rcu waits for readers, rcu_barrier for callbacks</strong></p><ol><li>Schematic, not to scale. At step 1 the module's last delete queues call_rcu(cb). cb lives in the module's code. The grace period it waits for starts.</li><li>Exit calls synchronize_rcu() at step 2. It must wait for a full grace period that starts after the call, ending at step 7. Meanwhile cb is ready at 4 but deferred under callback load.</li><li>synchronize_rcu() returns at 7 and the module unloads. cb finally runs at 8 and jumps into freed module code: a crash.</li><li>The fix: stop new call_rcu, then rcu_barrier(), which returns only after every queued callback has run, here just after step 8. Unloading after that is safe.</li></ol></figure>
+<aside><strong>Warn:</strong> <p><code>rcu_barrier()</code> and <code>synchronize_rcu()</code> answer different questions and neither implies the other: &quot;have all readers that might see the old data finished?&quot; versus &quot;have all my queued callbacks finished?&quot;. The C++26 RCU proposal keeps the same pair, <code>std::rcu_synchronize()</code> and <code>std::rcu_barrier()</code>, and says the same.</p></aside>
+<aside><strong>Key:</strong> <p>Readers walk with list_for_each_entry_rcu under rcu_read_lock. Updaters serialize among themselves, unlink with list_del_rcu (which keeps next intact) and free with call_rcu or kfree_rcu. Before unloading code that owns callbacks, call rcu_barrier.</p></aside>
+<section><p><strong>Quiz:</strong> An updater does <code>list_del_rcu(&amp;e-&gt;list); e-&gt;key = 99; list_add_rcu(&amp;e-&gt;list, &amp;other_list);</code> with no grace period in between. What can a concurrent reader see?</p><ol type="A"><li>Nothing unusual, because list_add_rcu publishes with release order</li><li>Only a stale key, which is harmless</li><li>A deadlock, because the reader holds rcu_read_lock</li><li>A reader standing on e may see key 99 and follow e's next pointer into other_list, finishing its walk in the wrong list</li></ol><details><summary>Answer</summary><p><strong>A reader standing on e may see key 99 and follow e's next pointer into other_list, finishing its walk in the wrong list</strong>. Reuse is a form of reclamation. Readers that reached e before the delete may still be on it until a grace period ends. Changing it in place breaks the copy-then-publish rule and its next field now leads into the other list. Wait with synchronize_rcu() (or copy) before reusing an element.</p></details></section>
+<section><p><strong>Quiz:</strong> A reader walks the list with plain <code>list_for_each_entry()</code> instead of the <code>_rcu</code> form, inside <code>rcu_read_lock()</code>. What does it lose?</p><ol type="A"><li>Nothing, since rcu_read_lock already orders every load</li><li>The protection from reclamation: entries may be freed under it</li><li>The READ_ONCE loads and the debug checks, so each next pointer is no longer guaranteed to be loaded exactly once, and misuse is not reported</li><li>The update-side lock</li></ol><details><summary>Answer</summary><p><strong>The READ_ONCE loads and the debug checks, so each next pointer is no longer guaranteed to be loaded exactly once, and misuse is not reported</strong>. Reclamation protection comes from the critical section. The _rcu iterator adds READ_ONCE() so each pointer is loaded exactly once, plus lockdep-style diagnostics. The same applies to a single pointer read without rcu_dereference().</p></details></section>
+<section><p><strong>Quiz:</strong> A notifier callback sometimes needs to sleep on a mutex while it walks an RCU-protected list. What should it use?</p><ol type="A"><li>rcu_read_lock(), since sleeping is only discouraged</li><li>SRCU: srcu_read_lock() on a dedicated srcu_struct, where sleeping is allowed</li><li>rcu_barrier() before sleeping</li><li>kfree_rcu_mightsleep()</li></ol><details><summary>Answer</summary><p><strong>SRCU: srcu_read_lock() on a dedicated srcu_struct, where sleeping is allowed</strong>. Blocking inside rcu_read_lock() is illegal. Sleepable RCU was introduced for exactly this case, readers that almost never sleep but sometimes must, and the next lesson covers how it works.</p></details></section>
+<p><a href="/courses/memory-reclamation/6">← RCU: publish a new version, free the old after a grace period</a>  ·  <a href="/courses/memory-reclamation/8">How RCU detects grace periods: Tree RCU, preemption, SRCU, liburcu →</a></p>
+</main></div>
+  </body>
+</html>

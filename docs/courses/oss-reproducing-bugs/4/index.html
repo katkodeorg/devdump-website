@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>No traceback: segfaults, sanitizers and asynchronous CUDA errors (Reproducing bugs: minimal repros, delta debugging and git bisect, lesson 4) | DevDump</title>
+    <meta name="description" content="Lesson 3 said a smaller repro must keep the same exception type and message. Some failures have neither. Run this script and the terminal shows nothing at all; the only evidence is the exit status, the small number a process hands back when it ends, which the shell stores and echo can print right…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/oss-reproducing-bugs/4" />
+    <meta property="og:title" content="No traceback: segfaults, sanitizers and asynchronous CUDA errors (Reproducing bugs: minimal repros, delta debugging and git bisect, lesson 4)" />
+    <meta property="og:description" content="Lesson 3 said a smaller repro must keep the same exception type and message. Some failures have neither. Run this script and the terminal shows nothing at all; the only evidence is the exit status, the small number a process hands back when it ends, which the shell stores and echo can print right…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/oss-reproducing-bugs/4" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/oss-reproducing-bugs.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"No traceback: segfaults, sanitizers and asynchronous CUDA errors","url":"https://devdump.katkode.com/courses/oss-reproducing-bugs/4","isPartOf":{"@type":"Course","name":"Reproducing bugs: minimal repros, delta debugging and git bisect","url":"https://devdump.katkode.com/courses/oss-reproducing-bugs"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/oss-reproducing-bugs.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/oss-reproducing-bugs">Reproducing bugs: minimal repros, delta debugging and git bisect</a> · lesson 4 of 8</p><h1>No traceback: segfaults, sanitizers and asynchronous CUDA errors</h1>
+<p>Lesson 3 said a smaller repro must keep the <em>same</em> exception type and message. Some failures have neither. Run this script and the terminal shows nothing at all; the only evidence is the <strong>exit status</strong>, the small number a process hands back when it ends, which the shell stores and <code>echo</code> can print right after the run.</p>
+<figure><pre><code>cat crash.py
+# import ctypes
+#
+# def fill_header(addr):
+#     ctypes.memset(addr, 0, 16)   # stands in for a buggy C extension
+#
+# def load(path):
+#     fill_header(0)               # a NULL pointer reaches native code
+#
+# load(&quot;model.bin&quot;)
+
+python3.12 crash.py; echo &quot;exit=$?&quot;
+# exit=139
+
+python3.12 -c &quot;import subprocess; print(subprocess.run(['python3.12', 'crash.py']).returncode)&quot;
+# -11</code></pre><figcaption>Real output. ctypes.memset writes to address 0, so the process is killed by signal 11 before Python can print a traceback.</figcaption></figure>
+<p>Native code (C, C++, CUDA) that touches memory it does not own is stopped by the operating system with a <strong>signal</strong>, here SIGSEGV (signal 11, segmentation fault). A process killed by signal N gets no chance to print a Python error. <a href="https://pubs.opengroup.org/onlinepubs/9799919799/utilities/V3_chap02.html">POSIX</a> requires the shell to report a command killed by a signal with a status above 128, and common shells use 128 + N: 139 for SIGSEGV, 134 for SIGABRT (signal 6, sent by <code>abort()</code>). Python's <a href="https://docs.python.org/3/library/subprocess.html">subprocess</a> docs report the same death as the negative number -11.</p>
+<p>For a crash, the <strong>failure signature</strong> you preserve while shrinking is therefore the signal plus where it happened: the innermost frames of the stack. Getting those frames is the first job.</p>
+<p>For the Python part of the stack, use the standard library's <strong>faulthandler</strong>. Enable it with <code>python -X faulthandler</code>, the <code>PYTHONFAULTHANDLER</code> environment variable, or <code>faulthandler.enable()</code> at the top of the script. Its docs say it installs handlers for SIGSEGV, SIGFPE, SIGABRT, SIGBUS and SIGILL and dumps the Python traceback when one arrives. Because it runs inside a crashing process the dump is minimal: file name, function name and line number only, most recent call first.</p>
+<figure><pre><code>python3.12 -X faulthandler crash.py; echo &quot;exit=$?&quot;
+# Fatal Python error: Segmentation fault
+#
+# Current thread 0x00000001fc78e1c0 (most recent call first):
+#   File &quot;.../crash.py&quot;, line 4 in fill_header
+#   File &quot;.../crash.py&quot;, line 7 in load
+#   File &quot;.../crash.py&quot;, line 9 in &lt;module&gt;
+# exit=139</code></pre><figcaption>Real output, paths shortened. The top frame's function, fill_header, plus exit status 139 is the signature to keep while shrinking; match the function, not line 4, because lines move as you cut.</figcaption></figure>
+<p>For the native frames below Python you need a debugger, as in the reading-codebases course. With gdb the pattern is <code>gdb --args python3 repro.py</code>, then <code>run</code>, then <code>bt</code> when it stops. A <strong>backtrace</strong> prints one line per frame starting from frame zero, the innermost function that was running, followed by its caller. On Linux a crash can also leave a <strong>core file</strong>, a snapshot of the process memory that a debugger can open later; <a href="https://man7.org/linux/man-pages/man5/core.5.html">core(5)</a> explains when one is written (the <code>ulimit -c</code> size limit, and <code>/proc/sys/kernel/core_pattern</code>, which on systems using systemd may pipe it to systemd-coredump). On macOS the same steps use lldb: <code>lldb -- python3 repro.py</code>, then <code>run</code>, then <code>bt</code>. Paste the top frames of the backtrace into the report as text.</p>
+<section><p><strong>Predict:</strong> Your bisect test is simply <code>git bisect run python3 app.py</code>, and at bad commits app.py segfaults. <code>git bisect run</code> (taught in lesson 6) runs your command at each commit it checks and treats exit 0 as good, 1 to 127 as bad (125 as skip) and anything else as an error. What does git do at the first bad commit it tests?</p><details><summary>Answer</summary><p><strong>It aborts the whole bisect.</strong> Real output from a throwaway repo (interpreter path shortened):</p>
+<pre><code>error:  'python3.12' 'app.py' died of signal 11
+error: bisect run failed: exit code 139 from ''python3.12' 'app.py'' is &lt; 0 or &gt;= 128</code></pre>
+<p>Lesson 6's rule is that only 0 (good), 1 to 127 (bad, except 125) and 125 (skip) mean something to <code>git bisect run</code>. A crash's 128 + N status is outside that range, so wrap the command in a script that turns the crash into exit 1.</p></details></section>
+<figure><pre><code>#!/bin/sh
+# test_crash.sh: map a crash to codes git bisect understands
+python3 -X faulthandler app.py
+status=$?
+if [ &quot;$status&quot; -eq 0 ]; then exit 0; fi     # ran cleanly: good
+if [ &quot;$status&quot; -eq 139 ]; then exit 1; fi   # 128 + 11 = SIGSEGV: the bug, bad
+exit 125                                    # some other failure: skip
+
+# git bisect run ./test_crash.sh
+# ...
+# 382fe5d9d3aca8dc85a75bc4b76ee7943048785b is the first bad commit
+# bisect found first bad commit</code></pre><figcaption>Run on an 8-commit throwaway repo where commit c5 introduced the segfault: the wrapped script finds c5. Match the exact signal, not just any non-zero status.</figcaption></figure>
+<p>A worse case is memory corruption that does <em>not</em> crash. The C function below has an off-by-one loop: it reads one int past the end of <code>x</code> and writes one past the end of <code>out</code>. Built normally it printed the right answer and exited 0, so there was nothing to report and nothing to bisect. <strong>AddressSanitizer</strong> (ASan), which the C prerequisite course introduced, fixes that. Its docs describe it as a compiler instrumentation module plus a run-time library that detects out-of-bounds accesses to heap, stack and globals, use-after-free, and double free, with a typical slowdown of 2x. Compile and link with <code>-fsanitize=address</code>; the docs suggest <code>-O1</code> or higher for speed and <code>-fno-omit-frame-pointer</code> for better stack traces.</p>
+<figure><pre><code>/* prefix.c: out[i] = x[0] + ... + x[i] */
+void prefix_sum(const int *x, int *out, int n) {
+    int acc = 0;
+    for (int i = 0; i &lt;= n; i++) {   /* bug: should be i &lt; n */
+        acc += x[i];
+        out[i] = acc;
+    }
+}   /* main() mallocs x and out with 8 ints each and prints out[7] */
+
+$ cc -O1 -g prefix.c -o plain &amp;&amp; ./plain; echo &quot;exit=$?&quot;
+last = 36
+exit=0
+$ cc -O1 -g -fsanitize=address -fno-omit-frame-pointer prefix.c -o asan &amp;&amp; ./asan
+==13660==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x603000001cb0 ...
+READ of size 4 at 0x603000001cb0 thread T0
+    #0 0x000104d18a0c in prefix_sum prefix.c:8
+    #1 0x000104d18a0c in main prefix.c:18
+0x603000001cb0 is located 0 bytes after 32-byte region [0x603000001c90,0x603000001cb0)
+SUMMARY: AddressSanitizer: heap-buffer-overflow prefix.c:8 in prefix_sum
+==13660==ABORTING</code></pre><figcaption>Real output with Apple clang (report and file trimmed: in the full prefix.c, line 8 is acc += x[i] and line 18 is the call in main). The plain build hides the bug; the ASan build names the kind of error, the exact line and the allocation it overran.</figcaption></figure>
+<figure><p><strong>Animation: An off-by-one read, without and with AddressSanitizer</strong></p><ol><li>malloc gave x 32 bytes: 8 ints at indices 0 to 7. Index 8 and beyond belong to something else. The loop runs i from 0 to n inclusive, one step too far.</li><li>i = 7 is the last legal element. A correct loop (i &lt; n) would stop here.</li><li>Plain build: i = 8 reads whatever bytes follow the buffer and writes out[8] past its end. Nothing checks. It printed last = 36 (correct) and exited 0.</li><li>ASan build: the bytes after each allocation are a poisoned redzone (shown as rz). The first touch stops the program: heap-buffer-overflow, READ of size 4, 0 bytes after a 32-byte region, prefix.c:8.</li></ol></figure>
+<p>ASan's report is a perfect failure signature: grep for <code>heap-buffer-overflow</code> and the function, <code>in prefix_sum</code>, in an interestingness or bisect script. Do not match the line number: <code>prefix.c:8</code> moves as soon as a reducer deletes a line above it or a commit edits the file. Its exit status needs care. The sanitizer flags reference gives <code>exitcode</code> a default of 1 and says <code>abort_on_error</code> defaults to false except on Darwin (macOS), where it is true (the sanitizer source also sets it on other Apple platforms and Android). That is why the macOS run above ended with ABORTING and status 134; with <code>ASAN_OPTIONS=abort_on_error=0</code> the same binary exited 1. Map both explicitly in a bisect script.</p>
+<p>Two siblings use the same flag style: <a href="https://clang.llvm.org/docs/UndefinedBehaviorSanitizer.html">UndefinedBehaviorSanitizer</a> (<code>-fsanitize=undefined</code>) reports problems such as signed integer overflow as <code>runtime error:</code> lines, and <strong>ThreadSanitizer</strong> (<code>-fsanitize=thread</code>) reports data races; the separate course on concurrency testing covers TSan in depth (not a prerequisite; nothing here depends on it).</p>
+<figure><pre><code># a CMake project built with ASan in its own build directory
+cmake -S . -B build-asan -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+  -DCMAKE_C_FLAGS=&quot;-fsanitize=address -fno-omit-frame-pointer&quot; \
+  -DCMAKE_CXX_FLAGS=&quot;-fsanitize=address -fno-omit-frame-pointer&quot; \
+  -DCMAKE_EXE_LINKER_FLAGS=&quot;-fsanitize=address&quot; \
+  -DCMAKE_SHARED_LINKER_FLAGS=&quot;-fsanitize=address&quot;
+cmake --build build-asan</code></pre><figcaption>CMAKE_C_FLAGS and CMAKE_CXX_FLAGS hold extra compiler flags and are set at configure time, like CMAKE_BUILD_TYPE in the building-from-source course. A separate build directory keeps the sanitized build apart from your normal one.</figcaption></figure>
+<aside><strong>Warn:</strong> <p>A sanitized C extension loaded into an ordinary Python does not just work. On macOS, loading an ASan-built shared library through ctypes stopped with <code>Interceptors are not working. This may be because AddressSanitizer is loaded too late (e.g. via dlopen)</code>. The <a href="https://github.com/google/sanitizers/wiki/AddressSanitizerAsDso">sanitizers wiki</a> describes preloading the matching ASan runtime with LD_PRELOAD on Linux (DYLD_INSERT_LIBRARIES on macOS).</p></aside>
+<p>GPU code adds a twist in time rather than in memory. PyTorch's CUDA notes explain that GPU operations are asynchronous by default: a call enqueues work and returns before it runs. An error inside a kernel is therefore reported later, at whichever call next waits for the GPU, and the notes say the stack trace then does not show where the failing operation was requested. Setting the environment variable <code>CUDA_LAUNCH_BLOCKING=1</code> forces synchronous execution so the error appears at the right line. For out-of-bounds accesses inside a kernel, NVIDIA's compute-sanitizer plays the role ASan plays on the CPU; the separate GPU programming model course shows it (not a prerequisite).</p>
+<figure><p><strong>Animation: Why a CUDA error points at the wrong line</strong></p><ol><li>By default GPU work is asynchronous: each call only enqueues a kernel and returns at once. Kernel A has the bug (say, an out-of-range index), but Python has already moved on.</li><li>Later a call needs a result on the CPU, such as loss.item(), and has to wait. Only now does the error from kernel A reach Python, so the traceback names the .item() line.</li><li>Rerun with CUDA_LAUNCH_BLOCKING=1: every launch waits for its kernel to finish, so the error surfaces at kernel A's own Python line. Slower, so use it only to locate the fault. Simplified.</li></ol></figure>
+<aside><strong>Key:</strong> <p>A crash with no traceback still has a signature: the signal or sanitizer error kind plus the innermost frames. Capture it with faulthandler, a backtrace, ASan, or CUDA_LAUNCH_BLOCKING=1, and make your scripts check for exactly that.</p></aside>
+<section><p><strong>Quiz:</strong> A training script fails with a CUDA error whose traceback points at <code>loss.item()</code>, three lines after the model's forward pass. What should you do first?</p><ol type="A"><li>Report a bug in <code>Tensor.item()</code>, since that is where the traceback points</li><li>Rerun with <code>CUDA_LAUNCH_BLOCKING=1</code> so the error is raised at the operation that actually failed</li><li>Add <code>torch.manual_seed(0)</code> and rerun</li><li>Wrap <code>loss.item()</code> in try/except and continue training</li></ol><details><summary>Answer</summary><p><strong>Rerun with <code>CUDA_LAUNCH_BLOCKING=1</code> so the error is raised at the operation that actually failed</strong>. Kernels run asynchronously, so the error surfaces at the next call that waits for the GPU, often a .item() or a copy to the CPU. Forcing blocking launches moves the error to the line that launched the failing kernel. Seeding does not change where an error is reported, and catching it hides the bug.</p></details></section>
+<section><p><strong>Quiz:</strong> The plain build of a C extension gives correct results, but the ASan build reports a heap-buffer-overflow in your repro. What does that mean?</p><ol type="A"><li>ASan is wrong: the program works, so there is no bug</li><li>The bug only exists when ASan is enabled</li><li>The overflow is harmless because the output was correct</li><li>The code really does access memory outside a buffer; the plain build just did not happen to crash, and the ASan report is the repro to file</li></ol><details><summary>Answer</summary><p><strong>The code really does access memory outside a buffer; the plain build just did not happen to crash, and the ASan report is the repro to file</strong>. ASan's docs say it does not produce false alarms: the access happened in both builds. Without the redzones, the stray read and write landed on bytes that happened not to matter this time. That is exactly the kind of bug that later crashes far from its cause, so the precise ASan report is what the maintainer needs. The reverse does not hold: a clean ASan run only checks the accesses that actually ran.</p></details></section>
+<p><a href="/courses/oss-reproducing-bugs/3">← Shrinking a failing program by hand</a>  ·  <a href="/courses/oss-reproducing-bugs/5">Delta debugging: let a script shrink the repro →</a></p>
+</main></div>
+  </body>
+</html>

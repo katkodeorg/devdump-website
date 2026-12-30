@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Building the buffer manager: fetch, pin, unpin and latches (Buffer pools and page eviction: CLOCK, LRU-K, 2Q, ARC and S3-FIFO, lesson 2) | DevDump</title>
+    <meta name="description" content="Lesson 1 listed the bookkeeping: a page table, a pin count and a dirty flag per frame. Now turn it into code. A B-tree search that needs page 7 calls fetchpage(7), reads the page, then calls unpinpage(7, isdirty) to say it is done and whether it changed anything. CMU 15-445's Fall 2023 project…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/buffer-pool-eviction/2" />
+    <meta property="og:title" content="Building the buffer manager: fetch, pin, unpin and latches (Buffer pools and page eviction: CLOCK, LRU-K, 2Q, ARC and S3-FIFO, lesson 2)" />
+    <meta property="og:description" content="Lesson 1 listed the bookkeeping: a page table, a pin count and a dirty flag per frame. Now turn it into code. A B-tree search that needs page 7 calls fetchpage(7), reads the page, then calls unpinpage(7, isdirty) to say it is done and whether it changed anything. CMU 15-445's Fall 2023 project…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/buffer-pool-eviction/2" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/buffer-pool-eviction.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Building the buffer manager: fetch, pin, unpin and latches","url":"https://devdump.katkode.com/courses/buffer-pool-eviction/2","isPartOf":{"@type":"Course","name":"Buffer pools and page eviction: CLOCK, LRU-K, 2Q, ARC and S3-FIFO","url":"https://devdump.katkode.com/courses/buffer-pool-eviction"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/buffer-pool-eviction.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/buffer-pool-eviction">Buffer pools and page eviction: CLOCK, LRU-K, 2Q, ARC and S3-FIFO</a> · lesson 2 of 11</p><h1>Building the buffer manager: fetch, pin, unpin and latches</h1>
+<p>Lesson 1 listed the bookkeeping: a page table, a pin count and a dirty flag per frame. Now turn it into code. A B-tree search that needs page 7 calls <code>fetch_page(7)</code>, reads the page, then calls <code>unpin_page(7, is_dirty)</code> to say it is done and whether it changed anything.</p>
+<p>CMU 15-445's Fall 2023 project spells out this interface: <code>FetchPage(page_id)</code>, <code>UnpinPage(page_id, is_dirty)</code>, <code>NewPage</code>, <code>FlushPage</code>, <code>DeletePage</code> and <code>FlushAllPages</code>. <code>FetchPage</code> returns a null pointer when no frame is free and every other page is pinned, and <code>is_dirty</code> records whether the page was modified while it was pinned. The Fall 2024 version replaces manual unpinning with page guards (<code>CheckedReadPage</code> and <code>CheckedWritePage</code> return a <code>ReadPageGuard</code> or <code>WritePageGuard</code> that unpins when it goes out of scope).</p>
+<figure><p><strong>Animation: fetch_page and unpin_page on a 3-frame pool</strong></p><ol><li>Start: page 4 in frame 0 (clean, unpinned), page 7 in frame 1 (dirty, unpinned), page 9 in frame 2 (pinned by a running query). A thread fetches 7: the page table has it.</li><li>Hit: pin it and tell the replacer frame 1 is not evictable. No disk I/O. When the thread finishes it calls unpin_page(7, False); the pin count returns to 0 and frame 1 is evictable again, now the most recently unpinned.</li><li>fetch_page(5) misses. There is no free frame, so the replacer (LRU over unpinned frames here) offers frame 0, holding page 4, the least recently unpinned.</li><li>Page 4 is clean: skip the write (the fast path) and remove 4 from the page table, so no other thread can find the old page in this frame.</li><li>Read page 5 into frame 0, set pins to 1 and the dirty flag to false, and publish the mapping. The caller now holds a pin on page 5.</li><li>fetch_page(6) misses. The only unpinned frame is frame 1, holding dirty page 7, so the slow path runs: write 7 back, then read 6.</li><li>fetch_page(8): pages 9, 5 and 6 are all pinned, so the replacer has nothing to offer and the call returns None. The caller must wait or report an error.</li></ol></figure>
+<p>The trace is real output from a 60-line Python pool (one latch, an LRU replacer that tracks only unpinned frames, a fake disk that logs reads and writes). Note the order on a miss: choose a victim, write it if dirty, drop its old mapping, read, then publish the new mapping.</p>
+<p>Two words that sound alike mean different things in a database. A <strong>latch</strong> protects an in-memory data structure, such as the page table, for the few instructions of one operation and needs no rollback. A <strong>lock</strong> protects logical database contents (rows, tables) for a transaction and must be able to roll back changes. The CMU notes draw this line; a buffer manager uses latches.</p>
+<p>The project allows one latch held from the start to the end of every call. That is correct but serializes every page access in the system, hits included. PostgreSQL's buffer README records the same history: before release 8.1 one system-wide <code>BufMgrLock</code> protected everything and &quot;unsurprisingly proved to be a source of contention&quot;.</p>
+<p>Today the mapping from page tag (relation, fork and block number) to buffer is guarded by <code>NUM_BUFFER_PARTITIONS</code> locks, 128 in <code>lwlock.h</code>, chosen by the low-order bits of the tag's hash. A <strong>backend</strong> (PostgreSQL's per-connection server process) looking up a page takes its partition in shared mode, and the buffer must be pinned before that lock is released. Only reading in a page that is not yet cached needs a partition in exclusive mode, and that path waits on I/O anyway. Each buffer header has its own state word (pin count, usage count, flags), which current source updates with atomic compare-and-swap; a separate per-buffer content lock gives the right to read or modify the page itself.</p>
+<figure><p><strong>Animation: How a PostgreSQL backend finds and pins a buffer</strong></p><ol><li>The backend hashes the page's tag (relation, fork, block number). The low-order bits of the hash choose one of 128 mapping partitions, so lookups of different pages rarely touch the same lock.</li><li>Holding that partition in shared mode, it looks the tag up in the shared hash table. Many backends can do this at once in the same partition.</li><li>Found: it pins the buffer by atomically incrementing the pin count (and the usage count) in the header, and only then releases the partition lock. A pinned buffer cannot be recycled.</li><li>To read tuples it takes the buffer's content lock in shared mode; to change them, exclusive. Content locks are short, and the pin is what keeps the page in memory between them.</li></ol></figure>
+<section><p><strong>Predict:</strong> Two backends miss on the same page at the same moment. Both looked it up under the shared partition lock, found nothing, released it and picked victim buffers. Does PostgreSQL read the page from disk twice?</p><details><summary>Answer</summary><p><strong>No.</strong> Each backend then takes the partition lock in exclusive mode and calls <code>BufTableInsert</code>. The second one finds an entry already there (the source comment says &quot;Got a collision. Someone has already done what we were about to do&quot;), unpins its own victim and pins the existing buffer instead.</p>
+<p>That buffer is not valid yet, because the first backend is still reading it. The reader set the <code>BM_IO_IN_PROGRESS</code> flag before starting the read, so the second backend waits for the flag to clear (it sleeps on the buffer's condition variable) and then uses the page. One read, one copy of the page in memory.</p></details></section>
+<figure><pre><code>/* src/backend/storage/buffer/bufmgr.c, BufferAlloc (trimmed; not run here) */
+newHash = BufTableHashCode(&amp;newTag);
+newPartitionLock = BufMappingPartitionLock(newHash);   /* 1 of 128 */
+
+LWLockAcquire(newPartitionLock, LW_SHARED);
+existing_buf_id = BufTableLookup(&amp;newTag, newHash);
+if (existing_buf_id &gt;= 0) {
+    buf = GetBufferDescriptor(existing_buf_id);
+    valid = PinBuffer(buf, strategy, false);   /* pin before unlocking */
+    LWLockRelease(newPartitionLock);
+    ...
+}
+LWLockRelease(newPartitionLock);           /* miss: do not hold it while evicting */
+
+victim_buffer = GetVictimBuffer(strategy, io_context);  /* clock-sweep, maybe a write */
+
+LWLockAcquire(newPartitionLock, LW_EXCLUSIVE);
+existing_buf_id = BufTableInsert(&amp;newTag, newHash, victim_buf_hdr-&gt;buf_id);
+if (existing_buf_id &gt;= 0) {
+    /* Got a collision. Someone has already done what we were about to do. */
+    UnpinBuffer(victim_buf_hdr);
+    existing_buf_hdr = GetBufferDescriptor(existing_buf_id);
+    valid = PinBuffer(existing_buf_hdr, strategy, false);
+    LWLockRelease(newPartitionLock);
+    ...
+}</code></pre><figcaption>Source excerpt from PostgreSQL's development branch, trimmed: the shared-mode lookup, the unlocked victim search and the collision check. Shown for reading, not run here.</figcaption></figure>
+<p><strong>Pin bugs</strong> are the classic buffer manager failure. A pin that is never released makes its frame permanently unevictable. The Fall 2023 Project 2 page (its page-guard task) describes the symptom: the pool keeps running with effectively fewer frames, more pages swap in and out of disk, and the bug is hard to detect. Leak enough pins and every frame is pinned: <code>FetchPage</code> returns null, and PostgreSQL 17 and 18 raise the error &quot;no unpinned buffers available&quot; (the development source words it &quot;could not find an unpinned shared buffer&quot;).</p>
+<p>Page guards in the Fall 2024 project and resource owners in PostgreSQL exist to make leaks impossible or loud. PostgreSQL also allows long pins on purpose (a sequential scan holds a pin on its current page while it works through the tuples) but forbids holding pins across transaction boundaries.</p>
+<section><p><strong>Quiz:</strong> A code path in your engine fetches an index page on an error branch and returns without unpinning it. Each call leaks one pin, and the pool has 1000 frames. What do users see first?</p><ol type="A"><li>An immediate crash on the first leaked pin</li><li>Corrupted pages, because the leaked page is written while pinned</li><li>A slowly falling hit rate as fewer frames can be evicted, then, once every frame is pinned, fetches that fail or wait</li><li>Nothing, because the replacer evicts pinned pages when it runs out of choices</li></ol><details><summary>Answer</summary><p><strong>A slowly falling hit rate as fewer frames can be evicted, then, once every frame is pinned, fetches that fail or wait</strong>. A pinned frame is just excluded from eviction, so the pool silently shrinks. Performance degrades first; only when all frames are pinned does FetchPage return null or PostgreSQL raise its no-unpinned-buffers error. A correct replacer never evicts a pinned page.</p></details></section>
+<p>When the whole working set fits in memory, misses are rare and the cost moves to hits. LeanStore (Leis et al., ICDE 2018) points out that in the canonical design every page access needs a hash table lookup to turn a page id into a pointer, and that the latches involved do not scale on many cores. Its answer is <strong>pointer swizzling</strong>: once a child page is in memory, the parent's reference holds a raw pointer instead of a page id, so a hit is a well-predicted branch. Eviction picks random pages to unswizzle into a cooling FIFO (about 10% of the pool); a page touched while cooling is swizzled back with no I/O.</p>
+<p>vmcache (Leis et al., SIGMOD 2023) instead reserves anonymous virtual memory for the whole database, reads pages into it with <code>pread</code>, and evicts with <code>madvise(MADV_DONTNEED)</code>, so the CPU's page table and TLB do the translation while the database keeps control of faulting and eviction. Unlike swizzling it supports pages with several incoming references, such as graphs.</p>
+<aside><strong>Key:</strong> <p>Pin before touching a page, unpin when done, and mark it dirty if you changed it. Hold latches for microseconds and never across I/O: PostgreSQL looks up under a shared partition latch, releases it before searching for a victim, and rechecks for a collision before installing the new page.</p></aside>
+<section><p><strong>Quiz:</strong> Why does PostgreSQL release the mapping partition lock before calling GetVictimBuffer on a miss, instead of holding it in exclusive mode throughout?</p><ol type="A"><li>Victim search may write a dirty page to disk; holding the partition lock would block every lookup in that partition for the whole I/O</li><li>The partition lock cannot be held by two backends at once in any mode</li><li>GetVictimBuffer needs the same partition lock in shared mode and would deadlock</li><li>Releasing it lets the bgwriter evict the page being read</li></ol><details><summary>Answer</summary><p><strong>Victim search may write a dirty page to disk; holding the partition lock would block every lookup in that partition for the whole I/O</strong>. Choosing a victim can involve flushing a dirty buffer. Holding an exclusive partition lock across that write would stall every backend whose page hashes to the same partition. The cost of releasing it is the race the code then handles: another backend may insert the same tag first, which the collision check detects.</p></details></section>
+<p><a href="/courses/buffer-pool-eviction/1">← The buffer pool: frames, a page table, pins and dirty pages</a>  ·  <a href="/courses/buffer-pool-eviction/3">LRU, CLOCK and PostgreSQL clock-sweep on a 4-frame pool →</a></p>
+</main></div>
+  </body>
+</html>

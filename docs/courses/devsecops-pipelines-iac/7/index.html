@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Caches and artifacts: how Ultralytics was poisoned (DevSecOps: CI/CD pipelines, infrastructure as code and policy as code, lesson 7) | DevDump</title>
+    <meta name="description" content="CI jobs reuse work through caches: a job saves a folder (downloaded pip packages, nodemodules) under a key, usually a hash of the lockfile, and later jobs restore it instead of downloading again. actions/setup-python with cache: pip does this for you. Restoring a cache is extracting an archive…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/devsecops-pipelines-iac/7" />
+    <meta property="og:title" content="Caches and artifacts: how Ultralytics was poisoned (DevSecOps: CI/CD pipelines, infrastructure as code and policy as code, lesson 7)" />
+    <meta property="og:description" content="CI jobs reuse work through caches: a job saves a folder (downloaded pip packages, nodemodules) under a key, usually a hash of the lockfile, and later jobs restore it instead of downloading again. actions/setup-python with cache: pip does this for you. Restoring a cache is extracting an archive…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/devsecops-pipelines-iac/7" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/devsecops-pipelines-iac.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Caches and artifacts: how Ultralytics was poisoned","url":"https://devdump.katkode.com/courses/devsecops-pipelines-iac/7","isPartOf":{"@type":"Course","name":"DevSecOps: CI/CD pipelines, infrastructure as code and policy as code","url":"https://devdump.katkode.com/courses/devsecops-pipelines-iac"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/devsecops-pipelines-iac.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/devsecops-pipelines-iac">DevSecOps: CI/CD pipelines, infrastructure as code and policy as code</a> · lesson 7 of 14</p><h1>Caches and artifacts: how Ultralytics was poisoned</h1>
+<p>CI jobs reuse work through <strong>caches</strong>: a job saves a folder (downloaded pip packages, node_modules) under a key, usually a hash of the lockfile, and later jobs restore it instead of downloading again. <code>actions/setup-python</code> with <code>cache: pip</code> does this for you. Restoring a cache is extracting an archive into the job's working area, and GitHub's <a href="https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching">caching reference</a> is blunt: &quot;Cache contents are not signed or verified&quot;, and extracted files &quot;may modify files that are subsequently executed&quot;.</p>
+<p>So a cache is a channel from whoever wrote it to whoever restores it. If a low-trust job can write a cache that a release job later restores, the low-trust job controls part of the release.</p>
+<p><strong>The rules that decide who can read and write.</strong> A run can restore caches from its own branch and from the default branch (and, for a PR, the base branch). Caches created by a <code>pull_request</code> run are scoped to the PR's merge ref, so they cannot reach main. The gap was other triggers that run <em>in the context of the default branch</em>, such as <code>pull_request_target</code> and <code>issue_comment</code>: they could write caches that main's release workflow would restore.</p>
+<p>Adnan Khan's 2024 research (<a href="https://adnanthekhan.com/2024/05/06/the-monsters-in-your-build-cache-github-actions-cache-poisoning/">The Monsters in Your Build Cache</a>) showed how to exploit that gap from a job with only a read-only GITHUB_TOKEN. Every job also receives a separate runtime token for GitHub's cache service, which Khan found stayed valid for 6 hours. Cache entries cannot be overwritten, but once a repository passes its 10 GB limit the least recently used entries are evicted, so filling the cache can free up a key to be written again.</p>
+<p><strong>Ultralytics, December 2024.</strong> Ultralytics is a popular Python package for computer-vision models. The chain comes from William Woodruff of Trail of Bits, a security research and consulting firm, who maintains the zizmor workflow linter (<a href="https://blog.yossarian.net/2024/12/06/zizmor-ultralytics-injection">analysis</a>), and PyPI's <a href="https://blog.pypi.org/posts/2024-12-11-ultralytics-attack-analysis/">write-up</a>.</p>
+<ol><li>A <code>pull_request_target</code> workflow called a custom composite action (a reusable action made of a list of steps, here shell commands) that pasted the PR's branch name (<code>github.head_ref</code>) straight into a <code>git pull</code> shell command. Khan had reported a near-identical injection in August 2024; it was fixed, then reintroduced ten days later.</li><li>On 4 December an attacker opened a PR whose <strong>branch name</strong> was a shell command. The privileged workflow ran it.</li></ol>
+<p>What came next:</p>
+<ul><li>The script read the runner's memory for the cache service token and URL. The analysis concludes the attacker very likely used them to plant a poisoned entry under the key of the release workflow's pip cache.</li><li>The release workflow, running on main, restored the cache and built the package with a cryptocurrency miner inside. Versions 8.3.41 and 8.3.42 went to PyPI through the project's normal trusted publishing.</li><li>Within about 36 hours, 8.3.45 and 8.3.46 appeared, uploaded directly with an old PyPI API token, still present in CI and probably stolen in the first round.</li></ul>
+<figure><p><strong>Animation: Ultralytics: from a branch name to a poisoned release</strong></p><ol><li>The attacker opens a PR from a fork. The branch name itself contains a shell command.</li><li>The pull_request_target workflow runs in main's context and interpolates the branch name into a shell line. The command executes.</li><li>The script lifts the cache service token and URL from runner memory and sends them out.</li><li>With that token the attacker writes a poisoned entry under the key the release workflow's pip cache uses.</li><li>Later a push to main runs the release workflow. It restores the cache and builds the package with the miner included.</li><li>Round two skips CI: an old API token publishes 8.3.45 directly. With no matching attestation, this release looked different from the first.</li></ol></figure>
+<p><strong>What helped responders.</strong> Because Ultralytics used trusted publishing, the first malicious releases carried provenance attestations and entries in Sigstore's transparency log showing they came from the project's own workflow on main. That narrowed the search: the code was in the repository or injected during the build. The second round had no attestations and no matching repository activity, which pointed to a stolen token. PyPI's advice afterwards: avoid <code>pull_request_target</code> and shared caches in build and release workflows, revoke API tokens once trusted publishing works, and audit workflows with a tool such as zizmor.</p>
+<figure><pre><code>name: publish
+on:
+  push:
+    tags: [&quot;v*&quot;]
+permissions:
+  contents: read
+jobs:
+  pypi:
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: &quot;3.12&quot;
+          cache: pip
+      - run: python -m pip install build &amp;&amp; python -m build
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3</code></pre><figcaption>Vulnerable pattern. A tag-triggered publish job restores a pip cache. Every action is pinned and the job uses OIDC, yet whoever can write that cache key controls part of the release.</figcaption></figure>
+<figure><pre><code>$ zizmor --offline publish.yml
+error[cache-poisoning]: runtime artifacts potentially vulnerable to a cache poisoning attack
+  --&gt; .github/workflows/publish.yml:17:9
+   |
+ 2 | / on:
+ 3 | |   push:
+ 4 | |     tags: [&quot;v*&quot;]
+   | |________________- generally used when publishing artifacts generated at runtime
+...
+17 |         - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+   |           ^^^^^^^^^^^^^^^^^ this step
+...
+20 |             cache: pip
+   |             ---------- enables caching explicitly here
+
+4 findings (3 suppressed): 0 informational, 0 low, 0 medium, 1 high</code></pre><figcaption>Real zizmor 1.32.0 output, trimmed (note lines and a long underline shortened). zizmor is a static analyser for GitHub Actions workflows.</figcaption></figure>
+<figure><pre><code>  pypi:
+    runs-on: ubuntu-latest
+    environment: pypi
+    cache-mode: none               # this job neither restores nor saves caches
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: &quot;3.12&quot;     # no cache: pip
+      - run: python -m pip install build &amp;&amp; python -m build
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3</code></pre><figcaption>Fixed job. Release builds start from nothing: slower, but nothing a lower-trust job wrote can reach the artifact. zizmor then reports &quot;No findings to report&quot;.</figcaption></figure>
+<p><strong>GitHub has since closed the default-branch gap.</strong> Its caching reference now lists the only triggers that may create or overwrite caches in the default branch's scope (push, workflow_dispatch, repository_dispatch, delete, registry_package, page_build and schedule). Runs from other triggers that resolve to the default branch, including <code>pull_request_target</code>, <code>issue_comment</code> and <code>workflow_run</code>, get read-only access. A new <code>cache-mode</code> key (<code>read</code>, <code>write</code>, <code>write-only</code>, <code>none</code>) sets the least access a job needs; declaring <code>write</code> on a low-trust trigger switches the old risk back on.</p>
+<p><strong>Artifacts have the same shape.</strong> A <code>workflow_run</code> workflow that downloads artifacts uploaded by a PR workflow is reading attacker-controlled files. GitHub says such workflows &quot;should treat artifacts uploaded from other workflows with caution&quot;: parse them as data, never execute them, and keep them away from secrets.</p>
+<aside><strong>Key:</strong> <p>Anything a privileged job reads (a cache, an artifact, a downloaded tool, a config file) is part of its input. Ask who could have written it. If the answer includes a fork, a PR or a comment, the privileged job must treat it as untrusted data or not read it at all.</p></aside>
+<section><p><strong>Quiz:</strong> A pull_request_target workflow checks out PR code but has a read-only GITHUB_TOKEN and no secrets. Before GitHub's cache restrictions, what could still go wrong?</p><ol type="A"><li>The PR code could use the job's cache token to write cache entries under main's scope, which a later release workflow would restore</li><li>Nothing: a read-only token cannot change anything</li><li>The PR could merge itself</li><li>The runner would crash</li></ol><details><summary>Answer</summary><p><strong>The PR code could use the job's cache token to write cache entries under main's scope, which a later release workflow would restore</strong>. This is exactly Adnan Khan's finding: the runtime cache token is separate from GITHUB_TOKEN. Writing into main's cache scope turned a low-privilege job into code inside the release.</p></details></section>
+<section><p><strong>Quiz:</strong> Why could investigators tell that Ultralytics 8.3.45 was not built by the project's workflow?</p><ol type="A"><li>Its version number was out of sequence</li><li>PyPI scans every upload for miners</li><li>It was larger than previous versions</li><li>It had no provenance attestation and no matching repository activity, unlike the releases from trusted publishing</li></ol><details><summary>Answer</summary><p><strong>It had no provenance attestation and no matching repository activity, unlike the releases from trusted publishing</strong>. PyPI's write-up: the second round came from an unrevoked API token, which was detectable because there were no corresponding source repository activity or publish attestations.</p></details></section>
+<p><a href="/courses/devsecops-pipelines-iac/6">← OIDC from CI, precisely: subject claims and environments</a>  ·  <a href="/courses/devsecops-pipelines-iac/8">Reviewing infrastructure as code: reading a Terraform plan →</a></p>
+</main></div>
+  </body>
+</html>

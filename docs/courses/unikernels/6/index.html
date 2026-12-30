@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Paravirtual I/O up close: one packet through a virtqueue (Unikernels: one application, one address space, one VM image, lesson 6) | DevDump</title>
+    <meta name="description" content="Every unikernel in this course reaches the outside world the same way: it writes buffers into memory it shares with the hypervisor and then rings a doorbell. Lesson 5 said a send places the packet on the virtio ring and notifies the host. This lesson opens the ring. The tiny example: the guest…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/unikernels/6" />
+    <meta property="og:title" content="Paravirtual I/O up close: one packet through a virtqueue (Unikernels: one application, one address space, one VM image, lesson 6)" />
+    <meta property="og:description" content="Every unikernel in this course reaches the outside world the same way: it writes buffers into memory it shares with the hypervisor and then rings a doorbell. Lesson 5 said a send places the packet on the virtio ring and notifies the host. This lesson opens the ring. The tiny example: the guest…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/unikernels/6" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/unikernels.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Paravirtual I/O up close: one packet through a virtqueue","url":"https://devdump.katkode.com/courses/unikernels/6","isPartOf":{"@type":"Course","name":"Unikernels: one application, one address space, one VM image","url":"https://devdump.katkode.com/courses/unikernels"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/unikernels.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/unikernels">Unikernels: one application, one address space, one VM image</a> · lesson 6 of 9</p><h1>Paravirtual I/O up close: one packet through a virtqueue</h1>
+<p>Every unikernel in this course reaches the outside world the same way: it writes buffers into memory it shares with the hypervisor and then rings a doorbell. Lesson 5 said a send places the packet on the virtio ring and notifies the host. This lesson opens the ring.</p>
+<p>The tiny example: the guest sends two Ethernet frames, a 98-byte ping and a full-size 1514-byte frame, through a queue with 8 slots. The <strong>driver</strong> is the guest's code (here the unikernel's virtio-net driver); the <strong>device</strong> is the host side that emulates the network card.</p>
+<p>A <strong>virtqueue</strong> is virtio's queue of buffers. The <em>split</em> format has three parts in guest memory, each written by only one side:</p>
+<ul><li><strong>Descriptor table</strong> (driver writes): 16 bytes per entry. <code>addr</code> is the guest-physical address of a buffer, <code>len</code> its length, <code>flags</code> has NEXT (1, the buffer continues in entry <code>next</code>) and WRITE (2, the device may write into it).</li><li><strong>Available ring</strong> (driver writes): <code>flags</code>, <code>idx</code>, and <code>ring[]</code>, the head descriptor of each buffer chain offered to the device.</li><li><strong>Used ring</strong> (device writes): <code>flags</code>, <code>idx</code>, and <code>ring[]</code> of (id, len) pairs for finished chains.</li></ul>
+<p>Both <code>idx</code> fields are free-running counters: the slot is <code>idx</code> modulo the queue size, which is always a power of 2.</p>
+<figure><p><strong>Animation: Sending two frames through an 8-slot split virtqueue</strong></p><ol><li>Empty queue. Both counters start at 0: avail.idx is where the driver puts its next entry, used.idx where the device puts its next.</li><li>Frame 1: the driver fills descriptor 0 with the 12-byte virtio-net header (per-packet metadata such as offload hints) (flag NEXT, next = 1) and descriptor 1 with the 98-byte frame (end of chain).</li><li>It publishes the chain by writing its head, 0, into avail.ring[0] and bumping avail.idx to 1. Then it kicks the device: on KVM, a VM exit, where the vCPU stops and the host takes over.</li><li>Frame 2 uses descriptors 2 and 3 (header, then 1514 bytes) and avail.ring[1] = 2, so avail.idx = 2. If the device has said it is busy, no second kick is needed.</li><li>The device sends both frames and returns the chain heads in the used ring as (id, len): (0, 0) and (2, 0). used.idx reaches 2, and it may raise one interrupt for both.</li><li>The driver sees used.idx moved, frees descriptors 0 to 3 for reuse, and the counters keep counting up. Simplified: real drivers keep a free list and may use one descriptor per frame.</li></ol></figure>
+<section><p><strong>Predict:</strong> The device has sent both frames. What <code>len</code> does it write into each used ring entry?</p><details><summary>Answer</summary><p><strong>0.</strong> The used ring's <code>len</code> counts the bytes the device <em>wrote</em> into the device-writable part of the chain. A transmit chain is all device-readable (no WRITE flag), so nothing was written. On the receive queue the same field tells the driver how many bytes of a frame arrived.</p></details></section>
+<figure><pre><code>QSIZE, NEXT = 8, 1                 # queue size 8; flag NEXT = 1
+desc = [None] * QSIZE              # (len, flags, next)
+avail_ring, used_ring = [None] * QSIZE, [None] * QSIZE
+avail_idx = used_idx = 0
+free = list(range(QSIZE))
+
+def send(frame_len):               # driver side
+    global avail_idx
+    h, d = free.pop(0), free.pop(0)
+    desc[h] = (12, NEXT, d)        # 12-byte virtio-net header
+    desc[d] = (frame_len, 0, 0)    # the frame, end of chain
+    avail_ring[avail_idx % QSIZE] = h
+    avail_idx += 1                 # free-running counter
+
+def device():                      # host side
+    global used_idx
+    while used_idx &lt; avail_idx:
+        head = avail_ring[used_idx % QSIZE]
+        used_ring[used_idx % QSIZE] = (head, 0)  # wrote 0 bytes
+        used_idx += 1
+
+for f in (98, 1514):
+    send(f)
+    print(&quot;after&quot;, f, &quot;byte frame: avail_idx&quot;, avail_idx)
+print(&quot;desc&quot;, desc[:4])
+device()
+print(&quot;used&quot;, used_ring[:2], &quot;used_idx&quot;, used_idx)
+
+# Output:
+# after 98 byte frame: avail_idx 1
+# after 1514 byte frame: avail_idx 2
+# desc [(12, 1, 1), (98, 0, 0), (12, 1, 3), (1514, 0, 0)]
+# used [(0, 0), (2, 0)] used_idx 2</code></pre><figcaption>The same two sends as a model of the split ring, run to produce the values in the figure. Real drivers also add memory barriers between filling a descriptor and bumping idx.</figcaption></figure>
+<p>Notice that moving data needs no exits: both sides just read and write shared memory. The expensive part is the <strong>notification</strong>. On KVM, the driver's kick is a write to a device register that stops the guest's vCPU and returns control to the host, a <strong>VM exit</strong>; the notification back is an interrupt injected into the guest (Red Hat's <a href="https://www.redhat.com/en/blog/virtio-devices-and-drivers-overview-headjack-and-phone">virtio overview</a> walks through this path). So the cost to count is notifications per packet, not bytes.</p>
+<p>Both sides can say do not disturb. The device can set <code>VIRTQ_USED_F_NO_NOTIFY</code> in the used ring's flags, for example while it is already working through buffers, and the driver sets <code>VIRTQ_AVAIL_F_NO_INTERRUPT</code> when it does not want interrupts. With the <code>VIRTIO_F_EVENT_IDX</code> feature each side instead publishes an index (<code>avail_event</code>, <code>used_event</code>) meaning: notify me only when you place an entry at that index. The spec calls these hints, not synchronized with the other side, so both must handle spurious notifications.</p>
+<figure><p><strong>Animation: Driver kicks (VM exits) to send 4 frames</strong></p><ol><li>Kick after every frame: 4 frames cost 4 VM exits, each far more expensive than writing a 16-byte descriptor.</li><li>Add all 4 frames, bump avail.idx once, kick once: 1 exit for the batch. This is why APIs take arrays of packets.</li><li>If the device is busy polling the ring and has set NO_NOTIFY, the driver skips the kick entirely: 0 exits. Simplified: the host spends a core polling instead.</li></ol></figure>
+<p>This is how the fastest result in the next lesson was reached. Unikraft's <code>uknetdev</code> API takes arrays of packets (<code>uk_netdev_tx_burst</code>, <code>uk_netdev_rx_burst</code>) and by default runs a queue in <strong>polling mode</strong>: the application calls the receive function in a loop, which checks the ring itself, so it never waits for an interrupt. An application can switch a queue to interrupt mode, in which the interrupt line is enabled only when there is no more work. The paper also notes the host side can poll (vhost-user, a virtio transport running in host user space) at the cost of polling in the host. That result, a key-value store, was coded against this API in polling mode.</p>
+<p>Xen's split drivers use the same idea with one ring. The guest's frontend (netfront) and a backend driver in another domain (Xen's name for a VM; the backend usually runs in the privileged dom0) share one memory page divided into fixed-size slots. The frontend writes requests and advances <code>req_prod</code>; the backend writes responses into the same slots and advances <code>rsp_prod</code>; each side keeps its own consumer index. An <strong>event channel</strong>, Xen's virtual interrupt line, signals the other side, and <code>req_event</code> and <code>rsp_event</code> play the role of virtio's event indices: notify only when the producer passes them. Data pages are shared by granting the other domain access through the hypervisor.</p>
+<figure><p><strong>Animation: Notifications for a batch, with and without suppression</strong></p><ol><li>The driver writes descriptors and the available ring: plain memory writes, no exit.</li><li>The device's notifications are enabled, so the driver kicks: one VM exit.</li><li>The device sets NO_NOTIFY and starts draining the ring.</li><li>More frames arrive from the guest while the device is busy. The driver reads the flag and skips the kick.</li><li>The device returns all four in the used ring and sends one interrupt, unless the driver suppressed that too.</li></ol></figure>
+<aside><strong>Key:</strong> <p>A virtqueue is <strong>three shared arrays and two counters</strong>. Data moves through memory for free; only <strong>notifications</strong> cost VM exits and interrupts, so batching, suppression and polling set the price of each packet.</p></aside>
+<section><p><strong>Quiz:</strong> With VIRTIO_F_EVENT_IDX negotiated, the device has set avail_event = 5. The driver adds buffers one at a time, taking the available ring's idx from 3 up to 7. After which addition must it notify?</p><ol type="A"><li>After every addition, since notifications are never optional</li><li>When idx becomes 5</li><li>When idx goes from 5 to 6: the entry was placed at index 5</li><li>Never, because event indices replace notifications</li></ol><details><summary>Answer</summary><p><strong>When idx goes from 5 to 6: the entry was placed at index 5</strong>. The spec says the driver must notify when the idx that determined where the new entry went equals avail_event, that is when idx reaches avail_event + 1 = 6. Other additions should not notify.</p></details></section>
+<section><p><strong>Quiz:</strong> Why does a unikernel coded against uknetdev in polling mode handle millions of packets per second where an interrupt-per-packet design does not?</p><ol type="A"><li>It checks the ring in a loop and moves packets in bursts, so it pays no interrupt or notification per packet</li><li>Polling makes each descriptor smaller</li><li>Polling lets the guest write directly to the physical network card</li><li>Polling disables the hypervisor's isolation</li></ol><details><summary>Answer</summary><p><strong>It checks the ring in a loop and moves packets in bursts, so it pays no interrupt or notification per packet</strong>. The ring itself is just memory. Per-packet costs come from notifications: interrupts into the guest and kicks out of it. Polling and burst APIs remove them from the hot path, at the price of a core that spins.</p></details></section>
+<p><a href="/courses/unikernels/5">← Booting on the hypervisor: virtual devices, boot time and memory</a>  ·  <a href="/courses/unikernels/7">Specializing further, and what you give up →</a></p>
+</main></div>
+  </body>
+</html>

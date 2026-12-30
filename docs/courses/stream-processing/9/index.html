@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Triggers and accumulation: early, on-time and late results (Stream processing: logs, Kafka, Flink and exactly-once, lesson 9) | DevDump</title>
+    <meta name="description" content="A live game shows each team's points per minute. With the last two lessons' rules, the minute 0,60) is reported once, when the watermark passes 60, and then again for each late event. Viewers stare at an empty tile for over a minute, and the dashboard receives several different numbers for the…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/stream-processing/9" />
+    <meta property="og:title" content="Triggers and accumulation: early, on-time and late results (Stream processing: logs, Kafka, Flink and exactly-once, lesson 9)" />
+    <meta property="og:description" content="A live game shows each team's points per minute. With the last two lessons' rules, the minute 0,60) is reported once, when the watermark passes 60, and then again for each late event. Viewers stare at an empty tile for over a minute, and the dashboard receives several different numbers for the…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/stream-processing/9" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/stream-processing.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Triggers and accumulation: early, on-time and late results","url":"https://devdump.katkode.com/courses/stream-processing/9","isPartOf":{"@type":"Course","name":"Stream processing: logs, Kafka, Flink and exactly-once","url":"https://devdump.katkode.com/courses/stream-processing"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/stream-processing.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/stream-processing">Stream processing: logs, Kafka, Flink and exactly-once</a> · lesson 9 of 18</p><h1>Triggers and accumulation: early, on-time and late results</h1>
+<p>A live game shows each team's points per minute. With the last two lessons' rules, the minute [0,60) is reported once, when the watermark passes 60, and then again for each late event. Viewers stare at an empty tile for over a minute, and the dashboard receives several different numbers for the same minute without knowing how to combine them.</p>
+<p>The Dataflow paper's last two questions fix this. <strong>When</strong> in processing time is a result emitted? That is the <strong>trigger</strong>. <strong>How</strong> do several results for the same window relate? That is the <strong>accumulation mode</strong>. Each result a trigger emits is called a <strong>pane</strong>: in the Beam docs' words, the trigger &quot;emits the current contents of the window as a pane&quot;.</p>
+<p>A window can emit three kinds of pane:</p>
+<ul><li><strong>Early</strong> (speculative) panes, before the watermark passes the window's end, for example every 20 s of processing time. Fast but incomplete.</li><li>One <strong>on-time</strong> pane, when the watermark passes the end. Complete as far as the watermark heuristic knows.</li><li><strong>Late</strong> panes, after that, while allowed lateness keeps the window's state; one per late element, or batched.</li></ul>
+<p>The <a href="https://beam.apache.org/documentation/programming-guide/">Beam programming guide</a> builds exactly this from a composite trigger: <code>AfterWatermark.pastEndOfWindow()</code> with <code>.withEarlyFirings(...)</code> for estimates during a billing month and <code>.withLateFirings(...)</code> so the bill can be corrected. In Flink's DataStream API a <code>Trigger</code> decides per element or timer to CONTINUE, FIRE, PURGE or FIRE_AND_PURGE. The default <code>EventTimeTrigger</code> fires when the watermark passes the window's end, and again for each late element within allowed lateness; early panes need another trigger, such as the built-in <code>ContinuousProcessingTimeTrigger</code> or a custom one that registers a processing-time timer.</p>
+<figure><p><strong>Animation: One window, four panes (proc time in seconds, B = 10 s, L = 60 s)</strong></p><ol><li>Four events for [0,60) arrive at 8, 18, 33 and 52 s with 3, 4, 5 and 2 points. An early trigger fires at 20 s and 40 s of processing time: panes with 7 and then 12 points so far.</li><li>e5, stamped 72 s, arrives at 74 s and moves the watermark to 72 minus 10 = 62. It has passed 60, so the on-time pane fires with all four events: 14 points.</li><li>e6, stamped 40 s with 6 points, arrives at 90 s, behind the watermark: late. Allowed lateness keeps the state until W reaches 120, so the window fires a late pane: 20 points.</li><li>e7 (t = 130) moves W to 120, so the window's state is deleted. e8, stamped 20 s, arrives at 140 s and is dropped (or side-output). The window emitted four panes in all.</li></ol></figure>
+<section><p><strong>Predict:</strong> The window's running totals at its four panes were 7, 12, 14 and 20. A downstream table adds up every value it receives for the window. What total does it show if each pane carries the running total, and what if each pane carries only what arrived since the previous one?</p><details><summary>Answer</summary><p>Running totals: 7 + 12 + 14 + 20 = <strong>53</strong>, more than double the true 20. Only-what-is-new: 7 + 5 + 2 + 6 = <strong>20</strong>, correct. Neither is right or wrong on its own: the pane format must match what the consumer does with it. That pairing is the accumulation mode.</p></details></section>
+<p>The Dataflow paper defines three accumulation modes:</p>
+<ul><li><strong>Discarding</strong>: &quot;upon triggering, window contents are discarded, and later results bear no relation to previous results&quot;. Our panes: 7, 5, 2, 6. Right for a consumer that sums what it receives, and the cheapest to buffer.</li><li><strong>Accumulating</strong>: contents &quot;are left intact in persistent state, and later results become a refinement of previous results&quot;. Panes: 7, 12, 14, 20. Right for a consumer that overwrites the old value.</li><li><strong>Accumulating and retracting</strong>: accumulating, plus a copy of each emitted value is kept so that the next firing first sends a <strong>retraction</strong> of it, then the new value. Panes: 7, then -7 and 12, then -12 and 14, then -14 and 20.</li></ul>
+<p>The paper notes a simple implementation of retractions needs deterministic operations: a retraction must cancel exactly what was sent.</p>
+<figure><p><strong>Animation: The same four firings in three accumulation modes</strong></p><ol><li>Four firings of window [0,60): two early, one on time, one late. The rows below show what a consumer receives at each firing in each mode.</li><li>Discarding: each pane holds only the points added since the last firing. The four panes add up to the true total, 20, but no single pane is the answer.</li><li>Accumulating: each pane is the full total so far. The last one, 20, is the answer; a consumer must replace the previous value, never add to it.</li><li>Accumulating and retracting: before each new total, the old one is withdrawn. Summing everything received gives 20, and so does keeping the latest value.</li></ol></figure>
+<p>Now the sinks. An <strong>add-up sink</strong> applies each record as an increment (a counter, a running sum in a downstream aggregation, or an append-only table that a report sums). An <strong>upsert sink</strong> writes by key, here (team, window), replacing the old row.</p>
+<ul><li>Discarding into add-up: 20. Correct.</li><li>Accumulating into add-up: 53. Wrong, every refinement is counted again.</li><li>Retracting into add-up: 7 minus 7 plus 12 minus 12 plus 14 minus 14 plus 20 = 20. Correct.</li><li>Accumulating into upsert: the last write wins, 20. Correct.</li><li>Discarding into upsert: the last write wins, 6. Wrong, it keeps only the late increment.</li></ul>
+<p>Then add failures. After a crash, the replay from the last checkpoint (lesson 11) can send the last pane again. Accumulating into upsert overwrites 20 with 20, so it is idempotent. Discarding into add-up counts the 6 twice and shows 26, unless the sink is transactional.</p>
+<figure><p><strong>Animation: What each sink shows for the window (true total 20)</strong></p><ol><li>Add-up sinks: discarding and retracting both reach 20; accumulating double counts every refinement and shows 53.</li><li>Upsert sinks keep the last value per key: accumulating ends at 20, discarding at 6, the late increment alone.</li><li>A crash replays the late pane once more. Upsert of the accumulating total still shows 20; the add-up sink fed by discarding panes now shows 26.</li></ol></figure>
+<figure><pre><code># Panes of window [0,60) for one key: early at proc time 20 and 40,
+# on-time when the watermark (max event time - 10) reaches 60,
+# late per late element until the watermark reaches 60 + 60.
+EVENTS = [(5, 8, 3), (15, 18, 4), (30, 33, 5), (50, 52, 2),
+          (72, 74, 1), (40, 90, 6), (130, 131, 1), (20, 140, 9)]
+# (event time, arrival, points)
+wm, total, panes, on_time = -1e9, 0, [], False
+timeline = sorted([(t, None) for t in (20, 40)] + [(a, (t, v)) for t, a, v in EVENTS])
+for now, ev in timeline:
+    if ev is None:                                   # early timer
+        if not on_time and total != (panes[-1][1] if panes else 0):
+            panes.append((&quot;EARLY&quot;, total))
+        continue
+    t, v = ev
+    if t &lt; 60:
+        if wm &gt;= 120: print(&quot;dropped: event time&quot;, t, &quot;at&quot;, now); continue
+        total += v
+        if on_time: panes.append((&quot;LATE&quot;, total))
+    wm = max(wm, t - 10)
+    if not on_time and wm &gt;= 60:
+        on_time = True; panes.append((&quot;ON_TIME&quot;, total))
+
+acc = [p[1] for p in panes]
+disc = [b - a for a, b in zip([0] + acc, acc)]
+retr = [x for a, b in zip([0] + acc, acc) for x in ([-a] if a else []) + [b]]
+print(&quot;timing      &quot;, [p[0] for p in panes])
+print(&quot;accumulating&quot;, acc)
+print(&quot;discarding  &quot;, disc)
+print(&quot;retracting  &quot;, retr)
+print(&quot;add-up sink : disc&quot;, sum(disc), &quot; acc&quot;, sum(acc), &quot; retr&quot;, sum(retr))
+print(&quot;upsert sink : disc&quot;, disc[-1], &quot; acc&quot;, acc[-1])</code></pre><figcaption>The window above in about 30 lines of Python 3: a watermark, two early timers, an on-time and a late firing, and the three modes.</figcaption></figure>
+<p>Output:</p>
+<pre><code>dropped: event time 20 at 140
+timing       ['EARLY', 'EARLY', 'ON_TIME', 'LATE']
+accumulating [7, 12, 14, 20]
+discarding   [7, 5, 2, 6]
+retracting   [7, -7, 12, -12, 14, -14, 20]
+add-up sink : disc 20  acc 53  retr 20
+upsert sink : disc 6  acc 20</code></pre>
+<p>Simplified: one key, one window, a watermark per record instead of a periodic one.</p>
+<p>Why would anyone pay for retractions when accumulating plus upsert works? Because results are often <strong>grouped again by a different key</strong>. The Dataflow paper: the panes of one window &quot;may end up on separate keys when grouped downstream&quot;, and the second grouping is wrong &quot;unless it is informed via a retraction&quot;.</p>
+<p>Say a second step counts windows per tier: low (under 10 points) or high (10 or more). With accumulating panes and no retractions, the early 7 lands in low and 12, 14 and 20 land in high: low 1, high 3, four windows where there is one. With retractions, -7 removes the low entry and each -12, -14 removes the previous high entry: high 1. Flink SQL works exactly this way, with -U and +U rows (lesson 17).</p>
+<p>What engines offer:</p>
+<ul><li><strong>Beam</strong>: <code>accumulatingFiredPanes()</code> or <code>discardingFiredPanes()</code> on every trigger.</li><li><strong>Flink DataStream</strong>: FIRE keeps the window's contents, so the next firing is accumulating; FIRE_AND_PURGE, or wrapping a trigger in <code>PurgingTrigger</code>, clears them, which is discarding. There is no built-in retraction; your function must emit one itself.</li><li><strong>Flink SQL</strong>: a regular GROUP BY updates its result and emits retractions (lesson 17); a windowing table-valued function (TVF) aggregation emits only a final result per window.</li><li><strong>Kafka Streams</strong>: windowed aggregations emit an update as results change, effectively accumulating, thinned by record caches. <code>suppress(Suppressed.untilWindowCloses(...))</code> holds results until the window's grace period ends and emits one final value (newer versions also offer an on-window-close emit strategy, KIP-825); table re-aggregations use an adder and a <strong>subtractor</strong>, a retraction.</li></ul>
+<aside><strong>Warn:</strong> <p>Flink's window docs say elements emitted by a late firing &quot;should be treated as updated results of a previous computation&quot;: the stream contains several results for one window, and you must deduplicate or overwrite them. A sink that cannot update (an email, an alert, an append-only file) needs a single final pane, at the price of waiting for the watermark plus lateness.</p></aside>
+<aside><strong>Key:</strong> <p>The trigger decides when panes go out: early for speed, on-time at the watermark, late for corrections. The accumulation mode decides what a pane means: an increment (discarding), a replacement (accumulating) or a replacement with an undo (retracting). Match it to the sink: add-up sinks take increments or retractions, upsert sinks take accumulating totals.</p></aside>
+<section><p><strong>Quiz:</strong> A per-minute revenue job uses early firings every 10 s and writes each pane as a new row; the report sums all rows per minute. Revenue shows about 3 times too high. Which change fixes it while keeping early results?</p><ol type="A"><li>Remove allowed lateness</li><li>Switch to accumulating panes and upsert by (shop, minute), or keep the append sink and use discarding panes</li><li>Raise the watermark bound B</li><li>Use processing-time windows</li></ol><details><summary>Answer</summary><p><strong>Switch to accumulating panes and upsert by (shop, minute), or keep the append sink and use discarding panes</strong>. Accumulating panes appended to a summed table count each refinement again. Either make the sink overwrite by window key, or make the panes increments (discarding) so that summing them is correct. Lateness and B change when panes fire, not how they combine.</p></details></section>
+<section><p><strong>Quiz:</strong> A Kafka Streams job counts failed logins per user in 1 hour windows with a 10 minute grace period and sends an alert email when a count exceeds 5. Users get several emails for the same hour. What fixes it?</p><ol type="A"><li>A longer grace period</li><li>Disabling record caches</li><li>suppress(Suppressed.untilWindowCloses(...)) before the alert, so each window emits one final count after its grace period</li><li>exactly_once_v2</li></ol><details><summary>Answer</summary><p><strong>suppress(Suppressed.untilWindowCloses(...)) before the alert, so each window emits one final count after its grace period</strong>. Windowed aggregations emit updates as counts change, so the count crosses 5 and keeps updating. Suppressing until the window closes emits exactly one final result per window, at the cost of waiting for window end plus grace. Exactly-once does not merge updates; caches only thin them.</p></details></section>
+<section><p><strong>Quiz:</strong> Job 1 emits accumulating per-user totals per window. Job 2 counts users per spending band from those totals. Why are Job 2's counts too high, and what does Job 1 need?</p><ol type="A"><li>Each refined total lands in a band without the earlier one being removed; Job 1 must emit retractions (or Job 2 must keep the latest total per user and window)</li><li>Job 2 needs a larger window</li><li>Job 1 should use processing time</li><li>Job 2 must use discarding mode</li></ol><details><summary>Answer</summary><p><strong>Each refined total lands in a band without the earlier one being removed; Job 1 must emit retractions (or Job 2 must keep the latest total per user and window)</strong>. A refinement can move a user to a different band key downstream. Without a retraction the old band keeps its count, as the Dataflow paper explains. Retractions, or an upsert keyed by (user, window) inside Job 2, fix it.</p></details></section>
+<p><a href="/courses/stream-processing/8">← Watermarks across partitions: minimums, idleness and lateness</a>  ·  <a href="/courses/stream-processing/10">Keyed state: backends, key groups and rescaling →</a></p>
+</main></div>
+  </body>
+</html>

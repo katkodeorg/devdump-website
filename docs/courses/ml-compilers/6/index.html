@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Dynamic shapes: symbolic sizes, specialization and 0/1 (ML compilers: torch.compile, XLA and MLIR, lesson 6) | DevDump</title>
+    <meta name="description" content="XLA-style compilers specialize to static shapes: the compiled program works for one exact set of input sizes and must be recompiled for any other. That is fine for a fixed-size image model, but batch size and sequence length often vary from call to call. torch.compile can instead compile with…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/ml-compilers/6" />
+    <meta property="og:title" content="Dynamic shapes: symbolic sizes, specialization and 0/1 (ML compilers: torch.compile, XLA and MLIR, lesson 6)" />
+    <meta property="og:description" content="XLA-style compilers specialize to static shapes: the compiled program works for one exact set of input sizes and must be recompiled for any other. That is fine for a fixed-size image model, but batch size and sequence length often vary from call to call. torch.compile can instead compile with…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/ml-compilers/6" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/ml-compilers.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Dynamic shapes: symbolic sizes, specialization and 0/1","url":"https://devdump.katkode.com/courses/ml-compilers/6","isPartOf":{"@type":"Course","name":"ML compilers: torch.compile, XLA and MLIR","url":"https://devdump.katkode.com/courses/ml-compilers"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/ml-compilers.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/ml-compilers">ML compilers: torch.compile, XLA and MLIR</a> · lesson 6 of 14</p><h1>Dynamic shapes: symbolic sizes, specialization and 0/1</h1>
+<p>XLA-style compilers specialize to <strong>static shapes</strong>: the compiled program works for one exact set of input sizes and must be recompiled for any other. That is fine for a fixed-size image model, but batch size and sequence length often vary from call to call. torch.compile can instead compile with <strong>symbolic sizes</strong>: a dimension becomes a symbol such as <code>s77</code>, and the generated code works for any value of it.</p>
+<p>Here is what happened when one function saw five batch sizes in a row:</p>
+<figure><pre><code>@torch.compile
+def f(x):
+    return (x * 2).sum(0)
+for n in [4, 8, 16, 32, 1]:
+    f(torch.randn(n, 3))
+# TORCH_LOGS=&quot;recompiles,dynamic&quot; (trimmed):
+# Recompiling function f ... triggered by the following guard failure(s):
+#   - 0/0: tensor 'x' size mismatch at index 0. expected 4, actual 8
+# marking L['x'] as dynamic (from automatic dynamic/PGO)
+# create_symbol s77 = 8 for L['x'].size()[0] [2, int_oo]
+# eval s77 &lt;= 4096 [guard added] (_inductor/codegen/cpp.py:2405)
+# Recompiling function f ... triggered by the following guard failure(s):
+#   - 0/1: 2 &lt;= x.size()[0] &lt;= 4096  ... due to 0/1 specialization
+#   - 0/0: tensor 'x' size mismatch at index 0. expected 4, actual 1
+# frames compiled: 3</code></pre><figcaption>Real output, PyTorch 2.16 on CPU. Five sizes, three compiles.</figcaption></figure>
+<figure><p><strong>Animation: Which compiled version serves each batch size</strong></p><ol><li>n = 4: the first compile is fully static (assume_static_by_default is True). Entry 0/0 guards size(0) == 4.</li><li>n = 8 fails the size guard. Automatic dynamic marks dim 0 dynamic and compiles 0/1 with symbol s77, range [2, infinity), size hint 8.</li><li>n = 16 and n = 32 pass 0/1's guard 2 &lt;= s77 &lt;= 4096 and reuse it: no compile. One generic kernel loops s77 times.</li><li>n = 1 is outside [2, ...] because symbols never take the values 0 or 1. It recompiles as a static size-1 version, 0/2.</li></ol></figure>
+<p>Why do sizes 0 and 1 get special treatment? The paper explains <strong>0/1 specialization</strong>. PyTorch code constantly asks whether a size is 0 or 1: a zero-element tensor is always contiguous, and size 1 decides broadcasting. Rather than reason about those questions symbolically on every trace, Dynamo treats an input size of 0 or 1 as a constant with a guard. In exchange, every symbol is known to be at least 2, so a test like <code>s77 == 1</code> simplifies to false with no new guard.</p>
+<p>Note the other guard in the log: <code>s77 &lt;= 4096</code> was added by Inductor's C++ code generator, not by your code, so a batch of 5000 would fail it and recompile. Any layer can add guards on symbols, and each one narrows where the compiled version applies.</p>
+<p>Symbolic tracing still takes one path. The paper's design: every symbol keeps a <strong>size hint</strong>, its concrete value from the input that triggered the compile. When code branches on a shape, Dynamo consults the hint, takes that branch, and adds a guard. For</p>
+<pre><code>z = torch.cat([x, y])
+if z.size(0) &gt; 2: ...</code></pre>
+<p>the guard must be written in terms of inputs: <code>x.size(0) + y.size(0) &gt; 2</code>. Computing that needs <strong>meta functions</strong>, shape-only versions of operators that give output sizes from input sizes. At the time of the paper they covered 2657 of 3028 PyTorch ops counting overloads.</p>
+<p>The controls, from PyTorch's dynamic shapes docs:</p>
+<ul><li><strong>Automatic dynamic</strong> (the default, <code>dynamic=None</code>): compile static first, and on a shape-related recompile mark the dimensions that changed as dynamic.</li><li><code>torch._dynamo.mark_dynamic(x, 0, min=..., max=...)</code>, called on the input <em>before</em> the compiled function: dynamic from the first compile, and an error if the dimension gets specialized. <code>maybe_mark_dynamic</code> is the same without the error.</li><li><code>dynamic=True</code>: make every size dynamic up front. The docs call it not recommended and error prone.</li><li><code>dynamic=False</code>: never dynamic; every new shape is a recompile.</li><li><code>torch.compiler.set_stance(&quot;eager_then_compile&quot;)</code>: run the first call eagerly, so dynamism is inferred from the first two calls instead of wasting a static compile.</li></ul>
+<p>Some sizes have no hint at all. <code>x.nonzero()</code> or <code>t.item()</code> produce numbers that depend on tensor data, so Dynamo creates an <strong>unbacked</strong> symbol (written <code>u0</code>) with no concrete value. Branching on an unbacked symbol is impossible at compile time; torch.compile graph breaks there, and <code>fullgraph=True</code> or export raise <code>GuardOnDataDependentSymNode</code> instead (lesson 10 shows the message). The paper lists the mitigations PyTorch built: avoid recomputing tensor properties that would need guards, compute them lazily, and let users bound a value's range.</p>
+<section><p><strong>Predict:</strong> Using the same <code>f</code>, you call it with sizes 4, 8, 3, 1, 0 in that order. How many compiled versions exist at the end?</p><details><summary>Answer</summary><p><strong>Four.</strong> 4 compiles static 0/0. 8 triggers automatic dynamic, giving 0/1 for sizes 2 to 4096. 3 hits 0/1. 1 needs a static size-1 version, and 0 needs a static size-0 version, because symbols exclude both 0 and 1.</p>
+<p>If 0 and 1 really occur in production, the docs suggest <code>torch._dynamo.decorators.mark_unbacked</code>, which keeps a dimension symbolic without 0/1 specialization (at the cost that code cannot branch on it).</p></details></section>
+<aside><strong>Key:</strong> <p>A dynamic dimension becomes a symbol with a size hint. Branches on it take one path and add guards; sizes 0 and 1 stay static; data-dependent sizes are unbacked and cannot be branched on. By default you get one static compile, then one dynamic compile when a size changes.</p></aside>
+<section><p><strong>Quiz:</strong> A server calls a compiled model with batch sizes 1 to 64. Which setup avoids most recompiles without forcing every dimension dynamic?</p><ol type="A"><li>dynamic=True on torch.compile</li><li>torch._dynamo.mark_dynamic(x, 0, min=2, max=64) on the first input, plus accepting one static compile for batch 1</li><li>dynamic=False</li><li>Raising recompile_limit to 64</li></ol><details><summary>Answer</summary><p><strong>torch._dynamo.mark_dynamic(x, 0, min=2, max=64) on the first input, plus accepting one static compile for batch 1</strong>. Marking only the batch dimension avoids the wasted static first compile and keeps other dimensions static. Batch 1 is 0/1 specialized either way. dynamic=True makes everything symbolic, which the docs warn can be slower and buggier; raising the limit just pays for 64 compiles.</p></details></section>
+<section><p><strong>Quiz:</strong> Why does a dynamic-shape version compiled at size 8 not serve size 1?</p><ol type="A"><li>Size 1 tensors cannot be compiled</li><li>Its size hint is 8, so it only serves multiples of 8</li><li>Size 1 changes the dtype</li><li>Symbols are assumed to be at least 2 (0/1 specialization), so its guard requires size &gt;= 2</li></ol><details><summary>Answer</summary><p><strong>Symbols are assumed to be at least 2 (0/1 specialization), so its guard requires size &gt;= 2</strong>. Dynamo deliberately excludes 0 and 1 from symbolic ranges. That lets it answer is-it-0-or-1 questions statically, but sizes 0 and 1 then get their own static versions.</p></details></section>
+<p><a href="/courses/ml-compilers/5">← Guards: when a compiled graph may be reused</a>  ·  <a href="/courses/ml-compilers/7">AOTAutograd: functional graphs, decompositions and backward →</a></p>
+</main></div>
+  </body>
+</html>

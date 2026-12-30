@@ -1,0 +1,357 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Build it: a malloc tracer, an analyzer and a tiny replayer (Allocation tracing and replay, lesson 8) | DevDump</title>
+    <meta name="description" content="This lab builds the course's whole pipeline in about 200 lines: a tracer that writes one fixed-size record per call into a memory-mapped file, a Python analyzer, a converter to slots, and a replayer that compares allocators against ideal RSS. Everything marked as run was run on macOS on arm64 (16…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/allocation-trace-replay/8" />
+    <meta property="og:title" content="Build it: a malloc tracer, an analyzer and a tiny replayer (Allocation tracing and replay, lesson 8)" />
+    <meta property="og:description" content="This lab builds the course's whole pipeline in about 200 lines: a tracer that writes one fixed-size record per call into a memory-mapped file, a Python analyzer, a converter to slots, and a replayer that compares allocators against ideal RSS. Everything marked as run was run on macOS on arm64 (16…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/allocation-trace-replay/8" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/allocation-trace-replay.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Build it: a malloc tracer, an analyzer and a tiny replayer","url":"https://devdump.katkode.com/courses/allocation-trace-replay/8","isPartOf":{"@type":"Course","name":"Allocation tracing and replay","url":"https://devdump.katkode.com/courses/allocation-trace-replay"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/allocation-trace-replay.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/allocation-trace-replay">Allocation tracing and replay</a> · lesson 8 of 8</p><h1>Build it: a malloc tracer, an analyzer and a tiny replayer</h1>
+<p>This lab builds the course's whole pipeline in about 200 lines: a tracer that writes one fixed-size record per call into a memory-mapped file, a Python analyzer, a converter to slots, and a replayer that compares allocators against ideal RSS. Everything marked as run was run on macOS on arm64 (16 KiB pages), where the dynamic linker is dyld; the Linux LD_PRELOAD hooks are shown too but were not run.</p>
+<p>Each record is 40 bytes: the operation, a small thread number, the returned pointer, the old pointer (for realloc), the requested size and a timestamp. As in libmtrace, a thread claims a record with one atomic fetch-and-add, so threads never share a record and never take a lock. To stay short, this tracer maps a single 64 MiB window (1,677,721 records) and drops records once it is full, where libmtrace would map the next window.</p>
+<figure><pre><code>/* tracer.c: recording core shared by both hook files */
+#include &lt;fcntl.h&gt;
+#include &lt;stdatomic.h&gt;
+#include &lt;stdint.h&gt;
+#include &lt;stdlib.h&gt;
+#include &lt;sys/mman.h&gt;
+#include &lt;time.h&gt;
+#include &lt;unistd.h&gt;
+
+enum { OP_MALLOC = 1, OP_FREE, OP_CALLOC, OP_REALLOC };
+struct rec {                      /* fixed 40-byte record */
+    uint8_t op, pad[3];
+    uint32_t tid;
+    uint64_t ptr, old, size, ns;
+};
+#define MAXREC ((64u &lt;&lt; 20) / sizeof(struct rec))  /* one 64 MiB window */
+
+static struct rec *buf;           /* the mmap'd trace file */
+static _Atomic uint64_t next;     /* next free record number */
+static _Atomic uint32_t tids;
+static __thread uint32_t my_tid;
+static __thread int busy;         /* recursion guard */
+
+static void trace_open(void) {    /* open, size and map the file */
+    const char *path = getenv(&quot;TRACE_FILE&quot;);
+    int fd = open(path ? path : &quot;alloc.trace&quot;, O_RDWR | O_CREAT | O_TRUNC, 0644);
+    if (fd &lt; 0) return;
+    size_t len = MAXREC * sizeof(struct rec);
+    void *p = ftruncate(fd, len) ? MAP_FAILED
+            : mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (p != MAP_FAILED) buf = p;
+    close(fd);                    /* the mapping stays valid */
+}</code></pre><figcaption>tracer.c, part 1: the record and the file. The mapping is MAP_SHARED, so records reach the file without any write call.</figcaption></figure>
+<figure><pre><code>static void put(int op, void *p, void *old, size_t size) {
+    if (!buf) return;
+    if (!my_tid) my_tid = atomic_fetch_add(&amp;tids, 1) + 1;
+    uint64_t i = atomic_fetch_add(&amp;next, 1);  /* claim a record */
+    if (i &gt;= MAXREC) return;                  /* window full: drop */
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &amp;ts);
+    buf[i] = (struct rec){ .op = op, .tid = my_tid, .ptr = (uintptr_t)p,
+        .old = (uintptr_t)old, .size = size,
+        .ns = ts.tv_sec * 1000000000ull + ts.tv_nsec };
+}</code></pre><figcaption>tracer.c, part 2: put() uses no allocation at all, only an atomic add, a clock read and a store into the mapping.</figcaption></figure>
+<p>On macOS, a library loaded with <code>DYLD_INSERT_LIBRARIES</code> can carry a <code>__DATA,__interpose</code> section of (replacement, original) pairs, and dyld redirects the program's calls to the replacements. The example in dyld's interposing header calls the original function by name from inside its replacement, so <code>t_malloc</code> simply calls <code>malloc</code> and there is no bootstrap problem.</p>
+<figure><pre><code>/* hooks_mac.c: macOS dyld interposing, run with DYLD_INSERT_LIBRARIES */
+#include &quot;tracer.c&quot;
+#include &lt;malloc/malloc.h&gt;
+
+static void *t_malloc(size_t n) {
+    void *p = malloc(n);         /* calls inside this image are not interposed */
+    if (!busy) { busy = 1; put(OP_MALLOC, p, 0, n); busy = 0; }
+    return p;
+}
+static void *t_calloc(size_t c, size_t n) {
+    void *p = calloc(c, n);
+    if (!busy) { busy = 1; put(OP_CALLOC, p, 0, c * n); busy = 0; }
+    return p;
+}
+static void *t_realloc(void *old, size_t n) {
+    void *p = realloc(old, n);
+    if (!busy) { busy = 1; put(OP_REALLOC, p, old, n); busy = 0; }
+    return p;
+}
+static void t_free(void *p) {
+    if (p &amp;&amp; !busy) { busy = 1; put(OP_FREE, p, 0, 0); busy = 0; }
+    free(p);                     /* record first: no inversion on free */
+}
+
+__attribute__((constructor)) static void init(void) { trace_open(); }
+
+#define INTERPOSE(mine, theirs) \
+  __attribute__((used)) static struct { const void *a, *b; } \
+  _i_##theirs __attribute__((section(&quot;__DATA,__interpose&quot;))) = { mine, theirs }
+INTERPOSE(t_malloc, malloc);
+INTERPOSE(t_calloc, calloc);
+INTERPOSE(t_realloc, realloc);
+INTERPOSE(t_free, free);</code></pre><figcaption>Run and tested. The INTERPOSE macro is simplified from dyld's DYLD_INTERPOSE, which also adds pointer-authentication signatures to both pointers on arm64e. free is recorded before the real free, so no other thread can be handed that address and log its malloc first.</figcaption></figure>
+<p>On Linux the tracer defines <code>malloc</code> itself, and <code>dlsym(RTLD_NEXT, &quot;malloc&quot;)</code> finds the next definition in search order after the tracer, the real one. That is where the bootstrap trap from the capturing lesson bites: <code>dlsym</code> may call <code>calloc</code> before <code>r_calloc</code> is set. Here <code>calloc</code> serves those calls from a static 4 KiB buffer (static storage starts zeroed, as calloc requires) and <code>free</code> ignores pointers into it, the same idea as heaptrack's dummy pool.</p>
+<figure><pre><code>/* hooks_linux.c: cc -O2 -shared -fPIC -o libtrace.so hooks_linux.c */
+#define _GNU_SOURCE
+#include &lt;dlfcn.h&gt;
+#include &quot;tracer.c&quot;
+static void *(*r_malloc)(size_t), *(*r_calloc)(size_t, size_t);
+static void *(*r_realloc)(void *, size_t);
+static void (*r_free)(void *);
+static char boot[4096]; static size_t boot_used;
+
+static void resolve(void) {
+    busy = 1;                      /* dlsym may call calloc */
+    r_calloc = dlsym(RTLD_NEXT, &quot;calloc&quot;);  r_malloc = dlsym(RTLD_NEXT, &quot;malloc&quot;);
+    r_realloc = dlsym(RTLD_NEXT, &quot;realloc&quot;); r_free = dlsym(RTLD_NEXT, &quot;free&quot;);
+    trace_open(); busy = 0;
+}
+void *calloc(size_t c, size_t n) {
+    if (!r_calloc &amp;&amp; !busy) resolve();
+    if (!r_calloc) {               /* inside resolve(): use boot */
+        size_t k = (c * n + 15) &amp; ~(size_t)15;
+        if (boot_used + k &gt; sizeof boot) return NULL;
+        boot_used += k; return boot + boot_used - k;
+    }
+    void *p = r_calloc(c, n);
+    if (!busy) { busy = 1; put(OP_CALLOC, p, 0, c * n); busy = 0; }
+    return p;
+}
+void *malloc(size_t n) {
+    if (!r_malloc) { if (busy) return NULL; resolve(); }
+    void *p = r_malloc(n);
+    if (!busy) { busy = 1; put(OP_MALLOC, p, 0, n); busy = 0; }
+    return p;
+}
+void *realloc(void *old, size_t n) {
+    if (!r_realloc) resolve();
+    void *p = r_realloc(old, n);
+    if (!busy) { busy = 1; put(OP_REALLOC, p, old, n); busy = 0; }
+    return p;
+}
+void free(void *p) {
+    if (!p || ((char *)p &gt;= boot &amp;&amp; (char *)p &lt; boot + sizeof boot)) return;
+    if (!r_free) resolve();
+    if (!busy) { busy = 1; put(OP_FREE, p, 0, 0); busy = 0; }
+    r_free(p);
+}</code></pre><figcaption>Linux only, not run. Syntax-checked with clang; LD_PRELOAD=./libtrace.so ./program runs it.</figcaption></figure>
+<aside><strong>Warn:</strong> <p>Three traps for any tracer. Anything in the recording path that allocates (stdio, a growing vector) re-enters malloc. Recording a free <em>after</em> the real free lets another thread receive that address and log its malloc first, a trace inversion. And realloc must be logged after it returns, because only then is the new pointer known, so realloc can still invert. The analyzer counts inversions so you notice them.</p></aside>
+<figure><pre><code>/* wordsort.c: the program we trace */
+#include &lt;pthread.h&gt;
+#include &lt;stdio.h&gt;
+#include &lt;stdlib.h&gt;
+#include &lt;string.h&gt;
+
+#define N 200000
+static char **words;
+
+static int cmp(const void *a, const void *b) {
+    return strcmp(*(char *const *)a, *(char *const *)b);
+}
+static void *free_odd(void *arg) {         /* a second thread frees half */
+    for (size_t i = 1; i &lt; N; i += 2) free(words[i]);
+    return arg;
+}
+int main(void) {
+    size_t cap = 16, n = 0;
+    unsigned seed = 42;
+    words = malloc(cap * sizeof *words);
+    while (n &lt; N) {
+        char *tmp = malloc(256);              /* scratch buffer, freed at once */
+        size_t len = 8 + (seed = seed * 1103515245 + 12345) % 113;
+        for (size_t j = 0; j &lt; len; j++)
+            tmp[j] = 'a' + (seed = seed * 1103515245 + 12345) % 26;
+        tmp[len] = 0;
+        char *w = malloc(len + 1);
+        memcpy(w, tmp, len + 1);
+        free(tmp);
+        if (n == cap) words = realloc(words, (cap *= 2) * sizeof *words);
+        words[n++] = w;
+    }
+    qsort(words, n, sizeof *words, cmp);
+    printf(&quot;sorted %zu words, first starts %.6s\n&quot;, n, words[0]);
+    pthread_t t;
+    pthread_create(&amp;t, NULL, free_odd, NULL);
+    for (size_t i = 0; i + 100 &lt; N; i += 2) free(words[i]);  /* leak last 50 */
+    pthread_join(t, NULL);
+    free(words);
+    return 0;
+}</code></pre><figcaption>wordsort.c, the traced program: 200,000 random words of 9 to 121 bytes, each built in a 256-byte scratch buffer that is freed after an exact-length copy. The array doubles from 16 entries with realloc. After the sort a second thread frees odd words; main frees the rest, leaking the last 50.</figcaption></figure>
+<figure><pre><code>cc -O2 -dynamiclib -o libtrace.dylib hooks_mac.c
+cc -O2 -o wordsort wordsort.c
+TRACE_FILE=ws.trace DYLD_INSERT_LIBRARIES=./libtrace.dylib ./wordsort &gt; ws.out
+cat ws.out; python3 analyze.py ws.trace
+
+sorted 200000 words, first starts ababir
+malloc 400002 free 399955 calloc 5 realloc 14
+peak live 15103537 B, leaked 7333 B in 52 blocks
+temporary 0, inverted records 0
+frees by another thread 100004/399955 = 25.0%
+  &lt;=       8 B: 5
+  &lt;=      16 B: 14048
+  &lt;=      32 B: 28521
+  &lt;=      64 B: 56550
+  &lt;=     128 B: 100882
+  &lt;=     256 B: 200001
+  &lt;=     512 B: 1
+  &lt;=    1024 B: 1
+  &lt;=    2048 B: 1
+  &lt;=    4096 B: 2
+  &lt;=    8192 B: 1
+  &lt;=   16384 B: 1
+  &lt;=   32768 B: 1
+  &lt;=   65536 B: 1
+  &lt;=  131072 B: 1
+  &lt;=  262144 B: 1
+  &lt;=  524288 B: 1
+  &lt;= 1048576 B: 1
+  &lt;= 2097152 B: 1</code></pre><figcaption>Real output of one run. The histogram counts requested sizes of malloc, calloc and realloc, by power-of-two bucket.</figcaption></figure>
+<figure><pre><code># analyze.py: live bytes, peak, leaks, temporaries, sizes, cross-thread frees
+import collections, struct, sys
+R = struct.Struct(&quot;&lt;B3xIQQQQ&quot;)              # op, tid, ptr, old, size, ns
+live = {}                                   # ptr: (size, tid)
+cur = peak = inv = cross = frees = temp = last = 0
+ops = collections.Counter(); hist = collections.Counter()
+for op, tid, ptr, old, size, ns in R.iter_unpack(open(sys.argv[1], &quot;rb&quot;).read()):
+    if op == 0: continue                    # unused record
+    ops[op] += 1
+    if op == 2 or (op == 4 and old):        # FREE, or old half of REALLOC
+        p = ptr if op == 2 else old
+        if p in live:
+            s, t = live.pop(p); cur -= s
+            if op == 2:
+                frees += 1; cross += t != tid; temp += p == last
+    if op != 2 and ptr:                     # MALLOC, CALLOC, new half of REALLOC
+        if ptr in live:                     # still live: an inverted record
+            inv += 1; cur -= live[ptr][0]
+        live[ptr] = (size, tid); cur += size; last = ptr
+        peak = max(peak, cur)
+        hist[max(size - 1, 0).bit_length()] += 1
+    else: last = 0 if op == 2 else last
+print(f&quot;malloc {ops[1]} free {ops[2]} calloc {ops[3]} realloc {ops[4]}&quot;)
+print(f&quot;peak live {peak} B, leaked {cur} B in {len(live)} blocks&quot;)
+print(f&quot;temporary {temp}, inverted records {inv}&quot;)
+print(f&quot;frees by another thread {cross}/{frees} = {cross / max(frees, 1):.1%}&quot;)
+for b in sorted(hist): print(f&quot;  &lt;= {1 &lt;&lt; b:&gt;7} B: {hist[b]}&quot;)</code></pre><figcaption>analyze.py. A realloc counts as freeing the old block and allocating the new one; heaptrack's temporary rule needs a free of the most recent allocation with nothing in between.</figcaption></figure>
+<section><p><strong>Predict:</strong> The analyzer reports 0 temporary allocations, yet every 256-byte scratch buffer is freed a few lines after its malloc. Why?</p><details><summary>Answer</summary><p>Under heaptrack's rule a free is temporary only if it frees the <strong>most recent</strong> allocation with no other call in between. Here <code>malloc(len + 1)</code> for the word comes between the scratch malloc and its free, so none of the 200,000 counts. Freeing the scratch buffer first is impossible (the copy needs it); keeping one scratch buffer for the whole loop, or a stack array, removes the 200,000 calls entirely.</p></details></section>
+<p>Check each number against what the program knows. It made 400,001 mallocs (two per word plus the array), 14 reallocs (16 doubling up to 262,144 entries) and 399,951 frees; the extra malloc, the 5 callocs and the 4 extra frees come from the C library. After the loop the program holds 15,099,441 bytes, 13,002,289 of words plus the 2 MiB array. The trace's peak is exactly 4,096 bytes higher: the stdout buffer printf allocated after the sort. Its size depends on the environment: with stdout piped instead of sent to a file, the same program allocated a 16 KiB buffer and the peak rose to 15,115,825 bytes. That buffer is also among the 52 leaked blocks, with the 50 words (3,229 bytes) and one 8-byte calloc. 100,000 of the cross-thread frees are the odd words. The last 5 reallocs, from 128 KiB up to 2 MiB, returned the same address: the system allocator grew those large blocks in place. On Linux, heaptrack on the same program is the cross-check (not run in this lab).</p>
+<p><code>towl.py</code> converts the trace into a workload the way trace2wl does for a single thread: each distinct address gets a slot number, a free becomes FREE of a slot, and a realloc becomes one record that empties the old slot and fills the new one (the same slot when the block grew in place). Frees of pointers the trace never saw allocated (such as <code>posix_memalign</code> blocks, which these hooks do not wrap) are dropped.</p>
+<p>The replayer loads the workload, keeps a pointer table indexed by slot, runs each operation, writes every byte of each new block as trace_run does, and tracks ideal live bytes. Besides the system malloc it has two toy policies: <strong>bump</strong>, as in the replay lesson, never reuses memory, and <strong>pow2</strong>, new here, rounds each request up to a power of two (at least 16 bytes), keeps one free list per class and never returns memory. RSS comes from <code>task_info</code>'s <code>resident_size_max</code> (the peak) on macOS. On Linux the peak is <code>VmHWM</code> in <code>/proc/self/status</code> (approximate, like statm); <code>/proc/self/smaps_rollup</code> is exact but only current, so sample it.</p>
+<figure><pre><code># towl.py: trace to workload. Addresses become slots; one thread, trace order.
+import struct, sys
+R = struct.Struct(&quot;&lt;B3xIQQQQ&quot;); W = struct.Struct(&quot;&lt;IIIQ&quot;)  # op, slot, old slot, size
+slot_of, live, out = {}, set(), []
+def slot(p):
+    return slot_of.setdefault(p, len(slot_of) + 1)   # 0 means NULL
+for op, tid, ptr, old, size, ns in R.iter_unpack(open(sys.argv[1], &quot;rb&quot;).read()):
+    if op == 2:                                  # FREE
+        if ptr in live:
+            live.discard(ptr); out.append(W.pack(2, slot(ptr), 0, 0))
+    elif op == 4 and old in live:                # REALLOC of a traced block
+        live.discard(old); live.add(ptr)
+        out.append(W.pack(4, slot(ptr), slot(old), size))
+    elif op in (1, 3, 4) and ptr:                # MALLOC, CALLOC, realloc(NULL)
+        live.add(ptr); out.append(W.pack(1, slot(ptr), 0, size))
+with open(sys.argv[2], &quot;wb&quot;) as f:
+    f.write(struct.pack(&quot;&lt;II&quot;, len(slot_of) + 1, len(out))); f.write(b&quot;&quot;.join(out))
+print(f&quot;{len(out)} ops, {len(slot_of)} slots, {len(live)} blocks never freed&quot;)
+
+$ python3 towl.py ws.trace ws.wl
+799976 ops, 200010 slots, 52 blocks never freed</code></pre><figcaption>Output of one run. 799,976 operations needed only 200,010 slots (the count varies by a few between runs), about one per word, because the scratch buffers kept landing on the same few addresses.</figcaption></figure>
+<figure><pre><code>/* replay.c: single-threaded replayer. usage: replay FILE.wl [sys|bump|pow2] */
+#include &lt;mach/mach.h&gt;
+#include &lt;stdint.h&gt;
+#include &lt;stdio.h&gt;
+#include &lt;stdlib.h&gt;
+#include &lt;string.h&gt;
+#include &lt;sys/mman.h&gt;
+
+struct op { uint32_t op, slot, old; uint64_t size; } __attribute__((packed));
+
+static char *top;                              /* toy allocators: bump pointer */
+static void *freelist[64];                     /* pow2: one list per class */
+static int policy;                             /* 0 sys, 1 bump, 2 pow2 */
+
+static int cls(size_t n) { int c = 4; while (((size_t)1 &lt;&lt; c) &lt; n) c++; return c; }
+static void *toy_alloc(size_t n) {
+    if (policy == 1) { void *p = top; top += (n + 15) &amp; ~(size_t)15; return p; }
+    int c = cls(n);
+    if (freelist[c]) { void *p = freelist[c]; freelist[c] = *(void **)p; return p; }
+    void *p = top; top += (size_t)1 &lt;&lt; c; return p;
+}
+static void toy_free(void *p, size_t n) {      /* bump never reuses */
+    if (policy == 2) { int c = cls(n); *(void **)p = freelist[c]; freelist[c] = p; }
+}
+static uint64_t rss_max(void) {
+    struct mach_task_basic_info i; mach_msg_type_number_t k = MACH_TASK_BASIC_INFO_COUNT;
+    task_info(mach_task_self(), MACH_TASK_BASIC_INFO, (task_info_t)&amp;i, &amp;k);
+    return i.resident_size_max;
+}</code></pre><figcaption>replay.c, part 1: the toy allocators and the RSS reading.</figcaption></figure>
+<figure><pre><code>int main(int argc, char **argv) {
+    FILE *f = fopen(argv[1], &quot;rb&quot;); uint32_t nslots, nops;
+    fread(&amp;nslots, 4, 1, f); fread(&amp;nops, 4, 1, f);
+    struct op *w = malloc((size_t)nops * sizeof *w);
+    fread(w, sizeof *w, nops, f); fclose(f);
+    void **tab = calloc(nslots, sizeof *tab);
+    uint64_t *sz = calloc(nslots, sizeof *sz), live = 0, peak = 0;
+    policy = argc &lt; 3 ? 0 : argv[2][0] == 'b' ? 1 : argv[2][0] == 'p' ? 2 : 0;
+    top = mmap(0, 1ull &lt;&lt; 34, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    for (uint32_t k = 0; k &lt; nslots; k += 1024)
+        ((void *volatile *)tab)[k] = 0, ((volatile uint64_t *)sz)[k] = 0;
+    uint64_t base = rss_max();
+    for (uint32_t i = 0; i &lt; nops; i++) {
+        struct op o = w[i]; void *p;
+        if (o.op == 2) {
+            policy ? toy_free(tab[o.slot], sz[o.slot]) : free(tab[o.slot]);
+            live -= sz[o.slot]; tab[o.slot] = 0; sz[o.slot] = 0; continue;
+        }
+        if (o.op == 4) {
+            void *q = tab[o.old]; uint64_t n = sz[o.old];
+            if (policy) { p = toy_alloc(o.size); memcpy(p, q, n &lt; o.size ? n : o.size); toy_free(q, n); }
+            else p = realloc(q, o.size);
+            live -= n; tab[o.old] = 0; sz[o.old] = 0;
+        } else p = policy ? toy_alloc(o.size) : malloc(o.size);
+        memset(p, 0x11, o.size);   /* touch every byte */
+        tab[o.slot] = p; sz[o.slot] = o.size; live += o.size;
+        if (live &gt; peak) peak = live;
+    }
+    uint64_t grow = rss_max() - base;
+    printf(&quot;ideal peak %llu B, RSS growth %llu B, ratio %.2f\n&quot;, peak, grow, (double)grow / peak);
+}</code></pre><figcaption>replay.c, part 2: the loop. The volatile stores page the slot tables in before the baseline is read.</figcaption></figure>
+<figure><p><strong>Animation: Replaying wordsort's workload against three allocators</strong></p><ol><li>Ideal peak from the workload: 15.10 MB. Every replay reports the same number, because it depends only on requested sizes.</li><li>Max RSS growth: the system allocator reached 17.56 MB, 1.16 times ideal. pow2 reached 21.87 MB (1.45): words rounded up to powers of two cost 4.67 MB, and almost all of the 2.10 MB of outgrown array copies sit on free lists of classes nothing else asks for.</li><li>bump reached 69.91 MB (4.63): it never reuses, so RSS is everything ever allocated, mostly the 200,000 scratch buffers of 256 bytes. Same workload, very different cost, as in the replay lesson's toy.</li></ol></figure>
+<aside><strong>Warn:</strong> <p>A first version of this replayer measured 1.37 for the system allocator, not 1.16. The slot tables came from calloc, whose fresh pages are not resident until written, so 3.2 MB of table pages faulted in during the replay and were charged to the allocator. Touching them before reading the baseline fixed it, and the bump and pow2 footprints then matched their predicted totals to within one 16 KiB page.</p></aside>
+<p>Across 5 runs the system allocator's RSS growth was 17,547,264 to 17,563,648 bytes, one 16 KiB page apart, while the toys were identical every time. Timing a replay is a microbenchmark with all the traps the optional microbenchmarking-pitfalls course covers, so this lab compares memory only. On Linux the same workload replays under <code>LD_PRELOAD</code> with jemalloc or mimalloc to compare real allocators (not run in this lab), and a multithreaded replayer needs trace2wl's per-thread streams and syncs.</p>
+<section><p><strong>Quiz:</strong> A tracer logs each free after calling the real free. With two threads, its analyzer reports thousands of inverted records. What is happening?</p><ol type="A"><li>The atomic counter handed two threads the same record number</li><li>CLOCK_MONOTONIC went backwards between threads</li><li>free is asynchronous, so the record is written before memory is released</li><li>Between the real free and its record, another thread's malloc can receive the same address and log first, so the trace shows a malloc of a block that is still live</li></ol><details><summary>Answer</summary><p><strong>Between the real free and its record, another thread's malloc can receive the same address and log first, so the trace shows a malloc of a block that is still live</strong>. fetch-and-add never hands out a number twice, and the record order comes from the counter, not the clock. The gap between releasing the block and logging the release is the window. Logging the free first closes it; realloc cannot be fixed this way because the new pointer is only known after the call.</p></details></section>
+<section><p><strong>Quiz:</strong> pow2 replayed at 1.45 times ideal. Which single change would lower its ratio most on this workload?</p><ol type="A"><li>Hand freed blocks back to the OS immediately</li><li>Give each thread its own free lists</li><li>Add size classes between the powers of two, for example four per doubling</li><li>Replace it with the bump allocator</li></ol><details><summary>Answer</summary><p><strong>Add size classes between the powers of two, for example four per doubling</strong>. Rounding the words up to powers of two cost 4,667,119 bytes, the largest overhead; finer classes cut it (memory-fragmentation has the bound). The outgrown array copies are only about 2.1 MB, the replay is single-threaded, and bump reached 4.63.</p></details></section>
+<p><a href="/courses/allocation-trace-replay/7">← Replaying workloads to compare allocators</a>  </p>
+</main></div>
+  </body>
+</html>

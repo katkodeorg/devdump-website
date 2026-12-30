@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Inside extracted firmware: boot chain, filesystem and findings (Binary reverse engineering: ARM64, compiled languages and firmware, lesson 14) | DevDump</title>
+    <meta name="description" content="Extraction gives you a directory tree that looks like a small Linux system. The audit question is: what does this device trust, and what would let someone else in? The answers live in the boot chain (what code is allowed to run), the startup scripts (what runs), and the network-facing binaries…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/binary-reverse-engineering/14" />
+    <meta property="og:title" content="Inside extracted firmware: boot chain, filesystem and findings (Binary reverse engineering: ARM64, compiled languages and firmware, lesson 14)" />
+    <meta property="og:description" content="Extraction gives you a directory tree that looks like a small Linux system. The audit question is: what does this device trust, and what would let someone else in? The answers live in the boot chain (what code is allowed to run), the startup scripts (what runs), and the network-facing binaries…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/binary-reverse-engineering/14" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/binary-reverse-engineering.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Inside extracted firmware: boot chain, filesystem and findings","url":"https://devdump.katkode.com/courses/binary-reverse-engineering/14","isPartOf":{"@type":"Course","name":"Binary reverse engineering: ARM64, compiled languages and firmware","url":"https://devdump.katkode.com/courses/binary-reverse-engineering"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/binary-reverse-engineering.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/binary-reverse-engineering">Binary reverse engineering: ARM64, compiled languages and firmware</a> · lesson 14 of 16</p><h1>Inside extracted firmware: boot chain, filesystem and findings</h1>
+<p>Extraction gives you a directory tree that looks like a small Linux system. The audit question is: what does this device trust, and what would let someone else in? The answers live in the boot chain (what code is allowed to run), the startup scripts (what runs), and the network-facing binaries (what listens).</p>
+<p>Tiny example: our toy root filesystem's <code>etc/init.d/rcS</code> is two lines, and the second is <code>/usr/sbin/httpd &amp;</code>. In two seconds you know which binary faces the network and deserves the most reversing time.</p>
+<figure><p><strong>Animation: A typical embedded boot chain, and where verification can happen</strong></p><ol><li>The first code runs from ROM inside the chip (the boot ROM). It is read-only, so a bug in it cannot be patched: CERT/CC said exactly this of Apple's SecureROM bug in A5 to A11 chips (VU#941987, 2019).</li><li>The ROM loads the next stage from flash: often a small first-stage loader, then U-Boot. A secure design has each stage verify a signature on the next before running it.</li><li>U-Boot loads the kernel and the device tree (the hardware description). With FIT signature verification it checks a signature over them before booting.</li><li>The kernel mounts the root filesystem and runs init, which runs startup scripts such as rcS. Without verification at every link, the first unverified stage is where persistent changes go.</li></ol></figure>
+<p>U-Boot's <a href="https://docs.u-boot.org/en/latest/usage/fit/signature.html">FIT signature documentation</a> states the distinction clearly: hashes in a FIT image protect against corruption but do not prevent one image being substituted for another; signing the hash with a private key, and verifying it on the device with a public key stored in non-volatile memory, does. When you audit firmware, record which stages verify the next one. A device that verifies nothing can be made to run anything by whoever can write its flash or its update file.</p>
+<p>Signing keys for devices live for many years. NIST IR 8547 (final, October 2026) deprecates quantum-vulnerable signatures such as RSA and elliptic-curve ones after 2030 and disallows them after 2035, so new device designs should plan for post-quantum signature schemes in the boot chain (<a href="https://csrc.nist.gov/pubs/ir/8547/final">NIST IR 8547</a>).</p>
+<p><strong>A filesystem checklist</strong> for an authorised audit:</p>
+<ol><li><code>etc/version</code>, banners and package lists: the software versions, to match against known CVEs.</li><li><code>etc/passwd</code> and <code>etc/shadow</code>: accounts, and whether any have fixed or empty passwords.</li><li><code>etc/init.d/</code> and other startup scripts: what runs as root at boot, and with which options.</li><li>Network-facing binaries (web server, CGI programs, management daemons): their architecture, their imports (<code>system</code>, <code>popen</code>, <code>strcpy</code>), and their strings.</li><li>Keys and certificates: private keys baked into every unit, shared by all devices of the model.</li></ol>
+<p>Our <code>httpd</code> is a 32-bit ARM ELF. <code>strings</code> on it is short and revealing:</p>
+<figure><pre><code>$ arm-linux-musleabihf-readelf -h rootfs/usr/sbin/httpd | grep -E &quot;Class|Data|Machine&quot;
+  Class:                             ELF32
+  Data:                              2's complement, little endian
+  Machine:                           ARM
+$ strings -n 6 rootfs/usr/sbin/httpd | grep -v &quot;^\.&quot;
+/lib/ld-musl-armhf.so.1
+strcmp
+__libc_start_main
+libc.so
+__deregister_frame_info
+__register_frame_info
+welcome
+denied
+usage: httpd USER PASS
+support
+Sup0rt!2019
+GCC: (GNU) 14.2.0</code></pre><figcaption>Real output. The word support next to a password-like string is a lead, not yet a finding: confirm in the code what they are used for.</figcaption></figure>
+<figure><pre><code>/* VULNERABLE: a fixed service account, identical on every device */
+static int check_login(const char *user, const char *pass) {
+    if (strcmp(user, &quot;support&quot;) == 0 &amp;&amp; strcmp(pass, &quot;Sup0rt!2019&quot;) == 0)
+        return 1;
+    return check_user_db(user, pass);
+}
+
+/* FIXED: no built-in account. Each device gets a unique admin secret at
+   manufacture or first boot, and only salted hashes are stored. */
+static int check_login(const char *user, const char *pass) {
+    return check_user_db(user, pass);     /* compares against stored hashes */
+}</code></pre><figcaption>Simplified versions of our toy (check_user_db is a stand-in for the real account store). MITRE catalogues this weakness as CWE-798, Use of Hard-coded Credentials.</figcaption></figure>
+<p>The vulnerable version is dangerous because the secret is the same in every unit and anyone can extract it from a public firmware file, exactly as we just did. Removing it from the next release does not help devices that are never updated. The fix works because there is no shared secret left to extract: each device's credential is unique and stored only as a hash.</p>
+<p>To confirm the lead, we decompiled <code>httpd</code>. Ghidra did not find <code>main</code> on its own: the stripped startup code passes main's address to <code>__libc_start_main</code> through a literal pool constant, <code>DAT_000103d0</code>, which holds 0x102fc. After we defined a function there, the decompiler showed two <code>strcmp</code> calls against <code>argv[1]</code> and <code>argv[2]</code> with string constants, and <code>puts</code> of &quot;welcome&quot; or &quot;denied&quot; (lesson 11 shows the output). The compiler had inlined <code>check_login</code> into <code>main</code>. To test such a lead dynamically, you can run a single ARM program on a PC under QEMU's user-mode emulation and attach gdb-multiarch.</p>
+<p><strong>Case: KV-botnet on end-of-life routers (2022 to 2024).</strong> Black Lotus Labs, Lumen's threat research team, <a href="https://blog.lumen.com/routers-roasting-on-an-open-firewall-the-kv-botnet-investigation/">described</a> a botnet of small office and home office (SOHO) devices active since at least February 2022, mostly <strong>end-of-life</strong> models that no longer receive updates: Cisco RV320s, DrayTek Vigor routers and NETGEAR ProSAFE firewalls, later Axis IP cameras. Their analysis of the infection chain found a shell script that killed competing malware and security tools, then fetched a payload matching the device's CPU; the family covered ARM, MIPS, MIPSEL (little-endian MIPS), x86_64, i686, i486 and i386. The payload renamed its process to <code>[kworker/0:1]</code> to look like a kernel thread, and files were deleted from disk after loading into memory.</p>
+<p>CISA's advisory <a href="https://www.cisa.gov/news-events/cybersecurity-advisories/aa24-038a">AA24-038A</a> states that Volt Typhoon, a state-sponsored group, used Cisco and NETGEAR end-of-life routers implanted with KV-botnet malware to hide its traffic, and the US Justice Department <a href="https://www.justice.gov/archives/opa/pr/us-government-disrupts-botnet-peoples-republic-china-used-conceal-hacking-critical">announced</a> a court-authorised operation to disrupt the botnet on 31 January 2024.</p>
+<p><strong>Defender view for embedded devices.</strong></p>
+<ul><li><em>Prevent</em>: replace end-of-life devices (they will never be fixed), disable remote management on the internet-facing side, and prefer vendors with signed updates and a verified boot chain.</li><li><em>Detect</em>: on the network, watch for small office routers making outbound connections to unusual hosts or acting as relays. On a Linux device you can inspect, a process whose <code>/proc/&lt;pid&gt;/exe</code> link ends in &quot; (deleted)&quot; (the marker the <a href="https://man7.org/linux/man-pages/man5/proc_pid_exe.5.html">proc man page</a> documents for an unlinked executable) was started from a file that is now gone: worth explaining, especially under a kernel-thread-style name.</li><li><em>Respond</em>: Lumen's advice for SOHO owners includes regular reboots and installing security updates. An end-of-life model stays vulnerable after any reboot, so replacement is the real fix.</li></ul>
+<section><p><strong>Quiz:</strong> During an authorised audit you find the same RSA private key in the firmware of every unit of a camera model. Why is this a serious finding even if the key is only used for the web interface's TLS?</p><ol type="A"><li>Anyone with the public firmware can extract the key and impersonate or decrypt traffic for every unit of that model</li><li>It is not serious; TLS is encrypted anyway</li><li>Only because RSA is slow</li><li>Because the key makes the firmware larger</li></ol><details><summary>Answer</summary><p><strong>Anyone with the public firmware can extract the key and impersonate or decrypt traffic for every unit of that model</strong>. A secret shared by all devices is a secret shared with everyone who downloads the firmware. Per-device keys generated at manufacture or first boot fix it.</p></details></section>
+<section><p><strong>Quiz:</strong> A Linux router shows a process named <code>[kworker/0:1]</code> whose /proc entry points to a deleted file. What does that suggest?</p><ol type="A"><li>A normal kernel worker thread</li><li>A crashed process</li><li>A filesystem error only</li><li>A user-space program disguised as a kernel thread, running from a file that was deleted after launch: a strong sign of compromise</li></ol><details><summary>Answer</summary><p><strong>A user-space program disguised as a kernel thread, running from a file that was deleted after launch: a strong sign of compromise</strong>. A /proc exe link means the process was started from a program file, so it is user-space code whatever its name says; the deleted file means someone removed the evidence. KV-botnet used exactly this masquerade and deletion.</p></details></section>
+<p><a href="/courses/binary-reverse-engineering/13">← Firmware images: layout, signatures and entropy</a>  ·  <a href="/courses/binary-reverse-engineering/15">Patch diffing: finding the fix in a stripped binary →</a></p>
+</main></div>
+  </body>
+</html>

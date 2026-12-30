@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Fine-tuning a VLM for your documents (Vision-language models for reading images, lesson 12) | DevDump</title>
+    <meta name="description" content="Prompting, crops and validation fix a lot. Fine-tuning is worth it when your eval shows a failure that persists: one form type the base model keeps misreading, a script or language it reads poorly, an output format it will not follow, or a cost target that only a smaller model meets. The eval from…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/vlm-reading-images/12" />
+    <meta property="og:title" content="Fine-tuning a VLM for your documents (Vision-language models for reading images, lesson 12)" />
+    <meta property="og:description" content="Prompting, crops and validation fix a lot. Fine-tuning is worth it when your eval shows a failure that persists: one form type the base model keeps misreading, a script or language it reads poorly, an output format it will not follow, or a cost target that only a smaller model meets. The eval from…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/vlm-reading-images/12" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/vlm-reading-images.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Fine-tuning a VLM for your documents","url":"https://devdump.katkode.com/courses/vlm-reading-images/12","isPartOf":{"@type":"Course","name":"Vision-language models for reading images","url":"https://devdump.katkode.com/courses/vlm-reading-images"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/vlm-reading-images.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/vlm-reading-images">Vision-language models for reading images</a> · lesson 12 of 12</p><h1>Fine-tuning a VLM for your documents</h1>
+<p>Prompting, crops and validation fix a lot. Fine-tuning is worth it when your eval shows a failure that persists: one form type the base model keeps misreading, a script or language it reads poorly, an output format it will not follow, or a cost target that only a smaller model meets. The eval from lesson 11 is both the reason to start and the measuring stick for the result.</p>
+<p>Tiny example: a few hundred labelled receipts from your stores, each an image plus the gold JSON. You want a small open VLM to output that JSON, exactly.</p>
+<p><strong>Data format.</strong> Each example is a chat: the user turn holds an image placeholder and the instruction, the assistant turn holds the gold answer. <strong>Loss only on the answer tokens</strong>, as in LLaVA, which trains the model to predict the assistant's answers and where to stop (lesson 2).</p>
+<p>Hugging Face TRL's <code>SFTTrainer</code> accepts vision datasets with an <code>image</code> or <code>images</code> column. For prompt-completion data, loss on the completion only is the default. Its docs warn that truncating a VLM example can cut image tokens and break training, and recommend <code>max_length=None</code> unless you have checked that truncation never removes them. TRL also allows mixing text-only examples into a vision dataset.</p>
+<figure><pre><code># One training example in TRL's conversational vision format (prompt-completion).
+example = {
+    &quot;images&quot;: [receipt_image],                       # a PIL image
+    &quot;prompt&quot;: [{&quot;role&quot;: &quot;user&quot;, &quot;content&quot;: [
+        {&quot;type&quot;: &quot;image&quot;},
+        {&quot;type&quot;: &quot;text&quot;, &quot;text&quot;: &quot;Extract subtotal, tax and total as JSON. &quot;
+                                 &quot;Copy numbers exactly; use null if unreadable.&quot;}]}],
+    &quot;completion&quot;: [{&quot;role&quot;: &quot;assistant&quot;, &quot;content&quot;: [
+        {&quot;type&quot;: &quot;text&quot;, &quot;text&quot;: '{&quot;subtotal&quot;: &quot;21.55&quot;, &quot;tax&quot;: &quot;1.72&quot;, &quot;total&quot;: &quot;23.27&quot;}'}]}],
+}</code></pre><figcaption>The image goes in the images column; the placeholder in the prompt marks where its visual tokens go. The completion is exactly the string you want back.</figcaption></figure>
+<p><strong>What to train.</strong> Lesson 3's ablations and lesson 2's recipes give the options:</p>
+<ul><li><strong>Projector only</strong> (like LLaVA's stage 1): cheapest, aligns features to the LLM, leaves the reading skill of both big models unchanged.</li><li><strong>LoRA on the language model</strong> (the LoRA course covers the mechanics): the common choice for teaching output format and field semantics. Idefics2 found adapting the backbones with LoRA beat keeping them frozen (69.5 against 60.3 average) and stayed stable where full unfreezing diverged.</li><li><strong>The vision encoder too</strong>: when the problem is seeing, not saying. For InternVL 1.2 the authors trained the vision encoder together with the MLP specifically to add high-resolution processing and OCR ability. The vision fine-tuning course covers ViT fine-tuning recipes such as per-layer learning rates.</li></ul>
+<figure><p><strong>Animation: Three ways to fine-tune Qwen2.5-VL on receipts</strong></p><ol><li>All parts start frozen. Whatever you train, the loss is computed only on the answer tokens.</li><li>Option 1: train only the merger. Cheap, but the encoder's reading and the LLM's output habits stay as they were.</li><li>Option 2: add LoRA adapters to the language model; merger and encoder stay frozen, as in the code below. Teaches format and field meaning; the frozen base weights limit forgetting.</li><li>Option 3: also adapt the vision encoder, when the failure is perception (a script or print style it cannot see). Most memory, most risk of forgetting.</li></ol></figure>
+<p><strong>Memory follows sequence length</strong>, and images dominate it. Lesson 11's receipt at native size costs 1,152 visual tokens; the JSON answer is a few dozen text tokens. At the batch size of 2 in the code below that is about 2,300 visual tokens per forward pass, and a batch of 8 would be over 9,000. Cap the budget during training with the processor's <code>min_pixels</code> and <code>max_pixels</code>, and train at the budget you will serve at: the budget sets how many pixels each character gets, and lesson 11's harness is how you measure accuracy at each budget (this course ran no VLM, so it reports no such measurement).</p>
+<figure><pre><code># Not a recorded training run: illustrative settings, not tuned.
+from peft import LoraConfig
+from transformers import AutoProcessor
+from trl import SFTConfig, SFTTrainer
+
+mid = &quot;Qwen/Qwen2.5-VL-3B-Instruct&quot;
+# Train at the pixel budget you will serve at (lesson 11).
+proc = AutoProcessor.from_pretrained(mid, min_pixels=256 * 28 * 28, max_pixels=1280 * 28 * 28)
+
+trainer = SFTTrainer(
+    model=mid,
+    processing_class=proc,
+    train_dataset=train_ds,              # examples like the one above
+    args=SFTConfig(
+        output_dir=&quot;receipts-lora&quot;,
+        max_length=None,                 # never truncate away image tokens
+        num_train_epochs=2,
+        per_device_train_batch_size=2,
+        gradient_accumulation_steps=8,
+        learning_rate=1e-4,
+        bf16=True,
+    ),
+    # LoRA on the language model's attention projections only; the Qwen2.5-VL
+    # vision blocks name theirs qkv and proj, so these names do not match them.
+    peft_config=LoraConfig(r=16, lora_alpha=32,
+                           target_modules=[&quot;q_proj&quot;, &quot;k_proj&quot;, &quot;v_proj&quot;, &quot;o_proj&quot;]),
+)
+trainer.train()</code></pre><figcaption>A LoRA fine-tune with TRL and PEFT, following TRL's SFTTrainer docs. Not run here. Check argument names against the TRL version you install; these APIs move quickly.</figcaption></figure>
+<p><strong>A worked plan.</strong></p>
+<ol><li>Split by <strong>merchant</strong>, not by receipt: two receipts from one shop share a layout, and splitting them across train and test inflates scores.</li><li>Run lesson 11's harness on the test split <em>before</em> training: exact match per field, flagged share, image-free control.</li><li>Train LoRA at your serving pixel budget; keep a validation split for stopping.</li><li>Re-run the harness on the test split, and on a <strong>held-out general set</strong> (a few hundred mixed questions the base model answered well) to check for forgetting. BLIP-2 kept its LLM frozen partly to avoid catastrophic forgetting; with LoRA the base weights stay frozen too, but measure rather than assume.</li><li>Read the remaining errors. If they are misread digits, more pixels or option 3 may help; if they are format slips, more examples of the format.</li></ol>
+<aside><strong>Warn:</strong> <p>Synthetic receipts are useful for format and arithmetic coverage, but a model tuned only on clean renders can learn your renderer's font. Keep real scans in the test split, and report results on them separately.</p></aside>
+<section><p><strong>Quiz:</strong> You fine-tune on 600 receipts from 40 merchants, splitting 80/20 at random by receipt. Test exact match is 0.98, but on receipts from a newly onboarded merchant it is 0.71. What went wrong?</p><ol type="A"><li>Layout leakage: test receipts shared merchants (and layouts) with training, so the test split measured memorized layouts, not reading</li><li>The learning rate was too high</li><li>LoRA cannot learn new layouts</li><li>The pixel budget was too high</li></ol><details><summary>Answer</summary><p><strong>Layout leakage: test receipts shared merchants (and layouts) with training, so the test split measured memorized layouts, not reading</strong>. Receipts from one merchant share a template. A random split puts the same templates in train and test, so the score overstates generalization. Split by merchant so test layouts are unseen.</p></details></section>
+<section><p><strong>Quiz:</strong> A colleague sets max_length=1024 in SFTConfig to speed up training on full-page invoice images. What risk does TRL's documentation warn about?</p><ol type="A"><li>The learning rate schedule resets</li><li>The model will only output 1,024 characters</li><li>LoRA adapters cannot be saved</li><li>Truncation can cut image tokens out of the sequence, causing errors during training</li></ol><details><summary>Answer</summary><p><strong>Truncation can cut image tokens out of the sequence, causing errors during training</strong>. A full page can cost thousands of visual tokens (lesson 11). Truncating to 1,024 tokens can remove part of them. The docs recommend max_length=None unless you have verified truncation never removes image tokens.</p></details></section>
+<aside><strong>Key:</strong> <p>Fine-tune only after an eval shows a persistent failure, train the smallest part that fixes it (usually LoRA on the LLM), split data by layout, train at the pixel budget you will serve, and re-run the same eval plus a general set to catch forgetting.</p></aside>
+<p><a href="/courses/vlm-reading-images/11">← Lab: an eval for your own images, pixel budgets and baselines</a>  </p>
+</main></div>
+  </body>
+</html>

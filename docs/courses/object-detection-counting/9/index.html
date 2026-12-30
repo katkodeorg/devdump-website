@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Lab: fine-tune, evaluate with pycocotools, analyse errors with TIDE (Object detection and counting, lesson 9) | DevDump</title>
+    <meta name="description" content="This lab runs the whole loop from lesson 8 with the reference tools: convert labels, train, export predictions in COCO's results format, score them with the official COCO evaluation code, split the errors by type, then pick a confidence threshold and measure counting error. Use any small,…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/object-detection-counting/9" />
+    <meta property="og:title" content="Lab: fine-tune, evaluate with pycocotools, analyse errors with TIDE (Object detection and counting, lesson 9)" />
+    <meta property="og:description" content="This lab runs the whole loop from lesson 8 with the reference tools: convert labels, train, export predictions in COCO's results format, score them with the official COCO evaluation code, split the errors by type, then pick a confidence threshold and measure counting error. Use any small,…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/object-detection-counting/9" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/object-detection-counting.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Lab: fine-tune, evaluate with pycocotools, analyse errors with TIDE","url":"https://devdump.katkode.com/courses/object-detection-counting/9","isPartOf":{"@type":"Course","name":"Object detection and counting","url":"https://devdump.katkode.com/courses/object-detection-counting"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/object-detection-counting.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/object-detection-counting">Object detection and counting</a> · lesson 9 of 13</p><h1>Lab: fine-tune, evaluate with pycocotools, analyse errors with TIDE</h1>
+<p>This lab runs the whole loop from lesson 8 with the reference tools: convert labels, train, export predictions in COCO's results format, score them with the official COCO evaluation code, split the errors by type, then pick a confidence threshold and measure counting error.</p>
+<p>Use any small, permissively licensed dataset you have in COCO format (a few hundred images is enough). So that every output shown here is real, the lesson runs each step on this course's synthetic set: 64 x 64 px images of colored rectangles and circles (2 classes, 8 to 20 px, overlapping) with boxes known exactly, and a 120,000-parameter FCOS-style detector (one stride-4 level, focal loss, GIoU and centerness, as in lesson 4) trained for 150 seconds (1,844 steps of 32 images) on 2 CPU threads. Swap in your dataset and a YOLO26 model and the code is the same, apart from the training call.</p>
+<p><strong>Step 1: labels.</strong> COCO (<a href="https://arxiv.org/abs/1405.0312">Lin et al., 2014</a>) stores boxes as <code>[x_min, y_min, width, height]</code> in pixels with arbitrary category ids; Ultralytics wants one text file per image with <code>class x_center y_center width height</code> normalized to $[0, 1]$ and class ids from 0 (lesson 1). Convert, then convert back and compare: on the 300-image test set (1,530 boxes) the round trip below differs from the original by at most 0.00005 px, the rounding of 6 decimals. The classic bug is reading YOLO's centre as the top-left corner; on the first test box that shifts it by half its size, and the misread box has IoU 0.143 with the truth, a guaranteed miss.</p>
+<figure><pre><code>import json, os
+
+def coco_to_yolo(coco, out_dir):
+    &quot;&quot;&quot;COCO: bbox = [x_min, y_min, width, height] in pixels, category ids arbitrary.
+    YOLO: one txt per image, rows 'class x_center y_center width height', normalized, class ids 0..K-1.&quot;&quot;&quot;
+    cats = sorted(c[&quot;id&quot;] for c in coco[&quot;categories&quot;])
+    cls = {cid: k for k, cid in enumerate(cats)}
+    imgs = {im[&quot;id&quot;]: im for im in coco[&quot;images&quot;]}
+    rows = {im_id: [] for im_id in imgs}
+    for a in coco[&quot;annotations&quot;]:
+        im = imgs[a[&quot;image_id&quot;]]; x, y, w, h = a[&quot;bbox&quot;]
+        rows[a[&quot;image_id&quot;]].append(f&quot;{cls[a['category_id']]} {(x + w / 2) / im['width']:.6f} &quot;
+                                   f&quot;{(y + h / 2) / im['height']:.6f} {w / im['width']:.6f} {h / im['height']:.6f}&quot;)
+    os.makedirs(out_dir, exist_ok=True)
+    for im_id, r in rows.items():
+        name = os.path.splitext(imgs[im_id][&quot;file_name&quot;])[0] + &quot;.txt&quot;
+        if r:  # background images need no label file
+            open(os.path.join(out_dir, name), &quot;w&quot;).write(&quot;\n&quot;.join(r) + &quot;\n&quot;)
+    return cats
+
+def yolo_to_coco_box(row, W, H):
+    k, xc, yc, w, h = row.split(); xc, yc, w, h = float(xc) * W, float(yc) * H, float(w) * W, float(h) * H
+    return int(k), [xc - w / 2, yc - h / 2, w, h]</code></pre><figcaption>COCO JSON to YOLO label files, and one YOLO row back to a COCO box. Images with no annotations get no file, which is how Ultralytics marks background images.</figcaption></figure>
+<p><strong>Step 2: split and train.</strong> Split by scene, camera or recording session, never by random frame, then fine-tune as in lesson 8 (<code>model.train(data=&quot;data.yaml&quot;, epochs=100, imgsz=640)</code>). <strong>Step 3: predictions in COCO format.</strong> The evaluator wants one record per box: <code>{&quot;image_id&quot;, &quot;category_id&quot;, &quot;bbox&quot;: [x, y, w, h], &quot;score&quot;}</code>. Two traps: predict at a <em>low</em> confidence threshold, because AP needs the whole ranked list (Ultralytics validation defaults to <code>conf</code> 0.001, against 0.25 for predict), and map class ids back to the dataset's category ids. <code>model.val(save_json=True)</code> writes such a file for you.</p>
+<figure><pre><code>import json
+from pycocotools.coco import COCO
+from pycocotools.cocoeval import COCOeval
+
+records = []
+for image_id, path in val_images:                      # your id-to-file list
+    r = model.predict(path, conf=0.001, iou=0.7, verbose=False)[0]
+    for (x1, y1, x2, y2), s, k in zip(r.boxes.xyxy.tolist(), r.boxes.conf.tolist(), r.boxes.cls.tolist()):
+        records.append({&quot;image_id&quot;: image_id, &quot;category_id&quot;: cat_ids[int(k)],
+                        &quot;bbox&quot;: [x1, y1, x2 - x1, y2 - y1], &quot;score&quot;: s})
+json.dump(records, open(&quot;preds.json&quot;, &quot;w&quot;))
+
+gt = COCO(&quot;instances_val.json&quot;)
+E = COCOeval(gt, gt.loadRes(&quot;preds.json&quot;), iouType=&quot;bbox&quot;)
+E.evaluate(); E.accumulate(); E.summarize()            # prints the 12 numbers</code></pre><figcaption>Exporting YOLO predictions and running the official evaluator. The pycocotools part is the same for any detector.</figcaption></figure>
+<p>Before trusting any evaluator, feed it a case you computed by hand. On lesson 7's two-cat toy, the official COCO code (cocoeval.py from the cocoapi repository, run here with a pure-Python stand-in for its compiled box-IoU helper) prints AP@[.5:.95] 0.584, AP50 0.835 and AP75 0.835 for the four boxes left after NMS, and 0.527, 0.752, 0.752 with the duplicate B2 left in. Those are exactly the hand-computed values. This course's from-scratch evaluator agrees with the official code on the synthetic test set too: both give AP@[.5:.95] 0.661, AP50 0.906 and AP75 0.756.</p>
+<p>The summary on the 300 synthetic test images (1,530 objects):</p>
+<pre><code> Average Precision  (AP) @[ IoU=0.50:0.95 | area=   all | maxDets=100 ] = 0.661
+ Average Precision  (AP) @[ IoU=0.50      | area=   all | maxDets=100 ] = 0.906
+ Average Precision  (AP) @[ IoU=0.75      | area=   all | maxDets=100 ] = 0.756
+ Average Precision  (AP) @[ IoU=0.50:0.95 | area= small | maxDets=100 ] = 0.661
+ Average Precision  (AP) @[ IoU=0.50:0.95 | area=medium | maxDets=100 ] = -1.000
+ Average Precision  (AP) @[ IoU=0.50:0.95 | area= large | maxDets=100 ] = -1.000
+ Average Recall     (AR) @[ IoU=0.50:0.95 | area=   all | maxDets=  1 ] = 0.303
+ Average Recall     (AR) @[ IoU=0.50:0.95 | area=   all | maxDets= 10 ] = 0.704
+ Average Recall     (AR) @[ IoU=0.50:0.95 | area=   all | maxDets=100 ] = 0.706
+ Average Recall     (AR) @[ IoU=0.50:0.95 | area= small | maxDets=100 ] = 0.706
+ Average Recall     (AR) @[ IoU=0.50:0.95 | area=medium | maxDets=100 ] = -1.000
+ Average Recall     (AR) @[ IoU=0.50:0.95 | area= large | maxDets=100 ] = -1.000</code></pre>
+<p>Line by line: the first is COCO's headline AP over IoU 0.50 to 0.95; the next two are AP50 and AP75. Then AP for <strong>small</strong> (area under $32^2$ px), <strong>medium</strong> and <strong>large</strong> (over $96^2$) objects: every object here is small, so medium and large print $-1$, COCO's marker for &quot;no objects in this range&quot;, not a score. The last six are <strong>average recall</strong> (AR): the recall averaged over the same 10 IoU thresholds when each image may keep only its top 1, 10 or 100 detections, then by size.</p>
+<p>How to read this one. AP50 is 0.906 but AP falls to 0.661 and AP75 to 0.756: the detector finds the shapes but places some boxes loosely, which only the strict thresholds punish. AR with 1 detection is 0.303 because COCO applies the limit per image and per class, and images hold about 5 objects of 2 classes, so one box per class can recall well under half of them; AR at 10 (0.704) is already as high as at 100 (0.706), so the 100-box limit costs nothing here. In a crowded dataset, AR@100 below the recall you need is a sign that <code>max_det</code> is too low.</p>
+<p><strong>Step 4: why AP is not 1.</strong> <a href="https://arxiv.org/abs/2008.08115">TIDE</a> (Bolya et al., 2020) assigns every false positive and missed object to one of six types, using a foreground IoU threshold $t_f = 0.5$ and a background threshold $t_b = 0.1$:</p>
+<ol><li><strong>Classification</strong>: IoU at least $t_f$ with an object of the <em>wrong</em> class.</li><li><strong>Localization</strong>: right class, IoU between $t_b$ and $t_f$.</li><li><strong>Both</strong>: wrong class and IoU between $t_b$ and $t_f$.</li><li><strong>Duplicate</strong>: right class and IoU at least $t_f$, but a higher-scoring box already took that object.</li><li><strong>Background</strong>: IoU below $t_b$ with every object.</li><li><strong>Missed</strong>: objects no detection found, not already explained by a classification or localization error.</li></ol>
+<p>For each type an <em>oracle</em> fixes only those errors and recomputes AP; the rise, $\Delta\mathrm{AP}$, is that type's cost. Fixing all of them gives AP 100.</p>
+<figure><pre><code>from tidecv import TIDE, datasets
+
+tide = TIDE()
+tide.evaluate(datasets.COCO(&quot;instances_val.json&quot;), datasets.COCOResult(&quot;preds.json&quot;), mode=TIDE.BOX)
+tide.summarize()   # dAP per error type: Cls, Loc, Both, Dupe, Bkg, Miss
+tide.plot()</code></pre><figcaption>TIDE on the same two files (tidecv package; not run here).</figcaption></figure>
+<figure><p><strong>Animation: TIDE error types at confidence 0.3 (counts, not dAP)</strong></p><ol><li>TIDE's definitions applied to the 2,047 test boxes scoring at least 0.3 (1,386 of them true positives) and the 1,530 objects. Duplicates (249) and localization errors (248) lead; no box is pure background.</li></ol></figure>
+<p>The counts above are not TIDE's $\Delta\mathrm{AP}$, which weighs each error by where it falls in the ranking, but they already say what to fix: duplicates point at NMS or the label assignment, localization errors at box quality (the AP50 to AP75 drop), and classification errors (159) at rectangles and circles being confused.</p>
+<p><strong>Step 5: choose the confidence threshold on validation.</strong> Say the application needs precision of at least 0.95. Sweep thresholds on a validation set (here 300 more images) and take the lowest one that meets the target, which keeps the most recall:</p>
+<figure><p><strong>Animation: Choosing the confidence threshold on validation</strong></p><ol><li>Validation precision at each confidence threshold. With a 0.95 target, 0.5 is the lowest threshold that reaches it (0.967); 0.4 gives only 0.837.</li><li>Recall at the same thresholds: 0.848 at 0.5. Moving to 0.6 buys 0.028 precision and costs 0.174 recall, and at 0.7 the detector finds about a third of the objects.</li></ol></figure>
+<p><strong>Step 6: counting error on test.</strong> Apply the chosen threshold, 0.5, to the untouched test split and compare counts per image with the truth: MAE 0.747 objects per image (mean absolute error: the average of the absolute count errors; images hold 5.1 on average), RMSE 1.206 (root mean squared error, which weights big misses more; lesson 11 works both through) and mean signed error $-0.633$, an undercount, as expected when precision (0.962 on test) is higher than recall (0.842). At 0.4 the mean signed error is only $+0.477$, yet MAE is worse (0.830): misses and false positives cancel in the total but not per image. Report MAE and the signed bias together.</p>
+<section><p><strong>Predict:</strong> Validation AP50 goes up after you add 200 new training images, but test count MAE gets worse. Is that a contradiction?</p><details><summary>Answer</summary><p>No. AP scores the whole ranked list across all thresholds; the count uses one threshold. If the new model's scores shifted (for example, it became more confident overall), the old threshold now lets through more false positives, or cuts more true objects, even though the ranking improved.</p>
+<p>Re-pick the threshold on validation for every new model, then measure count error on the test split. Never carry a threshold over from a previous model.</p></details></section>
+<aside><strong>Warn:</strong> <p>Two silent ways to get a wrong AP: predicting with a high <code>conf</code> (the curve is truncated, so AP drops) and category-id mismatches (every box is a false positive of the wrong class). If AP is near zero, check the ids first.</p></aside>
+<aside><strong>Key:</strong> <p>Evaluate with the reference code, after checking it on a hand-computed case; read all 12 numbers, not just AP; use TIDE's error types to decide what to fix; and choose the confidence threshold on validation for the precision or count accuracy you need, then report count error on test.</p></aside>
+<section><p><strong>Quiz:</strong> Your COCOeval summary shows AP50 0.88 but AP@[.5:.95] 0.41, and AR@10 equals AR@100. Which TIDE error type do you expect to dominate?</p><ol type="A"><li>Missed ground truth, because max_det is too low</li><li>Background errors</li><li>Classification errors</li><li>Localization errors: objects are found but boxes are loose</li></ol><details><summary>Answer</summary><p><strong>Localization errors: objects are found but boxes are loose</strong>. A large gap between AP50 and AP@[.5:.95] means detections that count at IoU 0.5 stop counting at stricter thresholds, which is TIDE's localization error. AR@10 equal to AR@100 rules out the detection cap. Fix box quality: tighter labels, an IoU-based box loss, higher resolution.</p></details></section>
+<p><a href="/courses/object-detection-counting/8">← Training and tuning a detector in practice</a>  ·  <a href="/courses/object-detection-counting/10">Small objects in big images: resolution and tiled inference →</a></p>
+</main></div>
+  </body>
+</html>

@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Characterizing a trace: sizes, lifetimes and who frees what (Allocation tracing and replay, lesson 6) | DevDump</title>
+    <meta name="description" content="A heap profile says where the bytes are. An allocator designer asks three other questions: how big are the requests, how long do blocks live, and which thread frees them? The answers turn a trace into a short table that predicts which part of an allocator will work hardest and which fix to try. We…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/allocation-trace-replay/6" />
+    <meta property="og:title" content="Characterizing a trace: sizes, lifetimes and who frees what (Allocation tracing and replay, lesson 6)" />
+    <meta property="og:description" content="A heap profile says where the bytes are. An allocator designer asks three other questions: how big are the requests, how long do blocks live, and which thread frees them? The answers turn a trace into a short table that predicts which part of an allocator will work hardest and which fix to try. We…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/allocation-trace-replay/6" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/allocation-trace-replay.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Characterizing a trace: sizes, lifetimes and who frees what","url":"https://devdump.katkode.com/courses/allocation-trace-replay/6","isPartOf":{"@type":"Course","name":"Allocation tracing and replay","url":"https://devdump.katkode.com/courses/allocation-trace-replay"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/allocation-trace-replay.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/allocation-trace-replay">Allocation tracing and replay</a> · lesson 6 of 8</p><h1>Characterizing a trace: sizes, lifetimes and who frees what</h1>
+<p>A heap profile says where the bytes are. An allocator designer asks three other questions: how big are the requests, how long do blocks live, and which thread frees them? The answers turn a trace into a short table that predicts which part of an allocator will work hardest and which fix to try.</p>
+<p>We start with a 20-event trace from two threads, T1 and T2, and four call sites. Each line is a time in microseconds, the thread, <code>+</code> for an allocation or <code>-</code> for a free, a block name, and for allocations the size and the call site.</p>
+<figure><pre><code>0 T1 + a 32 parse
+1 T1 - a
+2 T1 + b 4096 cache
+3 T2 + c 256 req
+4 T1 + d 32 parse
+5 T1 - d
+6 T2 + e 256 req
+7 T2 - c
+8 T1 + f 4096 cache
+9 T2 - b
+10 T1 + g 32 parse
+11 T1 - g
+12 T2 - e
+13 T2 + h 256 req
+14 T2 + i 393216 snapshot
+15 T2 - h
+16 T1 + j 32 parse
+17 T2 - f
+18 T1 - j
+19 T1 - i</code></pre><figcaption>toy.trace: 10 allocations and 10 frees. The heap is empty at the start and again at the end.</figcaption></figure>
+<figure><p><strong>Animation: Every block's lifetime, one lane per call site</strong></p><ol><li>Each bar runs from a block's allocation to its free. parse blocks live about 1 us; cache blocks live 7 and 9 us; the one snapshot lives 5 us.</li><li>Red bars were freed by a different thread than the one that allocated them: both cache blocks (T1 to T2) and the snapshot (T2 to T1). That is 3 of 10 frees.</li><li>Peak live bytes, 397,568, occur at t = 14 us, when f (cache), h (req) and i (snapshot) are live. These are the blocks whose placement sets the high-water mark.</li></ol></figure>
+<p><strong>Sizes.</strong> Bucket each request into a size class (memory-fragmentation explains classes and their rounding waste), then compare calls with bytes. Here one call in ten is above 256 KiB, yet it carries 97.7% of the bytes.</p>
+<p>That split matters because allocators route the two kinds differently. In tcmalloc, requests up to 262,144 bytes (the limit its sampling doc gives at the time of writing) are rounded into size classes and served from its caches, while larger ones take whole pages from the page heap (tcmalloc's back end, which hands out runs of whole pages). Call counts tell you where allocator CPU time goes; byte shares tell you where its memory goes.</p>
+<figure><p><strong>Animation: Size mix: share of calls versus share of bytes</strong></p><ol><li>Share of allocation calls: the small classes dominate. 70% of calls are 256 bytes or less.</li><li>Share of the 402,304 bytes: the single 393,216-byte snapshot is 97.7%, the cache blocks 2.0%, and the 7 small calls only 0.2%.</li></ol></figure>
+<p><strong>Lifetimes.</strong> A block's lifetime is the gap between its allocation and its free. In seconds, it depends on how fast the machine and the inputs are. Johnstone and Wilson, in their study of fragmentation in real programs, measured lifetime instead in <strong>bytes allocated</strong> between a block's birth and death. That is what the allocator experiences: how much other allocation happened while this block's space was taken.</p>
+<p>DHAT, Valgrind's heap profiler, measures time in instructions executed, which makes its figures repeatable from run to run, and it reports for each allocation site the bytes and blocks allocated, the bytes live at the global peak, the average size, the average lifetime and how many bytes were read and written in those blocks.</p>
+<figure><pre><code># characterize.py toy.trace: sizes, lifetimes, thread crossing, Little's law
+import sys
+blocks, done, allocated, live, peak = {}, [], 0, 0, (0, 0)
+for line in open(sys.argv[1]):
+    t, thr, op, name, *rest = line.split(); t = int(t)
+    if op == &quot;+&quot;:                         # birth: remember time and bytes so far
+        size = int(rest[0])
+        blocks[name] = dict(t0=t, thr=thr, size=size, site=rest[1], mark=allocated)
+        allocated += size; live += size; peak = max(peak, (live, t))
+    else:                                 # death: two kinds of lifetime
+        b = blocks[name]; live -= b[&quot;size&quot;]
+        done.append(dict(b, life_t=t - b[&quot;t0&quot;], cross=thr != b[&quot;thr&quot;],
+                         life_b=allocated - b[&quot;mark&quot;] - b[&quot;size&quot;]))
+tot = sum(b[&quot;size&quot;] for b in blocks.values())
+big = [b[&quot;size&quot;] for b in blocks.values() if b[&quot;size&quot;] &gt; 256 * 1024]
+print(f&quot;calls {len(blocks)}, bytes {tot}; above 256 KiB: {len(big)} call, &quot;
+      f&quot;{sum(big) / tot:.1%} of bytes; peak {peak[0]} B at t={peak[1]}&quot;)
+for site in [&quot;parse&quot;, &quot;req&quot;, &quot;cache&quot;, &quot;snapshot&quot;]:
+    d = [b for b in done if b[&quot;site&quot;] == site]
+    print(f&quot;{site:8} n={len(d)} size={d[0]['size']:&gt;6} life_us={[b['life_t'] for b in d]}&quot;
+          f&quot; life_bytes={[b['life_b'] for b in d]} cross={sum(b['cross'] for b in d)}&quot;)
+cross = sum(b[&quot;cross&quot;] for b in done); span = 20
+lam = len(done) / span; W = sum(b[&quot;life_t&quot;] for b in done) / len(done)
+print(f&quot;cross-thread frees {cross}/{len(done)}; lambda {lam}/us x W {W} us = {lam * W:.1f}&quot;
+      f&quot; = time-average live objects {sum(b['life_t'] for b in done) / span:.1f}&quot;)</code></pre><figcaption>Run and tested. life_b is bytes allocated after the block and before its free; span is the 20 us the trace covers.</figcaption></figure>
+<figure><pre><code>$ python3 characterize.py toy.trace
+calls 10, bytes 402304; above 256 KiB: 1 call, 97.7% of bytes; peak 397568 B at t=14
+parse    n=4 size=    32 life_us=[1, 1, 1, 2] life_bytes=[0, 0, 0, 0] cross=0
+req      n=3 size=   256 life_us=[4, 6, 2] life_bytes=[288, 4128, 393216] cross=0
+cache    n=2 size=  4096 life_us=[7, 9] life_bytes=[4640, 393536] cross=2
+snapshot n=1 size=393216 life_us=[5] life_bytes=[32] cross=1
+cross-thread frees 3/10; lambda 0.5/us x W 3.8 us = 1.9 = time-average live objects 1.9</code></pre><figcaption>Real output. Lists are in free order within each site.</figcaption></figure>
+<section><p><strong>Predict:</strong> Block h (req) lived 2 us and block i (snapshot) lived 5 us. Which one is long-lived from the allocator's point of view?</p><details><summary>Answer</summary><p><strong>h.</strong> While h was live, 393,216 bytes were allocated (all of i), against only 32 bytes (j) during i's life. Clock time says the opposite. Lifetime in bytes allocated is what predicts whether a block ends up surrounded by later allocations, holding a page or span in place after its neighbors are gone (in a size-class allocator, count only allocations in the block's own class). The cache site, whose blocks lived through 4,640 and 393,536 bytes, is the other one to watch.</p></details></section>
+<p>Real traces have millions of blocks, so plot each call site's lifetimes as a <strong>cumulative distribution</strong>: for each lifetime x, the fraction of that site's blocks freed within x bytes of allocation. At most sites, most blocks die young. The warning sign is a site whose blocks are allocated among short-lived ones but survive across the peak. They keep pages occupied that would otherwise empty out, the lifetime-driven fragmentation that memory-fragmentation explains together with its fix, giving long-lived allocations their own arena.</p>
+<p><strong>Who frees what.</strong> The thread-crossing fraction is the share of frees made by a thread other than the allocating one: 3 of 10 here. A block freed far from where it was allocated cannot take the cheapest local path, and the optional jemalloc-mimalloc-tcmalloc course compares how jemalloc, tcmalloc and mimalloc handle such remote frees. A high fraction says those paths will be hot. A producer and consumer pair, one thread allocating and another freeing, is the extreme case, and it is exactly what xmalloc-test, a stress test in the mimalloc-bench allocator benchmark suite (next lesson), exercises.</p>
+<figure><pre><code class="language-latex">L = \lambda W: \qquad \lambda = \frac{10}{20\ \mu s} = 0.5 / \mu s, \quad W = \frac{38}{10} = 3.8\ \mu s, \quad L = 1.9</code></pre><figcaption>Little's law: average live blocks L equal the allocation rate times the average lifetime. It holds exactly here because the heap starts and ends empty: the lifetimes sum to 38 block-us, and 38 / 20 us = 1.9 either way.</figcaption></figure>
+<p>Little's law links the three numbers a capacity planner cares about. A site allocating 50,000 blocks per second that each live 2 seconds keeps about 100,000 blocks live; halve the lifetime and the live set halves at the same rate. It also runs backwards, which is how a synthetic workload is built.</p>
+<p><strong>From characterization to a synthetic workload.</strong> Temeraire's authors drove allocator development with an <em>empirical driver</em>. From fleet-wide samples of malloc they take the size distribution of live objects and of malloc calls, then generate malloc and free calls as a Poisson process (events arriving independently at a fixed average rate) that reproduces both, around a target heap size that can change over simulated time to mimic daily cycles or startup spikes. Little's law sets the lifetimes: if size $a$ is allocated at rate $\lambda_a$ and should make up a fraction $p_a$ of live objects, each such object gets average lifetime $W_a = c\,p_a / \lambda_a$, where $c$ scales the total heap.</p>
+<p>The authors call the driver highly unrealistic. Every allocation of a given size is equally likely to be freed at any step, consecutive sizes are uncorrelated, and per-thread and per-CPU dynamics are absent. It is still a fast way to put an allocator under a hard load that reproduces many large-scale characteristics. Replaying a real trace keeps what the driver throws away (order, correlations, threads) at the cost of capturing it. Temeraire's authors also traced just the page heap, which is single-threaded and invoked by a small fraction of requests, and played those traces back in minutes.</p>
+<aside><strong>Key:</strong> <p>Four numbers summarize a trace for an allocator: the size mix by calls and by bytes, lifetimes per site measured in bytes allocated, the cross-thread free fraction, and the live count from Little's law (rate x lifetime).</p></aside>
+<section><p><strong>Quiz:</strong> Site S makes 4% of calls: 1 KiB blocks that live for hours, allocated in the middle of request handling among short-lived buffers. After a traffic peak, live bytes halve but RSS barely moves. Which change does this point to first?</p><ol type="A"><li>Give site S its own arena or pool, so its long-lived blocks stop holding pages full of freed short-lived ones</li><li>Switch to an allocator with a faster cross-thread free path</li><li>A larger thread cache for the 1 KiB class</li><li>Raise the heap profiler's sampling interval</li></ol><details><summary>Answer</summary><p><strong>Give site S its own arena or pool, so its long-lived blocks stop holding pages full of freed short-lived ones</strong>. Long allocation-clock lifetimes interleaved with short-lived blocks is the pattern of lifetime-driven fragmentation: the survivors keep pages occupied after the peak. Segregating them is the fix. Nothing in the table says frees cross threads, a bigger cache adds memory rather than returning it, and the profiler setting changes only measurement.</p></details></section>
+<section><p><strong>Quiz:</strong> A call site allocates 20,000 blocks of 512 bytes per second, and each lives 3 seconds on average. About how many bytes does it keep live in steady state?</p><ol type="A"><li>60,000 bytes</li><li>10.2 MB</li><li>30.7 MB</li><li>3.4 KB</li></ol><details><summary>Answer</summary><p><strong>30.7 MB</strong>. Little's law: L = 20,000 per second x 3 s = 60,000 live blocks, and 60,000 x 512 = 30,720,000 bytes. 60,000 is the block count, not bytes; 10.2 MB is what 1 second of lifetime would give.</p></details></section>
+<p><a href="/courses/allocation-trace-replay/5">← From trace to replayable workload: slots, syncs and varints</a>  ·  <a href="/courses/allocation-trace-replay/7">Replaying workloads to compare allocators →</a></p>
+</main></div>
+  </body>
+</html>

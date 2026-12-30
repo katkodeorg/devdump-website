@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Setuid, setgid and sticky: borrowed privilege and its bugs (Linux for security: users, permissions, processes and logs, lesson 4) | DevDump</title>
+    <meta name="description" content="A puzzle: ordinary users can change their own password with the passwd command, yet the new hash must be written into /etc/shadow, which only root can write. How? The answer is three extra mode bits above the nine you know. The most important is setuid (set user ID on execution): when a program…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/linux-for-security/4" />
+    <meta property="og:title" content="Setuid, setgid and sticky: borrowed privilege and its bugs (Linux for security: users, permissions, processes and logs, lesson 4)" />
+    <meta property="og:description" content="A puzzle: ordinary users can change their own password with the passwd command, yet the new hash must be written into /etc/shadow, which only root can write. How? The answer is three extra mode bits above the nine you know. The most important is setuid (set user ID on execution): when a program…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/linux-for-security/4" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/linux-for-security.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Setuid, setgid and sticky: borrowed privilege and its bugs","url":"https://devdump.katkode.com/courses/linux-for-security/4","isPartOf":{"@type":"Course","name":"Linux for security: users, permissions, processes and logs","url":"https://devdump.katkode.com/courses/linux-for-security"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/linux-for-security.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/linux-for-security">Linux for security: users, permissions, processes and logs</a> · lesson 4 of 13</p><h1>Setuid, setgid and sticky: borrowed privilege and its bugs</h1>
+<p>A puzzle: ordinary users can change their own password with the <code>passwd</code> command, yet the new hash must be written into <code>/etc/shadow</code>, which only root can write. How?</p>
+<p>The answer is three extra mode bits above the nine you know. The most important is <strong>setuid</strong> (set user ID on execution): when a program file with this bit is executed, the new process runs with the file owner's identity instead of the caller's. <code>passwd</code> is owned by root and has the bit set, so for as long as it runs, it acts as root.</p>
+<figure><pre><code>ls -l /usr/bin/passwd
+-rwsr-xr-x 1 root root 68248 Mar 23  2025 /usr/bin/passwd
+
+ls -ld /tmp
+drwxrwxrwt 18 root root 4096 Nov 13 09:30 /tmp
+
+stat -c '%a %n' /usr/bin/passwd /tmp
+4755 /usr/bin/passwd
+1777 /tmp</code></pre><figcaption>The s in the owner's execute slot marks setuid; the t in the others' execute slot marks the sticky bit. stat prints the full octal mode, with the special bits as a fourth leading digit.</figcaption></figure>
+<p>To see how this works you need the idea of real and effective IDs (<code>credentials(7)</code>). Every process carries a <strong>real UID</strong> (who started it) and an <strong>effective UID</strong> (whose permissions it uses right now). Normally they are equal. When a setuid program is started through the <code>execve</code> system call (the request to the kernel that replaces a process's program with a new one), the kernel sets the effective UID to the file's owner and leaves the real UID alone (<code>execve(2)</code>). The program can then see who really called it and decide what to allow: <code>passwd</code> lets alice change only alice's password.</p>
+<figure><p><strong>Animation: What execve does with a setuid-root program</strong></p><ol><li>Alice's shell runs with real and effective UID 1000. It cannot write /etc/shadow (mode 640, owner root).</li><li>Alice runs passwd. The file is owned by root and has mode 4755: the 4 is the setuid bit.</li><li>execve sees the setuid bit and starts the new program with effective UID 0. The real UID stays 1000, so passwd knows the caller is alice.</li><li>The permission check uses the effective UID, which is 0, so the write to /etc/shadow is allowed. passwd itself restricts alice to alice's own entry.</li><li>The risk: any bug in a setuid-root program runs with root's power, and its inputs (arguments, environment) come from the untrusted caller.</li></ol></figure>
+<p>The three special bits, from <code>inode(7)</code>:</p>
+<ul><li><strong>setuid</strong> (octal 4000, shown as <code>s</code> in the owner's execute slot): run as the file's owner.</li><li><strong>setgid</strong> (2000, <code>s</code> in the group slot): on a program, run with the file's group. On a directory, new files inherit the directory's group, which is handy for shared project folders.</li><li><strong>sticky</strong> (1000, <code>t</code> in the others slot): on a directory, a file inside can be renamed or deleted only by its owner, the directory's owner or root.</li></ul>
+<p>A capital <code>S</code> or <code>T</code> means the special bit is set but the matching execute bit is not. <code>/tmp</code> is mode 1777 (systemd creates it that way): everyone may create files there, and the sticky bit stops users from deleting or replacing each other's files.</p>
+<p>Because setuid programs are such valuable targets, the system defends them. The dynamic linker, the part of the system that loads shared libraries when a program starts, runs setuid programs in &quot;secure-execution mode&quot; and ignores or strips dangerous environment variables such as <code>LD_LIBRARY_PATH</code> (where to look for libraries) and <code>GCONV_PATH</code> that would otherwise let the caller load their own code (<code>ld.so(8)</code>). A filesystem mounted with the <code>nosuid</code> option ignores the bits completely. Defenders keep a list of setuid files and alert on new ones:</p>
+<figure><pre><code># every setuid or setgid file on the root filesystem (-xdev: repeat per mount)
+sudo find / -xdev -type f \( -perm -4000 -o -perm -2000 \) -exec ls -l {} +
+
+# keep a baseline and compare tomorrow
+sudo find / -xdev -type f -perm -4000 | sort | sudo tee /root/suid-baseline.txt &gt; /dev/null
+
+# file capabilities: single root powers attached to a program, no setuid bit needed
+sudo getcap -r / 2&gt;/dev/null</code></pre><figcaption>The setuid search, a saved baseline, and getcap, which lists programs carrying file capabilities (for example cap_net_raw on ping). A new capability on an interpreter is as serious as a new setuid file.</figcaption></figure>
+<p><strong>Case: PwnKit (CVE-2021-4034).</strong> CVE (Common Vulnerabilities and Exposures) is the public catalogue that gives each known bug an ID. On 25 January 2022 the research team of Qualys, a security company, disclosed a bug in <code>pkexec</code>, a setuid-root program from polkit (formerly PolicyKit, a service that decides which unprivileged programs may perform privileged actions) that lets a user run a command as another user if the policy allows it. It was installed by default on every major distribution and had been vulnerable since it was written in May 2009.</p>
+<p>The bug: <code>pkexec</code> assumed it was always given at least one argument. A program's arguments (<code>argv</code>) and environment (<code>envp</code>) sit next to each other in memory. If a caller started pkexec with an empty argument list, its loop read <code>argv[1]</code>, which is past the end of the list and is really the first environment string, and later wrote a value back into it. That let a local user re-insert an environment variable the dynamic linker had just removed, and get their own library loaded as root.</p>
+<figure><p><strong>Animation: PwnKit: reading one slot past the end of argv</strong></p><ol><li>Normal call: pkexec ls. argv holds the program name and one argument, then the NULL that ends the list; envp follows directly after it.</li><li>Attack shape: started with zero arguments, so argc (the argument count) is 0 and argv[0] is already the terminating NULL.</li><li>The loop never runs, so n stays 1, and pkexec reads argv[1]. There is no argv[1]: the slot belongs to envp[0], so pkexec treats an environment string as the program to run.</li><li>pkexec then writes the resolved path back into argv[1], overwriting envp[0]. That out-of-bounds write is how a stripped, dangerous variable gets back into the environment of a root process.</li><li>The fix: refuse to run when argc is less than 1, and never write into a slot that holds the list terminator.</li></ol></figure>
+<figure><pre><code>/* vulnerable (pkexec.c, as quoted in the Qualys advisory) */
+for (n = 1; n &lt; (guint) argc; n++)   /* argc == 0: loop never runs, n stays 1 */
+  { ... }
+path = g_strdup (argv[n]);           /* reads argv[1] == envp[0]  */
+...
+argv[n] = path = s;                  /* writes into envp[0]       */
+
+/* fixed (polkit commit a2bf5c9c) */
+if (argc &lt; 1)
+  {
+    exit (127);                      /* nobody calls pkexec this way honestly */
+  }
+...
+path = s;
+if (argv[n] != NULL)
+  {
+    argv[n] = path;                  /* never overwrite the terminator */
+  }</code></pre><figcaption>The fix works because it rejects the impossible case at the door (argc of 0) and also stops the write from landing outside argv.</figcaption></figure>
+<p><strong>Defender view.</strong> Patch polkit. Until you can, Qualys recommended removing the setuid bit as a temporary mitigation, <code>chmod 0755 /usr/bin/pkexec</code>: without it the bug runs only with the caller's own privileges and gains nothing. The advisory notes that the published technique leaves messages in the system log, such as &quot;The value for the SHELL variable was not found the /etc/shells file&quot; (quoted as written), although it also warns that exploitation without log traces is possible. Detection therefore leans on version inventory, not only on logs, and distributions backport fixes without changing the upstream version, so compare the full package version (dpkg -l, rpm -q) with your distribution's security advisory, not the number the program prints.</p>
+<p><strong>Case: Dirty COW (CVE-2016-5195).</strong> Permission bits are enforced by the kernel, so a kernel bug can bypass all of them. Dirty COW was a race condition (a bug where the result depends on the timing of two concurrent operations) in the kernel's copy-on-write handling: the trick that lets processes share a read-only page of memory until one writes to it, and only then gives the writer a private copy (COW). Red Hat's advisory explains that an unprivileged local user could gain write access to read-only memory mappings and use it to modify setuid files. It affected upstream kernels before 4.8.3 and was exploited in the wild: the disclosure FAQ credits Phil Oester with finding it, from an exploit seen in an HTTP packet capture. The disclosure FAQ adds that exploitation leaves nothing abnormal in the logs. The fix is a kernel update, and a kernel update takes effect only after a reboot, unless the distribution's live-patching service applies it.</p>
+<aside><strong>Warn:</strong> <p>&quot;It is only a local bug&quot; is a dangerous phrase. Local privilege escalation means any foothold, such as a hijacked web application running as <code>www-data</code>, becomes root. PwnKit and Dirty COW both needed only an ordinary account.</p></aside>
+<section><p><strong>Quiz:</strong> Why did <code>chmod 0755 /usr/bin/pkexec</code> work as a temporary PwnKit mitigation?</p><ol type="A"><li>It made pkexec unreadable</li><li>Without the setuid bit, pkexec runs with the caller's own UID, so the bug yields no extra privilege</li><li>It blocked all environment variables</li><li>It moved pkexec out of PATH</li></ol><details><summary>Answer</summary><p><strong>Without the setuid bit, pkexec runs with the caller's own UID, so the bug yields no extra privilege</strong>. 4755 becomes 0755: the 4000 setuid bit is cleared. The memory bug still exists, but a process running as alice that misbehaves can only do what alice could already do.</p></details></section>
+<section><p><strong>Quiz:</strong> In /tmp (mode 1777), user bob tries to delete /tmp/alice-upload.zip, which alice owns. What happens?</p><ol type="A"><li>It fails, because the sticky bit allows only the file's owner, the directory's owner or root to delete it</li><li>It works, because /tmp is writable by everyone</li><li>It works only if the file's mode allows bob to write</li><li>It fails, because /tmp is owned by root</li></ol><details><summary>Answer</summary><p><strong>It fails, because the sticky bit allows only the file's owner, the directory's owner or root to delete it</strong>. Write permission on a directory normally allows deleting any entry. The sticky bit (the 1 in 1777) narrows that to the file's owner, the directory's owner and privileged processes, so bob is refused.</p></details></section>
+<p><a href="/courses/linux-for-security/3">← Permission bits: rwx, octal, umask and the kernel's check</a>  ·  <a href="/courses/linux-for-security/5">sudo and sudoers: controlled, logged use of root →</a></p>
+</main></div>
+  </body>
+</html>

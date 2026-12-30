@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Validating outbound URLs in code (Server-side attacks: SSRF, deserialization, XXE and file handling, lesson 5) | DevDump</title>
+    <meta name="description" content="OWASP's SSRF cheat sheet splits the problem into two cases. Case 1: the app only needs to reach known destinations (a payment API, a partner's image server). Use an allowlist: an explicit list of permitted hosts, and reject everything else. Better still, do not accept a URL at all: accept an…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/server-side-web-attacks/5" />
+    <meta property="og:title" content="Validating outbound URLs in code (Server-side attacks: SSRF, deserialization, XXE and file handling, lesson 5)" />
+    <meta property="og:description" content="OWASP's SSRF cheat sheet splits the problem into two cases. Case 1: the app only needs to reach known destinations (a payment API, a partner's image server). Use an allowlist: an explicit list of permitted hosts, and reject everything else. Better still, do not accept a URL at all: accept an…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/server-side-web-attacks/5" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/server-side-web-attacks.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Validating outbound URLs in code","url":"https://devdump.katkode.com/courses/server-side-web-attacks/5","isPartOf":{"@type":"Course","name":"Server-side attacks: SSRF, deserialization, XXE and file handling","url":"https://devdump.katkode.com/courses/server-side-web-attacks"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/server-side-web-attacks.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/server-side-web-attacks">Server-side attacks: SSRF, deserialization, XXE and file handling</a> · lesson 5 of 15</p><h1>Validating outbound URLs in code</h1>
+<p>OWASP's SSRF cheat sheet splits the problem into two cases.</p>
+<p><strong>Case 1: the app only needs to reach known destinations</strong> (a payment API, a partner's image server). Use an <strong>allowlist</strong>: an explicit list of permitted hosts, and reject everything else. Better still, do not accept a URL at all: accept an identifier (&quot;partner A&quot;) and build the request yourself from a fixed scheme, host, port and path.</p>
+<p><strong>Case 2: the app must reach arbitrary external hosts</strong> (webhooks to customer servers). No allowlist is possible, so the app must block private and internal addresses, using the resolved IP rather than the name, and the network must back it up.</p>
+<figure><pre><code># Python: FIXED destination check (Case 1: allowlist plus public-IP check)
+import ipaddress, socket
+from urllib.parse import urlsplit
+
+ALLOWED_HOSTS = {&quot;images.partner.example&quot;}
+
+def check_destination(url, resolve=socket.getaddrinfo):
+    parts = urlsplit(url)
+    if parts.scheme != &quot;https&quot;:
+        raise ValueError(&quot;scheme not allowed&quot;)
+    if parts.hostname not in ALLOWED_HOSTS:
+        raise ValueError(&quot;host not on allowlist&quot;)
+    ips = {info[4][0] for info in resolve(parts.hostname, 443)}
+    for ip in ips:
+        if not ipaddress.ip_address(ip).is_global:
+            raise ValueError(f&quot;{ip} is not a public address&quot;)
+    return parts.hostname, sorted(ips)
+
+# Then connect to one of the returned IPs (not a fresh DNS lookup), keep the
+# hostname for TLS and the Host header, and turn off redirect following.</code></pre><figcaption>Exact logic tested with Python 3.15 and a stubbed resolver. ipaddress.is_global is False for private, loopback, link-local and documentation ranges.</figcaption></figure>
+<figure><p><strong>Animation: Tracing check_destination on four inputs</strong></p><ol><li>A normal request. The scheme is https and the host is on the allowlist, so both early checks pass.</li><li>The name resolves to a public address, so the fetch may go ahead, pinned to that IP.</li><li>Same host but plain http: rejected before any DNS lookup. Fixing the scheme also rules out file:// and other schemes the client library might speak.</li><li>A host that is not on the list is rejected. The allowlist does the heavy lifting; the IP check is a second layer.</li><li>An allowed name that suddenly resolves to the metadata address (a hijacked or rebound DNS record) is still refused, because the check runs on the resolved IP.</li></ol></figure>
+<p><strong>URL parser confusion.</strong> A URL looks simple, but its grammar has corners: user information before an <code>@</code>, ports, fragments after <code>#</code>, percent-encoding, backslashes. Orange Tsai, a researcher at the security firm DEVCORE, showed at Black Hat USA 2017 (a major security conference) that libraries in popular languages disagree about which part is the host. If your <em>validator</em> and your <em>HTTP client</em> use different parsers, an attacker can craft one string that the validator reads as an allowed host and the client sends somewhere else.</p>
+<p>OWASP's cheat sheet gives one such string and the rule that follows from it: <strong>treat parser disagreement as a rejection</strong>, parse once, and build the outgoing request yourself from the parsed parts rather than passing the original string on.</p>
+<figure><pre><code># The same string, two standard parsers (placeholder hosts):
+#   &quot;http://allowed.example\@other.example/x&quot;
+#
+# Python 3.15  urllib.parse.urlsplit(u).hostname  -&gt;  'other.example'
+# Node 22      new URL(u).hostname                 -&gt;  'allowed.example'</code></pre><figcaption>Python takes everything after the @ as the host; Node follows the WHATWG URL Standard, which treats the backslash as a path separator. The fix, from OWASP: parse once, reject a URL whose host the parsers read differently, and build the request from the parsed parts.</figcaption></figure>
+<p>Two more traps that defeat a correct-looking check:</p>
+<ul><li><strong>Redirects.</strong> The allowed host answers with a redirect to an internal address, and the HTTP client follows it. OWASP: disable redirect following in the client. If you must follow redirects, re-run the full check on every hop.</li><li><strong>DNS rebinding.</strong> You resolve the name and see a public IP, then the client resolves it again to connect, and the attacker's DNS server now answers with a private one. OWASP: connect to the IP you validated, keeping the original name only for the Host header and TLS certificate checks.</li></ul>
+<aside><strong>Key:</strong> <p>Validate the <em>destination</em>, not the <em>string</em>: fixed scheme, allowlisted host, resolved IP checked against private ranges, the connection pinned to that IP, and no automatic redirects. Then assume the check will one day fail and limit what the network lets the server reach.</p></aside>
+<section><p><strong>Quiz:</strong> A developer blocks SSRF by rejecting any URL whose text contains &quot;169.254&quot; or &quot;localhost&quot;. Why is this weak?</p><ol type="A"><li>It is too slow for production</li><li>It blocks legitimate AWS API calls</li><li>Python cannot search strings for dots</li><li>A string check misses other spellings of the same address, DNS names that resolve to internal IPs, and redirects; the check must run on the resolved destination</li></ol><details><summary>Answer</summary><p><strong>A string check misses other spellings of the same address, DNS names that resolve to internal IPs, and redirects; the check must run on the resolved destination</strong>. Addresses have many textual forms, any domain can point at an internal IP, and a public URL can redirect inward. OWASP's approach validates the resolved IP and pins the connection to it, on top of an allowlist where possible.</p></details></section>
+<section><p><strong>Quiz:</strong> Your validator uses Python's urlsplit, and the fetch is done by a separate Node service that receives the original URL string. What is the most robust fix?</p><ol type="A"><li>Add more characters to a denylist</li><li>Run both parsers and accept if either says the host is allowed</li><li>Have the validator pass on only the parsed, allowlisted host (or an ID) and let the fetcher build the URL itself from fixed parts</li><li>Lowercase the URL first</li></ol><details><summary>Answer</summary><p><strong>Have the validator pass on only the parsed, allowlisted host (or an ID) and let the fetcher build the URL itself from fixed parts</strong>. When a URL string crosses a boundary and is parsed again, the two parsers can disagree. Passing structured, already-validated parts (or an identifier for an allowlisted destination) removes the second parse entirely.</p></details></section>
+<p><a href="/courses/server-side-web-attacks/4">← IMDSv2: session tokens, PUT and a hop limit of 1</a>  ·  <a href="/courses/server-side-web-attacks/6">Egress filtering, isolation and detecting SSRF →</a></p>
+</main></div>
+  </body>
+</html>

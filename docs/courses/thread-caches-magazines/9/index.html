@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Build it: a per-thread magazine cache and its scaling curve (Thread caches and magazines, lesson 9) | DevDump</title>
+    <meta name="description" content="Every number so far came from the paper or a simulation. Here you build lessons 1 to 3 in about 130 lines of C and measure them. The program manages one fixed-size 64-byte object three ways: a pool behind one pthreadmutex (the slab layer), a per-thread loaded magazine of M = 16 in front of a…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/thread-caches-magazines/9" />
+    <meta property="og:title" content="Build it: a per-thread magazine cache and its scaling curve (Thread caches and magazines, lesson 9)" />
+    <meta property="og:description" content="Every number so far came from the paper or a simulation. Here you build lessons 1 to 3 in about 130 lines of C and measure them. The program manages one fixed-size 64-byte object three ways: a pool behind one pthreadmutex (the slab layer), a per-thread loaded magazine of M = 16 in front of a…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/thread-caches-magazines/9" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/thread-caches-magazines.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Build it: a per-thread magazine cache and its scaling curve","url":"https://devdump.katkode.com/courses/thread-caches-magazines/9","isPartOf":{"@type":"Course","name":"Thread caches and magazines","url":"https://devdump.katkode.com/courses/thread-caches-magazines"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/thread-caches-magazines.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/thread-caches-magazines">Thread caches and magazines</a> · lesson 9 of 9</p><h1>Build it: a per-thread magazine cache and its scaling curve</h1>
+<p>Every number so far came from the paper or a simulation. Here you build lessons 1 to 3 in about 130 lines of C and measure them. The program manages one fixed-size 64-byte object three ways: a pool behind one <code>pthread_mutex</code> (the slab layer), a per-thread loaded magazine of M = 16 in front of a mutex-protected depot, and loaded plus previous. Each thread loops alloc, work, free, work, where <em>work</em> is a short xorshift loop standing in for application code.</p>
+<p>The results are from an 18-core ARM CPU (two core types, 6 and 12 cores, 128-byte cache lines, macOS, <code>cc -O2</code>). Each configuration ran 3 times; ranges are the spread over those runs. macOS cannot pin threads to cores; the optional microbenchmarking-pitfalls course covers that along with warm-up and repetition.</p>
+<figure><pre><code>typedef struct { mag_t *loaded, *prev; int rounds, prounds; } cc_t;
+
+void *mag_alloc(int t) {
+  cc_t *c = cc_of(t);                 /* this thread's entry, padded */
+  for (;;) {
+    if (c-&gt;rounds &gt; 0)                /* 1. loaded has a round */
+      return c-&gt;loaded-&gt;round[--c-&gt;rounds];
+    if (c-&gt;prounds == M) {            /* 2. previous full: swap */
+      mag_t *m = c-&gt;loaded; c-&gt;loaded = c-&gt;prev; c-&gt;prev = m;
+      c-&gt;prounds = c-&gt;rounds; c-&gt;rounds = M;
+      continue;
+    }
+    trips[t]++;                       /* 3. depot trip */
+    pthread_mutex_lock(&amp;depot_lock);
+    mag_t *f = full_list;
+    if (f) {
+      full_list = f-&gt;next;
+      if (c-&gt;prev) { c-&gt;prev-&gt;next = empty_list; empty_list = c-&gt;prev; }
+      c-&gt;prev = c-&gt;loaded; c-&gt;prounds = c-&gt;rounds;
+      c-&gt;loaded = f; c-&gt;rounds = M;
+      pthread_mutex_unlock(&amp;depot_lock);
+      continue;
+    }
+    pthread_mutex_unlock(&amp;depot_lock);
+    return pool_get();                /* 4. one raw object, locked pool */
+  }
+}</code></pre><figcaption>The loaded-plus-previous allocation path, lesson 3's rules in C. Free mirrors it. The per-thread entries sit in an array indexed by thread id, like Bonwick's per-CPU array.</figcaption></figure>
+<p><strong>Step 1: measure a and c, then predict.</strong> Single-threaded, the work alone runs at 36.4 to 37.7 M pairs/s, so $a \approx 27$ ns per alloc-free pair. The locked pool with no work runs at 101 to 104 M pairs/s, so its two critical sections cost $c \approx 9.8$ ns per pair. Lesson 1's model $X(N) = \min(N/(a+c),\ 1/c)$ predicts linear growth to a ceiling of about 102 M pairs/s, reached near 4 threads.</p>
+<p>One surprise first: with one thread, the locked pool plus work runs as fast as the work alone (32.5 to 37.6 M pairs/s). The out-of-order core runs the lock's instructions alongside the dependent xorshift chain, so $a + c$ overstates the cost at N = 1.</p>
+<figure><p><strong>Animation: Locked pool: lesson 1's model against measurement</strong></p><ol><li>Measured medians (points) against the model with single-thread a = 27 ns and c = 9.8 ns. The model promises 102 M pairs/s; the pool already falls to half its 1-thread rate at 2 threads.</li><li>Under contention c is not 9.8 ns. A ceiling of about 14 M pairs/s means each pair occupies the lock for about 70 ns: the lock word and the pool's top-of-stack line now move between cores on every handoff.</li></ol></figure>
+<p>That is lesson 1's contention collapse on a current machine: 18.0 to 18.6 M pairs/s at 2 threads, 15.5 to 16.2 at 4, 13.0 to 13.8 at 8 and 13.8 to 14.1 at 16. The fixed-$c$ model is an upper bound; reality falls below it once lock handoffs start crossing cores, by how much depends on the lock (macOS's default mutex hands the lock off fairly, which is especially costly).</p>
+<p><strong>Step 2: add magazines.</strong> With loaded plus previous the same loop runs at 35.6 to 37.5 M pairs/s on one thread, 72.6 to 74.1 on two, 138.7 to 141.0 on four, 281.3 to 282.1 on eight and 555.7 to 565.5 on sixteen: linear, as the Starfire showed. The depot trip counter reads 2 per thread for the whole run, one on the first alloc and one on the first free. Balanced pairs never cross a magazine boundary.</p>
+<figure><p><strong>Animation: Measured throughput, M alloc-free pairs/s (medians of 3)</strong></p><ol><li>One shared mutex: the total falls from 37 to about 14 M pairs/s as threads are added. More cores make the whole program slower.</li><li>Per-thread magazines with padded entries: 36, 74, 141, 281 and 564 M pairs/s. At 16 threads that is 41 times the locked pool.</li><li>Same code with the per-thread entries packed together: 38, 63, 107, 163 and 284 M pairs/s. Still far better than the lock, but half the padded rate at 16 threads.</li></ol></figure>
+<p><strong>Step 3: replay the boundary trap.</strong> One thread frees M + 1 objects, which leaves its loaded magazine holding 1 round, then runs alloc, alloc, free, free 10 million times. With a single loaded magazine the counter reads exactly 20,000,000 depot trips in 40,000,000 operations, 50.0 percent, at 2.65 to 2.73 ns per operation. With loaded plus previous it reads 0 trips, at 1.36 to 1.40 ns. Lesson 3's proof, on real code.</p>
+<p>The depot lock here is uncontended, so each trip costs only about 2.6 ns. With many threads thrashing, every one of those trips would also queue on the depot lock.</p>
+<section><p><strong>Predict:</strong> Each thread's entry (<code>loaded</code>, <code>prev</code> and two counts, 24 bytes) is padded to its own 128-byte line. Remove the padding so the entries are packed in one array. What happens to throughput at 16 threads?</p><details><summary>Answer</summary><p><strong>It halves</strong>: 283.1 to 293.5 M pairs/s packed against 555.7 to 565.5 padded. About five 24-byte entries share each 128-byte line, and every alloc and free writes <code>rounds</code> in its entry, so each line bounces between the cores of its threads. At 2 threads the loss is smaller (61.5 to 63.7 against 72.6 to 74.1) because fewer writers share each line. This is the padding the paper calls critical for linear scaling (lesson 2), and the optional false-sharing course shows how to find it with Linux's perf c2c tool.</p></details></section>
+<figure><pre><code>typedef struct { mag_t *loaded, *prev; int rounds, prounds; } cc_t;    /* 24 bytes */
+typedef struct { cc_t c; char pad[128 - sizeof(cc_t)]; } cc_padded_t;
+
+static cc_padded_t cc_pad[MAXT] __attribute__((aligned(128)));  /* one line each */
+static cc_t        cc_packed[MAXT] __attribute__((aligned(128))); /* about 5 per line */</code></pre><figcaption>The only difference between the padded and packed runs. 128 is the lab CPU's cache line size (<code>sysctl hw.cachelinesize</code>).</figcaption></figure>
+<aside><strong>Tip:</strong> <p>Extensions worth trying: a producer and a consumer thread to watch full magazines flow through the depot (lesson 2's quiz, live); M = 4 against M = 64 with bursts of 1,000 allocations then 1,000 frees, to see the 1/M cost of one-sided runs; and on Linux, the same packed run under Linux's perf c2c tool (see the optional false-sharing course) to see the bouncing lines by address.</p></aside>
+<section><p><strong>Quiz:</strong> In the lab, packing the per-thread entries costs about 15 percent at 2 threads but about 50 percent at 16. Why does the gap grow with thread count?</p><ol type="A"><li>The depot lock is taken more often when entries are packed</li><li>The magazines themselves move closer together in memory</li><li>More threads write entries that share each 128-byte line, so each line bounces among more cores</li><li>macOS schedules packed threads on the slower cores</li></ol><details><summary>Answer</summary><p><strong>More threads write entries that share each 128-byte line, so each line bounces among more cores</strong>. Packing does not change the algorithm or the depot traffic (2 trips per thread either way). It changes which writes share a line: with 2 threads at most two writers fight over a line, with 16 threads every line holds about five writers' entries, all writing <code>rounds</code> on every call.</p></details></section>
+<section><p><strong>Quiz:</strong> Your locked pool measured c = 9.8 ns per pair on one thread, so the model promised 102 M pairs/s. At 8 threads you measured 13.8. What is the right conclusion?</p><ol type="A"><li>Under contention each critical section costs far more than 9.8 ns, so the fix is to keep the common path off the shared lock</li><li>The measurement is wrong, because a mutex cannot be slower than the model's ceiling</li><li>A faster mutex would restore the 102 M pairs/s ceiling at 8 threads</li><li>The machine needs more cores for the lock to scale</li></ol><details><summary>Answer</summary><p><strong>Under contention each critical section costs far more than 9.8 ns, so the fix is to keep the common path off the shared lock</strong>. The ceiling $1/c$ assumes $c$ is the same under load. Contended handoffs move cache lines between cores and wake waiters, so the effective $c$ grows to about 70 ns. A cheaper lock raises the ceiling a little, but only private per-thread state, here magazines, removes it.</p></details></section>
+<p><a href="/courses/thread-caches-magazines/8">← Blowup and allocator-induced false sharing: what private heaps break</a>  </p>
+</main></div>
+  </body>
+</html>

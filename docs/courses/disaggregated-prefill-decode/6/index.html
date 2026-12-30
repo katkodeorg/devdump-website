@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Chunked prefill or disaggregation: when each one wins (Disaggregated prefill and decode, lesson 6) | DevDump</title>
+    <meta name="description" content="Disaggregation is not the only fix for interference. Sarathi-Serve (Agrawal et al., OSDI 2024) keeps both phases on the same GPUs and changes how batches are built: - Chunked prefill: split a long prompt into chunks processed over several iterations. - Stall-free batching: each iteration first…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/disaggregated-prefill-decode/6" />
+    <meta property="og:title" content="Chunked prefill or disaggregation: when each one wins (Disaggregated prefill and decode, lesson 6)" />
+    <meta property="og:description" content="Disaggregation is not the only fix for interference. Sarathi-Serve (Agrawal et al., OSDI 2024) keeps both phases on the same GPUs and changes how batches are built: - Chunked prefill: split a long prompt into chunks processed over several iterations. - Stall-free batching: each iteration first…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/disaggregated-prefill-decode/6" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/disaggregated-prefill-decode.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Chunked prefill or disaggregation: when each one wins","url":"https://devdump.katkode.com/courses/disaggregated-prefill-decode/6","isPartOf":{"@type":"Course","name":"Disaggregated prefill and decode","url":"https://devdump.katkode.com/courses/disaggregated-prefill-decode"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/disaggregated-prefill-decode.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/disaggregated-prefill-decode">Disaggregated prefill and decode</a> · lesson 6 of 7</p><h1>Chunked prefill or disaggregation: when each one wins</h1>
+<p>Disaggregation is not the only fix for interference. <strong>Sarathi-Serve</strong> (Agrawal et al., OSDI 2024) keeps both phases on the same GPUs and changes how batches are built:</p>
+<ul><li><strong>Chunked prefill</strong>: split a long prompt into chunks processed over several iterations.</li><li><strong>Stall-free batching</strong>: each iteration first packs every running decode, then fills the remaining <strong>token budget</strong> with prefill chunks, so decodes never wait for a whole prompt.</li></ul>
+<p>The budget is chosen from the TBT SLO by profiling: the largest number of tokens per iteration that still meets it.</p>
+<p>Why is this cheap? Decode iterations are memory-bound, so they leave arithmetic idle. A prefill chunk of a few hundred tokens fills that slack. Sarathi-Serve reports up to 2.6x higher serving capacity than vLLM for Mistral-7B on one A100 and up to 3.7x for Yi-34B on two A100s. The figure replays lesson 1's arrival with three designs, using the same made-up cost model.</p>
+<figure><p><strong>Animation: Prompt C arrives at 30 ms: three designs</strong></p><ol><li>Colocated, full prefill (lesson 1): the 16 running requests wait 104 ms for one token. C's TTFT is 110.4 ms.</li><li>Chunked, budget 256: each iteration holds 16 decodes plus a 240-token chunk and costs 25.6 ms. Decodes see 25.6 ms gaps instead of a 104 ms stall; C's TTFT grows to 127.0 ms.</li><li>Disaggregated: C's prefill runs alone on its own GPU (TTFT 102.4 ms), its KV moves in 5.4 ms (1024 tokens at 50 GB/s), and decode steps never change from 18.2 ms. C joins the batch at 145.6 ms.</li></ol></figure>
+<p>Chunking has costs. It is not unique to Sarathi-Serve: DeepSpeed-MII, Microsoft's DeepSpeed Model Implementations for Inference library, also splits prompts into chunks, and DistServe uses it as its chunked-prefill baseline. DistServe argues it only mitigates interference: small chunks underuse the GPU and stretch TTFT, large chunks leave little room for decodes, and every chunk must re-read the KV cache of all earlier chunks. Sarathi-Serve agrees the extra reads exist but finds attention prefill stays compute-bound even at small chunk sizes, so the overhead is small in practice. The hard part is picking the budget: the vLLM docs say chunked prefill with a proper chunk size can control tail ITL too, &quot;but in practice it's hard to figure out the correct chunk size value&quot;.</p>
+<figure><p><strong>Animation: Toy simulation: per-GPU goodput, chunked vs disaggregated</strong></p><ol><li>Same toy workload and simulator as lessons 2 and 3 (1024-token prompts, 128 output tokens, SLOs 400 ms and 25 ms). A budget of 128 is too small for TTFT; 512 is too large for TPOT.</li><li>Tuned well (192 to 256), one chunked GPU reaches about 6 req/s, above the best disaggregated ratio's 5.12 per GPU. Simplified: the toy charges nothing for chunking, uses short prompts, and gives disaggregation no per-phase parallelism or hardware edge.</li></ol></figure>
+<section><p><strong>Predict:</strong> The toy shows chunked prefill beating disaggregation, yet DistServe reports up to 7.4x more requests (or 12.6x tighter SLOs) than vLLM and its chunked-prefill baseline DeepSpeed-MII. What does the toy leave out that the paper exploits?</p><details><summary>Answer</summary><p>The toy gives every design identical 1-GPU instances. DistServe's wins come largely from <strong>choosing different parallelism and GPU counts per phase</strong> (for example tensor parallelism for a tight TTFT), from <strong>long prompts</strong> where chunks multiply KV reloads and decode stalls, and from <strong>tight SLOs on both metrics at once</strong>. Splitwise adds <strong>different hardware per phase</strong>. The toy is honest about one thing: on a small model with short prompts, a well-tuned colocated scheduler is a strong baseline.</p></details></section>
+<p>How the sources draw the line:</p>
+<ul><li><strong>Disaggregation tends to win</strong> with long prompts, strict TTFT and TPOT SLOs together, large models that need different parallelism per phase, enough GPUs to size pools, and a fast KV fabric (NVLink or RDMA). DistServe also argues long context helps: prefill compute grows faster than KV size.</li><li><strong>Colocation (with chunked prefill) tends to win</strong> for throughput-oriented offline jobs, few GPUs, small models, short prompts, or slow interconnects. DistServe's own discussion says chunked prefill may be preferred in offline settings, and simpler non-disaggregated systems in resource-constrained ones.</li></ul>
+<p>The vLLM docs add one more note: disaggregated prefill &quot;DOES NOT improve throughput&quot;. Its point is controlling TTFT and tail ITL separately.</p>
+<p>Production systems blur the line. NVIDIA <strong>Dynamo</strong> runs workers from vLLM, SGLang or TensorRT-LLM (three serving engines) in separate prefill and decode pools, moves KV with NIXL, and its docs state disaggregation &quot;is not automatically better&quot;: for small models, short prompts, low concurrency or no fast KV-transfer fabric, aggregated (colocated) serving is simpler and often faster.</p>
+<p>Its experimental <strong>conditional disaggregation</strong> sends a request to remote prefill only when needed. The router computes the <strong>effective input length</strong>: the prompt minus the prefix already cached on the chosen decode worker. Under the isl_bounding policy (isl stands for input sequence length), if that is short enough (default threshold 2048 tokens) and also a small enough share of the full prompt (effective over full length below a ratio threshold, default 0.7), the decode worker prefills it locally. Mooncake similarly chunks very long prefills and splits them across prefill nodes.</p>
+<p><strong>A worked decision.</strong> Put lessons 2 to 5 together on one case: Llama 3 70B in BF16 (80 layers, model width 8192, 8 KV heads of 128, from the Llama 3 paper), 8,192-token prompts, 300 output tokens, SLOs of TTFT 2 s and TPOT 50 ms at 90% attainment, and 16 H100-80GB GPUs in two 8-GPU nodes, NVLink inside a node and 400 Gb/s between nodes. Assumptions, all in the code: 400 TFLOP/s sustained per GPU (about 40% of the H100's 989 TFLOP/s dense BF16 peak, the rate lesson 4 assumed), the full 3.35 TB/s of HBM bandwidth, TP=4 instances (140 GB of weights need at least two GPUs; four leave room for KV), and no cost for tensor-parallel communication.</p>
+<figure><pre><code># Llama 3 70B in BF16 on H100-80GB GPUs, TP4 instances, 8K prompts, 300 outputs
+L, KVH, HD, DQ, N = 80, 8, 128, 8192, 70e9     # layers, KV heads, head dim, query width
+PROMPT, OUT, TP = 8192, 300, 4
+FLOPS, BW, HBM, LINK = 400e12, 3.35e12, 80e9, 50e9  # per GPU; 400 Gb/s between nodes
+kv_tok = 2 * L * KVH * HD * 2
+kv_req = PROMPT * kv_tok
+pf_flop = 2 * N * PROMPT + 2 * PROMPT**2 * DQ * L   # weights + causal attention
+ctx = PROMPT + OUT / 2                              # mean context while decoding
+dec_flop = 2 * N + 4 * ctx * DQ * L                 # per decode token
+room = TP * 0.9 * HBM - 2 * N                       # keep 10% for activations
+if __name__ == &quot;__main__&quot;:
+    print(f&quot;KV: {kv_tok // 1024} KiB/token, {kv_req / 2**30:.2f} GiB per request&quot;)
+    print(f&quot;prefill: {pf_flop / 1e12:.0f} TFLOP, {pf_flop / (TP * FLOPS):.3f} s on TP{TP}&quot;)
+    print(f&quot;cross-node KV copy: {kv_req / LINK * 1e3:.1f} ms per request&quot;)
+    print(f&quot;decode TP{TP}: {room / 1e9:.0f} GB for KV, &quot;
+          f&quot;{room / ((PROMPT + OUT) * kv_tok):.0f} full-length requests&quot;)</code></pre><figcaption>size70b.py: per-request sizes from the stated assumptions.</figcaption></figure>
+<p>Output:</p>
+<pre><code>KV: 320 KiB/token, 2.50 GiB per request
+prefill: 1235 TFLOP, 0.772 s on TP4
+cross-node KV copy: 53.7 ms per request
+decode TP4: 148 GB for KV, 53 full-length requests</code></pre>
+<p>One prefill occupies a TP4 instance for 0.77 s, so an instance prefills at most about 1.3 requests/s. The cross-node copy adds 54 ms, small against a 2 s TTFT. Now plug a TP4 cost into lesson 2's simulator and compare four colocated instances with three prefill instances and one decode instance (3P1D: two prefill instances in node 1, the third with the decoder in node 2).</p>
+<figure><pre><code>import goodput_sim as g, designs as d
+from size70b import *
+
+def cost(P, B):           # one TP4 instance: P prefill tokens, B decodes
+    P = P + 128 if P else 0                         # per-chunk overhead
+    mem = (2 * N + B * ctx * kv_tok) / (TP * BW)
+    math = (P * pf_flop / PROMPT + B * dec_flop) / (TP * FLOPS)
+    return max(mem, math)
+
+g.cost, d.PROMPT, d.OUT, d.SLO_TTFT = cost, PROMPT, OUT, 2.0
+arr0 = d.arrivals
+d.arrivals = lambda rate: arr0(rate, n=600)
+
+def colo4(rate, budget=None):     # 4 colocated TP4 instances, round-robin
+    arr, res = d.arrivals(rate * 4), {}
+    for k in range(4):
+        ids = range(k, len(arr), 4)
+        f, e = g.gpu([[arr[i], PROMPT, OUT - 1] for i in ids], budget)
+        res.update({i: (f[j] - arr[i], (e[j] - f[j]) / (OUT - 1))
+                    for j, i in enumerate(ids)})
+    return [res[i] for i in range(len(arr))]
+
+for tpot in (0.050, 0.015):
+    d.SLO_TPOT = tpot
+    gp = lambda f: d.goodput(f, hi=2) * 4           # requests/s on 16 GPUs
+    print(f&quot;TPOT SLO {tpot * 1e3:.0f} ms, goodput of the 16 GPUs (req/s):&quot;)
+    print(f&quot;  colocated, no chunking {gp(colo4):.2f}&quot;)
+    for b in (256, 512, 1024):
+        print(f&quot;  colocated, chunk {b:4d}  {gp(lambda r: colo4(r, b)):.2f}&quot;)
+    print(f&quot;  3P1D                   {gp(lambda r: d.disagg(r, 3, 1, kv_req / LINK)):.2f}&quot;)</code></pre><figcaption>decide70b.py: lesson 2's simulator with a TP4 step cost (the slower of reads over 4 GPUs' bandwidth and FLOPs over their sustained rate), plus 128 tokens of overhead per step that carries prefill (the LLM inference course charges it per chunk). Every 3P1D request pays the 54 ms copy (pessimistic).</figcaption></figure>
+<p>Output (about 6.5 s, one process):</p>
+<pre><code>TPOT SLO 50 ms, goodput of the 16 GPUs (req/s):
+  colocated, no chunking 3.45
+  colocated, chunk  256  2.47
+  colocated, chunk  512  3.20
+  colocated, chunk 1024  3.40
+  3P1D                   2.97
+TPOT SLO 15 ms, goodput of the 16 GPUs (req/s):
+  colocated, no chunking 0.96
+  colocated, chunk  256  0.91
+  colocated, chunk  512  0.94
+  colocated, chunk 1024  0.95
+  3P1D                   2.97</code></pre>
+<p>In this simulation, with a 50 ms TPOT SLO, plain colocation wins (3.45 against 2.97 req/s). The workload is prefill-heavy, and the split must give a quarter of the GPUs to decode, where they idle: at 2.97 req/s the decoder runs about 11 requests in a 12.8 ms step, with room for 53. TPOT is an average, so a 0.77 s stall spread over 300 tokens costs only 2.6 ms each. At 15 ms every colocated variant falls below 1 req/s while 3P1D keeps 2.97, because its decode steps never carry prefill. Bandwidth is no issue: 2.97 x 2/3 x 2.68 GB is 5.3 GB/s across the node boundary, against 50 GB/s.</p>
+<aside><strong>Warn:</strong> <p>An averaged TPOT SLO hides stalls. The simulated colocated win at 50 ms holds for that SLO, yet its users see a 0.77 s freeze whenever a prompt lands in their batch. If the product needs a bound on the worst gap, write it as a p99 ITL SLO and rerun: that stall is exactly what disaggregation removes.</p></aside>
+<section><p><strong>Quiz:</strong> In the worked decision with a 15 ms TPOT SLO, 3P1D keeps 2.97 req/s while every colocated variant drops below 1. Why?</p><ol type="A"><li>Disaggregation needs fewer FLOPs per request</li><li>The 400 Gb/s link is faster than NVLink</li><li>Colocated instances run out of KV memory first</li><li>Its decode steps (about 13 ms) never include prefill tokens, while any colocated step that carries a prompt or a chunk runs past 15 ms</li></ol><details><summary>Answer</summary><p><strong>Its decode steps (about 13 ms) never include prefill tokens, while any colocated step that carries a prompt or a chunk runs past 15 ms</strong>. Total work is the same either way. A colocated TP4 step with even 256 prefill tokens plus the 128-token overhead costs about 36 ms of math, and a whole prompt 0.77 s, so TPOT misses pile up. The decode instance's steps are weight and KV reads only, about 12.8 ms at its load, so 15 ms holds. Memory is far from full (11 of 53 slots), and the link is slower than NVLink, not faster.</p></details></section>
+<aside><strong>Warn:</strong> <p>Disaggregation adds failure modes. DistServe notes a fault in one decode instance that serves several prefill instances can spread, and FCFS prefill can create a convoy effect where long prompts block short ones. Mooncake must sometimes reject a request after its prefill if no decode slot is left, wasting that prefill. Lesson 5 covers leases, lost transfers and failure policies.</p></aside>
+<aside><strong>Key:</strong> <p>Chunked prefill bounds interference inside one GPU; disaggregation removes it and lets each phase get its own hardware, parallelism and scale. Pick by measuring per-GPU goodput under your SLOs, prompt lengths and interconnect, not by architecture preference.</p></aside>
+<section><p><strong>Quiz:</strong> An offline batch job summarizes millions of documents overnight. There is no latency SLO; the goal is tokens per dollar. Which design do the sources point toward?</p><ol type="A"><li>Separate prefill and decode clusters on different GPU generations, mandatory for throughput</li><li>Colocated serving with chunked prefill to keep every iteration near the compute-bound point</li><li>Disaggregation over 25 Gb/s Ethernet to save NVLink</li><li>Disaggregation, because it always raises goodput</li></ol><details><summary>Answer</summary><p><strong>Colocated serving with chunked prefill to keep every iteration near the compute-bound point</strong>. Goodput only matters when there are SLOs. DistServe's discussion says that in throughput-oriented offline settings, chunked prefill with piggybacking (decode tokens riding along in the batch of each prefill chunk) may be preferred because it fills each batch to the compute-bound threshold. vLLM's docs also note disaggregated prefill does not improve throughput.</p></details></section>
+<section><p><strong>Quiz:</strong> Under Dynamo's conditional disaggregation (isl_bounding policy, default threshold 2048 tokens), a 6000-token chat turn arrives and 5000 of its tokens are already cached on the chosen decode worker. Assuming the ratio condition also passes, where is it prefilled?</p><ol type="A"><li>On the decode worker itself, since only about 1000 uncached tokens remain</li><li>On a remote prefill worker, because 6000 exceeds 2048</li><li>It is rejected</li><li>It is split between both pools</li></ol><details><summary>Answer</summary><p><strong>On the decode worker itself, since only about 1000 uncached tokens remain</strong>. The policy looks at effective input length: the prompt minus the cached prefix overlap on the selected decode worker, here 1000 tokens, below the 2048 default. The decode worker prefills locally, saving a KV transfer and remote prefill work. The default ratio threshold is 0.7, and 1000/6000 is about 0.17, so the ratio check passes too.</p></details></section>
+<p><a href="/courses/disaggregated-prefill-decode/5">← The KV handoff in detail: protocol, layouts and failures</a>  ·  <a href="/courses/disaggregated-prefill-decode/7">Disaggregation at scale: MoE, expert parallelism and elastic pools →</a></p>
+</main></div>
+  </body>
+</html>

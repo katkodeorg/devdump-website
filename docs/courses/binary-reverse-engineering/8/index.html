@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>C++ binaries: name mangling, vtables and RTTI (Binary reverse engineering: ARM64, compiled languages and firmware, lesson 8) | DevDump</title>
+    <meta name="description" content="C++ adds three things you will see in every C++ binary: mangled names (function names with their namespace and parameter types encoded, so overloads do not collide), vtables (tables of function pointers that make virtual calls work), and RTTI (run-time type information, which supports dynamiccast…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/binary-reverse-engineering/8" />
+    <meta property="og:title" content="C++ binaries: name mangling, vtables and RTTI (Binary reverse engineering: ARM64, compiled languages and firmware, lesson 8)" />
+    <meta property="og:description" content="C++ adds three things you will see in every C++ binary: mangled names (function names with their namespace and parameter types encoded, so overloads do not collide), vtables (tables of function pointers that make virtual calls work), and RTTI (run-time type information, which supports dynamiccast…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/binary-reverse-engineering/8" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/binary-reverse-engineering.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"C++ binaries: name mangling, vtables and RTTI","url":"https://devdump.katkode.com/courses/binary-reverse-engineering/8","isPartOf":{"@type":"Course","name":"Binary reverse engineering: ARM64, compiled languages and firmware","url":"https://devdump.katkode.com/courses/binary-reverse-engineering"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/binary-reverse-engineering.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/binary-reverse-engineering">Binary reverse engineering: ARM64, compiled languages and firmware</a> · lesson 8 of 16</p><h1>C++ binaries: name mangling, vtables and RTTI</h1>
+<p>C++ adds three things you will see in every C++ binary: <strong>mangled names</strong> (function names with their namespace and parameter types encoded, so overloads do not collide), <strong>vtables</strong> (tables of function pointers that make virtual calls work), and <strong>RTTI</strong> (run-time type information, which supports <code>dynamic_cast</code> and <code>typeid</code>). Outside Windows, all three usually follow the <a href="https://itanium-cxx-abi.github.io/cxx-abi/abi.html">Itanium C++ ABI</a>, which was originally written for Intel's Itanium processor and is now a generic specification meant for a variety of platforms; GCC on Linux follows it, as our build shows.</p>
+<p>Tiny example: <code>_ZNK3geo4Rect4areaEv</code> is the mangled name of <code>geo::Rect::area() const</code>. Every piece is there: <code>N...E</code> brackets a nested name, <code>K</code> marks a const method, each name is prefixed by its length (<code>3geo</code>, <code>4Rect</code>, <code>4area</code>), and <code>v</code> means the parameter list is void.</p>
+<figure><pre><code>namespace geo {
+struct Shape {
+    virtual ~Shape() {}
+    virtual long area() const = 0;
+    virtual const char *name() const { return &quot;shape&quot;; }
+};
+struct Rect : Shape {
+    long w, h;
+    Rect(long w, long h) : w(w), h(h) {}
+    long area() const override { return w * h; }
+    const char *name() const override { return &quot;rect&quot;; }
+};
+struct Square : Rect {
+    explicit Square(long s) : Rect(s, s) {}
+    const char *name() const override { return &quot;square&quot;; }
+};
+long total(const Shape *const *shapes, int n) {
+    long t = 0;
+    for (int i = 0; i &lt; n; i++) t += shapes[i]-&gt;area();
+    return t;
+}
+}</code></pre><figcaption>shapes.cpp (main omitted), compiled with aarch64-linux-musl-g++ 14.2 -O2 -fno-inline.</figcaption></figure>
+<figure><pre><code>$ aarch64-linux-musl-nm shapes | grep geo            (selection)
+0000000000400a80 W _ZN3geo4RectC1Ell
+0000000000400900 T _ZN3geo5totalEPKPKNS_5ShapeEi
+00000000004009a0 W _ZNK3geo4Rect4areaEv
+0000000000400b70 V _ZTVN3geo4RectE
+0000000000400b30 V _ZTIN3geo4RectE
+0000000000400b20 V _ZTSN3geo4RectE
+$ aarch64-linux-musl-nm -C shapes | grep geo         (same lines, demangled)
+0000000000400a80 W geo::Rect::Rect(long, long)
+0000000000400900 T geo::total(geo::Shape const* const*, int)
+00000000004009a0 W geo::Rect::area() const
+0000000000400b70 V vtable for geo::Rect
+0000000000400b30 V typeinfo for geo::Rect
+0000000000400b20 V typeinfo name for geo::Rect</code></pre><figcaption>-C (or c++filt) demangles. _ZTV is a vtable, _ZTI a typeinfo object, _ZTS a typeinfo name string. C1 is the complete-object constructor; D0, D1 and D2 are destructors.</figcaption></figure>
+<p><strong>How a virtual call works.</strong> Every object of a class with virtual functions starts with a hidden pointer, the <strong>vptr</strong>, to its class's vtable. The Itanium ABI lays a vtable out as: an <strong>offset-to-top</strong> (0 for simple classes; used to find the start of the full object from a base subobject), a pointer to the <strong>typeinfo</strong> object, then one pointer per virtual function. The vptr points just past the first two entries, at the first function pointer (the ABI calls that spot the <strong>address point</strong>).</p>
+<p>So in <code>Rect</code>, the object is 24 bytes: vptr at offset 0, <code>w</code> at 8, <code>h</code> at 16. The constructor's first job is to store the vptr: <code>Rect::Rect</code> does <code>adrp x3, 400000; add x3, x3, #0xb80; stp x3, x1, [x0]</code>, storing 0x400b80 (the vtable at 0x400b70 plus 16) and <code>w</code> together. <code>Square</code>'s constructor calls <code>Rect</code>'s, then overwrites the vptr with 0x400bb0, its own vtable plus 16. That overwrite is how you spot inheritance in a stripped binary.</p>
+<figure><p><strong>Animation: From an object to the code a virtual call runs</strong></p><ol><li>A Square object in memory: vptr, then w and h inherited from Rect. The vptr was set last by Square's constructor.</li><li>The vptr points into Square's vtable at 0x400bb0, past offset-to-top (0) and the typeinfo pointer. Slots: two destructors, then area, then name.</li><li>Slot 2 (byte offset 16 from the vptr target) holds area. Square did not override it, so the slot points to Rect::area at 0x4009a0, shared with Rect's vtable.</li><li>Slot 3 holds Square::name at 0x400a00: an override replaces just that slot. RTTI's typeinfo name string N3geo6SquareE survives stripping, so class names leak even from stripped binaries.</li></ol></figure>
+<figure><pre><code>  400944:  ldr   x0, [x19]          ; x0 = shapes[i]         (object pointer)
+  400948:  ldr   x1, [x0]           ; x1 = object-&gt;vptr
+  40094c:  ldr   x1, [x1, #16]      ; x1 = vtable slot 2      (area)
+  400950:  cmp   x1, x22            ; is it Rect::area (x22 = 0x4009a0)?
+  400954:  b.eq  400930             ;   yes: direct call bl Rect::area
+  400958:  blr   x1                 ;   no: indirect call through the slot</code></pre><figcaption>From geo::total. The load-load-load-blr chain is the virtual call pattern. The cmp and b.eq are GCC's speculative devirtualisation: it guesses the common target and calls it directly.</figcaption></figure>
+<p>Ghidra's decompiler renders that loop as <code>(**(code **)(*(long *)*param_1 + 0x10))()</code> with a special case for <code>== _ZNK3geo4Rect4areaEv</code>. Two lessons: the <code>+ 0x10</code> is the vtable slot (16 / 8 = slot 2), and the call shows <strong>no arguments</strong> even though <code>x0</code> carries the object pointer (<code>this</code>) into <code>area</code>. The decompiler did not know the slot's signature. Defining a vtable struct whose slot 2 is a function pointer taking <code>Shape *</code> fixes both the name and the missing argument.</p>
+<p><strong>MSVC is different.</strong> Windows C++ compiled by Microsoft's compiler uses Microsoft's own mangling (names start with <code>?</code>) and its own RTTI structures, so the Itanium rules above do not apply to most Windows binaries. Ghidra ships demanglers for both schemes (its GnuDemangler and MicrosoftDemangler modules).</p>
+<aside><strong>Warn:</strong> <p>RTTI is useful evidence, not proof. Typeinfo name strings like <code>N3geo4RectE</code> survive stripping, and the vtables they point to let you list every polymorphic class and its virtual methods. But builds can disable RTTI (<code>-fno-rtti</code>), and malware authors can pick misleading class names. Confirm with constructors (which store the vptr) and with the code itself.</p></aside>
+<section><p><strong>Quiz:</strong> A stripped C++ binary has a function that stores 0x5130 + 16 at [x0], then later another function calls it and stores 0x5190 + 16 at [x0]. What is the likely relationship?</p><ol type="A"><li>Two unrelated classes</li><li>A memory corruption bug</li><li>Both are destructors</li><li>The second is a derived class constructor that calls the base constructor and then installs its own vtable</li></ol><details><summary>Answer</summary><p><strong>The second is a derived class constructor that calls the base constructor and then installs its own vtable</strong>. Constructors set the vptr. A derived constructor runs the base constructor (which sets the base vptr) and then overwrites the vptr with the derived class's vtable.</p></details></section>
+<section><p><strong>Quiz:</strong> In <code>ldr x1, [x0]; ldr x1, [x1, #24]; blr x1</code>, which virtual function is being called?</p><ol type="A"><li>The first virtual function in the class</li><li>The typeinfo</li><li>The fourth function-pointer slot after the vtable's address point (24 / 8 = index 3)</li><li>The offset-to-top</li></ol><details><summary>Answer</summary><p><strong>The fourth function-pointer slot after the vtable's address point (24 / 8 = index 3)</strong>. The vptr points at the first function pointer, so offset 24 is index 3 (0-based). In our classes index 0 and 1 are the two destructors, 2 is area and 3 is name.</p></details></section>
+<p><a href="/courses/binary-reverse-engineering/7">← Recovering structs and types from offsets</a>  ·  <a href="/courses/binary-reverse-engineering/9">Rust binaries: mangled paths, slices and panics →</a></p>
+</main></div>
+  </body>
+</html>

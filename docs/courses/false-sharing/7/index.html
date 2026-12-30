@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Where false sharing hides: structs, arrays, allocators and locks (False sharing and cache-line padding, lesson 7) | DevDump</title>
+    <meta name="description" content="So far the culprit was a toy array of counters. In real code false sharing hides in layouts that look harmless. This lesson is a catalogue of five places it turns up, each with its fix, and a way to see a struct's line boundaries before you ever run a profiler." />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/false-sharing/7" />
+    <meta property="og:title" content="Where false sharing hides: structs, arrays, allocators and locks (False sharing and cache-line padding, lesson 7)" />
+    <meta property="og:description" content="So far the culprit was a toy array of counters. In real code false sharing hides in layouts that look harmless. This lesson is a catalogue of five places it turns up, each with its fix, and a way to see a struct's line boundaries before you ever run a profiler." />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/false-sharing/7" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/false-sharing.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Where false sharing hides: structs, arrays, allocators and locks","url":"https://devdump.katkode.com/courses/false-sharing/7","isPartOf":{"@type":"Course","name":"False sharing and cache-line padding","url":"https://devdump.katkode.com/courses/false-sharing"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/false-sharing.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/false-sharing">False sharing and cache-line padding</a> · lesson 7 of 9</p><h1>Where false sharing hides: structs, arrays, allocators and locks</h1>
+<p>So far the culprit was a toy array of counters. In real code false sharing hides in layouts that look harmless. This lesson is a catalogue of five places it turns up, each with its fix, and a way to see a struct's line boundaries before you ever run a profiler.</p>
+<p><strong>1. A per-thread results array.</strong> A parallel loop where thread <code>tid</code> accumulates into <code>results[tid]</code> is lesson 1's bug in disguise: <code>results</code> is a packed array of 8-byte slots, so 8 threads share each 64-byte line (16 per 128-byte line). The fix is lesson 6's fix 1: accumulate into a local variable inside the loop and write <code>results[tid]</code> once at the end.</p>
+<figure><pre><code>// Hidden: every iteration writes a shared, packed array
+for (long i = begin; i &lt; end; ++i)
+    results[tid] += f(data[i]);
+
+// Fixed: the loop touches only a local; one shared write per thread
+double local = 0;
+for (long i = begin; i &lt; end; ++i)
+    local += f(data[i]);
+results[tid] = local;</code></pre><figcaption>The same algorithm, with the shared write moved out of the hot loop.</figcaption></figure>
+<p><strong>2. Read-mostly fields next to a hot counter.</strong> A config struct holds <code>port</code>, <code>max_conn</code> and <code>timeout</code>, read by every request, plus a <code>requests</code> counter incremented by every request. All of it fits in one line, so every increment invalidates the config in every other core, and readers who never write anything miss on fields that never change. This is Drepper's grouping advice: separate read-only and read-mostly variables from read-write ones, group read-write variables used together, and give variables written often by different threads their own line.</p>
+<p>Measured with 4 threads: one thread increments a counter while three threads read three neighbouring config words 50 million times each. With the counter 24 bytes from the config (same line), the readers took 33 to 55 ms, median 45 ms, across 5 runs; with it 64 or 128 bytes away they took 24 ms in every run. The readers ran about 1.9 times slower for a write they never made.</p>
+<figure><pre><code>struct Config {                    // before: one 32-byte block
+    const char* name;              // read by every request
+    int port;
+    int max_conn;
+    std::atomic&lt;long&gt; requests;    // written by every request
+    double timeout_s;
+};
+struct ConfigFixed {               // after: hot field in its own block
+    const char* name;
+    int port;
+    int max_conn;
+    double timeout_s;
+    alignas(128) std::atomic&lt;long&gt; requests;
+};
+static_assert(offsetof(ConfigFixed, requests) % 128 == 0);
+
+// prints, for each field: offset, offset / 64, offset / 128
+Config: sizeof 32
+  requests   offset  16  64B line 0  128B block 0
+  timeout_s  offset  24  64B line 0  128B block 0
+ConfigFixed: sizeof 256, alignof 128
+  timeout_s  offset  16  64B line 0  128B block 0
+  requests   offset 128  64B line 2  128B block 1</code></pre><figcaption>offsetof plus static_assert makes the layout a compile-time check. Output from clang++ (other fields omitted). The fix costs 224 bytes per struct.</figcaption></figure>
+<p>On Linux, <strong>pahole</strong> (from the dwarves tools) prints a compiled struct's layout from its debug information: each field's offset and size, holes left by alignment, and markers such as <code>/* --- cacheline 1 boundary (64 bytes) was 24 bytes ago --- */</code>, with <code>--cacheline_size</code> to change the line size. It is not run here (it reads DWARF debug info from ELF files, the Linux binary format, while macOS uses Mach-O, and this course was built on macOS). In Rust, <code>std::mem::offset_of!</code> (stable since Rust 1.77) gives the same offsets; with <code>#[repr(C)]</code> and a <code>#[repr(align(128))]</code> wrapper, a std-only version of <code>ConfigFixed</code> printed <code>size 256, align 128, requests at 128</code> here.</p>
+<p><strong>3. A lock beside unrelated hot data.</strong> A mutex is a word that every acquiring thread writes. If it shares a line with a counter that other threads update without the lock, the two fight. The opposite case is fine and often good: a lock and the data it protects, always used together by the same thread, belong in one line, since whoever holds the lock writes both and one line transfer brings both. That holds while the lock is lightly contended; if many waiters spin on the lock word while the holder works, they keep pulling the line away, so a hot lock is better on a line of its own. Joe Mario's perf c2c guide also lists hot locks that are misaligned and spill across two lines as something its report makes easy to spot.</p>
+<p><strong>4. Small heap objects.</strong> Two threads that each <code>malloc</code> 16 bytes can receive neighbouring blocks of one line. The Hoard paper (Berger and colleagues, 2000) calls this <em>active</em> false sharing, induced by the allocator itself, and <em>passive</em> false sharing when <code>free</code> lets pieces of a line handed to different threads be reused by different threads. Measured with macOS's default allocator: four threads each allocated one 16-byte counter and incremented it 20 million times. In 5 of 6 runs two of the four objects landed in one 64-byte line and the run took 224 to 236 ms; in the run where all four were on separate lines it took 59 ms. How per-thread allocator caches avoid this is the subject of the separate thread-caches-magazines course.</p>
+<p><strong>5. Kernel per-CPU data.</strong> The Linux kernel marks hot shared structures with <code>____cacheline_aligned_in_smp</code> (lesson 8) and keeps per-CPU copies where it can. Its <code>percpu_counter</code> (include/linux/percpu_counter.h) is the counter version: each CPU adds to its own small counter, and only when that local value reaches a batch size (by default the larger of 32 and twice the number of online CPUs, in lib/percpu_counter.c) does it take a lock and fold it into the shared total. <code>percpu_counter_read</code> returns that approximate total cheaply; <code>percpu_counter_sum</code> adds up every CPU for a more accurate but much slower one.</p>
+<figure><p><strong>Animation: Hot and read-mostly fields: before and after</strong></p><ol><li>Before: the Config fields in one block (simplified: one cell per field; port and max_conn are 4-byte ints, so the real struct is 32 bytes). Four are read-mostly (blue); reqs (red) is written by every request on every core.</li><li>A writer on core 1 increments reqs: the whole block becomes Modified in core 1. Readers on other cores lose name, port, max and tmout too, and miss on their next request.</li><li>After: reqs moves to its own 128-byte block. The read-mostly block stays Shared in every cache, and only the counter's block moves between writers.</li></ol></figure>
+<aside><strong>Warn:</strong> <p>The fix for one hot counter that many threads really must update is not padding: padding cannot separate threads that write the same variable. That is true sharing, and the fix is to shard it, as percpu_counter above does; lesson 8 adds Java's equivalent.</p></aside>
+<section><p><strong>Quiz:</strong> <code>struct Stats { std::atomic&lt;long&gt; hits; int shard_id; int flags; std::atomic&lt;long&gt; misses; };</code> One <code>Stats</code> per shard; each shard's thread writes <code>hits</code> and <code>misses</code>, while a monitor thread reads <code>shard_id</code> and <code>flags</code> of every shard once a second. Is there false sharing worth fixing?</p><ol type="A"><li>Yes, between hits and misses in one struct</li><li>Hardly: each struct's writes come from one thread, and the monitor reads rarely; check neighbouring structs in the array instead</li><li>Yes, the monitor's reads cause RFOs</li><li>No, ints and atomics never share a line</li></ol><details><summary>Answer</summary><p><strong>Hardly: each struct's writes come from one thread, and the monitor reads rarely; check neighbouring structs in the array instead</strong>. hits and misses are written by the same thread, which is not false sharing. A reader that comes once a second causes one miss per second. The real risk is the array: 24-byte structs from different shards share lines, so align the struct type.</p></details></section>
+<section><p><strong>Quiz:</strong> A per-request <code>std::mutex m</code> is placed in the same struct as <code>int bytes_in_flight</code> that it protects and that is only changed under the lock, and the lock is rarely contended. Should they be split onto separate lines?</p><ol type="A"><li>No: whoever holds the lock writes both, so keeping them together means one line moves per critical section</li><li>Yes, a lock must always have its own line</li><li>Yes, because mutexes are larger than a cache line</li><li>Only on x86-64</li></ol><details><summary>Answer</summary><p><strong>No: whoever holds the lock writes both, so keeping them together means one line moves per critical section</strong>. Splitting them would turn one line transfer per critical section into two. Separate a lock from data written by threads that do not hold it, not from the data it protects. A heavily contended lock is different: waiters spinning on it pull the line from the holder, so it deserves its own line.</p></details></section>
+<p><a href="/courses/false-sharing/6">← Fixing it: pad, align, or stop sharing writes</a>  ·  <a href="/courses/false-sharing/8">How big is a line, and how real systems pad →</a></p>
+</main></div>
+  </body>
+</html>

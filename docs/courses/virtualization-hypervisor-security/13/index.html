@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Side channels across VMs: what the hypervisor must flush and isolate (Virtualization and hypervisor security, lesson 13) | DevDump</title>
+    <meta name="description" content="Plain idea: two VMs that never share a byte of memory still share a CPU core's caches, internal buffers and branch predictors. These are transient-execution bugs: the CPU runs instructions speculatively, discards the results, but leaves traces in caches and buffers. Spectre abuses mistrained…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/virtualization-hypervisor-security/13" />
+    <meta property="og:title" content="Side channels across VMs: what the hypervisor must flush and isolate (Virtualization and hypervisor security, lesson 13)" />
+    <meta property="og:description" content="Plain idea: two VMs that never share a byte of memory still share a CPU core's caches, internal buffers and branch predictors. These are transient-execution bugs: the CPU runs instructions speculatively, discards the results, but leaves traces in caches and buffers. Spectre abuses mistrained…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/virtualization-hypervisor-security/13" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/virtualization-hypervisor-security.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Side channels across VMs: what the hypervisor must flush and isolate","url":"https://devdump.katkode.com/courses/virtualization-hypervisor-security/13","isPartOf":{"@type":"Course","name":"Virtualization and hypervisor security","url":"https://devdump.katkode.com/courses/virtualization-hypervisor-security"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/virtualization-hypervisor-security.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/virtualization-hypervisor-security">Virtualization and hypervisor security</a> · lesson 13 of 16</p><h1>Side channels across VMs: what the hypervisor must flush and isolate</h1>
+<p>Plain idea: two VMs that never share a byte of memory still share a CPU core's caches, internal buffers and branch predictors. These are transient-execution bugs: the CPU runs instructions speculatively, discards the results, but leaves traces in caches and buffers. <strong>Spectre</strong> abuses mistrained branch prediction; <strong>L1TF</strong> (L1 Terminal Fault, also called Foreshadow) reads the L1 data cache through a page table entry marked not present; <strong>MDS</strong> (Microarchitectural Data Sampling) leaks data from CPU internal buffers. The Side channels and hardware security course covers the attacks in depth. This lesson is about the hypervisor's side of the bargain: what it must clean up at each <strong>VM entry</strong> and <strong>VM exit</strong>, and what it must keep apart in time and space.</p>
+<p>Tiny example: VM A and the host kernel run on the two <strong>hyperthreads</strong> (SMT siblings: two logical CPUs sharing one physical core) of core 0. Flushing core 0's L1 data cache when VM A enters does nothing about data the host brings into that same cache a microsecond later from the sibling thread.</p>
+<p><strong>L1TF in a VM.</strong> Linux's L1TF documentation explains why VMs are special: a malicious guest controls its own page table entries directly, so it can aim the flaw at host physical memory, but &quot;only ... data which is present in L1D&quot;. Mitigations, as the kernel documents them:</p>
+<ul><li><strong>L1D flush on VMENTER</strong>: &quot;the hypervisor flushes the L1D before entering the guest&quot;. Observed cost: &quot;performance degradation in the range of 1% to 50%&quot;, depending on how often the guest exits. The default is <em>conditional</em> mode, which skips the flush after exits that ran only audited code.</li><li>But &quot;L1D flush does not prevent the SMT problem because the sibling thread will also bring back its data into the L1D&quot;.</li><li>So: confine a guest's vCPUs to dedicated physical cores, steer interrupts away from them, or disable SMT.</li></ul>
+<p><strong>MDS.</strong> CPU buffers are cleared before entering a guest; on L1TF-affected CPUs the L1D flush does it. The kernel's verdict for untrusted guests: &quot;If the MDS mitigation is enabled and SMT is disabled, guest to host and guest to guest attacks are prevented.&quot;</p>
+<figure><p><strong>Animation: One core, two hyperthreads (simplified)</strong></p><ol><li>VM A runs on thread 0 while the host kernel handles interrupts on thread 1. Both fill the same L1 data cache, so host data sits where VM A can probe it.</li><li>VM A exits; the host handles it on thread 0 and flushes L1D just before re-entering VM A. Thread 0's own host data is gone.</li><li>But the sibling keeps running host code and refills L1D within microseconds. The flush protected one moment, not the core: the SMT problem the kernel docs describe.</li><li>Core scheduling: only one trusted group shares a core, so thread 1 runs VM A's other vCPU or idles. Better, not complete: host exit code (4 to 6 us in this simplified timeline) still shares the core with vCPU 2, so the kernel says it mitigates some, not all, cross-thread attacks.</li></ol></figure>
+<p><strong>Branch predictors at VM exit.</strong> Linux's Spectre documentation lists what KVM hosts do by default: against a guest poisoning predictions used by the host kernel, &quot;retpoline or Enhanced IBRS&quot; (retpoline, short for return trampoline, traps speculation of indirect branches; IBRS, indirect branch restricted speculation, is the CPU feature that does the same in hardware), plus flushing &quot;the return stack buffer on every VM exit&quot; (the predictor for return addresses); against guest-to-guest attacks on one hardware thread, the branch target buffer &quot;is sanitized by flushing before switching to a new guest on a CPU&quot; (that flush is <strong>IBPB</strong>, indirect branch prediction barrier).</p>
+<p><strong>VMSCAPE (2025).</strong> Researchers at ETH Zurich's COMSEC group showed that this still left a gap: the guest could steer predictions used by the <em>user-space</em> VMM. The CVE is CVE-2025-40300. Linux's documentation explains the gap: the existing Spectre v2 mitigations &quot;are applied at context switch time, while the userspace VMM can run after a VM-exit without a context switch&quot;. Their demonstration leaked secrets from QEMU on AMD Zen 4 and Zen 5. The fix is an IBPB &quot;before the first exit to userspace after VM-exit&quot;, reported in <code>/sys/devices/system/cpu/vulnerabilities/vmscape</code> as &quot;Mitigation: IBPB before exit to userspace&quot;. Lesson 5's sandboxed QEMU process turned out to need protecting <em>from</em> the guest's influence on the CPU too.</p>
+<p><strong>Choosing the policy.</strong> Linux groups these mitigations into <strong>attack vector controls</strong>. Guest-to-host and guest-to-guest mitigations &quot;are enabled by default if KVM support is present&quot;; cross-thread mitigations are only partly enabled by default, because many need SMT off. <code>mitigations=auto,nosmt</code> turns on everything including SMT disabling. <strong>Core scheduling</strong> (<code>CONFIG_SCHED_CORE</code>) lets you keep SMT on while making sure &quot;tasks that are not in the same group never run simultaneously on a core&quot;; the kernel notes it &quot;can mitigate some (not all) cross-HT attacks&quot;.</p>
+<p>Firecracker's production guide adds three host settings for multi-tenant hosts: disable SMT, disable <strong>KSM</strong> (kernel samepage merging, which deduplicates identical pages and so opens side channels that reveal which pages another process accesses), and use ECC (error-correcting code) memory with mitigations for Rowhammer, a DRAM flaw that &quot;can lead to unauthorized cross-process memory changes&quot;. It also states the limit plainly: &quot;Firecracker is not able to mitigate host's hardware vulnerabilities.&quot; Separate cores are not the whole answer either: cross-VM attacks on the shared last-level cache (Liu et al., IEEE S&amp;P 2015) and Rowhammer across VMs through memory deduplication (Flip Feng Shui, USENIX Security 2016) need cache partitioning such as Intel CAT, or a dedicated host, which is why clouds sell sole-tenant hosts.</p>
+<figure><pre><code># A synthetic listing of /sys/devices/system/cpu/vulnerabilities/ from a KVM
+# host, using the exact string formats in the kernel's arch/x86 bugs.c.
+LISTING = {
+    &quot;l1tf&quot;:       &quot;Mitigation: PTE Inversion; VMX: conditional cache flushes, SMT vulnerable&quot;,
+    &quot;mds&quot;:        &quot;Mitigation: Clear CPU buffers; SMT vulnerable&quot;,
+    &quot;spectre_v2&quot;: &quot;Mitigation: Enhanced / Automatic IBRS; IBPB: conditional; RSB filling; PBRSB-eIBRS: SW sequence; BHI: BHI_DIS_S&quot;,
+    &quot;meltdown&quot;:   &quot;Not affected&quot;,
+}
+VM_RELEVANT = [&quot;l1tf&quot;, &quot;mds&quot;, &quot;spectre_v2&quot;, &quot;vmscape&quot;]
+SMT_ACTIVE = True                      # from /sys/devices/system/cpu/smt/active
+
+def review(listing, untrusted_guests=True):
+    for issue in VM_RELEVANT:
+        state = listing.get(issue)
+        if state is None:
+            print(f&quot;UNKNOWN {issue}: no file, kernel predates this check: update it&quot;)
+        elif state.startswith(&quot;Vulnerable&quot;):
+            print(f&quot;ACTION  {issue}: {state}&quot;)
+        elif &quot;SMT vulnerable&quot; in state and untrusted_guests:
+            print(f&quot;REVIEW  {issue}: guest and host can share a core via SMT&quot;)
+        else:
+            print(f&quot;ok      {issue}: {state.split(';')[0]}&quot;)
+    if SMT_ACTIVE and untrusted_guests:
+        print(&quot;REVIEW  SMT active with untrusted guests: nosmt or core scheduling&quot;)
+
+review(LISTING)</code></pre><figcaption>Review a KVM host's vulnerability files (synthetic: each line uses the exact format of the kernel's arch/x86/kernel/cpu/bugs.c, but the lines are mixed from different CPU generations, so no single real CPU prints all four).</figcaption></figure>
+<figure><pre><code>$ python3 l13_vulns.py
+REVIEW  l1tf: guest and host can share a core via SMT
+REVIEW  mds: guest and host can share a core via SMT
+ok      spectre_v2: Mitigation: Enhanced / Automatic IBRS
+UNKNOWN vmscape: no file, kernel predates this check: update it
+REVIEW  SMT active with untrusted guests: nosmt or core scheduling</code></pre></figure>
+<p>Note the <code>UNKNOWN</code> line: on a kernel too old to know about VMSCAPE, the file simply does not exist. A missing file is not &quot;not affected&quot;; it means the kernel cannot tell you. Fleet inventories should flag missing files for issues newer than the kernel.</p>
+<aside><strong>Warn:</strong> <p>&quot;We flush on VM entry, so we are safe&quot; is the classic half-fix. A flush protects a moment on one hardware thread. If a sibling thread runs another tenant or the host, the data comes back. Cross-tenant hosts need flushes AND isolation in space: no SMT sharing across trust boundaries.</p></aside>
+<section><p><strong>Quiz:</strong> A KVM host flushes L1D unconditionally on every VM entry, keeps SMT on, and lets any vCPU run on any thread. Is VM A's L1TF exposure to host data closed?</p><ol type="A"><li>Yes, the flush removes all host data before VM A runs</li><li>No: a sibling hyperthread running host code (or another VM) refills the shared L1D while VM A runs</li><li>Yes, because EPT blocks L1TF</li><li>No, because the flush is only conditional</li></ol><details><summary>Answer</summary><p><strong>No: a sibling hyperthread running host code (or another VM) refills the shared L1D while VM A runs</strong>. The kernel's L1TF document: 'L1D flush does not prevent the SMT problem because the sibling thread will also bring back its data into the L1D'. Unconditional mode does not change that; dedicated cores, core scheduling or nosmt do.</p></details></section>
+<section><p><strong>Quiz:</strong> Why did VMSCAPE need a new mitigation even though IBPB was already used when switching between guests and processes?</p><ol type="A"><li>Because AMD CPUs do not support IBPB</li><li>Because the user-space VMM runs right after a VM exit without a context switch, so no existing barrier ran between the guest's training and QEMU's use of the predictor</li><li>Because QEMU runs as root</li><li>Because the guest could disable IBPB</li></ol><details><summary>Answer</summary><p><strong>Because the user-space VMM runs right after a VM exit without a context switch, so no existing barrier ran between the guest's training and QEMU's use of the predictor</strong>. Linux's VMSCAPE page says exactly this: mitigations applied at context switch time miss the guest-to-VMM transition. The fix issues IBPB before the first return to user space after a VM exit.</p></details></section>
+<p><a href="/courses/virtualization-hypervisor-security/12">← The management plane: ESXiArgs, SLP and locking down hosts</a>  ·  <a href="/courses/virtualization-hypervisor-security/14">Confidential VMs: SEV-SNP, TDX and Arm CCA stop trusting the host →</a></p>
+</main></div>
+  </body>
+</html>

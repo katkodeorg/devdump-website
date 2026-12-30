@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Build it: a user-space slab pool and a buddy allocator in C (Slab, bump/arena and buddy allocators, lesson 5) | DevDump</title>
+    <meta name="description" content="The last two lessons traced buddy and slab allocators through figures. This lesson writes both in C, small enough to read in one sitting, with a test harness that catches the classic bugs. Start with a tiny version of the problem: a pool of 48-byte objects. poolalloc pops an object off a free…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/slab-bump-buddy-allocators/5" />
+    <meta property="og:title" content="Build it: a user-space slab pool and a buddy allocator in C (Slab, bump/arena and buddy allocators, lesson 5)" />
+    <meta property="og:description" content="The last two lessons traced buddy and slab allocators through figures. This lesson writes both in C, small enough to read in one sitting, with a test harness that catches the classic bugs. Start with a tiny version of the problem: a pool of 48-byte objects. poolalloc pops an object off a free…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/slab-bump-buddy-allocators/5" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/slab-bump-buddy-allocators.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Build it: a user-space slab pool and a buddy allocator in C","url":"https://devdump.katkode.com/courses/slab-bump-buddy-allocators/5","isPartOf":{"@type":"Course","name":"Slab, bump/arena and buddy allocators","url":"https://devdump.katkode.com/courses/slab-bump-buddy-allocators"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/slab-bump-buddy-allocators.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/slab-bump-buddy-allocators">Slab, bump/arena and buddy allocators</a> · lesson 5 of 6</p><h1>Build it: a user-space slab pool and a buddy allocator in C</h1>
+<p>The last two lessons traced buddy and slab allocators through figures. This lesson writes both in C, small enough to read in one sitting, with a test harness that catches the classic bugs.</p>
+<p>Start with a tiny version of the problem: a pool of 48-byte objects. <code>pool_alloc</code> pops an object off a free list, which is easy. The interesting part is <code>pool_free(p)</code>: it gets nothing but the pointer and has to find which slab <code>p</code> came from. Both programs below build with <code>cc -O2</code>; every output shown is from a real run.</p>
+<p><strong>The slab pool.</strong> Each slab is 64 KiB, starts at an address that is a multiple of 64 KiB, and keeps a 64-byte header at its start: the owning pool, the head of the free list, the number of objects in use (the refcount), the capacity, and links into the pool's list of slabs that still have room. Objects follow the header. With 48-byte objects, $(65536 - 64) / 48 = 1364$ exactly, with no spare bytes; 80-byte objects would fit 818 with 32 bytes over.</p>
+<p>The alignment is what makes free cheap. Every address inside a slab shares the slab's upper bits, so <code>p &amp; ~(SLAB_SIZE - 1)</code> clears the low 16 bits and lands on the header. It is the bump allocator's rounding trick from lesson 2, rounding down instead of up.</p>
+<p><code>mmap</code> only promises page alignment (4 KiB on typical x86-64, 16 KiB on Apple Silicon macOS), so <code>slab_new</code> maps twice the slab size, finds the 64 KiB boundary inside the mapping and unmaps the pieces before and after it. Then it threads the free list: each free object's first word points to the next free object.</p>
+<p>Writing the link into the object's first word is fine here because the pool has no constructors. A pool that kept objects constructed would put the link in an extra word, as Bonwick does.</p>
+<figure><p><strong>Animation: One 64 KiB slab of 48-byte objects in the pool</strong></p><ol><li>slab_new maps 64 KiB on a 64 KiB boundary, writes the 64-byte header and threads all 1364 objects onto the free list in address order. o0 is at offset 64. inuse = 0.</li><li>Three pool_alloc calls pop o0, o1 and o2 from the head of the list. The header's free pointer now holds o3 (0x1047e00d0). inuse = 3.</li><li>pool_free(0x1047e0070), which is o1. Clearing the low 16 bits gives 0x1047e0000, the header: no lookup, no size argument.</li><li>o1's first word is set to the old head (o3) and o1 becomes the new head. inuse = 2. The next pool_alloc returns o1 again, warm in cache.</li><li>When the last object comes back, inuse hits 0 and the slab leaves the list. With no spare yet it becomes the spare; a second empty slab would be unmapped.</li></ol></figure>
+<figure><pre><code>#define SLAB_SIZE 65536
+#define HDR 64
+typedef struct Pool Pool;
+typedef struct Slab {             /* lives in the first 64 bytes of each slab */
+    Pool *pool; void *free;       /* free list threaded through free objects */
+    struct Slab *next, *prev;     /* links in the pool's list of slabs with room */
+    unsigned inuse, cap;          /* refcount and objects per slab */
+} Slab;
+struct Pool { size_t size; Slab *avail, *spare; int mapped; };
+
+static Slab *slab_new(Pool *p) {  /* map 2x, keep the 64 KiB-aligned middle */
+    char *raw = mmap(NULL, 2 * SLAB_SIZE, PROT_READ | PROT_WRITE,
+                     MAP_PRIVATE | MAP_ANON, -1, 0);
+    if (raw == MAP_FAILED) return NULL;
+    char *s = (char *)(((uintptr_t)raw + SLAB_SIZE - 1) &amp; ~(uintptr_t)(SLAB_SIZE - 1));
+    if (s &gt; raw) munmap(raw, s - raw);
+    if (raw + 2 * SLAB_SIZE &gt; s + SLAB_SIZE)
+        munmap(s + SLAB_SIZE, raw + 2 * SLAB_SIZE - (s + SLAB_SIZE));
+    Slab *sl = (Slab *)s;
+    sl-&gt;pool = p; sl-&gt;inuse = 0; sl-&gt;cap = (SLAB_SIZE - HDR) / p-&gt;size;
+    sl-&gt;free = NULL;
+    for (unsigned i = sl-&gt;cap; i-- &gt; 0;) {   /* thread the free list */
+        void **obj = (void **)(s + HDR + i * p-&gt;size);
+        *obj = sl-&gt;free; sl-&gt;free = obj;
+    }
+    p-&gt;mapped++;
+    return sl;
+}
+</code></pre><figcaption>slab.c, part 1: the header and slab_new. MAP_ANON and MAP_ANONYMOUS are synonyms; Linux and macOS accept both.</figcaption></figure>
+<figure><pre><code>static void unlink_slab(Pool *p, Slab *s) {
+    if (s-&gt;prev) s-&gt;prev-&gt;next = s-&gt;next; else p-&gt;avail = s-&gt;next;
+    if (s-&gt;next) s-&gt;next-&gt;prev = s-&gt;prev;
+}
+static void push_slab(Pool *p, Slab *s) {
+    s-&gt;prev = NULL; s-&gt;next = p-&gt;avail;
+    if (p-&gt;avail) p-&gt;avail-&gt;prev = s;
+    p-&gt;avail = s;
+}
+void *pool_alloc(Pool *p) {
+    if (!p-&gt;avail) {
+        Slab *s = p-&gt;spare ? p-&gt;spare : slab_new(p);
+        if (!s) return NULL;
+        p-&gt;spare = NULL; push_slab(p, s);
+    }
+    Slab *s = p-&gt;avail;
+    void **obj = s-&gt;free;
+    s-&gt;free = *obj; s-&gt;inuse++;
+    if (!s-&gt;free) unlink_slab(p, s);         /* slab now full: off the list */
+    return obj;
+}
+void pool_free(void *ptr) {
+    Slab *s = (Slab *)((uintptr_t)ptr &amp; ~(uintptr_t)(SLAB_SIZE - 1));
+    Pool *p = s-&gt;pool;
+    if (!s-&gt;free) push_slab(p, s);           /* was full: has room again */
+    *(void **)ptr = s-&gt;free; s-&gt;free = ptr;
+    if (--s-&gt;inuse == 0) {                   /* refcount 0: whole slab free */
+        unlink_slab(p, s);
+        if (!p-&gt;spare) p-&gt;spare = s;         /* keep one empty slab */
+        else { munmap(s, SLAB_SIZE); p-&gt;mapped--; }
+    }
+}
+</code></pre><figcaption>slab.c, part 2: the slab list, pool_alloc and pool_free. One empty slab is kept as a spare; any further empty slab is unmapped.</figcaption></figure>
+<figure><p><strong>Animation: Tracing pool_free on o1</strong></p><ol><li>Free o1. The pointer is all pool_free gets: no size, no pool.</li><li>Mask off the low 16 bits (SLAB_SIZE is 65536) to reach the header at the slab's start, and read the owning pool from it.</li><li>The slab still had free objects (head is o3), so it is already on the pool's list and no push is needed.</li><li>Push o1: its first word takes the old head, then the head points at o1.</li><li>Drop the refcount from 3 to 2. Not zero, so the slab stays where it is.</li><li>Much later the last object is freed: inuse goes from 1 to 0, the slab is unlinked and, since there is no spare, kept as the spare.</li></ol></figure>
+<p>The harness allocates 5000 objects, shuffles the pointers, frees them all and counts mapped slabs along the way. 5000 objects need 4 slabs ($3 \times 1364 = 4092$ is too few). After half the frees all 4 slabs are still mapped: random frees leave every slab partly used, the slab-level version of the fragmentation from lesson 1. After the last free exactly one slab stays mapped, a one-slab version of Bonwick's working set.</p>
+<figure><pre><code>48 B: 1364 objects, 0 spare bytes
+80 B: 818 objects, 32 spare bytes
+after 5000 allocs: 4 slabs mapped
+objs[0]=0x1047e0040 slab=0x1047e0000 offset=64
+after 2501 frees: 4 slabs mapped
+after all frees: 1 slab mapped (the spare)</code></pre><figcaption>Output of ./slab (clang -O2, also clean under -fsanitize=address). AddressSanitizer sees only the pool's mappings, not the objects inside them.</figcaption></figure>
+<p>Real allocators find an object's metadata in different ways. Bonwick puts small-object slab data at the end of the page; SLUB keeps it in the kernel's per-page metadata (lesson 6). mimalloc's original design masks a pointer down to a 4 MiB-aligned segment, exactly this trick at a larger size, while jemalloc and tcmalloc look the address up in a radix tree (a tree indexed by successive groups of the address bits) instead. jemalloc-mimalloc-tcmalloc covers those.</p>
+<p><strong>The buddy allocator.</strong> The second program manages a 1 MiB region as 256 pages of 4 KiB, orders 0 to 8, so the top block is all 256 pages. It only does the bookkeeping and never touches the memory, which is also true of the kernel's page allocator: it hands out page numbers and their metadata.</p>
+<p>Two arrays carry the state. <code>state[pfn]</code> holds the order k when pfn is the first page of a free block of order k, and <code>NOT_FREE</code> otherwise: the PageBuddy flag and stored order from lesson 3 in one byte. The free lists are doubly linked through the index arrays <code>nxt</code> and <code>prv</code>, because a merge must unlink the buddy from the middle of its list, which Linux does with a list node inside each page's metadata.</p>
+<figure><pre><code>#define NPAGES 256                 /* 1 MiB region of 4 KiB pages */
+#define MAX_ORDER 8                /* orders 0..8, top block = 256 pages */
+#define NOT_FREE 0xFF
+static unsigned char state[NPAGES];   /* order if pfn heads a free block */
+static int head[MAX_ORDER + 1], nxt[NPAGES], prv[NPAGES]; /* free lists */
+
+static void list_add(int pfn, int k) {
+    prv[pfn] = -1; nxt[pfn] = head[k];
+    if (head[k] &gt;= 0) prv[head[k]] = pfn;
+    head[k] = pfn; state[pfn] = k;
+}
+static void list_del(int pfn, int k) {
+    if (prv[pfn] &gt;= 0) nxt[prv[pfn]] = nxt[pfn]; else head[k] = nxt[pfn];
+    if (nxt[pfn] &gt;= 0) prv[nxt[pfn]] = prv[pfn];
+}
+int buddy_alloc(int order) {
+    int k = order;
+    while (k &lt;= MAX_ORDER &amp;&amp; head[k] &lt; 0) k++;    /* smallest order with a block */
+    if (k &gt; MAX_ORDER) return -1;
+    int pfn = head[k];
+    list_del(pfn, k); state[pfn] = NOT_FREE;
+    while (k &gt; order) {                           /* split, keep the low half */
+        k--;
+        list_add(pfn + (1 &lt;&lt; k), k);              /* high half goes on list k */
+    }
+    return pfn;
+}
+void buddy_free(int pfn, int order) {
+    while (order &lt; MAX_ORDER) {
+        int b = pfn ^ (1 &lt;&lt; order);               /* the buddy's pfn */
+        if (state[b] != order) break;             /* buddy in use or split */
+        list_del(b, order);
+        state[b] = NOT_FREE;                      /* b is no longer a free head */
+        pfn &amp;= b;                                 /* merged block starts lower */
+        order++;
+    }
+    list_add(pfn, order);
+}
+</code></pre><figcaption>buddy.c without buddy_init (which empties every list and adds pfn 0 at order 8) and without the harness.</figcaption></figure>
+<figure><p><strong>Animation: The state bytes during one buddy_free (first 16 pages)</strong></p><ol><li>Setup: x (order 2) at pfn 0 and y (order 1) at 4 were freed; z (order 1) at 6 and w (order 3) at 8 are held. A dash is NOT_FREE. Pages 16 to 255 are free blocks of orders 4 to 7.</li><li>buddy_free(6, 1): the buddy is 6 XOR 2 = 4, and state[4] is 1, the same order. Unlink it, clear its byte, merge: pfn = 4 AND 6 = 4, order 2.</li><li>Next buddy: 4 XOR 4 = 0, and state[0] is 2. Merge again: pfn = 0, order 3. The bytes at 0 and 4 are both cleared because neither heads a list entry any more.</li><li>Next buddy: 0 XOR 8 = 8, held by w, so state[8] is NOT_FREE and the loop stops. list_add(0, 3) writes 3 into state[0]: one free order-3 block covering pages 0 to 7.</li></ol></figure>
+<figure><p><strong>Animation: Tracing buddy_free(6, 1)</strong></p><ol><li>Free z: pfn 6, order 1.</li><li>Buddy at order 1: 6 XOR 2 = 4. state[4] is 1, equal to order, so it is a free block of the same size.</li><li>Unlink 4 from list 1, clear its byte, and move to the merged block: 4 AND 6 = 4, order 2.</li><li>Buddy at order 2: 4 XOR 4 = 0, state[0] is 2. Merge: 0 AND 4 = 0, order 3.</li><li>Buddy at order 3: 0 XOR 8 = 8. state[8] is NOT_FREE (255), so break.</li><li>Put the merged block on list 3 and mark its head.</li></ol></figure>
+<p>The harness runs 50 rounds. Each round makes 200 attempts to allocate a random order from 0 to 3, then frees a random half of what is held. An <code>owner</code> array records which pages are held, and every allocation checks that none of its pages is already taken. At the end it frees everything and asserts that the region is again one order-8 block with every lower list empty. It passed for 30 different seeds, and under AddressSanitizer and UndefinedBehaviorSanitizer (compiler options, <code>-fsanitize=address,undefined</code>, that stop the program on an out-of-bounds or freed-memory access or on undefined behavior).</p>
+<figure><pre><code>free blocks/order     o0  o1  o2  o3  o4  o5  o6  o7  o8
+half freed, round 0:   3   9   9   5   1   0   0   0   0  (113 pages free)
+all freed:             0   0   0   0   0   0   0   0   1  (256 pages free)
+OK: region is one order-8 block again</code></pre><figcaption>Output of ./buddy (seed 1). The columns are free blocks per order, the same layout as /proc/buddyinfo.</figcaption></figure>
+<p>Read the middle line the way you would read <code>/proc/buddyinfo</code>: 113 of 256 pages are free, 44 percent, yet the largest free block is a single order-4 block of 16 pages. Any request for 32 contiguous pages would fail. That is lesson 3's external fragmentation, in miniature.</p>
+<section><p><strong>Predict:</strong> Suppose <code>buddy_free</code> checks only that the buddy is free (<code>state[b] != NOT_FREE</code>) and not that its order matches. On a fresh region: allocate x at order 1 (pfn 0 and 1), then c and d at order 0 (pfn 2 and 3). Free c, then free x. What does the next order-2 allocation return?</p><details><summary>Answer</summary><p>x's buddy at order 1 is 0 XOR 2 = pfn 2. That page is free, but only as an order-0 block: pfn 3 still belongs to d. The buggy check merges anyway. The higher buddies (4, 8, 16, 32, 64, 128) really are free at matching orders, so the merge keeps climbing and the whole 256-page region lands on the order-8 list while d still holds page 3. Real output of the bugged build:</p>
+<p><code>free x then alloc order 2: got pfn 0 (pages 0 to 3), d still holds pfn 3</code></p>
+<p>The correct build returns pfn 4 instead. With the same bug the random harness stops at once with <code>DOUBLE ALLOC: page 10 handed out twice</code>. That is why <code>page_is_buddy</code> compares the stored order with the order being freed.</p></details></section>
+<aside><strong>Warn:</strong> <p>Timing this pool against malloc is easy to get wrong (microbenchmarking-pitfalls covers the traps). Here, 1 million 48-byte allocations then 1 million frees, 6 timed repeats after a warm-up in each of 4 runs: macOS malloc took 1.6 to 2.2 times as long per pair as the pool. The pool has no locks, one size and no size lookup, and objects were freed in a friendly order. Lesson 6 shows what such wins tend to be worth in whole programs.</p></aside>
+<aside><strong>Key:</strong> <p>Both allocators are short because their layout does the work. An aligned slab turns &quot;which slab is this?&quot; into one AND. A per-block state of free plus order turns &quot;can I merge?&quot; into one XOR and one compare. Drop the alignment or the order check and you get silent memory corruption, not a crash.</p></aside>
+<section><p><strong>Quiz:</strong> A teammate simplifies <code>slab_new</code> to a plain <code>mmap(NULL, SLAB_SIZE, ...)</code> with no trimming, since mmap already returns page-aligned memory. What breaks?</p><ol type="A"><li>Nothing, because every page-aligned address is also 64 KiB aligned</li><li>pool_alloc, because the free list can no longer be threaded through the objects</li><li>Only performance, because unaligned slabs cost extra TLB misses</li><li>pool_free: masking a pointer to a 64 KiB boundary can land below the slab, so the code reads some other memory as the header</li></ol><details><summary>Answer</summary><p><strong>pool_free: masking a pointer to a 64 KiB boundary can land below the slab, so the code reads some other memory as the header</strong>. Page alignment (4 or 16 KiB) is weaker than 64 KiB alignment. If the slab starts at, say, 0x...4000, then p &amp; ~0xFFFF rounds down to 0x...0000, which is not this slab's header. The pool reads a bogus pool pointer and free list. The 2x map-and-trim step exists to make the mask valid.</p></details></section>
+<section><p><strong>Quiz:</strong> Why does the toy buddy allocator keep its free lists doubly linked (<code>nxt</code> and <code>prv</code>) rather than as simple singly linked stacks?</p><ol type="A"><li>Doubly linked lists use less memory per page</li><li>So that allocation can pick the lowest-address block first</li><li>Because a merge must remove the buddy from wherever it sits in its order's list, and that needs O(1) unlinking from the middle</li><li>Because the harness walks the lists backwards to print buddyinfo</li></ol><details><summary>Answer</summary><p><strong>Because a merge must remove the buddy from wherever it sits in its order's list, and that needs O(1) unlinking from the middle</strong>. Allocation only pops the head, which a stack handles. But when a block is freed its buddy can be anywhere in its list, and the merge must take it out. With a predecessor link that is constant time; a singly linked list would need a walk. Linux uses a list node in each struct page for the same reason.</p></details></section>
+<p><a href="/courses/slab-bump-buddy-allocators/4">← The slab allocator: caches of ready-made objects</a>  ·  <a href="/courses/slab-bump-buddy-allocators/6">How Linux stacks them, and how to choose →</a></p>
+</main></div>
+  </body>
+</html>

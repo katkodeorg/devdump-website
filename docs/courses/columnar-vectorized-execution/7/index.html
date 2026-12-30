@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Inside a vectorized pipeline: primitives and selection vectors (Columnar storage and vectorized execution, lesson 7) | DevDump</title>
+    <meta name="description" content="Now follow one vector through X100's simplified version of TPC-H Query 1, the example from the original paper: SELECT returnflag, SUM((1 - discount) extendedprice) FROM lineitem WHERE shipdate &lt; DATE '1998-09-03' GROUP BY returnflag The plan is Scan, then Select, then Project, then Aggregate. Only…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/columnar-vectorized-execution/7" />
+    <meta property="og:title" content="Inside a vectorized pipeline: primitives and selection vectors (Columnar storage and vectorized execution, lesson 7)" />
+    <meta property="og:description" content="Now follow one vector through X100's simplified version of TPC-H Query 1, the example from the original paper: SELECT returnflag, SUM((1 - discount) extendedprice) FROM lineitem WHERE shipdate &lt; DATE '1998-09-03' GROUP BY returnflag The plan is Scan, then Select, then Project, then Aggregate. Only…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/columnar-vectorized-execution/7" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/columnar-vectorized-execution.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Inside a vectorized pipeline: primitives and selection vectors","url":"https://devdump.katkode.com/courses/columnar-vectorized-execution/7","isPartOf":{"@type":"Course","name":"Columnar storage and vectorized execution","url":"https://devdump.katkode.com/courses/columnar-vectorized-execution"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/columnar-vectorized-execution.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/columnar-vectorized-execution">Columnar storage and vectorized execution</a> · lesson 7 of 12</p><h1>Inside a vectorized pipeline: primitives and selection vectors</h1>
+<p>Now follow one vector through X100's simplified version of TPC-H Query 1, the example from the original paper:</p>
+<p><code>SELECT returnflag, SUM((1 - discount) * extendedprice) FROM lineitem WHERE shipdate &lt; DATE '1998-09-03' GROUP BY returnflag</code></p>
+<p>The plan is Scan, then Select, then Project, then Aggregate. Only the 4 referenced columns are scanned.</p>
+<figure><p><strong>Animation: X100 plan for simplified Query 1 and the primitives it calls</strong></p><ol><li>Scan produces one vector per column (shipdate, discount, extendedprice, returnflag), about 1000 values each.</li><li>Select does not copy the qualifying rows. It produces a selection vector: the positions that passed the predicate.</li><li>Project computes 1 - discount and the product only at the selected positions, writing results at the same positions. The input vectors are left untouched.</li><li>Aggregate hashes returnflag for the selected rows and adds each product to its group; lesson 8 shows how a whole vector finds its groups. After the last vector, the hash table is the answer.</li></ol></figure>
+<figure><p><strong>Animation: One 8-row vector through Select, Project and Aggregate</strong></p><ol><li>A toy vector of 8 rows (real vectors hold about 1000). Dates are month-day in 1998; the predicate is shipdate &lt; 09-03.</li><li>select_lt_date marks rows 0, 2, 4, 5 and 7. The selection vector stores those 5 positions, sel = [0, 2, 4, 5, 7]; no data is moved.</li><li>map_sub then map_mul visit only the selected positions: (1 - 0.05) x 100 = 95, 1.00 x 50 = 50, 0.90 x 400 = 360, 0.98 x 150 = 147, 0.92 x 120 = 110.4. Unselected slots are never computed.</li><li>aggr_sum adds each product to its returnflag group: A gets 95 + 147 = 242, R gets 50, N gets 360 + 110.4 = 470.4.</li></ol></figure>
+<p>X100's addition primitive, from the paper, shows the whole idea in a few lines. It takes the vector length, a result array, two input columns, and an optional selection vector <code>sel</code>. With <code>sel</code> it loops over the selected positions; without it, over every position. The <code>__restrict__</code> qualifiers promise the arrays do not overlap, which frees the compiler to pipeline and vectorize the loop. X100 generated hundreds of such primitives from short patterns rather than writing them by hand.</p>
+<figure><pre><code>void map_plus_double_col_double_col(int n, double *__restrict__ res,
+    double *__restrict__ col1, double *__restrict__ col2,
+    int *__restrict__ sel) {
+  if (sel) {
+    for (int j = 0; j &lt; n; j++) { int i = sel[j]; res[i] = col1[i] + col2[i]; }
+  } else {
+    for (int i = 0; i &lt; n; i++) res[i] = col1[i] + col2[i];
+  }
+}</code></pre><figcaption>The vectorized addition primitive as printed in the MonetDB/X100 paper (lightly reformatted).</figcaption></figure>
+<p>Selections are written without an if statement for a reason. A CPU guesses which way each branch will go so it can keep executing ahead; when a guess is wrong (a <em>branch misprediction</em>) it throws that work away and restarts from the branch. When rows match at random, the guess is wrong often, so a branch-free loop that does the same work for every row is faster.</p>
+<figure><p><strong>Animation: A branch-free selection primitive building the selection vector</strong></p><ol><li>Instead of an if, the primitive always writes i into res[k] and advances k by the comparison result (0 or 1). No branch means no misprediction when matches are random.</li><li>i = 0: 08-30 &lt; 09-03 is true, res[0] = 0 and k becomes 1.</li><li>i = 1: 09-05 fails. res[1] = 1 is written but k stays 1, so the next write overwrites it.</li><li>i = 2 to 6: rows 2, 4 and 5 match; rows 3 and 6 do not.</li><li>i = 7: 07-31 matches. The function returns k = 5, the number of selected rows, and res holds the selection vector.</li></ol></figure>
+<p>Primitives that each do one operation must load two inputs and store one output for one unit of work, so vectorized code tends to become load/store bound: limited by memory loads and stores rather than by arithmetic. X100 therefore also supports <strong>compound primitives</strong> that fuse a small expression tree (for example <code>(1 - discount) * price</code>) into one loop, passing intermediates through registers; the authors report these often ran about twice as fast as chains of single-function primitives.</p>
+<aside><strong>Warn:</strong> <p>A selection vector is not a filtered copy. Downstream primitives read the original vectors at the listed positions. That avoids copying, but the reads are now indirect and sparse, which matters for SIMD (lesson 10).</p></aside>
+<aside><strong>Key:</strong> <p>Vectorized engines split work into type-specialized primitives over arrays, and pass filters along as lists of positions instead of moving data.</p></aside>
+<section><p><strong>Quiz:</strong> After Select, a vector of 1024 rows has a selection vector of length 900. The next primitive computes price x quantity. Which is the usual behavior?</p><ol type="A"><li>It loops over the 900 positions in the selection vector and writes results at those same positions</li><li>It first copies the 900 rows into new contiguous vectors, then computes</li><li>It computes all 1024 rows and Select is re-applied afterwards</li><li>It switches to tuple-at-a-time for the selected rows</li></ol><details><summary>Answer</summary><p><strong>It loops over the 900 positions in the selection vector and writes results at those same positions</strong>. X100 primitives accept an optional selection vector and compute only for those positions, writing at the same positions, because leaving the child's vectors intact is usually cheaper than copying the selected data.</p></details></section>
+<section><p><strong>Quiz:</strong> Why does the branch-free select loop write res[k] = i even for rows that fail the predicate?</p><ol type="A"><li>It is a bug that wastes memory</li><li>Because the selection vector must have length n</li><li>So the loop has no data-dependent branch; a failing row's write is simply overwritten by the next one</li><li>To keep the output sorted</li></ol><details><summary>Answer</summary><p><strong>So the loop has no data-dependent branch; a failing row's write is simply overwritten by the next one</strong>. Writing unconditionally and advancing k by the 0/1 comparison result removes the branch. With unpredictable predicates this avoids branch mispredictions; the stray write is harmless since k did not advance.</p></details></section>
+<p><a href="/courses/columnar-vectorized-execution/6">← From tuple-at-a-time to vector-at-a-time execution</a>  ·  <a href="/courses/columnar-vectorized-execution/8">Vectorized hash joins and hash aggregation →</a></p>
+</main></div>
+  </body>
+</html>

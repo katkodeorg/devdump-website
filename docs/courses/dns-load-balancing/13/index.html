@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Choosing a backend: round robin, least requests and two choices (DNS, anycast and load balancing, lesson 13) | DevDump</title>
+    <meta name="description" content="Three backends, A, B and C. The simplest policy, round robin, sends request 1 to A, 2 to B, 3 to C, 4 to A, and so on. If every request costs the same and every server is equally fast, that is perfect. Google's SRE book (chapter 20, &quot;Load Balancing in the Datacenter&quot;) reports what happens when…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/dns-load-balancing/13" />
+    <meta property="og:title" content="Choosing a backend: round robin, least requests and two choices (DNS, anycast and load balancing, lesson 13)" />
+    <meta property="og:description" content="Three backends, A, B and C. The simplest policy, round robin, sends request 1 to A, 2 to B, 3 to C, 4 to A, and so on. If every request costs the same and every server is equally fast, that is perfect. Google's SRE book (chapter 20, &quot;Load Balancing in the Datacenter&quot;) reports what happens when…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/dns-load-balancing/13" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/dns-load-balancing.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Choosing a backend: round robin, least requests and two choices","url":"https://devdump.katkode.com/courses/dns-load-balancing/13","isPartOf":{"@type":"Course","name":"DNS, anycast and load balancing","url":"https://devdump.katkode.com/courses/dns-load-balancing"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/dns-load-balancing.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/dns-load-balancing">DNS, anycast and load balancing</a> · lesson 13 of 16</p><h1>Choosing a backend: round robin, least requests and two choices</h1>
+<p>Three backends, A, B and C. The simplest policy, <strong>round robin</strong>, sends request 1 to A, 2 to B, 3 to C, 4 to A, and so on. If every request costs the same and every server is equally fast, that is perfect. Google's SRE book (chapter 20, &quot;Load Balancing in the Datacenter&quot;) reports what happens when those assumptions fail: request costs that vary by 1,000 times or more, machines of different speeds, noisy neighbours and restarts. With round robin they saw a spread of up to 2x in CPU use between the least and most loaded backends.</p>
+<p>The fix is to let the balancer look at load. Each policy below uses a little more information than the last.</p>
+<ul><li><strong>Weighted round robin</strong>: each backend appears in the rotation in proportion to a weight, such as its capacity. HAProxy's <code>roundrobin</code> and Envoy's round robin both work this way.</li><li><strong>Least connections</strong>: send to the backend with the fewest open connections, round-robin among ties. HAProxy's manual recommends its <code>leastconn</code> for very long sessions (LDAP, SQL) and says it is &quot;not very well suited&quot; to short-session protocols like HTTP, where connection counts say little about load.</li><li><strong>Least outstanding requests</strong>: count requests in flight, sent but not yet answered, per backend. A slow backend accumulates in-flight requests and stops being chosen.</li><li><strong>Power of two choices</strong> (P2C): pick two backends at random and send to the one with fewer requests in flight. Envoy's least-request balancer does this by default; its docs cite Mitzenmacher's result that this is nearly as good as scanning every backend. The balls-into-bins maths behind it is in lesson 9 of <em>Consistent hashing and hot-key mitigation</em>.</li></ul>
+<p><strong>A simulation.</strong> To compare them, we simulated one balancer in front of 10 identical servers. Requests arrive at random (a Poisson process, the standard model for many independent users) at 800 per second; each server handles one request at a time, first come first served, taking 10 ms on average (exponentially distributed), so the servers are 80% busy. A sanity check: with random choice each server is an M/M/1 queue (random arrivals, random service times, one server), whose mean time in system is $1/(\mu - \lambda)$ = 1/(100 - 80) = 50 ms. The simulation gives 48.7 ms with this seed (50.1 averaged over three seeds). Queueing itself is taught in <em>Tail latency (p99, p99.9) and coordinated omission</em>.</p>
+<figure><pre><code>import heapq, random
+
+def simulate(policy, n=10, rate=100.0, lam=800.0, n_req=300_000, seed=1):
+    rng = random.Random(seed)
+    free_at, inflight, done = [0.0] * n, [0] * n, []
+    t, rr, lat = 0.0, 0, []
+    for i in range(n_req):
+        t += rng.expovariate(lam)                      # Poisson arrivals
+        while done and done[0][0] &lt;= t:                # finished requests leave
+            inflight[heapq.heappop(done)[1]] -= 1
+        if policy == &quot;random&quot;:
+            s = rng.randrange(n)
+        elif policy == &quot;round robin&quot;:
+            s, rr = rr, (rr + 1) % n
+        elif policy == &quot;least outstanding&quot;:
+            m = min(inflight)
+            s = rng.choice([k for k in range(n) if inflight[k] == m])
+        else:                                          # power of two choices
+            a, b = rng.sample(range(n), 2)
+            s = a if inflight[a] &lt;= inflight[b] else b
+        free_at[s] = max(t, free_at[s]) + rng.expovariate(rate)  # FCFS
+        inflight[s] += 1
+        heapq.heappush(done, (free_at[s], s))
+        if i &gt; n_req // 10:
+            lat.append(free_at[s] - t)
+    lat.sort()
+    return 1000 * sum(lat) / len(lat), 1000 * lat[int(0.99 * len(lat))]
+
+for p in (&quot;random&quot;, &quot;round robin&quot;, &quot;least outstanding&quot;, &quot;p2c&quot;):
+    mean, p99 = simulate(p)
+    print(f&quot;{p:18s} mean {mean:5.1f} ms   p99 {p99:5.1f} ms&quot;)
+
+# Output:
+# random             mean  48.7 ms   p99 218.8 ms
+# round robin        mean  29.2 ms   p99 137.1 ms
+# least outstanding  mean  13.6 ms   p99  60.0 ms
+# p2c                mean  20.9 ms   p99  78.9 ms</code></pre><figcaption>The simulator, with its real output. lam is the arrival rate per second, rate the service rate of each server; latency counts waiting plus service.</figcaption></figure>
+<figure><p><strong>Animation: 10 equal servers at 80% load: latency by policy (simulated)</strong></p><ol><li>Mean latency. Round robin beats random because it never piles two consecutive requests on one server; it still cannot see which server is stuck on a long request.</li><li>p99 latency (99th percentile). Looking at in-flight counts cuts the tail from 219 ms to 60 ms. Two choices gets most of that gain while looking at only two servers.</li></ol></figure>
+<p><strong>Unequal servers.</strong> Now make 2 of the 10 servers half as fast (20 ms per request), for a total capacity of 900 per second, and send 720 per second, again 80% of capacity. Round robin and random give each server 72 per second, but a slow server can only do 50: it is offered 144% of its capacity, and its queue grows without limit for as long as the load lasts. Any load-blind policy with equal weights breaks this way.</p>
+<p>Weights fix the overload: weighted round robin with weights 2 and 1 gives the slow servers 40 per second each (80% busy) and averaged 32.2 ms over three seeds. Load-aware policies need no weights at all: least outstanding averaged 15.5 ms and two choices 25.3 ms, because a slow server's in-flight count rises and steers traffic away.</p>
+<figure><p><strong>Animation: 8 fast + 2 slow servers at 80% of total capacity (simulated)</strong></p><ol><li>Mean latency, averaged over three seeds. Plain round robin is missing on purpose: it offers the slow servers 144% of their capacity, so their queues never stop growing.</li></ol></figure>
+<aside><strong>Warn:</strong> <p>Least connections is not least load. One connection may carry one request per minute or thousands per second (lesson 12), and an idle keep-alive connection counts the same as a busy one. Count requests in flight when requests are short.</p></aside>
+<section><p><strong>Quiz:</strong> Your backends run on two machine generations; the new ones are twice as fast. You use plain round robin and see the old machines' queues growing. Which change addresses the cause?</p><ol type="A"><li>Use weighted round robin with weights proportional to capacity, or a policy that counts requests in flight</li><li>Switch to random selection to break up patterns</li><li>Increase the number of backends of the old generation only</li><li>Lower the DNS TTL so clients rotate faster</li></ol><details><summary>Answer</summary><p><strong>Use weighted round robin with weights proportional to capacity, or a policy that counts requests in flight</strong>. Round robin gives every backend the same share, which overloads the slower ones. Weights matched to capacity, or a load-aware policy that steers away from backends with many requests in flight, fix the shares. Random has the same equal shares as round robin.</p></details></section>
+<section><p><strong>Quiz:</strong> According to HAProxy's manual, where is leastconn the recommended algorithm?</p><ol type="A"><li>Short HTTP requests behind a CDN</li><li>Static file serving with identical servers</li><li>Very long sessions such as LDAP or SQL connections</li><li>Any backend that uses TLS</li></ol><details><summary>Answer</summary><p><strong>Very long sessions such as LDAP or SQL connections</strong>. With long sessions, the number of open connections is a good proxy for load. With short HTTP requests connections come and go so fast that the count says little, which is why the manual calls leastconn not very well suited to them.</p></details></section>
+<p><a href="/courses/dns-load-balancing/12">← L7 load balancers: ending connections and routing requests</a>  ·  <a href="/courses/dns-load-balancing/14">Many balancers, stale views: herding, sinkholes and subsetting →</a></p>
+</main></div>
+  </body>
+</html>

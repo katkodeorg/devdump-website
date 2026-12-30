@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Off-CPU flame graphs: where blocked time goes (perf and flame graphs, lesson 7) | DevDump</title>
+    <meta name="description" content="Gregg's off-CPU page opens with a small puzzle. time tar cf archive.tar linux-4.15-rc2 reported 50.8 s of real (wall-clock) time but only 1.0 s of user CPU time and 11.6 s of kernel (sys) CPU time. 38.2 s are missing: the time tar was blocked off-CPU, here waiting for storage I/O. A CPU flame…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/perf-flame-graphs/7" />
+    <meta property="og:title" content="Off-CPU flame graphs: where blocked time goes (perf and flame graphs, lesson 7)" />
+    <meta property="og:description" content="Gregg's off-CPU page opens with a small puzzle. time tar cf archive.tar linux-4.15-rc2 reported 50.8 s of real (wall-clock) time but only 1.0 s of user CPU time and 11.6 s of kernel (sys) CPU time. 38.2 s are missing: the time tar was blocked off-CPU, here waiting for storage I/O. A CPU flame…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/perf-flame-graphs/7" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/perf-flame-graphs.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Off-CPU flame graphs: where blocked time goes","url":"https://devdump.katkode.com/courses/perf-flame-graphs/7","isPartOf":{"@type":"Course","name":"perf and flame graphs","url":"https://devdump.katkode.com/courses/perf-flame-graphs"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/perf-flame-graphs.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/perf-flame-graphs">perf and flame graphs</a> · lesson 7 of 7</p><h1>Off-CPU flame graphs: where blocked time goes</h1>
+<p>Gregg's off-CPU page opens with a small puzzle. <code>time tar cf archive.tar linux-4.15-rc2</code> reported 50.8 s of real (wall-clock) time but only 1.0 s of user CPU time and 11.6 s of kernel (sys) CPU time. 38.2 s are missing: the time tar was <strong>blocked off-CPU</strong>, here waiting for storage I/O. A CPU flame graph of tar would describe only about 12.6 of the 50.8 seconds.</p>
+<p>The batch job from the last lesson's quiz is the same story: 40 s of wall time, 990 samples at 99 Hz, so 10 s on-CPU and 30 s spent waiting.</p>
+<figure><pre><code class="language-latex">t_{\text{wall}} = t_{\text{on-CPU}} + t_{\text{off-CPU}} \qquad 40\ \text{s} = 10\ \text{s} + 30\ \text{s}</code></pre><figcaption>Per thread, every moment is either running on a CPU or not. Off-CPU time counts everything from blocking to running again, including time spent waiting in the run queue for a free CPU after being woken.</figcaption></figure>
+<figure><pre><code>import time
+
+def busy(seconds):            # on-CPU: spin until this much CPU time is used
+    end = time.process_time() + seconds
+    while time.process_time() &lt; end:
+        pass
+
+wall0, cpu0 = time.perf_counter(), time.process_time()
+for _ in range(4):
+    busy(0.25)                # 0.25 s computing
+    time.sleep(0.75)          # 0.75 s blocked (stands in for a slow read)
+wall = time.perf_counter() - wall0
+cpu = time.process_time() - cpu0
+print(f&quot;wall {wall:.2f} s  on-CPU {cpu:.2f} s  off-CPU {wall - cpu:.2f} s&quot;)
+print(f&quot;a 99 Hz CPU profile would hold about {cpu * 99:.0f} samples, not {wall * 99:.0f}&quot;)
+
+# output:
+# wall 4.03 s  on-CPU 1.00 s  off-CPU 3.02 s
+# a 99 Hz CPU profile would hold about 99 samples, not 398</code></pre><figcaption>Real output, Python 3.15: a 1 to 3 split like the 40 s job, scaled down. process_time counts only CPU time, perf_counter counts wall time.</figcaption></figure>
+<p>How do you see the missing 30 s? Gregg describes two approaches. <strong>Off-CPU tracing</strong> instruments the kernel's context switch: whenever a thread leaves the CPU the tracer stores a timestamp, and when the thread runs again it computes how long it was away and adds that duration to a total keyed by the thread's stack. <strong>Off-CPU sampling</strong> instead wakes up periodically and captures the stacks of threads that are not running, which is what a wall-clock profiler does; Gregg notes system profilers rarely do it, since per-CPU timer interrupts only see the running thread.</p>
+<p>Tracing needs only one stack per blocked period because, in Gregg's words, application stack traces don't change while off-CPU.</p>
+<figure><pre><code>on context switch finish:
+	sleeptime[prev_thread_id] = timestamp
+	if !sleeptime[thread_id]
+		return
+	delta = timestamp - sleeptime[thread_id]
+	totaltime[pid, execname, user stack, kernel stack] += delta
+	sleeptime[thread_id] = 0
+
+on tracer exit:
+	for each key in totaltime:
+		print key
+		print totaltime[key]</code></pre><figcaption>Gregg's tracing pseudocode (Off-CPU Analysis page). It runs at the end of the switch, in the thread that is starting to run (Linux finish_task_switch), so it can stamp the thread going out and, for the thread coming in, read the stack it blocked with.</figcaption></figure>
+<figure><p><strong>Animation: One thread, 100 ms: what each method sees</strong></p><ol><li>A 100 ms slice of the 40 s job: on-CPU 25 ms, blocked in read 60 ms, waiting for a lock 15 ms. Simplified: the same 25/60/15 split as the whole job.</li><li>The 99 Hz timer fires 10 times here (every 10.1 ms from 3 ms), but only 3 interrupts, at 3, 73.7 and 83.8 ms, find this thread running. The 75 ms of waiting leave no samples at all.</li><li>The tracer acts on switches instead. When the thread runs again at 70 ms it adds 70 - 10 = 60 ms to the read stack; when it runs again after the lock, 15 ms go to the futex stack.</li><li>Together they cover the thread's whole time: 3 samples (about 30 ms at 10.1 ms each, an estimate of the true 25) plus 75 ms of traced blocking. Neither alone tells the full story.</li></ol></figure>
+<p>Two Linux tools implement this; both rely on eBPF, a kernel feature that runs small, verified programs on kernel events (the later eBPF tracing course covers it).</p>
+<ul><li><strong>offcputime</strong> from bcc (the BPF Compiler Collection, a toolkit of ready-made eBPF tools; offcputime is Gregg's tool and needs Linux 4.8 or later) sums blocked time per stack inside the kernel and prints totals in microseconds; <code>-f</code> prints folded stacks ready for flamegraph.pl and <code>-d</code> inserts a <code>-</code> frame between the user and kernel parts of each stack.</li><li><strong>perf record --off-cpu</strong> (perf 5.19 or later, built with BPF support): per its man page, a BPF program collects scheduling information with user stacks and saves them as samples of a software event named <code>offcpu-time</code>, whose period is the time the task slept in nanoseconds. It walks stacks with frame pointers only, and a task generates a direct sample once its off-CPU time reaches <code>--off-cpu-thresh</code> (default 500 ms); the rest is accumulated and emitted after the regular samples.</li></ul>
+<p>Because stackcollapse-perf.pl adds up periods (the folding lesson), folding <code>offcpu-time</code> samples yields nanoseconds blocked per stack.</p>
+<figure><pre><code># bcc: 30 s of blocked stacks for one process, folded, in microseconds
+/usr/share/bcc/tools/offcputime -df -p $(pgrep -nx imgproc) 30 &gt; off.folded
+./flamegraph.pl --color=io --title=&quot;Off-CPU Time Flame Graph&quot; \
+    --countname=us &lt; off.folded &gt; off.svg
+
+# perf: regular samples plus offcpu-time samples in one perf.data
+perf record --off-cpu -g -- ./imgproc in.png out.png
+perf script | ./stackcollapse-perf.pl --event-filter=offcpu-time &gt; off.folded
+./flamegraph.pl --color=io --countname=ns &lt; off.folded &gt; off.svg</code></pre><figcaption>Not run here (needs Linux and BPF). The offcputime and flamegraph.pl lines follow Gregg's pages. stackcollapse-perf.pl keeps only the first event type it sees unless --event-filter names one.</figcaption></figure>
+<figure><pre><code>imgproc;main;load_image;read_file;read;-;vfs_read;io_schedule;schedule 24000000
+imgproc;main;save_image;pthread_mutex_lock;-;do_futex;futex_wait;schedule 6000000</code></pre><figcaption>Toy folded off-CPU stacks for the 40 s job, in microseconds (simplified kernel frames after the - delimiter). 24 s blocked in read under load_image, 6 s waiting for a lock that a background writer thread holds.</figcaption></figure>
+<p>Read an off-CPU flame graph with the CPU rules, one change: <strong>width is blocked time</strong>, not samples. The y-axis is still ancestry, left to right is still alphabetical, and the top of each tower is now the scheduler (<code>schedule</code>), where the thread went to sleep. Just below it you see why: <code>read</code> or <code>io_schedule</code> (waiting for storage), <code>epoll_wait</code> (waiting for events on sockets and other file descriptors), and <code>futex</code> (the system call a thread uses to sleep on a lock; per the futex(7) man page, pthread mutexes and condition variables are built on futexes). Here the graph is 30 s wide: an 80% tower for read under load_image and a 20% tower for the lock under save_image.</p>
+<figure><p><strong>Animation: Share of the 40 s job: CPU profile versus all thread time</strong></p><ol><li>The CPU flame graph's view: shares of 990 on-CPU samples. convolve (50%) is the obvious target; the waits do not exist.</li><li>All 40 s of thread time: each sample is worth 1000/99 = 10.1 ms, so on-CPU is 10 s; add 24 s and 6 s of blocking. read is 60%, the lock 15%, convolve only 12.5%.</li></ol></figure>
+<section><p><strong>Predict:</strong> Which change shortens the 40 s job more: making convolve twice as fast, or halving the time spent blocked in read (for example by reading the input ahead of time)?</p><details><summary>Answer</summary><p>Halving the read wait saves 12 s. convolve runs for 50% of 10 s = 5 s, so making it twice as fast saves 2.5 s, about 6% of the job. The CPU flame graph pointed at the right on-CPU plateau, but most of the job was off-CPU. Gregg calls the combined view, on-CPU and off-CPU stacks in one graph, a hot/cold flame graph; the page marks it experimental because off-CPU time tends to squeeze the on-CPU part, so separate graphs side by side are often easier to read.</p></details></section>
+<aside><strong>Warn:</strong> <p>Most off-CPU time in a server is idle. Gregg's example is a MySQL server doing zero requests whose off-CPU output is full of threads waiting for work. Threads in a pool parked in <code>pthread_cond_wait</code> or <code>epoll_wait</code> are the off-CPU twin of cpu_idle: filter to the request path (Gregg greps for the request handler, <code>do_command</code> in MySQL) before reading widths.</p></aside>
+<aside><strong>Warn:</strong> <p>Off-CPU tracing is not cheap. Scheduler events can reach millions per second. In Gregg's test (MySQL, 102k context switches per second), perf tracing every scheduler event cost 9% of throughput and wrote 224 MB in 10 s, while in-kernel eBPF summaries cost about 6%. Start with a fraction of a second (Gregg begins at 0.1 s), watch the overhead, then extend.</p></aside>
+<p>Three more caveats from Gregg's pages. Off-CPU time includes <strong>scheduler latency</strong>, the wait for a CPU after being woken, so a saturated machine inflates every tower. <strong>Involuntary context switches</strong>, where the scheduler preempts a thread at the end of its time slice, produce stacks that block for no visible reason; offcputime's <code>--state 2</code> keeps only uninterruptible waits, which also hides lock and network waits, since those sleep interruptibly. And a blocking stack shows <em>where</em> a thread waited, not <em>who</em> kept it waiting: that is in the thread that woke it, which wakeup flame graphs record.</p>
+<aside><strong>Key:</strong> <p>A CPU flame graph explains on-CPU time only. When wall time is much larger than CPU time, record off-CPU stacks weighted by blocked time, filter out idle threads, and read the widest towers.</p></aside>
+<section><p><strong>Quiz:</strong> An off-CPU flame graph of a busy web server is dominated by a wide tower of worker threads in <code>pthread_cond_wait</code>. Is that the latency problem?</p><ol type="A"><li>Yes, the widest tower is always the bottleneck</li><li>Yes, condition variables are slow and should be replaced</li><li>It cannot be known without a CPU profile</li><li>Usually not: those are idle workers waiting for work; filter to stacks inside request handling and check whether request latency includes that wait</li></ol><details><summary>Answer</summary><p><strong>Usually not: those are idle workers waiting for work; filter to stacks inside request handling and check whether request latency includes that wait</strong>. Threads waiting for work block whether or not requests are slow, so they dominate off-CPU totals. Gregg filters to request-synchronous context (grep for the request handler frame). Only waits inside a request add to its latency.</p></details></section>
+<section><p><strong>Quiz:</strong> A 10 s off-CPU trace of a 64-thread server shows 600 s of blocked time in total. What does that mean?</p><ol type="A"><li>The trace is broken: blocked time cannot exceed 10 s</li><li>Nothing is wrong: blocked time adds up across threads, up to 64 x 10 = 640 s, and most of it is usually idle threads</li><li>The server has 60 CPUs</li><li>The tracer double-counts each context switch</li></ol><details><summary>Answer</summary><p><strong>Nothing is wrong: blocked time adds up across threads, up to 64 x 10 = 640 s, and most of it is usually idle threads</strong>. Each thread can be off-CPU for up to the whole trace. CPU time is bounded by the number of CPUs; off-CPU time is bounded only by the number of threads, which is why Gregg suggests per-thread views when comparing the two.</p></details></section>
+<section><p><strong>Quiz:</strong> You fold <code>perf record --off-cpu</code> output with stackcollapse-perf.pl and get values like 24000000000 for one stack. What unit is that?</p><ol type="A"><li>Samples</li><li>Microseconds</li><li>Nanoseconds blocked: the offcpu-time period is the time slept, and stackcollapse-perf.pl sums periods</li><li>CPU cycles</li></ol><details><summary>Answer</summary><p><strong>Nanoseconds blocked: the offcpu-time period is the time slept, and stackcollapse-perf.pl sums periods</strong>. perf's offcpu-time samples carry the sleep time in nanoseconds as their period, and stackcollapse-perf.pl adds periods per stack. 24000000000 ns is 24 s, the read wait of the toy job. bcc's offcputime reports microseconds instead.</p></details></section>
+<p><a href="/courses/perf-flame-graphs/6">← A profiling workflow, its costs and its blind spots</a>  </p>
+</main></div>
+  </body>
+</html>

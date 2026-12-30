@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Kernel bugs and container escapes: Dirty Pipe and runc (OS security, privilege and isolation, lesson 16) | DevDump</title>
+    <meta name="description" content="Lesson 1 claimed kernel bugs are the worst bugs. Here are two real cases, one in the kernel and one in the container runtime, and what each layer of this course did or did not do about them. Dirty Pipe (CVE-2022-0847). Max Kellermann, a developer at the hosting company CM4all (part of IONOS),…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/os-security-isolation/16" />
+    <meta property="og:title" content="Kernel bugs and container escapes: Dirty Pipe and runc (OS security, privilege and isolation, lesson 16)" />
+    <meta property="og:description" content="Lesson 1 claimed kernel bugs are the worst bugs. Here are two real cases, one in the kernel and one in the container runtime, and what each layer of this course did or did not do about them. Dirty Pipe (CVE-2022-0847). Max Kellermann, a developer at the hosting company CM4all (part of IONOS),…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/os-security-isolation/16" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/os-security-isolation.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Kernel bugs and container escapes: Dirty Pipe and runc","url":"https://devdump.katkode.com/courses/os-security-isolation/16","isPartOf":{"@type":"Course","name":"OS security, privilege and isolation","url":"https://devdump.katkode.com/courses/os-security-isolation"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/os-security-isolation.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/os-security-isolation">OS security, privilege and isolation</a> · lesson 16 of 17</p><h1>Kernel bugs and container escapes: Dirty Pipe and runc</h1>
+<p>Lesson 1 claimed kernel bugs are the worst bugs. Here are two real cases, one in the kernel and one in the container runtime, and what each layer of this course did or did not do about them.</p>
+<p><strong>Dirty Pipe (CVE-2022-0847).</strong> Max Kellermann, a developer at the hosting company CM4all (part of IONOS), started from a support ticket in April 2021 about corrupt log files. By February 2022 Kellermann had traced it to a Linux kernel bug that lets an unprivileged process <strong>overwrite data in arbitrary read-only files</strong>. Kellermann's summary: it is similar to Dirty COW but easier to exploit.</p>
+<p>Three kernel ideas make it understandable:</p>
+<ul><li>The <strong>page cache</strong> is the kernel's in-memory copy of file contents. Reads are served from it; writes change it and are later written back to disk.</li><li>A <strong>pipe</strong> is a kernel buffer between two processes, organised as a ring of <code>pipe_buffer</code> entries, each pointing to a page.</li><li><code>splice()</code> moves data from a file into a pipe without copying: the pipe buffer simply points at the file's page in the page cache.</li></ul>
+<p>Pipe buffers holding ordinary written data carry a flag, <code>PIPE_BUF_FLAG_CAN_MERGE</code>, that lets the next small write be appended into the same page. A page borrowed from the page cache must never have that flag. Kernel 4.9 (2016) added code that created pipe buffers without initialising their flags, harmless at the time. Kernel 5.8 (2020) turned merge permission into that per-buffer flag, and the stale value became dangerous.</p>
+<figure><p><strong>Animation: Dirty Pipe: a stale flag on a borrowed page (simplified)</strong></p><ol><li>A pipe is a ring of buffers inside the kernel. Each buffer has a flags field. CAN_MERGE means a later write may be appended into this buffer's page.</li><li>Ordinary data written into a pipe sits in anonymous pages that belong to the pipe, so merging writes into them is correct.</li><li>When the data is read out, the buffers are freed, but the flags field is left as it was. Nothing is wrong yet.</li><li>splice() puts a reference to a cached page of a read-only file into a slot. The code that set up this buffer never initialised flags, so the stale CAN_MERGE survives.</li><li>A later write() to the pipe sees CAN_MERGE and copies into that page: the kernel's in-memory copy of a read-only file. Pipe writes never check file permissions.</li><li>The fix sets flags = 0 whenever such a buffer is created. The file page is never mergeable, so a write goes into a new anonymous buffer instead.</li></ol></figure>
+<p>Kellermann notes it works without write permission, on immutable files, on read-only btrfs snapshots and on read-only mounts, &quot;because the page cache is always writable (by the kernel), and writing to a pipe never checks any permissions&quot;. Permission bits, setuid hygiene and read-only mounts are all checks the kernel does on the normal path, and this path skipped them. Overwriting the cached copy of a setuid-root program or a root-owned configuration file is enough for root.</p>
+<p>A quieter detail matters for responders: overwriting the page cache this way does not mark the page dirty, so the change may never reach the disk. It can vanish after a reboot or when memory is reclaimed, leaving little for disk forensics.</p>
+<figure><pre><code>From 9d2231c5d74e13b2a0546fee6737ee4446017903 Mon Sep 17 00:00:00 2001
+From: Max Kellermann &lt;max.kellermann@ionos.com&gt;
+Subject: [PATCH] lib/iov_iter: initialize &quot;flags&quot; in new pipe_buffer
+
+--- a/lib/iov_iter.c
++++ b/lib/iov_iter.c
+@@ static size_t copy_page_to_iter_pipe(struct page *page, size_t offset, ...
+ 	buf-&gt;ops = &amp;page_cache_pipe_buf_ops;
++	buf-&gt;flags = 0;
+ 	get_page(page);
+ 	buf-&gt;page = page;
+@@ static size_t push_pipe(struct iov_iter *i, size_t size,
+ 		buf-&gt;ops = &amp;default_pipe_buf_ops;
++		buf-&gt;flags = 0;
+ 		buf-&gt;page = page;</code></pre><figcaption>The whole fix: two lines that initialise a field. Bugs of the class 'uninitialised memory' can sleep for years until another change gives the stale value a meaning.</figcaption></figure>
+<p>Timeline from the disclosure: the bug report, patch and proof went to the kernel security team on 20 February 2022; fixed stable kernels 5.16.11, 5.15.25 and 5.10.102 followed on 23 February; it was reproduced on a Google Pixel 6 and reported to Android's security team on 21 February; public disclosure was 7 March 2022. Affected: Linux 5.8 and later until those fixes.</p>
+<p><strong>Defender view.</strong> Patch the kernel and reboot (a running kernel is not fixed by installing a package). No LSM policy, capability drop or user namespace stops a kernel bug reachable from an allowed system call; only refusing that call with seccomp, or a separate kernel (lesson 13), changes the picture. The published exploit uses splice, which Docker's default seccomp profile allows. Because the write may never hit the disk, file-integrity scanners can miss it.</p>
+<p><strong>runc CVE-2019-5736.</strong> On 11 February 2019 Aleksa Sarai of SUSE, a runc maintainer, announced a breakout found by Adam Iwaniuk and Borys Popławski. A malicious container could <strong>overwrite the host's runc binary</strong> and so gain root on the host the next time runc ran. It needed only the ability to run any command as root inside a container, either by starting a container from an attacker-controlled image or when an admin ran <code>docker exec</code> into a container the attacker had written to. NVD's description: &quot;file-descriptor mishandling, related to /proc/self/exe&quot;. Affected runc through 1.0-rc6, as used in Docker before 18.09.2.</p>
+<p>The idea at concept level: while runc enters a container to start a process, that process is briefly the host's runc program running inside the container's namespaces, and its <code>/proc/&lt;pid&gt;/exe</code> link points at the host's runc file. Container code that can reach that handle can write to the host binary. The Leaky Vessels advisory names the same <code>/proc/&lt;pid&gt;/exe</code> route as the path to overwriting host binaries.</p>
+<figure><p><strong>Animation: runc CVE-2019-5736: a host binary visible from inside</strong></p><ol><li>An administrator runs docker exec. The host's runc binary starts and begins entering the container's namespaces.</li><li>Inside the container, runc's /proc entry is visible, and its exe link refers to the host file /usr/bin/runc, not to anything in the image.</li><li>Root in the container uses that handle to rewrite the host binary. The next runc invocation on the host runs the attacker's code as host root.</li><li>Fix (runc commit 0a8e4117): runc first copies itself into a sealed memfd (an in-memory file that can be locked against writes) and runs from that, so /proc/self/exe points at a throwaway copy.</li><li>Layers that also stopped it, per the advisory: user namespaces with host root unmapped, and SELinux when containers ran as container_t. Not stopped by default AppArmor.</li></ol></figure>
+<p><strong>Defender view for both.</strong> Inventory and patch the kernel and the container runtime: they are the boundary. Run containers rootless or with user namespaces so container root is not host root. Keep SELinux or AppArmor on and check which domain containers actually run in. Use only trusted images and be careful with <code>docker exec</code> into containers that ran untrusted code. For hostile multi-tenant code, move the boundary to gVisor or a microVM. For both bugs the reliable detection signal is the installed version, not a log line.</p>
+<section><p><strong>Quiz:</strong> Why did permission bits and a read-only mount fail to stop Dirty Pipe?</p><ol type="A"><li>Read-only mounts only apply to root</li><li>They were misconfigured on the affected hosts</li><li>Those checks run on the normal file write path; Dirty Pipe changed the page cache through a pipe write, which never checks file permissions</li><li>Dirty Pipe disabled SELinux first</li></ol><details><summary>Answer</summary><p><strong>Those checks run on the normal file write path; Dirty Pipe changed the page cache through a pipe write, which never checks file permissions</strong>. The kernel enforces permissions where it expects writes to happen. A kernel bug that reaches the data by another path bypasses every check, which is the reason kernel bugs rank highest.</p></details></section>
+<section><p><strong>Quiz:</strong> Which setting, according to the runc maintainers, blocked CVE-2019-5736?</p><ol type="A"><li>Docker's default seccomp profile</li><li>The default AppArmor profile</li><li>A read-only container root filesystem</li><li>Running containers in user namespaces where host root is not mapped into the container</li></ol><details><summary>Answer</summary><p><strong>Running containers in user namespaces where host root is not mapped into the container</strong>. The advisory says the attack is not blocked by default AppArmor (nor by Fedora's moby-engine SELinux domain), but is blocked by correct use of user namespaces: container root is then an unprivileged host UID that cannot write /usr/bin/runc.</p></details></section>
+<p><a href="/courses/os-security-isolation/15">← What goes wrong: the confused deputy and TOCTOU races</a>  ·  <a href="/courses/os-security-isolation/17">Putting it together: one service, many layers →</a></p>
+</main></div>
+  </body>
+</html>

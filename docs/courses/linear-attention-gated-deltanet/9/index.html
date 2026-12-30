@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Decoding, serving and hybrid models in production (Linear attention and Gated DeltaNet, lesson 9) | DevDump</title>
+    <meta name="description" content="Training uses the chunkwise kernel. Generation is different: tokens arrive one at a time, so each Gated DeltaNet layer runs the recurrent form once per token. Per sequence, a layer keeps two buffers and nothing else: - the state, one $dk\times dv$ matrix per head (FLA's kernels and reference code…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/linear-attention-gated-deltanet/9" />
+    <meta property="og:title" content="Decoding, serving and hybrid models in production (Linear attention and Gated DeltaNet, lesson 9)" />
+    <meta property="og:description" content="Training uses the chunkwise kernel. Generation is different: tokens arrive one at a time, so each Gated DeltaNet layer runs the recurrent form once per token. Per sequence, a layer keeps two buffers and nothing else: - the state, one $dk\times dv$ matrix per head (FLA's kernels and reference code…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/linear-attention-gated-deltanet/9" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/linear-attention-gated-deltanet.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Decoding, serving and hybrid models in production","url":"https://devdump.katkode.com/courses/linear-attention-gated-deltanet/9","isPartOf":{"@type":"Course","name":"Linear attention and Gated DeltaNet","url":"https://devdump.katkode.com/courses/linear-attention-gated-deltanet"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/linear-attention-gated-deltanet.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/linear-attention-gated-deltanet">Linear attention and Gated DeltaNet</a> · lesson 9 of 9</p><h1>Decoding, serving and hybrid models in production</h1>
+<p>Training uses the chunkwise kernel. Generation is different: tokens arrive one at a time, so each Gated DeltaNet layer runs the recurrent form once per token. Per sequence, a layer keeps two buffers and nothing else:</p>
+<ul><li>the state, one $d_k\times d_v$ matrix per head (FLA's kernels and reference code default to [heads, d_k, d_v], the transpose of this course's $d_v\times d_k$; its GatedDeltaNet layer asks the kernels for the V-first layout [heads, d_v, d_k], this course's orientation);</li><li>the short-convolution buffer: the last 4 inputs of each of the q, k and v convolutions (kernel width 4 in FLA and in Qwen3-Next's config).</li></ul>
+<p>For Qwen3-Next that is $32\times128\times128$ = 524,288 state numbers per layer plus 8,192 convolution channels times 4 positions = 32,768, about 6% extra.</p>
+<figure><pre><code>import torch
+import torch.nn.functional as F
+
+H, dk, W = 4, 128, 4               # heads, head dim (d_k = d_v here), conv width
+st = {&quot;S&quot;: torch.zeros(H, dk, dk),             # state in FLA's kernel default [H, d_k, d_v]
+      &quot;conv&quot;: torch.zeros(3, H * dk, W)}       # last W inputs of the q, k, v convs
+
+def decode_step(x, g, beta, conv_w, st):
+    # x: [3, H*dk] projected q, k, v of ONE token; g, beta: [H] (alpha = exp(g))
+    qkv = []
+    for i in range(3):
+        buf = torch.cat([st[&quot;conv&quot;][i][:, 1:], x[i][:, None]], dim=1)  # drop oldest
+        st[&quot;conv&quot;][i] = buf
+        qkv.append(F.silu((buf * conv_w[i]).sum(-1)).view(H, dk))     # causal conv
+    q, k, v = qkv
+    q, k = F.normalize(q, dim=-1) * dk ** -0.5, F.normalize(k, dim=-1)
+    S = st[&quot;S&quot;] * g.exp()[:, None, None]                    # gate the whole state
+    v_old = torch.einsum(&quot;hk,hkv-&gt;hv&quot;, k, S)                # what memory returns for k
+    S = S + beta[:, None, None] * torch.einsum(&quot;hk,hv-&gt;hkv&quot;, k, v - v_old)
+    st[&quot;S&quot;] = S
+    return torch.einsum(&quot;hk,hkv-&gt;hv&quot;, q, S)                 # o = S q for every head
+
+torch.manual_seed(0)
+conv_w = torch.randn(3, H * dk, W)
+for t in range(1000):                                       # generate 1,000 tokens
+    o = decode_step(torch.randn(3, H * dk), -torch.rand(H), torch.rand(H), conv_w, st)
+print(o.shape, st[&quot;S&quot;].numel(), st[&quot;conv&quot;].numel())        # memory never grew</code></pre><figcaption>One decode step in FLA's kernel default layout, random inputs, CPU. Output: torch.Size([4, 128]) 65536 6144. After 1,000 tokens the state is still 4 x 128 x 128 numbers and the conv buffers 3 x 512 x 4. Without the conv, the same update matches FLA's naive_recurrent_gated_delta_rule to 1.2e-07.</figcaption></figure>
+<p><strong>Serving consequences.</strong> The state is per sequence and fixed size: a 100-token chat and a 100K-token document hold the same state in every Gated DeltaNet layer, so memory per request is predictable. But nothing in it is per token. A KV cache can be cut into blocks of tokens and a shared prompt prefix reused block by block, which is how prefix caching works in engines such as vLLM; a recurrent state can only be reused as a whole snapshot taken exactly at the end of the shared prefix.</p>
+<p>vLLM implements Gated DeltaNet as a Mamba-style layer (<a href="https://github.com/vllm-project/vllm/blob/main/vllm/model_executor/layers/mamba/gdn/base.py">source</a>). With prefix caching on, its docs say the state is saved only at block boundaries, so a cache hit can resume only at a boundary; how often snapshots are taken is configurable and still changing between versions. The hybrid's attention layers keep their ordinary paged KV cache, and a request reuses the prefix that both kinds of layers have cached (<a href="https://docs.vllm.ai/en/latest/design/hybrid_kv_cache_manager.html">design doc</a>).</p>
+<section><p><strong>Quiz:</strong> A hybrid model's serving engine snapshots Gated DeltaNet states every 512 tokens. A new request shares the first 1,000 tokens of its prompt with a cached request. From which position must it start computing?</p><ol type="A"><li>Token 1, because recurrent states can never be shared</li><li>Token 993, after the last full 16-token KV block</li><li>Token 513, after the last saved state snapshot</li><li>Token 1,001, right after the shared prefix</li></ol><details><summary>Answer</summary><p><strong>Token 513, after the last saved state snapshot</strong>. The attention layers could reuse almost all 1,000 tokens, but the Gated DeltaNet layers can only resume from a saved snapshot, the one after token 512. The engine takes the prefix both kinds of layers have, so tokens 513 to 1,000 are recomputed. A checkpoint at the end of the shared prefix would avoid that.</p></details></section>
+<p><strong>Hybrids.</strong> As lesson 8 showed, a fixed state cannot match attention at exact recall, so the paper also builds hybrids: <strong>H1</strong> interleaves Gated DeltaNet with sliding-window attention (window 2K: each token attends only to the 2K most recent tokens, so its KV cache stops growing), <strong>H2</strong> stacks Mamba2, Gated DeltaNet and sliding-window attention. Qwen3-Next-80B-A3B (80B parameters in total, about 3B activated per token) ships this idea: its config has 48 layers laid out as 12 repeats of (3 Gated DeltaNet + 1 gated full-attention, meaning ordinary softmax attention whose output is multiplied by a learned sigmoid gate), each followed by a mixture of experts layer: many feed-forward experts, of which a learned router picks a few for each token, which is why only about 3B of the 80B parameters are used per token. Kimi Linear similarly mixes KDA (Kimi Delta Attention), a Gated DeltaNet variant with finer-grained gating, with full multi-head latent attention layers (introduced in DeepSeek-V2, they cache one compressed latent vector per token instead of full keys and values).</p>
+<p>How big is a KV cache? Per token and per layer it holds 2 (a key and a value) times the number of KV heads (grouped-query attention lets several query heads share one key-value head, so this can be far smaller than the number of query heads) times the head dimension times the bytes per number. Qwen3-Next's attention layers let 16 query heads share 2 KV heads of dimension 256, stored as 16-bit numbers (2 bytes), so 2 x 2 x 256 x 2 = 2,048 bytes, which is 2 KiB. Here a kibibyte is 1,024 bytes and a mebibyte is 1,024 kibibytes.</p>
+<figure><p><strong>Animation: Per-sequence cache in Qwen3-Next vs an all-attention variant</strong></p><ol><li>From the config: attention layers have 2 KV heads of dim 256, so 2 x 2 x 256 x 2 bytes = 2 KiB per token per layer. An all-attention 48-layer variant (hypothetical) needs 96 KiB per token.</li><li>Hybrid = 12 attention layers (24 KiB per token) plus a fixed Gated DeltaNet state: 36 layers x 32 heads x 128 x 128 numbers = 72 MiB at 4 bytes. At 256K tokens: 6,216 vs 24,576 MiB. Simplified: ignores conv state.</li></ol></figure>
+<p>The paper's 1.3B-parameter comparison has six models: Transformer++ (its softmax-attention baseline, a Transformer with the modern Llama-style recipe), Mamba2, DeltaNet, Gated DeltaNet and the two hybrids H1 and H2, read in that order below. Commonsense accuracy is averaged over multiple-choice reasoning benchmarks, scored zero-shot. Real-world recall averages tasks whose answers must be found in a document given in the prompt.</p>
+<figure><p><strong>Animation: 1.3B models on 100B tokens (paper Tables 3 and 4)</strong></p><ol><li>Average zero-shot commonsense accuracy: 52.25, 54.89, 52.14, 55.32, 56.40, 56.18. Gated DeltaNet beats the other recurrent models; hybrids are best.</li><li>Average real-world recall (inputs truncated to 2K): 37.0, 29.8, 26.2, 30.6, 39.0, 40.1. Pure recurrent models still trail attention; adding attention layers closes the gap.</li></ol></figure>
+<aside><strong>Warn:</strong> <p>Do not read &quot;linear&quot; as &quot;free&quot;. The paper measures Gated DeltaNet training throughput as essentially equal to DeltaNet but slightly below Mamba2, because its transition matrices are more expressive. And a pure linear model still loses to attention on recall-heavy tasks; production systems keep some attention layers. Choosing the ratio and placement of attention layers is a design question of its own; Qwen3-Next uses one attention layer in every four.</p></aside>
+<section><p><strong>Quiz:</strong> Qwen3-Next's context grows from 32K to 256K tokens. Which part of its per-sequence cache grows?</p><ol type="A"><li>Only the KV cache of the 12 full-attention layers; the Gated DeltaNet state stays 72 MiB</li><li>Only the Gated DeltaNet state</li><li>Both grow 8x</li><li>Neither grows</li></ol><details><summary>Answer</summary><p><strong>Only the KV cache of the 12 full-attention layers; the Gated DeltaNet state stays 72 MiB</strong>. Gated DeltaNet layers keep a fixed $d_k\times d_v$ state per head regardless of length. The attention layers' KV cache grows linearly: 768 MiB at 32K to 6,144 MiB at 256K, while the 72 MiB state is unchanged.</p></details></section>
+<p><a href="/courses/linear-attention-gated-deltanet/8">← What a fixed state cannot do: recall limits and state tracking</a>  </p>
+</main></div>
+  </body>
+</html>

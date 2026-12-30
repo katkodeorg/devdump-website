@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Hardening Electron: preload, IPC, navigation and fuses (JavaScript and Node.js security, lesson 16) | DevDump</title>
+    <meta name="description" content="With the defaults on, the page cannot call Node.js. But apps need some native features, so they build a bridge: the preload script exposes a small API to the page with Electron's contextBridge, and that API talks to the main process over IPC (inter-process communication: messages between the…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/javascript-node-security/16" />
+    <meta property="og:title" content="Hardening Electron: preload, IPC, navigation and fuses (JavaScript and Node.js security, lesson 16)" />
+    <meta property="og:description" content="With the defaults on, the page cannot call Node.js. But apps need some native features, so they build a bridge: the preload script exposes a small API to the page with Electron's contextBridge, and that API talks to the main process over IPC (inter-process communication: messages between the…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/javascript-node-security/16" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/javascript-node-security.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Hardening Electron: preload, IPC, navigation and fuses","url":"https://devdump.katkode.com/courses/javascript-node-security/16","isPartOf":{"@type":"Course","name":"JavaScript and Node.js security","url":"https://devdump.katkode.com/courses/javascript-node-security"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/javascript-node-security.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/javascript-node-security">JavaScript and Node.js security</a> · lesson 16 of 17</p><h1>Hardening Electron: preload, IPC, navigation and fuses</h1>
+<p>With the defaults on, the page cannot call Node.js. But apps need <em>some</em> native features, so they build a bridge: the preload script exposes a small API to the page with Electron's <strong>contextBridge</strong>, and that API talks to the main process over <strong>IPC</strong> (inter-process communication: messages between the renderer and the main process). The bridge is now your attack surface. Electron's context isolation guide shows the classic mistake and the fix:</p>
+<figure><pre><code>// preload.js
+const { contextBridge, ipcRenderer } = require(&quot;electron&quot;);
+
+// Bad: hands the page a raw IPC sender for ANY channel and ANY arguments
+contextBridge.exposeInMainWorld(&quot;myAPI&quot;, {
+  send: ipcRenderer.send
+});
+
+// Good: one narrow function per action, no free-form channel names
+contextBridge.exposeInMainWorld(&quot;myAPI&quot;, {
+  loadPreferences: () =&gt; ipcRenderer.invoke(&quot;load-prefs&quot;)
+});
+
+// main.js: check who is asking before doing anything privileged
+const { ipcMain } = require(&quot;electron&quot;);
+ipcMain.handle(&quot;load-prefs&quot;, (e) =&gt; {
+  if (!validateSender(e.senderFrame)) return null;
+  return readPrefs();
+});
+function validateSender(frame) {
+  // Compare the origin, not the URL, against an allowlist
+  return Boolean(frame &amp;&amp; frame.origin === &quot;https://app.example.com&quot;);
+}</code></pre><figcaption>From Electron's context isolation and security guides. The bad version lets any script in the page, including XSS, send arbitrary messages to the main process. The good version exposes one fixed action and the main process checks the sending frame.</figcaption></figure>
+<p>Why each part matters: a generic <code>send</code> turns the bridge into a remote control for every IPC handler you have. Exposing one function per message means injected script can only do what the UI could already do. And the guide explains why the main process must check the sender anyway: &quot;All Web Frames can in theory send IPC messages to the main process, including iframes and child windows in some scenarios&quot;. Check <code>senderFrame.origin</code> against an allowlist; the guide warns that URLs such as <code>about:blank</code> and <code>blob:</code> do not identify who controls a frame.</p>
+<p><strong>Navigation and new windows.</strong> The Discord chain needed a navigation. Electron's guide calls navigation &quot;a common attack vector&quot; and recommends blocking it unless needed: a <code>will-navigate</code> handler that calls <code>event.preventDefault()</code> for any origin outside an allowlist, parsed with Node.js's URL parser, because &quot;a startsWith('https://example.com') test would let https://example.com.attacker.com through&quot;. New windows go through <code>setWindowOpenHandler</code>, which should return <code>{ action: 'deny' }</code> for anything unexpected.</p>
+<p><strong>Opening links outside the app.</strong> <code>shell.openExternal(url)</code> asks the operating system to open a URL with whatever program is registered for its scheme. The guide warns that with untrusted content &quot;it can be leveraged to execute arbitrary commands&quot;. Only pass URLs whose parsed scheme is <code>https:</code> (and perhaps <code>mailto:</code>), from an allowlist.</p>
+<figure><pre><code>// main.js
+const { app, shell } = require(&quot;electron&quot;);
+const ALLOWED_ORIGIN = &quot;https://app.example.com&quot;;
+
+app.on(&quot;web-contents-created&quot;, (_event, contents) =&gt; {
+  contents.on(&quot;will-navigate&quot;, (event, url) =&gt; {
+    if (new URL(url).origin !== ALLOWED_ORIGIN) event.preventDefault();
+  });
+  contents.setWindowOpenHandler(({ url }) =&gt; {
+    const u = new URL(url);
+    if (u.protocol === &quot;https:&quot; &amp;&amp; u.hostname === &quot;docs.example.com&quot;) {
+      setImmediate(() =&gt; shell.openExternal(u.href));   // vetted external link
+    }
+    return { action: &quot;deny&quot; };                           // never a new app window
+  });
+});</code></pre><figcaption>Adapted from items 13 to 15 of Electron's security checklist. Parsing with URL and comparing origin or hostname exactly avoids prefix tricks.</figcaption></figure>
+<figure><p><strong>Animation: Walls between page content and the operating system</strong></p><ol><li>Assume the page can be compromised by XSS. With contextIsolation and sandbox on, its only route to native power is what the preload exposes.</li><li>Wall 1: the bridge exposes a few named functions, not a raw IPC sender, so injected script cannot invent new channels or arguments.</li><li>Wall 2: each main-process handler checks the sender's origin and validates arguments before acting.</li><li>Wall 3: navigation and window creation are allowlisted, so the page cannot load a foreign site into a privileged window or hand an arbitrary URL to the operating system.</li></ol></figure>
+<p><strong>Fuses: switching off features attackers reuse.</strong> Electron's <strong>fuses</strong> are, in the docs' words, &quot;magic bits&quot; in the Electron binary flipped at package time, before code signing, so the operating system's signature checks stop anyone from flipping them back. Several matter for security:</p>
+<ul><li><strong>runAsNode</strong>: whether the <code>ELECTRON_RUN_AS_NODE</code> environment variable turns the signed app binary into a plain Node.js interpreter, which the docs describe as a route for &quot;living off the land&quot; attacks (abusing trusted, already-installed programs).</li><li><strong>nodeOptions</strong> and <strong>nodeCliInspect</strong>: whether <code>NODE_OPTIONS</code> and <code>--inspect</code> flags are honoured. The docs say most apps can safely disable both. Recall that <code>NODE_OPTIONS</code> was the lever in the Kibana case.</li><li><strong>embeddedAsarIntegrityValidation</strong>: on macOS and Windows, validate the app's packaged code archive (<code>app.asar</code>) when it is loaded, so tampering with the installed files is detected.</li></ul>
+<p><strong>Custom protocols are command lines.</strong> Apps often register a URL scheme such as <code>myapp://</code> so links can open them. <strong>CVE-2018-1000006</strong> (January 2018) showed the risk on Windows: Electron apps registered as the default handler for a protocol were vulnerable to remote code execution, however the protocol was registered. Fixes shipped in 1.8.2-beta.5, 1.7.12 and 1.6.17. The workaround shows where the danger lay: append <code>--</code> as the last argument when registering the handler, &quot;which prevents Chromium from parsing further options&quot;. It is the same end-of-options marker as in lesson 10: text from a link must never be read as options.</p>
+<aside><strong>Tip:</strong> <p>Electron's own checklist has 20 items, from &quot;Only load secure content&quot; to &quot;Do not expose Electron APIs to untrusted web content&quot;. Start a review there: read every <code>BrowserWindow</code> and <code>webPreferences</code>, every <code>exposeInMainWorld</code>, every <code>ipcMain.handle</code> and <code>ipcMain.on</code>, every <code>shell.openExternal</code>, and the fuse configuration in the build (set with the <code>@electron/fuses</code> npm package). Electronegativity, a scanner from the security consultancy Doyensec, automated much of this check and is now archived in favour of its successor, ElectroNG.</p></aside>
+<p><strong>Defender view.</strong> <em>Prevent</em>: keep Electron current (it bundles Chromium and Node.js, so its releases carry their security fixes); keep the three defaults; narrow bridges; validated IPC; allowlisted navigation and external links; a strict CSP for local pages; fuses off for runAsNode, nodeOptions and nodeCliInspect. <em>Detect</em>: on endpoints, an Electron app's process starting shells or scripting hosts, or being launched with <code>ELECTRON_RUN_AS_NODE</code>, <code>NODE_OPTIONS</code> or <code>--inspect</code>, deserves an EDR alert. <em>Respond</em>: ship an update quickly (auto-update is part of your incident response plan) and tell users which versions are affected.</p>
+<section><p><strong>Quiz:</strong> A preload script exposes <code>runCommand: (name, args) =&gt; ipcRenderer.invoke('run', name, args)</code> and the main handler runs whatever it receives. What is the best redesign?</p><ol type="A"><li>Expose specific functions such as exportPdf(docId), and in the main handler check senderFrame.origin and validate docId before running a fixed program</li><li>Keep it but obfuscate the channel name</li><li>Move the same handler into the renderer</li><li>Turn off contextIsolation so the page can call Node.js directly instead</li></ol><details><summary>Answer</summary><p><strong>Expose specific functions such as exportPdf(docId), and in the main handler check senderFrame.origin and validate docId before running a fixed program</strong>. The bridge should expose actions, not a general command runner, and the main process must verify both the sender and the arguments. Obfuscation is not access control, renderers should not run commands, and turning off isolation removes a wall rather than adding one.</p></details></section>
+<section><p><strong>Quiz:</strong> Why does Electron recommend flipping fuses at package time, before code signing?</p><ol type="A"><li>Because fuses only work in development builds</li><li>Because unsigned apps cannot use contextBridge</li><li>Because fuses encrypt the app's source code</li><li>Because then the operating system's code-signing checks make it hard to flip them back without breaking the signature</li></ol><details><summary>Answer</summary><p><strong>Because then the operating system's code-signing checks make it hard to flip them back without breaking the signature</strong>. The fuses page explains that flipping them before signing makes the OS (for example Gatekeeper, macOS's code-signing check, or AppLocker, Windows's application control) responsible for ensuring the bits are not changed back. The fuses turn off features like ELECTRON_RUN_AS_NODE and NODE_OPTIONS that attackers could otherwise reuse.</p></details></section>
+<p><a href="/courses/javascript-node-security/15">← Electron: when XSS in a desktop app becomes code execution</a>  ·  <a href="/courses/javascript-node-security/17">Finding and catching JavaScript bugs: tools, signals, practice →</a></p>
+</main></div>
+  </body>
+</html>

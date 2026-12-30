@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Finding and fixing lock contention in a running program (Mutexes, spinlocks and futexes: how locks really wait, lesson 8) | DevDump</title>
+    <meta name="description" content="A small service keeps a hash map of 20,000 keys behind one pthread mutex. Each put formats a value, allocates a node and links it in. On one thread it does 1.59 million puts per second. With four threads it does 0.45 million: adding threads made it 3.5 times slower. Which lock is the problem, how…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/mutex-spinlock-futex/8" />
+    <meta property="og:title" content="Finding and fixing lock contention in a running program (Mutexes, spinlocks and futexes: how locks really wait, lesson 8)" />
+    <meta property="og:description" content="A small service keeps a hash map of 20,000 keys behind one pthread mutex. Each put formats a value, allocates a node and links it in. On one thread it does 1.59 million puts per second. With four threads it does 0.45 million: adding threads made it 3.5 times slower. Which lock is the problem, how…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/mutex-spinlock-futex/8" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/mutex-spinlock-futex.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Finding and fixing lock contention in a running program","url":"https://devdump.katkode.com/courses/mutex-spinlock-futex/8","isPartOf":{"@type":"Course","name":"Mutexes, spinlocks and futexes: how locks really wait","url":"https://devdump.katkode.com/courses/mutex-spinlock-futex"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/mutex-spinlock-futex.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/mutex-spinlock-futex">Mutexes, spinlocks and futexes: how locks really wait</a> · lesson 8 of 8</p><h1>Finding and fixing lock contention in a running program</h1>
+<p>A small service keeps a hash map of 20,000 keys behind one pthread mutex. Each put formats a value, allocates a node and links it in. On one thread it does 1.59 million puts per second. With four threads it does 0.45 million: adding threads made it 3.5 times <em>slower</em>. Which lock is the problem, how bad is it, and what is the fix? This lesson measures that case end to end.</p>
+<p>For each lock you want three numbers: how often an acquisition had to wait (<strong>contended</strong> count), how long all those waits added up to (<strong>total wait</strong>), and the longest single wait (<strong>max wait</strong>). Total wait is the one that matters most: it is the time threads spent doing nothing. A lock that is rarely contended can still cost the most if each wait is long, as the measurement below shows.</p>
+<p>On Linux, <code>perf lock contention</code> collects these. With <code>-b</code> it uses BPF (small programs the kernel runs at hook points) attached to the kernel's <code>contention_begin</code> and <code>contention_end</code> tracepoints (fixed hook points compiled into the kernel), so nothing needs recompiling. It sorts by total wait by default; <code>-t</code> splits by thread and <code>-o</code> by lock owner. Its lock types (spinlock, mutex, rwsem, rwlock and more) are the kernel's, so it measures kernel locks. A contended <em>user-space</em> mutex shows up instead as threads blocked in the futex system call, which an off-CPU profile (a record of where threads were blocked rather than running) shows; the perf-flame-graphs course, outside this course's prerequisites, builds one.</p>
+<figure><pre><code># Linux only, not run here. Needs perf
+# permissions (root or a low perf_event_paranoid).
+perf lock contention -a -b -- sleep 5   # kernel locks system wide, sorted by total wait
+perf lock contention -b -t -p 1234      # per thread, for process 1234
+perf lock contention -b -o -p 1234      # by lock owner (needs -b)
+
+# columns: contended  total wait  max wait  avg wait  type  caller</code></pre><figcaption>perf lock contention options, from the perf-lock(1) man page and perf's source. Not run here.</figcaption></figure>
+<p>For a user-space lock you can also count contention yourself, the way the benchmark below does: try the lock first, and only if that fails, time the blocking lock. When the try succeeds nothing is recorded; every contended acquisition is recorded with how long it waited.</p>
+<figure><pre><code>// Count contention yourself: try first, time only the slow path
+static void lock_counted(pthread_mutex_t *m, stat_t *s) {
+  if (pthread_mutex_trylock(m) == 0) return;          // got it: not contended
+  uint64_t t0 = mach_absolute_time();
+  pthread_mutex_lock(m);                              // had to wait
+  uint64_t d = mach_absolute_time() - t0;
+  s-&gt;contended++; s-&gt;wait_ticks += d;
+  if (d &gt; s-&gt;max_ticks) s-&gt;max_ticks = d;
+}
+
+static void put(uint64_t k, stat_t *s) {
+  unsigned b = bucket_of(k);
+  pthread_mutex_t *m = &amp;locks[nlocks == 1 ? 0 : b % nlocks];  // 1 or 16 locks
+  char v[64]; node *fresh = NULL;
+  if (!work_inside) { make_value(v, k); fresh = malloc(sizeof(node)); }
+  lock_counted(m, s);
+  node *n = find(b, k);
+  if (work_inside) { make_value(v, k); if (!n) fresh = malloc(sizeof(node)); }
+  if (n) memcpy(n-&gt;val, v, 64); else { link_new(b, fresh, k, v); fresh = NULL; }
+  pthread_mutex_unlock(m);
+  free(fresh);                                        // unused if key existed
+}</code></pre><figcaption>The measured program (C, pthread mutexes, 4 threads, 0.3 s per run). make_value stands in for formatting and allocation.</figcaption></figure>
+<p>The single lock with the work inside, median of 5 runs: only 7.5 percent of acquisitions (6.6 to 8.2) found the lock busy, yet each thread spent about 228 of its 300 ms waiting. The average contended wait was about 87 microseconds and the worst about 1.4 ms. The contended count alone would have looked harmless; the total wait shows three quarters of the time going nowhere. That is why perf sorts by total wait.</p>
+<figure><p><strong>Animation: Puts per second into one hash map</strong></p><ol><li>Each put formats a value and allocates a node inside the lock. One thread: 1.59 M/s. Four threads on one lock: 0.45 M/s, slower than one thread. Median of 5 runs of 0.3 s each, shared machine.</li><li>Fix 1, shorten the critical section: format and allocate before locking, lock only to find and link. Same single lock: 5.49 M/s (5.10 to 5.54), 12x better.</li><li>Fix 2, stripe the lock: 16 locks picked by key hash, work still inside: 2.99 M/s. Both fixes: 5.71 M/s, barely above fix 1 alone, because the lock was no longer the bottleneck.</li></ol></figure>
+<p>The fixes, in the order to try them:</p>
+<ol><li><strong>Shorten the critical section.</strong> Move allocation, formatting, I/O and logging out; lock only to read or link. Here that alone gave 12x, and total wait fell from 228 ms to about 12 ms per thread.</li><li><strong>Shard or stripe the lock</strong>: N locks, each guarding the keys whose hash maps to it. With 16 stripes and the work still inside, 2.99 M/s.</li><li><strong>A reader-writer lock</strong> if reads dominate (lesson 6). A read lock is still an atomic write to the lock's state, so very short read sections still move its cache line between cores (the false-sharing course prices this).</li><li><strong>Change the structure</strong>: per-thread data merged later, or a lock-free structure (the lock-free stacks and queues course, which builds on memory ordering).</li></ol>
+<aside><strong>Key:</strong> <p>Measure total wait per lock, not just how often it was contended. Then shrink what happens under the lock before adding locks: here moving work out of the critical section beat 16-way sharding, and sharding added little once the section was short.</p></aside>
+<p>Adding locks adds a new hazard. Once data is sharded, some operations need two locks at once, such as moving a key between shards. Two threads that take two locks in opposite orders can <strong>deadlock</strong>: each holds one and waits forever for the other. The OSTEP course covers the four conditions that must all hold for deadlock (the Coffman conditions) and the standard cure, a single global lock order.</p>
+<figure><p><strong>Animation: Two shard locks taken in opposite orders</strong></p><ol><li>T1 moves a key from shard 3 to shard 7, so it locks shard 3 first. At the same moment T2, moving a key the other way, locks shard 7.</li><li>Each now asks for the lock the other holds. Each waits for the other to unlock, which it never will: a deadlock.</li><li>The fix is one global order: always lock the lower shard number first. T2 must then also start with shard 3, so one of them waits there before holding anything, and no cycle can form.</li></ol></figure>
+<p>Tools find order bugs before they hang production. Linux's <strong>lockdep</strong> groups locks into classes (one class for the lock in every inode, say) and records every order in which classes are taken. It reports an inverse order even if no deadlock happened, and its documentation says any single-task locking sequence that occurs at least once is enough for it to prove that no combination of those sequences can deadlock. In user space, ThreadSanitizer reports a lock-order-inversion (potential deadlock) in the same spirit; the concurrency-testing course, which comes after this one, covers it. A two-lock test under Apple clang's ThreadSanitizer printed no such report, even with TSAN_OPTIONS=detect_deadlocks=1, so run that check on Linux.</p>
+<p>One last failure: a process dies while holding a lock in shared memory. A default mutex (<code>PTHREAD_MUTEX_STALLED</code>) then stays locked forever. With <code>PTHREAD_MUTEX_ROBUST</code>, the next <code>pthread_mutex_lock</code> succeeds but returns <code>EOWNERDEAD</code>; the new owner must repair the data and call <code>pthread_mutex_consistent</code>, or after its unlock the mutex is permanently unusable (<code>ENOTRECOVERABLE</code>).</p>
+<p>Underneath are <strong>robust futexes</strong>. A robust futex word holds the owner's thread ID, with <code>FUTEX_WAITERS</code> (0x80000000) set when someone waits. glibc keeps a per-thread list of held robust locks and registers it once with <code>set_robust_list</code>. At thread exit the kernel walks the list, sets <code>FUTEX_OWNER_DIED</code> (0x40000000) in each lock still held and wakes one waiter. The macOS SDK does not declare the robust attribute at all.</p>
+<section><p><strong>Quiz:</strong> A Linux service is slow. Lock A shows 310,000 contended acquisitions and 88 ms total wait; lock B shows 9,200 contended acquisitions, 410 ms total wait and a 1.1 ms max wait (hypothetical numbers). What should you do first?</p><ol type="A"><li>Fix A first: it is contended 30 times more often</li><li>Look at what B's holders do while holding it and move that work out</li><li>Shard both locks 16 ways right away</li><li>Raise the mutex spin count so waiters on B spin longer</li></ol><details><summary>Answer</summary><p><strong>Look at what B's holders do while holding it and move that work out</strong>. B costs almost 5 times more waiting in total, and its long average and max waits (about 45 microseconds, up to 1.1 ms) say holders do slow work inside. Shortening that section is the cheapest large win. Spinning longer would burn CPU through millisecond waits; sharding may be needed later, but measure after the first fix.</p></details></section>
+<section><p><strong>Quiz:</strong> Your sharded map has a <code>move(key, from, to)</code> that locks shard <code>from</code>, then shard <code>to</code>. Under load it occasionally hangs forever. What is the standard fix?</p><ol type="A"><li>Use a recursive mutex so a thread can lock a shard twice</li><li>Wake all waiters on every unlock</li><li>Add a short sleep between taking the two locks</li><li>Always lock the two shards in a fixed global order, such as lower index first</li></ol><details><summary>Answer</summary><p><strong>Always lock the two shards in a fixed global order, such as lower index first</strong>. Two concurrent moves in opposite directions each hold one shard and wait for the other: a lock-order cycle. If every thread takes the lower-numbered shard first, a cycle cannot form. Sleeping only makes it rarer, and recursion does not help with two different locks. Also take care when from equals to: lock it once.</p></details></section>
+<p><a href="/courses/mutex-spinlock-futex/7">← Locks in real systems: kernels, priorities and choices</a>  </p>
+</main></div>
+  </body>
+</html>

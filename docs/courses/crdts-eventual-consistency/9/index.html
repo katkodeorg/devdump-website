@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>The OR-Set: tags, tombstones and a version vector (CRDTs and eventual consistency, lesson 9) | DevDump</title>
+    <meta name="description" content="How do you build add-wins? Bieniusa et al. give the observed-remove set (OR-Set). Each add of e creates a pair (e, n) with a fresh unique tag n. A remove of e moves every pair for e that this replica has observed into a tombstone set T. A concurrent add made a tag the remove never saw, so it…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/crdts-eventual-consistency/9" />
+    <meta property="og:title" content="The OR-Set: tags, tombstones and a version vector (CRDTs and eventual consistency, lesson 9)" />
+    <meta property="og:description" content="How do you build add-wins? Bieniusa et al. give the observed-remove set (OR-Set). Each add of e creates a pair (e, n) with a fresh unique tag n. A remove of e moves every pair for e that this replica has observed into a tombstone set T. A concurrent add made a tag the remove never saw, so it…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/crdts-eventual-consistency/9" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/crdts-eventual-consistency.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"The OR-Set: tags, tombstones and a version vector","url":"https://devdump.katkode.com/courses/crdts-eventual-consistency/9","isPartOf":{"@type":"Course","name":"CRDTs and eventual consistency","url":"https://devdump.katkode.com/courses/crdts-eventual-consistency"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/crdts-eventual-consistency.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/crdts-eventual-consistency">CRDTs and eventual consistency</a> · lesson 9 of 19</p><h1>The OR-Set: tags, tombstones and a version vector</h1>
+<p>How do you build add-wins? Bieniusa et al. give the <strong>observed-remove set</strong> (OR-Set). Each add of e creates a pair (e, n) with a fresh unique tag n. A remove of e moves every pair for e <em>that this replica has observed</em> into a tombstone set T. A concurrent add made a tag the remove never saw, so it survives.</p>
+<p>Merging state B into the local state:</p>
+<figure><pre><code class="language-latex">E := (E \setminus B.T) \cup (B.E \setminus T) \qquad T := T \cup B.T</code></pre><figcaption>Drop pairs the other side has tombstoned, keep pairs neither side has tombstoned, and remember all tombstones.</figcaption></figure>
+<p>Why keep tombstones at all? Because merge must tell two situations apart: replica A lacks (milk, a1) because A <em>removed</em> it, or because A <em>never received</em> it. Without tombstones, merging with a replica that still has the pair would bring it back. The cost is that the paper bounds the OR-Set's size only by the number of adds ever applied. Wuu's 2P-Set collects tombstones once every process has acknowledged them to every other process, which adds traffic and needs every process to be correct.</p>
+<p>Bieniusa et al.'s <strong>optimized OR-Set</strong> removes tombstones entirely. Tags become (n, i): the i-th replica's own counter. Each replica keeps a <strong>version vector</strong> v, where v[j] = n means it has seen tags 1 to n from replica j. Now the vector answers the question the tombstones answered: a pair that is missing locally but covered by v was removed here.</p>
+<figure><p><strong>Animation: Optimized OR-Set: a concurrent remove and re-add</strong></p><ol><li>A added milk with tag (1, A) and B merged it. Both vectors say they have seen one tag from A and none from B.</li><li>A removes milk by simply deleting the triple; its vector still remembers (1, A). B adds milk again with a fresh tag (1, B) and bumps its own entry.</li><li>A merges B. m1A is only on B's side and A's vector covers it (A:1 &gt;= 1), so A saw it and removed it: drop. m1B is only on B's side and A's vector does not cover it (B:0 &lt; 1): keep.</li><li>B merges A. m1A is only on B's side and A's vector covers it, so it goes; m1B stays. Both now hold milk tagged (1, B) and no tombstone anywhere.</li></ol></figure>
+<figure><pre><code>class OptORSet:          # Bieniusa et al.: no tombstones, one version vector
+    def __init__(s, me, ids):
+        s.me, s.E, s.v = me, set(), {i: 0 for i in ids}   # E: (elem, n, replica)
+
+    def add(s, e):
+        s.v[s.me] += 1                  # keep only the newest add of e from me
+        s.E = {t for t in s.E if t[0] != e or t[2] != s.me}
+        s.E.add((e, s.v[s.me], s.me))
+
+    def remove(s, e):                   # just drop it: v still remembers it
+        s.E = {t for t in s.E if t[0] != e}
+
+    def merge(s, o):
+        keep = s.E &amp; o.E
+        keep |= {t for t in s.E - o.E if t[1] &gt; o.v[t[2]]}  # o has not seen it
+        keep |= {t for t in o.E - s.E if t[1] &gt; s.v[t[2]]}  # we have not seen it
+        s.E = {t for t in keep if not any(u[0] == t[0] and u[2] == t[2]
+                                          and u[1] &gt; t[1] for u in keep)}
+        s.v = {i: max(s.v[i], o.v[i]) for i in s.v}
+
+    def value(s):
+        return sorted({t[0] for t in s.E})
+
+A, B = OptORSet(&quot;A&quot;, &quot;AB&quot;), OptORSet(&quot;B&quot;, &quot;AB&quot;)
+A.add(&quot;milk&quot;); B.merge(A)
+A.remove(&quot;milk&quot;); B.add(&quot;milk&quot;)         # concurrent remove and re-add
+print(&quot;A:&quot;, sorted(A.E), A.v)
+print(&quot;B:&quot;, sorted(B.E), B.v)
+A.merge(B); B.merge(A)
+print(&quot;merged:&quot;, A.value(), B.value(), sorted(A.E))
+
+C = OptORSet(&quot;A&quot;, &quot;AB&quot;)
+for _ in range(1000):
+    C.add(&quot;x&quot;); C.remove(&quot;x&quot;)
+print(&quot;after 1000 add/remove cycles:&quot;, len(C.E), &quot;triples,&quot;, C.v)</code></pre><figcaption>Output when run: A: [] {'A': 1, 'B': 0}; B: [('milk', 1, 'A'), ('milk', 1, 'B')] {'A': 1, 'B': 1}; merged: ['milk'] ['milk'] [('milk', 1, 'B')]; after 1000 add/remove cycles: 0 triples, {'A': 1000, 'B': 0}. A separate run matched the tombstone OR-Set on 2000 random histories.</figcaption></figure>
+<p>Two more details from the paper. <strong>Coalescing repeated adds</strong>: for each element and source replica only the newest tag matters, so older ones are dropped (the set O in the paper's merge). And the summary only works if each replica's tags are seen contiguously, which causal delivery of updates guarantees; with gaps, the paper points to a version vector with exceptions, which also lists the missing numbers.</p>
+<p>The payoff is size. The optimized design is bounded by $O(|elements| \cdot n + n)$ for n replicas, and in the common case where few replicas keep adding, $O(|elements| + n)$. The 1000-cycle run above ends with no element metadata at all, where the tombstone design keeps 1000 tombstones. <a href="https://redis.io/docs/latest/operate/rs/databases/active-active/develop/data-types/sets/">Redis Active-Active sets</a> document the same observed-remove rule: a remove only removes instances it has already seen, and in all other cases the add wins.</p>
+<aside><strong>Warn:</strong> <p>The vector has one entry per replica that ever added, and a replica that leaves still occupies its entry. The survey notes that causality metadata grows linearly with the number of replicas and can limit CRDTs beyond a few hundred replicas. Keep the set of replicas, the actors, small and stable.</p></aside>
+<section><p><strong>Quiz:</strong> In an optimized OR-Set, replica A has vector {A: 3, B: 2} and no triple (x, 2, B). Replica B still has (x, 2, B). After A merges B's state, is x present at A?</p><ol type="A"><li>Yes, because B has it and A does not</li><li>Only if B's vector is also {A: 3, B: 2}</li><li>No: A's vector covers (2, B), so A saw that add and removed it</li><li>It depends on the order of the merge</li></ol><details><summary>Answer</summary><p><strong>No: A's vector covers (2, B), so A saw that add and removed it</strong>. A triple present on one side only is kept if the other side's vector does not cover it. A's v[B] = 2 covers tag 2, so A has seen this add; its absence means A removed it. Merge is commutative, so order does not matter.</p></details></section>
+<section><p><strong>Quiz:</strong> Why can't the original OR-Set simply delete removed pairs instead of tombstoning them?</p><ol type="A"><li>Deleting would break idempotence of add</li><li>Tags would no longer be unique</li><li>Removes would then need consensus</li><li>A later merge with a replica that still has the pair could not tell 'removed here' from 'newly added there', and the element would come back</li></ol><details><summary>Answer</summary><p><strong>A later merge with a replica that still has the pair could not tell 'removed here' from 'newly added there', and the element would come back</strong>. Merge sees a pair on one side only. With a tombstone the answer is clear; without one, the merge must guess. The optimized version replaces per-pair tombstones with a version vector that encodes the same information compactly.</p></details></section>
+<p><a href="/courses/crdts-eventual-consistency/8">← Sets: deciding what a concurrent add and remove mean</a>  ·  <a href="/courses/crdts-eventual-consistency/10">Dots and causal contexts: one recipe for many CRDTs →</a></p>
+</main></div>
+  </body>
+</html>

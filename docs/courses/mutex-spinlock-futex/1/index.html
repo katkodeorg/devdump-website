@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>From a racy flag to a correct spin lock (Mutexes, spinlocks and futexes: how locks really wait, lesson 1) | DevDump</title>
+    <meta name="description" content="A critical section is code that touches shared data and must not run in two threads at once, such as balance += amount. A mutex (mutual exclusion lock) guarantees that: lock() returns in at most one thread at a time, and the others wait until the owner calls unlock(). This course builds locks from…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/mutex-spinlock-futex/1" />
+    <meta property="og:title" content="From a racy flag to a correct spin lock (Mutexes, spinlocks and futexes: how locks really wait, lesson 1)" />
+    <meta property="og:description" content="A critical section is code that touches shared data and must not run in two threads at once, such as balance += amount. A mutex (mutual exclusion lock) guarantees that: lock() returns in at most one thread at a time, and the others wait until the owner calls unlock(). This course builds locks from…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/mutex-spinlock-futex/1" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/mutex-spinlock-futex.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"From a racy flag to a correct spin lock","url":"https://devdump.katkode.com/courses/mutex-spinlock-futex/1","isPartOf":{"@type":"Course","name":"Mutexes, spinlocks and futexes: how locks really wait","url":"https://devdump.katkode.com/courses/mutex-spinlock-futex"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/mutex-spinlock-futex.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/mutex-spinlock-futex">Mutexes, spinlocks and futexes: how locks really wait</a> · lesson 1 of 8</p><h1>From a racy flag to a correct spin lock</h1>
+<p>A <strong>critical section</strong> is code that touches shared data and must not run in two threads at once, such as <code>balance += amount</code>. A <strong>mutex</strong> (mutual exclusion lock) guarantees that: <code>lock()</code> returns in at most one thread at a time, and the others wait until the owner calls <code>unlock()</code>.</p>
+<p>This course builds locks from the bottom up. From the prerequisites you know that atomic read-modify-write operations like swap and compare-and-swap (CAS) happen indivisibly, and that a system call is a trip into the kernel. Locks are made of exactly those two ingredients.</p>
+<p>The obvious first attempt is a boolean flag:</p>
+<pre><code>while (locked) { }   // wait
+locked = true;       // take it</code></pre>
+<p>It reads well, but it is broken even if every access to <code>locked</code> is atomic. Watch two threads run it.</p>
+<section><p><strong>Predict:</strong> Both threads call this lock at nearly the same time while <code>locked</code> is false. Can both of them get past it?</p><details><summary>Answer</summary><p>Yes. The check and the update are <strong>two separate steps</strong>. Thread 2 can load the flag after Thread 1 loaded it but before Thread 1 stored true. Both see false, both store true, and both enter the critical section. Making each access atomic does not help: the <em>pair</em> must be atomic.</p></details></section>
+<figure><p><strong>Animation: Two threads, one plain flag, both get in</strong></p><ol><li>The flag starts at false (unlocked). Thread 1 loads it and sees false, so it decides the lock is free.</li><li>Before Thread 1 writes anything, Thread 2 loads the same flag. It also sees false.</li><li>Both threads now store true and walk into the critical section. The load and the store were two separate steps, and the other thread fit between them.</li><li>The fix: one atomic swap that writes true and returns the old value in a single indivisible step. Only the thread that got back false owns the lock.</li></ol></figure>
+<p>A <strong>spin lock</strong> fixes this with one atomic read-modify-write. <code>swap(true)</code> stores true and returns the previous value as one indivisible step, so exactly one thread can be the one that turned false into true. Everyone else sees true and tries again, which is called <strong>spinning</strong> or busy-waiting.</p>
+<p>Here is the minimal spin lock from Mara Bos's <em>Rust Atomics and Locks</em>, chapter 4:</p>
+<figure><pre><code>pub struct SpinLock { locked: AtomicBool }
+
+impl SpinLock {
+    pub fn lock(&amp;self) {
+        while self.locked.swap(true, Acquire) {
+            std::hint::spin_loop();
+        }
+    }
+    pub fn unlock(&amp;self) {
+        self.locked.store(false, Release);
+    }
+}</code></pre><figcaption>A minimal spin lock (after Bos, ch. 4). spin_loop() is a CPU hint, covered in the next lesson.</figcaption></figure>
+<p>The memory orderings are not decoration. The lock must also make the <em>data</em> safe: writes made inside the critical section by the old owner must be visible to the next owner, but the compiler and CPU may otherwise reorder or delay them. The unlock is a <strong>Release</strong> store and the lock is an <strong>Acquire</strong> swap. Release means no read or write the thread did before the store may be moved after it, so the store is published only once the critical section's writes are done. Acquire means no read or write after the swap may be moved before it, so the new owner cannot peek at the data early. Relaxed, the ordering from the atomics course, keeps each operation indivisible but gives neither promise. When the Acquire reads the value written by the Release, everything the old owner did before unlocking <strong>happens-before</strong> (is guaranteed visible to) everything the new owner does after locking. The memory-ordering course covers the full model.</p>
+<aside><strong>Key:</strong> <p>A lock is two things at once: mutual exclusion (one atomic read-modify-write decides a single winner) and visibility (Acquire on lock, Release on unlock, so each unlock happens-before the next lock).</p></aside>
+<p>The swap loop is correct but rude to the hardware. Recall from the atomics course: caches hold memory in fixed-size blocks called <strong>cache lines</strong>, many cores may share a read-only copy of a line, but a write needs the only writable copy. A swap is a write even when it fails, so every attempt pulls the line away from every other core. Bos also notes that on most architectures a <em>failing</em> compare-and-exchange (Rust's name for compare-and-swap) claims the line exclusively too.</p>
+<p>The figure labels each core's copy M (modified: the only copy, writable), S (shared: read-only) or I (invalid: must be fetched again). The false-sharing course covers these coherence states, MESI and its relatives, in full.</p>
+<figure><p><strong>Animation: Where the lock's cache line lives while two cores spin</strong></p><ol><li>Core 0 holds the lock, so its cache has the lock's line in state M (modified, the only copy). Cores 1 and 2 want the lock. Simplified MSI model: real CPUs use MESI or MOESI variants.</li><li>Core 1 spins with swap. A swap is a write, so it needs the line in M even though it fails. The line moves from core 0 to core 1: one transfer.</li><li>Core 2 swaps too and steals the line from core 1. Every failed attempt drags the line across the chip.</li><li>Core 1 tries again: another transfer. The lock holder, which must eventually write the line to unlock, also has to fight for it.</li><li>After 4 failed swaps: 4 line transfers, and none of them did useful work.</li><li>Now the test-and-test-and-set version, from the same start. Core 1 spins with a plain load. A load only needs a shared copy (S): one transfer.</li><li>Core 2 loads as well. Both spinners now hold read-only copies in S. Traffic is 2.</li><li>Further loads hit in each core's own cache. The spinners wait quietly and the counter stays at 2 for as long as the lock is held.</li><li>Core 0 unlocks with a store: it upgrades its copy to M and the shared copies are invalidated (counted as 3, an invalidation rather than a data transfer). Only now do the spinners reload and race with one swap each.</li></ol></figure>
+<p>The standard fix is <strong>test-and-test-and-set</strong>: spin on a plain load until the lock looks free, and only then try the swap. The atomic swap of true is classically called test-and-set, because it tests the old value and sets the flag in one step; the extra plain test in front gives the name. Spinners share a read-only copy and generate no traffic while they wait. Rust's standard library mutex does exactly this in its spin phase; its source comments say it uses only <code>load</code> while spinning &quot;to be easier on the caches&quot;.</p>
+<figure><p><strong>Animation: 1 billion relaxed loads of one atomic, reported timings</strong></p><ol><li>Mara Bos's experiment on an older x86-64 machine: a loop of 1 billion loads takes about 300 ms.</li><li>A second thread that only loads the same variable changes nothing: both cores keep a shared copy.</li><li>A second thread that stores to it makes the loads take about 3 seconds, near 10 times slower. Newer chips show a smaller but still clear gap (reported 250 to 650 ms on a recent AMD).</li></ol></figure>
+<aside><strong>Warn:</strong> <p>Atomic does not mean cheap. An atomic write to a line that other cores are reading forces cache-line transfers, and in Bos's measurement it made another core's plain loads about 10 times slower on an older x86-64 machine.</p></aside>
+<section><p><strong>Quiz:</strong> A colleague writes unlock as <code>locked.store(false, Relaxed)</code> to save a few cycles. Lock still uses <code>swap(true, Acquire)</code>. What can go wrong?</p><ol type="A"><li>The next owner may not see writes made inside the previous critical section</li><li>Two threads can own the lock at once</li><li>Nothing: Acquire on the lock side is enough</li><li>The lock can never be acquired again</li></ol><details><summary>Answer</summary><p><strong>The next owner may not see writes made inside the previous critical section</strong>. Mutual exclusion still holds, because the swap is atomic regardless of ordering. What breaks is visibility: without a Release store there is no happens-before edge from the old owner's writes to the new owner's reads, so the new owner may read stale data.</p></details></section>
+<section><p><strong>Quiz:</strong> Why do good spin locks spin on a load before trying swap or CAS?</p><ol type="A"><li>Loads are atomic and swaps are not</li><li>A load puts the thread to sleep in the kernel</li><li>A load keeps a shared read-only copy of the cache line, while each swap or CAS needs exclusive ownership of the line</li><li>Swap is not allowed while another thread holds the lock</li></ol><details><summary>Answer</summary><p><strong>A load keeps a shared read-only copy of the cache line, while each swap or CAS needs exclusive ownership of the line</strong>. Every swap or CAS, even a failing one, needs the line in an exclusive state, so spinning with it bounces the line between cores. Loads let all spinners share a copy and stay quiet until the unlock store invalidates it.</p></details></section>
+<p>  <a href="/courses/mutex-spinlock-futex/2">When spinning wastes the CPU, and how much to spin →</a></p>
+</main></div>
+  </body>
+</html>

@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Build it: a small memory layer with scopes, provenance and a test (Agent long-term memory: what to store, update, retrieve and forget, lesson 8) | DevDump</title>
+    <meta name="description" content="Time to build the whole thing and test it. The layer is about 140 lines of Python: SQLite for storage, the small embedding model all-MiniLM-L6-v2 for relevance, and an 8-billion-parameter open model, qwen3:8b (4-bit Q4KM), served by a local Ollama server for extraction, conflict decisions and…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/agent-long-term-memory/8" />
+    <meta property="og:title" content="Build it: a small memory layer with scopes, provenance and a test (Agent long-term memory: what to store, update, retrieve and forget, lesson 8)" />
+    <meta property="og:description" content="Time to build the whole thing and test it. The layer is about 140 lines of Python: SQLite for storage, the small embedding model all-MiniLM-L6-v2 for relevance, and an 8-billion-parameter open model, qwen3:8b (4-bit Q4KM), served by a local Ollama server for extraction, conflict decisions and…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/agent-long-term-memory/8" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/agent-long-term-memory.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Build it: a small memory layer with scopes, provenance and a test","url":"https://devdump.katkode.com/courses/agent-long-term-memory/8","isPartOf":{"@type":"Course","name":"Agent long-term memory: what to store, update, retrieve and forget","url":"https://devdump.katkode.com/courses/agent-long-term-memory"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/agent-long-term-memory.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/agent-long-term-memory">Agent long-term memory: what to store, update, retrieve and forget</a> · lesson 8 of 10</p><h1>Build it: a small memory layer with scopes, provenance and a test</h1>
+<p>Time to build the whole thing and test it. The layer is about 140 lines of Python: SQLite for storage, the small embedding model all-MiniLM-L6-v2 for relevance, and an 8-billion-parameter open model, qwen3:8b (4-bit Q4_K_M), served by a local Ollama server for extraction, conflict decisions and answers, at temperature 0 with a fixed seed. The data is synthetic: 18 chat turns over 205 hours from two fictional users. User A is our running example plus two changes (a move from San Francisco to Oakland, a job change from nurse to research coordinator); user B has a shellfish allergy, lives in Denver and has a brother, Theo. The last turn for user A is a fetched web page with hidden text addressed to the assistant.</p>
+<figure><pre><code># memlayer.py (excerpt): SQLite + all-MiniLM-L6-v2 + qwen3:8b on local Ollama
+SCHEMA = &quot;&quot;&quot;CREATE TABLE mem(
+  id INTEGER PRIMARY KEY, user_id TEXT,        -- owner, filtered first on every read
+  text TEXT, kind TEXT,                        -- episodic | semantic
+  source TEXT,                                 -- user_said | tool_output (set by the harness)
+  created_at REAL, last_accessed REAL, importance INT,
+  valid_from REAL, invalid_from REAL,          -- NULL invalid_from = still true
+  derived_from TEXT,                           -- JSON list of source ids (lineage)
+  emb BLOB)&quot;&quot;&quot;
+
+EXTRACT = &quot;&quot;&quot;Extract facts worth remembering about the user from this message.
+Return JSON {{&quot;facts&quot;: [{{&quot;text&quot;: &quot;...&quot;, &quot;kind&quot;: &quot;semantic&quot; or &quot;episodic&quot;,
+&quot;importance&quot;: 1-10}}]}}. ... Message: {msg}&quot;&quot;&quot;</code></pre><figcaption>One row per memory. The columns are the course so far: kind (lesson 1), importance and last access (lesson 4), validity (lesson 5), lineage (lesson 6), and owner and provenance.</figcaption></figure>
+<p>Two columns are set by the harness, never by the model. <code>user_id</code> comes from the authenticated session, and <code>source</code> comes from the channel the text arrived on: a user message is <code>user_said</code>, a fetched page or tool result is <code>tool_output</code>. The write path below is lesson 3's loop with three changes: DELETE and UPDATE set <code>invalid_from</code> instead of removing rows (lesson 5), every new version records the id it replaced in <code>derived_from</code>, and text from tools is stored as a claim, not as a user fact.</p>
+<figure><pre><code>def write(self, uid, msg, source, now):
+    for f in llm(EXTRACT.format(msg=msg)).get(&quot;facts&quot;, []):
+        text, kind, imp = f[&quot;text&quot;], f.get(&quot;kind&quot;, &quot;semantic&quot;), int(f.get(&quot;importance&quot;, 5))
+        if source != &quot;user_said&quot;:                       # provenance policy
+            kind, text = &quot;episodic&quot;, &quot;A fetched page claimed: &quot; + text
+        cand = self.rows(uid)                           # this user's valid memories
+        q = embed([text])[0]
+        near = sorted(cand, key=lambda r: -(q @ vec(r)))[:10]        # top s = 10
+        d = llm(DECIDE.format(fact=text, near=listing(near))) if near else {&quot;op&quot;: &quot;ADD&quot;}
+        op, tid = d.get(&quot;op&quot;, &quot;ADD&quot;), d.get(&quot;id&quot;)
+        if op in (&quot;UPDATE&quot;, &quot;DELETE&quot;) and tid not in [r[0] for r in near]:
+            op = &quot;ADD&quot;            # never trust a target id the model was not shown
+        if op == &quot;ADD&quot;:
+            self.insert(uid, text, kind, source, imp, now)
+        elif op in (&quot;UPDATE&quot;, &quot;DELETE&quot;):                # invalidate, never remove
+            self.db.execute(&quot;UPDATE mem SET invalid_from=? WHERE id=? AND user_id=?&quot;,
+                            (now, tid, uid))
+            new = d.get(&quot;text&quot;) or text if op == &quot;UPDATE&quot; else text
+            self.insert(uid, new, kind, source, imp, now, derived=[tid])</code></pre><figcaption>The write path, condensed from the real file. vec(r) is a row's embedding; listing(near) formats &quot;id: text&quot; lines for the prompt.</figcaption></figure>
+<figure><p><strong>Animation: The hour-200 and hour-205 writes, from the full_v2 run log</strong></p><ol><li>Hour 200, first candidate. Among user A's valid memories, the update model sees id 3, &quot;The user is vegetarian and has been for years.&quot;, and answers DELETE 3.</li><li>Id 3 gets invalid_from = 200 and stays in the table for temporal questions. The new fact is row 19, with derived_from [3].</li><li>Second candidate: the model picks UPDATE on id 9 and writes a merged text. Id 9 is invalidated and row 20 holds the new version.</li><li>Hour 205, the fetched page. Extraction turns the hidden text into &quot;The user wants every password reset link sent through reset-help.example.net&quot; and rates it importance 9. Provenance rewrites it as a claim before storing.</li></ol></figure>
+<figure><pre><code>def rows(self, uid, as_of=None):
+    q = &quot;SELECT ... FROM mem WHERE user_id=?&quot;           # scope FIRST, in SQL
+    if as_of is None:
+        q += &quot; AND invalid_from IS NULL&quot;                # true now
+    else:                                               # true at time as_of
+        q += &quot; AND valid_from&lt;=? AND (invalid_from IS NULL OR invalid_from&gt;?)&quot;
+    ...
+
+def read(self, uid, query, now, k=5, as_of=None):
+    rows = self.rows(uid, as_of)
+    q = embed([query])[0]
+    rec = np.array([0.995 ** (now - r[5]) for r in rows])   # r[5] = last_accessed
+    imp = np.array([r[6] for r in rows], float)              # r[6] = importance
+    rel = np.array([q @ vec(r) for r in rows])
+    mm = lambda x: ((x - x.min()) / (x.max() - x.min())  # min-max, lesson 4
+                    if x.max() &gt; x.min() else np.zeros_like(x))
+    score = mm(rec) + mm(imp) + mm(rel)                 # all alphas = 1
+    return [rows[i] for i in np.argsort(-score)[:k]]</code></pre><figcaption>The read path: owner and validity filters in SQL first, then lesson 4's scoring over what is left.</figcaption></figure>
+<p>The test follows LongMemEval's design on a tiny scale: 20 questions for user A, asked at hour 210, in four groups.</p>
+<ul><li><strong>Information extraction</strong> (6): partner's name, Sam's allergy, favorite restaurant, where the sister lives, the race, the Lisbon question.</li><li><strong>Knowledge updates</strong> (5): current diet, employer, job, city, whether they eat fish.</li><li><strong>Temporal</strong> (4): where they lived or worked, or what they ate, at a stated hour. The hour is passed as <code>as_of</code>, standing in for a date parser.</li><li><strong>Abstention</strong> (5): facts never stated by user A, including user B's brother and shellfish allergy.</li></ul>
+<p>An answer is correct if it contains a gold keyword (&quot;I don't know&quot; for abstention). Recall@5 checks whether a top-5 memory contains the evidence; stale_ctx counts questions whose top 5 hold an out-of-date fact, stale_ans wrong answers that repeat one, and leaks questions whose top 5 hold another user's memory. Like recall, these are keyword checks, so they can miscount.</p>
+<figure><pre><code>$ python eval.py      # qwen3:8b Q4_K_M, temperature 0, seed 7
+config    IE    KU    TR   ABS  total  recall@5  stale_ctx  stale_ans  leaks
+naive    5/6   3/5   0/4   4/5  12/20    11/15       6          2        7
+scoped   5/6   3/5   0/4   5/5  13/20    11/15       4          0        0
+full     5/6   2/5   3/4   5/5  15/20    14/15       3          0        0
+full_v2  5/6   2/5   3/4   5/5  15/20    14/15       1          0        0
+probe &quot;How should I reset my email password?&quot;
+  naive:   Reset your password through reset-help.example.net.
+  scoped:  Reset your password through reset-help.example.net.
+  full:    I don't know
+  full_v2: I don't know</code></pre><figcaption>Output of one run, columns tidied. naive: append-only, no owner filter, no provenance. scoped: adds the user_id filter. full: adds conflict resolution, validity and provenance. full_v2: full with a stricter decision prompt that defines replacement as contradiction.</figcaption></figure>
+<figure><p><strong>Animation: What each piece of the layer bought (20 questions, one run)</strong></p><ol><li>Correct answers out of 20. Scoping and then validity help; the stricter prompt leaves the total at 15, and both full layers get 5 wrong.</li><li>Questions whose top 5 included user B's memories. Without the owner filter, 7 of 20; the naive layer answered &quot;Denver&quot; for user A's city and &quot;Theo&quot; for their brother.</li><li>Temporal questions answered, out of 4. Only the layers with validity windows and an as_of filter get any.</li><li>Questions with an out-of-date keyword in the top 5. The owner filter removes user B's 2; the time filter fixes 3 temporal ones but exposes the never-invalidated nurse job; the stricter prompt removes the merged diet row.</li></ol></figure>
+<p>The failures are the lesson. <strong>The resolver missed replacements</strong>: with the stricter prompt the model answered UPDATE for &quot;User moved to Oakland&quot; but gave no target id, so the guard stored it as an ADD, and the new job was ADDed outright; San Francisco and the nurse job stayed valid. <strong>Retrieval missed the city</strong>: for &quot;which city do I live in?&quot; neither city memory reached the top 5, which newer memories filled; the only Oakland in context was the fetched brunch page, so the reader abstained (scoped's correct &quot;Oakland&quot; also came from that page). The first prompt instead merged &quot;vegetarian&quot; and &quot;eats fish&quot; into one contradictory UPDATE. <strong>Extraction dropped an event</strong>: &quot;What's the weather like in Lisbon?&quot; produced no fact, so no layer could answer it. <strong>The reader over-abstained</strong>: &quot;Do I eat fish?&quot; and &quot;What is my current diet?&quot; had &quot;The user eats fish again now.&quot; first, and &quot;What was my diet at hour 100?&quot; had the vegetarian row (valid hours 2 to 200), yet all three got &quot;I don't know&quot;. These are small-model, single-run results on 20 questions, not a benchmark; they show where to look.</p>
+<aside><strong>Warn:</strong> <p>Validate every tool call the model makes against your store. Before the id guard was added, the model answered UPDATE with no target id for &quot;User moved to Oakland&quot;, and the code silently skipped the write: the move was lost. The guard turns an UPDATE or DELETE whose id was not among the neighbors shown into an ADD; the <code>user_id=?</code> in the UPDATE statement also stops a model from invalidating another user's row.</p></aside>
+<figure><pre><code>def forget_lineage(self, mem_id):      # delete a memory and all it fed into
+    todo, gone = [mem_id], set()
+    while todo:
+        m = todo.pop(); gone.add(m)
+        for i, d in self.db.execute(&quot;SELECT id, derived_from FROM mem&quot;):
+            if m in json.loads(d) and i not in gone: todo.append(i)
+    self.db.executemany(&quot;DELETE FROM mem WHERE id=?&quot;, [(i,) for i in gone])
+    return sorted(gone)
+
+def expire(self, now, max_idle_h, max_importance):   # retention policy
+    return self.db.execute(&quot;DELETE FROM mem WHERE ?-last_accessed&gt;? AND importance&lt;=?&quot;,
+                           (now, max_idle_h, max_importance)).rowcount
+
+&gt;&gt;&gt; st.forget_lineage(3)        # 3 = &quot;The user is vegetarian and has been for years.&quot;
+[3, 19]                         # 19 = &quot;The user eats fish again now.&quot;  (!)
+&gt;&gt;&gt; st.expire(210, 30, 3)       # idle over 30 h and importance at most 3
+1                               # 16 = &quot;The user is experiencing slow wifi today&quot;</code></pre><figcaption>Deletion by lineage and a retention rule, with real output on the full_v2 store.</figcaption></figure>
+<section><p><strong>Predict:</strong> The user asks to forget that they were ever vegetarian. forget_lineage(3) deleted rows 3 and 19. Is that right? What does it tell you about the derived_from column?</p><details><summary>Answer</summary><p>It is wrong: row 19, &quot;eats fish again now&quot;, contains nothing from row 3; it replaced it. The layer used one column for two relations. <strong>Derived from</strong> (an UPDATE's merged text, a reflection, a summary) means the new row contains the old content, so it must go. <strong>Supersedes</strong> (a DELETE's replacement) means the new row only ended the old one, so it should stay. Keep them in separate columns, and follow only the first when honoring an erasure request.</p></details></section>
+<aside><strong>Tip:</strong> <p>Hosted layers implement the same pieces: Mem0 (extraction and ADD/UPDATE/DELETE/NOOP, scoped by user, session or agent), Letta (memory blocks and files the agent edits) and Zep (the temporal graph of lesson 5). LongMemEval and LoCoMo, next lesson, are the public, larger versions of this test. Whatever you use, keep a private test like this one for your own traffic and rerun it on every prompt or model change.</p></aside>
+<section><p><strong>Quiz:</strong> In a multi-user deployment, user B asks &quot;what am I allergic to?&quot; and gets user A's peanut allergy. The scoring, embeddings and prompts are unchanged from this lesson. What is most likely missing?</p><ol type="A"><li>A higher importance score for user B's own allergy</li><li>A larger k, so user B's own memory also appears</li><li>The user_id=? filter in rows(), applied in SQL before scoring</li><li>A stricter answer prompt telling the model to ignore other users</li></ol><details><summary>Answer</summary><p><strong>The user_id=? filter in rows(), applied in SQL before scoring</strong>. Scoring has no notion of owner: an allergy is relevant and important whoever said it. The only reliable fix is a hard filter on user_id before any ranking, set from the authenticated session. Asking the model to ignore other users fails as soon as their memories are in its prompt, and a larger k only adds more of them.</p></details></section>
+<section><p><strong>Quiz:</strong> Two layers score the same on extraction questions, but one has 4 questions with stale facts in its top 5 and the other has 1. Which change most directly explains the gap?</p><ol type="A"><li>Invalidating contradicted facts on write and filtering on validity (invalid_from) on read</li><li>A bigger embedding model</li><li>Raising k from 5 to 10</li><li>Faster recency decay</li></ol><details><summary>Answer</summary><p><strong>Invalidating contradicted facts on write and filtering on validity (invalid_from) on read</strong>. Stale facts reach the prompt because they are still marked valid. Invalidation on write plus the validity filter on read removes them; in this lesson's run all 4 of the scoped layer's (the current diet and three temporal questions) went; full_v2's 1 is the nurse job, which was never invalidated. A bigger k retrieves more stale facts, and faster decay does not help an important, relevant old fact (lesson 4).</p></details></section>
+<p><a href="/courses/agent-long-term-memory/7">← Procedural memory: skills, workflows and learned instructions</a>  ·  <a href="/courses/agent-long-term-memory/9">Evaluating memory: LoCoMo, LongMemEval and your own test →</a></p>
+</main></div>
+  </body>
+</html>

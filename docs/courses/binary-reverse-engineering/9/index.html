@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Rust binaries: mangled paths, slices and panics (Binary reverse engineering: ARM64, compiled languages and firmware, lesson 9) | DevDump</title>
+    <meta name="description" content="Rust compiles through LLVM to ordinary machine code, but its binaries have a recognisable shape: large (the standard library is linked in), full of bounds checks, and carrying panic messages with source file paths. Malware analysts now meet them regularly, since ransomware such as BlackCat was…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/binary-reverse-engineering/9" />
+    <meta property="og:title" content="Rust binaries: mangled paths, slices and panics (Binary reverse engineering: ARM64, compiled languages and firmware, lesson 9)" />
+    <meta property="og:description" content="Rust compiles through LLVM to ordinary machine code, but its binaries have a recognisable shape: large (the standard library is linked in), full of bounds checks, and carrying panic messages with source file paths. Malware analysts now meet them regularly, since ransomware such as BlackCat was…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/binary-reverse-engineering/9" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/binary-reverse-engineering.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Rust binaries: mangled paths, slices and panics","url":"https://devdump.katkode.com/courses/binary-reverse-engineering/9","isPartOf":{"@type":"Course","name":"Binary reverse engineering: ARM64, compiled languages and firmware","url":"https://devdump.katkode.com/courses/binary-reverse-engineering"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/binary-reverse-engineering.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/binary-reverse-engineering">Binary reverse engineering: ARM64, compiled languages and firmware</a> · lesson 9 of 16</p><h1>Rust binaries: mangled paths, slices and panics</h1>
+<p>Rust compiles through LLVM to ordinary machine code, but its binaries have a recognisable shape: large (the standard library is linked in), full of bounds checks, and carrying panic messages with source file paths. Malware analysts now meet them regularly, since ransomware such as BlackCat was written in Rust.</p>
+<p>Tiny example: <code>scores[i] * 2</code> in Rust is not one load. The compiler first checks <code>i &lt; scores.len()</code>, and if the check fails it calls a panic routine with the index, the length and the source location <code>main.rs:6:5</code>. That location is stored in the binary, and it survives stripping.</p>
+<p><strong>Case: BlackCat, ransomware in Rust (2021 to 2022).</strong> Kaspersky's GReAT (Global Research and Analysis Team) wrote in <a href="https://securelist.com/a-bad-luck-blackcat/106254/">A Bad Luck BlackCat</a> (April 2022) that the group, also called ALPHV, began advertising its ransomware-as-a-service on a Russian underground forum in early December 2021, and that &quot;one of the biggest differences from other ransomware actors is that BlackCat malware is written in Rust&quot;. Because Rust cross-compiles easily, both Windows and Linux samples appeared. The sample they analysed was a 2.94 MB 32-bit Windows executable; they noted that Rust's safety checks, allocations and string handling make disassembly harder, and that applying Rust standard library function signatures in IDA or Ghidra makes full static analysis possible. The joint CISA, FBI and HHS (US Department of Health and Human Services) advisory <a href="https://www.cisa.gov/news-events/cybersecurity-advisories/aa23-353a">AA23-353A</a>, updated in February 2024, reported that the healthcare sector had been the group's most common victim since mid-December 2023.</p>
+<figure><pre><code>use std::env;
+use std::hint::black_box;
+
+#[inline(never)]
+pub fn pick(scores: &amp;[u32], i: usize) -&gt; u32 {
+    scores[i] * 2
+}
+
+#[inline(never)]
+pub fn checksum(data: &amp;[u8]) -&gt; u32 {
+    data.iter().map(|&amp;b| b as u32).sum()
+}
+
+fn main() {
+    let arg = env::args().nth(1).unwrap_or_else(|| String::from(&quot;hello, reverser&quot;));
+    let scores = [10u32, 20, 30];
+    let i = arg.len() % 4;
+    println!(&quot;{} {}&quot;, checksum(arg.as_bytes()), pick(black_box(&amp;scores), black_box(i)));
+}</code></pre><figcaption>main.rs, built with rustc 1.90 -O for aarch64-unknown-linux-musl. black_box stops the optimiser from proving i is in range, so the bounds check stays.</figcaption></figure>
+<figure><pre><code>$ ls -l rmain rmain_stripped
+-rwxr-xr-x  4165128  rmain            # static, with symbols and debug info
+-rwxr-xr-x   462888  rmain_stripped
+$ aarch64-linux-musl-nm rmain | grep -E &quot;4pick|8checksum&quot;
+000000000040494c t _ZN4main4pick17hc4b164e0396f6dd4E
+000000000040497c t _ZN4main8checksum17h9e9d8d91fe373039E
+$ aarch64-linux-musl-nm rmain_v0 | grep -E &quot;4pick|8checksum&quot;      # -C symbol-mangling-version=v0
+000000000040494c t _RNvCsiTHC7ExSeJm_4main4pick
+000000000040497c t _RNvCsiTHC7ExSeJm_4main8checksum
+$ aarch64-linux-musl-strings -n 6 rmain_stripped | grep -c &quot;\.rs&quot;
+118
+$ aarch64-linux-musl-strings -n 6 rmain_stripped | grep &quot;/rustc/&quot; | head -1
+/rustc/1159e78c4747b02ef996e55082b704c09b970588/library/alloc/src/boxed/convert.rs</code></pre><figcaption>Real output. The /rustc/&lt;hash&gt; path names the exact compiler commit (1159e78c4 is rustc 1.90.0).</figcaption></figure>
+<p><strong>Two mangling schemes.</strong> The legacy scheme reuses C++'s <code>_ZN...E</code> form and appends <code>17h</code> plus a 16-hex-digit hash: <code>_ZN4main4pick17hc4b...E</code> is <code>main::pick</code>. The newer <strong>v0</strong> scheme starts with <code>_R</code> and encodes Rust paths, generics and crates properly: <code>_RNvCsiTHC7ExSeJm_4main4pick</code> reads as N (nested path) v (value namespace) inside C (crate root <code>main</code>, with disambiguator <code>siTHC7ExSeJm_</code>), then <code>4pick</code>. The <a href="https://doc.rust-lang.org/rustc/symbol-mangling/index.html">rustc book</a> now describes v0 as the stable scheme, and the <a href="https://github.com/rust-lang/rust/blob/master/RELEASES.md">release notes</a> record that Rust 1.97.0 (July 2026) made it the default. Expect both forms in the wild, depending on the toolchain that built a sample.</p>
+<p><strong>What stripping leaves.</strong> Our stripped binary has no function names, yet <code>strings</code> finds 118 <code>.rs</code> paths: panic locations from the standard library and our own <code>main.rs</code>, plus the compiler commit hash. Builds can shorten such paths with rustc's <code>--remap-path-prefix</code>, but the panic messages themselves remain.</p>
+<figure><pre><code>000000000040494c &lt;_ZN4main4pick17hc4b164e0396f6dd4E&gt;:
+  40494c:  cmp   x2, x1              ; i (x2) vs len (x1)
+  404950:  b.cs  404960              ; unsigned i &gt;= len: panic path
+  404954:  ldr   w8, [x0, x2, lsl #2]; scores[i], 4-byte elements
+  404958:  lsl   w0, w8, #1          ; * 2
+  40495c:  ret
+  404960:  stp   x29, x30, [sp, #-16]!
+  404964:  mov   x29, sp
+  404968:  adrp  x8, 46d000
+  40496c:  add   x8, x8, #0x6a8      ; x8 = 0x46d6a8, a Location struct
+  404970:  mov   x0, x2              ; arg 1: the index
+  404974:  mov   x2, x8              ; arg 3: &amp;Location (x1 is still len)
+  404978:  bl    404258 &lt;_ZN4core9panicking18panic_bounds_check17ha8ef3f7660e030b3E&gt;</code></pre><figcaption>pick: a slice arrives as two registers, pointer in x0 and length in x1, then i in x2. Comments are ours.</figcaption></figure>
+<figure><p><strong>Animation: The slice and the panic Location, decoded from the binary</strong></p><ol><li>A Rust slice &amp;[u32] is a fat pointer: two machine words, data pointer and element count. It travels in two registers, x0 and x1.</li><li>The bounds check compares i with len using b.cs, an unsigned test, so it also rejects any value that would be negative if viewed as signed.</li><li>At 0x46d6a8 the panic Location: a pointer to the file name (0x44c121), its length 7 (&quot;main.rs&quot; is not NUL-terminated), line 6 and column 5.</li><li>Line 6, column 5 of main.rs is exactly the expression that indexes scores[i] and doubles it. Even stripped, each bounds check points the analyst at a source location.</li></ol></figure>
+<figure><pre><code>$ aarch64-linux-musl-objdump -s --start-address=0x46d6a8 --stop-address=0x46d6c0 rmain
+ 46d6a8 21c14400 00000000 07000000 00000000  !.D.............
+ 46d6b8 06000000 05000000                    ........</code></pre><figcaption>Little-endian words: 0x0044c121 (file name pointer), 7 (length), then the 32-bit line 6 and column 5.</figcaption></figure>
+<p>More Rust fingerprints:</p>
+<ul><li><strong>Strings without NUL bytes</strong>: Rust strings are (pointer, length) pairs, so string data is packed back to back. <code>strings</code> output runs messages together, such as <code>RefCell already mutably borrowedindex out of bounds: the len is</code>.</li><li><strong>Monomorphisation</strong>: generic code is compiled once per concrete type, so the same logic appears many times with small differences.</li><li><strong>Vectorised iterators</strong>: our one-line <code>checksum</code> became a SIMD loop with <code>ldp q16, q17</code> and <code>uaddw</code> instructions handling 32 bytes per step, plus scalar tails: 77 instructions in all.</li><li><strong>Calling convention</strong>: Rust functions use Rust's own calling convention, which Ghidra labels <code>__rustcall</code> on x86 (its Rust extension defines it only there, not for our ARM64 builds). Do not assume arguments match the source order exactly.</li></ul>
+<p>Ghidra 12.2 demangles Rust names and printed <code>pick</code> as: <code>if (param_2 &lt;= param_3) { core::panicking::panic_bounds_check(param_3, param_2, &amp;PTR_s_main_rs_0046d6a8); }</code> followed by the load. Read that as: if len &lt;= i, panic; the pointer is the Location.</p>
+<aside><strong>Key:</strong> <p>In Rust binaries, follow the panics. Every <code>panic_bounds_check</code>, <code>unwrap</code> failure and <code>expect</code> message carries a source location or message string. Even when symbols are stripped, cross-references to those strings map functions back to files and lines in the original crate.</p></aside>
+<section><p><strong>Quiz:</strong> In a stripped Rust binary, a function compares x2 with x1 and on <code>b.cs</code> calls a routine that takes x2, x1 and a pointer into .data.rel.ro. What source construct is this?</p><ol type="A"><li>A string comparison</li><li>Indexing a slice: the bounds check calls panic_bounds_check with index, length and a Location</li><li>A heap allocation</li><li>Integer division</li></ol><details><summary>Answer</summary><p><strong>Indexing a slice: the bounds check calls panic_bounds_check with index, length and a Location</strong>. Rust inserts a bounds check for slice indexing. The panic routine receives the index, the length and a pointer to the static Location (file, line, column).</p></details></section>
+<section><p><strong>Quiz:</strong> Why do <code>strings</code> results from Rust and Go binaries often look like several messages glued together?</p><ol type="A"><li>They are encrypted</li><li>strings is buggy on ARM64</li><li>The compiler compresses them</li><li>Their strings are stored as (pointer, length) pairs without NUL terminators, so the data is packed back to back</li></ol><details><summary>Answer</summary><p><strong>Their strings are stored as (pointer, length) pairs without NUL terminators, so the data is packed back to back</strong>. C strings end in a 0 byte, which is what <code>strings</code> uses to split them. Rust and Go store a length instead, so you need the code's (pointer, length) references to know where each string ends.</p></details></section>
+<p><a href="/courses/binary-reverse-engineering/8">← C++ binaries: name mangling, vtables and RTTI</a>  ·  <a href="/courses/binary-reverse-engineering/10">Go binaries: the runtime, stack checks and pclntab →</a></p>
+</main></div>
+  </body>
+</html>

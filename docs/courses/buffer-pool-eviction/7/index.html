@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>2Q, InnoDB midpoint insertion and PostgreSQL ring buffers (Buffer pools and page eviction: CLOCK, LRU-K, 2Q, ARC and S3-FIFO, lesson 7) | DevDump</title>
+    <meta name="description" content="Johnson and Shasha (VLDB 1994, the Very Large Data Bases conference) asked whether LRU-2's benefit could be had at constant cost per access, like LRU. Their answer is 2Q. Instead of cleaning cold pages out of the main buffer, 2Q only admits pages that have proven themselves. The full version keeps…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/buffer-pool-eviction/7" />
+    <meta property="og:title" content="2Q, InnoDB midpoint insertion and PostgreSQL ring buffers (Buffer pools and page eviction: CLOCK, LRU-K, 2Q, ARC and S3-FIFO, lesson 7)" />
+    <meta property="og:description" content="Johnson and Shasha (VLDB 1994, the Very Large Data Bases conference) asked whether LRU-2's benefit could be had at constant cost per access, like LRU. Their answer is 2Q. Instead of cleaning cold pages out of the main buffer, 2Q only admits pages that have proven themselves. The full version keeps…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/buffer-pool-eviction/7" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/buffer-pool-eviction.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"2Q, InnoDB midpoint insertion and PostgreSQL ring buffers","url":"https://devdump.katkode.com/courses/buffer-pool-eviction/7","isPartOf":{"@type":"Course","name":"Buffer pools and page eviction: CLOCK, LRU-K, 2Q, ARC and S3-FIFO","url":"https://devdump.katkode.com/courses/buffer-pool-eviction"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/buffer-pool-eviction.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/buffer-pool-eviction">Buffer pools and page eviction: CLOCK, LRU-K, 2Q, ARC and S3-FIFO</a> · lesson 7 of 11</p><h1>2Q, InnoDB midpoint insertion and PostgreSQL ring buffers</h1>
+<p>Johnson and Shasha (VLDB 1994, the Very Large Data Bases conference) asked whether LRU-2's benefit could be had at constant cost per access, like LRU. Their answer is <strong>2Q</strong>. Instead of cleaning cold pages out of the main buffer, 2Q only <em>admits</em> pages that have proven themselves.</p>
+<p>The full version keeps three queues:</p>
+<ul><li><strong>A1in</strong>: a FIFO of pages seen once recently, holding real pages (at most Kin of them).</li><li><strong>A1out</strong>: a FIFO of <em>identifiers</em> of pages recently paged out of A1in (at most Kout of them). No page data, only a few bytes each.</li><li><strong>Am</strong>: an LRU queue of pages that were referenced again after leaving A1in.</li></ul>
+<p>On a miss for a page in A1out, the page goes to Am. A hit while still in A1in does nothing, because a quick second access may just be a correlated reference. When a frame is needed, 2Q pages out the tail of A1in if A1in is larger than Kin, otherwise the tail of Am.</p>
+<p>The paper's suggested values: Kin = 25% of the page slots, and Kout = identifiers for as many pages as would fit in 50% of the buffer. For a 1000-frame pool that is Kin = 250 pages and Kout = 500 remembered ids.</p>
+<figure><p><strong>Animation: 2Q on 4 frames with Kin = 1, Kout = 2</strong></p><ol><li>A misses and fills a free frame. Every first-time page enters A1in, a FIFO; B, C and D will follow the same way.</li><li>The pool (4 frames) is full. All four pages sit in A1in, which is far above Kin = 1.</li><li>E misses. A1in is over Kin, so its oldest page A is paged out, and only A's identifier goes to A1out. E enters A1in.</li><li>A is requested again. It is a miss, but A is found in A1out: it was reused after leaving, so it is promoted to Am. B is paged out of A1in to make room.</li><li>A scan begins: W enters A1in and pushes C out of A1in.</li><li>X enters A1in; D is paged out, and the oldest id B is dropped because A1out holds at most Kout = 2. Scan pages only ever replace other A1in pages while A1in is over Kin.</li><li>Y enters and E is paged out; again the oldest id (C) is dropped from A1out.</li><li>Z enters. Four scan pages have passed through, yet Am still holds A.</li><li>A hits in Am. 2Q: 1 hit on this string. LRU on the same 4 frames gets 0: the four scan pages pushed A out.</li></ol></figure>
+<aside><strong>Tip:</strong> <p>A1out is cheap memory for a strong signal. Remembering that a page was here recently costs a few bytes, yet it is exactly what lets 2Q (and LRU-K's retained history) recognize the second reference that separates hot pages from one-off reads.</p></aside>
+<p><strong>InnoDB</strong>, MySQL's default storage engine (the layer that stores and caches table data), uses a related idea, midpoint insertion. Its LRU list is split into a <em>new</em> (young) sublist and an <em>old</em> sublist. Pages read from disk are inserted at the head of the old sublist, not at the head of the whole list. The system variable <code>innodb_old_blocks_pct</code> sets the old share; its default in the source is <code>100 * 3 / 8</code>: 100 times 3 is 300, and 300 divided by 8 is 37.5, which integer arithmetic truncates to 37.</p>
+<p>A page in the old sublist is moved to the young end on access only if its first access was at least <code>innodb_old_blocks_time</code> milliseconds ago, default 1000. A scan that touches a page several times in a burst therefore does not promote it.</p>
+<figure><p><strong>Animation: InnoDB midpoint insertion (simplified)</strong></p><ol><li>A new page enters at the midpoint: the head of the old sublist. It never jumps straight to the most-recent end of the whole list.</li><li>Pages of a scan that are not touched again simply drift to the tail of the old sublist and are evicted. The young sublist, where the hot set lives, is untouched.</li><li>A page re-accessed while old is made young only if its first access was at least innodb_old_blocks_time (default 1000 ms) earlier. Rapid repeat reads by one scan do not count.</li></ol></figure>
+<figure><pre><code>/* storage/innobase/include/buf0buf.ic, buf_page_peek_if_too_old (trimmed) */
+if (buf_pool-&gt;freed_page_clock == 0) {
+  /* If eviction has not started yet, do not update the
+  statistics or move blocks in the LRU list. */
+  return false;
+} else if (get_buf_LRU_old_threshold() != std::chrono::seconds::zero() &amp;&amp;
+           bpage-&gt;old) {
+  const auto access_time = buf_page_is_accessed(bpage);   /* first access */
+  if (access_time != std::chrono::steady_clock::time_point{} &amp;&amp;
+      (std::chrono::steady_clock::now() - access_time) &gt;=
+          get_buf_LRU_old_threshold()) {                   /* innodb_old_blocks_time */
+    return true;                                           /* make it young */
+  }
+  buf_pool-&gt;stat.n_pages_not_made_young++;
+  return false;
+} else {
+  /* young page: move it only if it is no longer near the MRU end */
+  return (!buf_page_peek_if_young(bpage));
+}</code></pre><figcaption>From MySQL's buf0buf.ic (trimmed; not run here). An old page is made young only after innodb_old_blocks_time; a young page near the MRU end is not moved at all, so most hits on hot pages change nothing.</figcaption></figure>
+<p><strong>PostgreSQL</strong> keeps clock-sweep for normal access and adds <em>buffer access strategies</em> (ring buffers) for operations that touch many pages once. Its buffer README describes a 256 KB ring for large sequential scans, which is 32 buffers of 8 KB; the scan recycles its own ring instead of flooding <code>shared_buffers</code>, PostgreSQL's name for its main buffer pool (and for the setting that sizes it). Pins through a ring raise <code>usage_count</code> to 1 at most, so ring pages stay easy to evict. Current source can enlarge the scan ring to leave room for asynchronous I/O.</p>
+<p>VACUUM, PostgreSQL's maintenance command that reclaims space left by deleted and updated rows, uses a ring sized by <code>vacuum_buffer_usage_limit</code> (default 2 MB), and bulk writes such as <code>COPY IN</code> (loading many rows at once) use 16 MB, capped at 1/8 of <code>shared_buffers</code>.</p>
+<figure><pre><code>/* freelist.c, GetBufferFromRing (trimmed) */
+if (++strategy-&gt;current &gt;= strategy-&gt;nbuffers)
+    strategy-&gt;current = 0;
+bufnum = strategy-&gt;buffers[strategy-&gt;current];
+if (bufnum == InvalidBuffer)
+    return NULL;              /* slot empty: caller uses clock-sweep, then
+                                 AddBufferToRing fills the slot */
+/* usage_count 0 or 1 is fair game; higher means someone else touched it */
+if (BUF_STATE_GET_REFCOUNT(local_buf_state) != 0
+    || BUF_STATE_GET_USAGECOUNT(local_buf_state) &gt; 1)
+    break;                    /* give the buffer up, get another via clock-sweep */
+
+/* bufmgr.c, PinBuffer (trimmed) */
+if (strategy == NULL)
+{
+    /* Default case: increase usagecount unless already max. */
+    if (BUF_STATE_GET_USAGECOUNT(buf_state) &lt; BM_MAX_USAGE_COUNT)
+        buf_state += BUF_USAGECOUNT_ONE;
+}
+else
+{
+    /* Ring buffers shouldn't evict others from pool.  Thus we
+       don't make usagecount more than 1. */
+    if (BUF_STATE_GET_USAGECOUNT(buf_state) == 0)
+        buf_state += BUF_USAGECOUNT_ONE;
+}</code></pre><figcaption>From PostgreSQL's freelist.c and bufmgr.c (development branch, trimmed; not run here): the ring slot is reused if nobody else touched it, and a pin through a ring never raises usage_count above 1. Lesson 11's lab shows the effect on a real server.</figcaption></figure>
+<p>Dirty pages interact with the ring. If a scan dirties a ring buffer, reusing it would first require flushing WAL, the write-ahead log from the prerequisite course: a dirty page may be written to disk only after the log records describing its change are on disk. To avoid forcing log flushes that often, the scan drops that buffer from the ring and gets a replacement from the normal clock-sweep. The README notes the consequence: for a bulk <code>UPDATE</code> or <code>DELETE</code> that dirties every page, the ring strategy effectively degrades to the normal strategy.</p>
+<p>Who writes dirty pages out ahead of eviction, PostgreSQL's background writer and InnoDB's page cleaners, is the subject of lesson 10.</p>
+<aside><strong>Key:</strong> <p>Real systems combine a cheap recency approximation with a second signal: PostgreSQL uses counts plus per-operation rings, InnoDB uses a two-segment list with a time threshold, and 2Q and LRU-2 use a remembered first reference. The common goal: a page must prove reuse before it can displace the hot set.</p></aside>
+<section><p><strong>Quiz:</strong> In 2Q, a page in A1in is referenced a second time while still in A1in. What happens?</p><ol type="A"><li>Nothing: it stays in A1in, because a quick second reference may be correlated</li><li>It moves to the head of Am, since two references prove it is hot</li><li>Its identifier is copied to A1out</li><li>It is evicted, because A1in only holds pages seen once</li></ol><details><summary>Answer</summary><p><strong>Nothing: it stays in A1in, because a quick second reference may be correlated</strong>. The full 2Q algorithm deliberately ignores hits in A1in. Only a reference after the page has been paged out to A1out, that is after some time has passed, promotes it to Am. This is 2Q's version of LRU-K's correlated reference period.</p></details></section>
+<section><p><strong>Quiz:</strong> A PostgreSQL job runs <code>UPDATE big_table SET flag = true</code> over every row of a table much larger than shared_buffers. Why can it still pollute the buffer pool despite ring buffers?</p><ol type="A"><li>Ring buffers are only used for indexes</li><li>UPDATE always bypasses shared_buffers</li><li>Each ring buffer it uses gets dirtied, and a dirtied scan buffer is dropped from the ring and replaced through normal clock-sweep, so the ring degrades to the normal strategy</li><li>The ring is larger than shared_buffers</li></ol><details><summary>Answer</summary><p><strong>Each ring buffer it uses gets dirtied, and a dirtied scan buffer is dropped from the ring and replaced through normal clock-sweep, so the ring degrades to the normal strategy</strong>. The README says this directly: a scan that modifies every page dirties every ring buffer, and rather than flushing WAL to reuse it, the buffer is discarded from the ring and a replacement comes from the normal clock-sweep. On full pages the new row versions also go to new pages through the normal strategy (lesson 11).</p></details></section>
+<section><p><strong>Quiz:</strong> You are designing a page cache for a key-value store whose workload mixes point lookups with frequent full scans, and you want O(1) work per access. Which policy fits best?</p><ol type="A"><li>Plain LRU</li><li>LRU-2 with a priority queue</li><li>2Q, or a midpoint-insertion LRU like InnoDB's</li><li>CLOCK with one reference bit</li></ol><details><summary>Answer</summary><p><strong>2Q, or a midpoint-insertion LRU like InnoDB's</strong>. Plain LRU and one-bit CLOCK flood on scans. LRU-2 resists scans but costs log N per access for the priority queue. 2Q and midpoint insertion both admit pages to the hot region only after evidence of reuse, at constant cost per access.</p></details></section>
+<p><a href="/courses/buffer-pool-eviction/6">← LRU-K: evict by the K-th most recent reference</a>  ·  <a href="/courses/buffer-pool-eviction/8">Adaptive policies: ARC and LIRS →</a></p>
+</main></div>
+  </body>
+</html>

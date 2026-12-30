@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>The SSD tier, zswap, and running tiering in production (Tiered memory: placing pages across DRAM, CXL and SSD, lesson 7) | DevDump</title>
+    <meta name="description" content="The lowest tier is swap. Pages there are unmapped: an access raises a major page fault, the kernel reads the whole page back, maps it, and only then does the load complete. This is why TPP chose not to use CXL as a swap device. With swap semantics every access to a page on CXL would fault and copy…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/tiered-memory/7" />
+    <meta property="og:title" content="The SSD tier, zswap, and running tiering in production (Tiered memory: placing pages across DRAM, CXL and SSD, lesson 7)" />
+    <meta property="og:description" content="The lowest tier is swap. Pages there are unmapped: an access raises a major page fault, the kernel reads the whole page back, maps it, and only then does the load complete. This is why TPP chose not to use CXL as a swap device. With swap semantics every access to a page on CXL would fault and copy…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/tiered-memory/7" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/tiered-memory.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"The SSD tier, zswap, and running tiering in production","url":"https://devdump.katkode.com/courses/tiered-memory/7","isPartOf":{"@type":"Course","name":"Tiered memory: placing pages across DRAM, CXL and SSD","url":"https://devdump.katkode.com/courses/tiered-memory"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/tiered-memory.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/tiered-memory">Tiered memory: placing pages across DRAM, CXL and SSD</a> · lesson 7 of 9</p><h1>The SSD tier, zswap, and running tiering in production</h1>
+<p>The lowest tier is swap. Pages there are <em>unmapped</em>: an access raises a major page fault, the kernel reads the whole page back, maps it, and only then does the load complete. This is why TPP chose not to use CXL as a swap device. With swap semantics every access to a page on CXL would fault and copy a full page, pushing effective latency far above 200 ns and losing CXL's cache-line load/store access.</p>
+<p><strong>zswap</strong> sits in front of the swap device as a compressed cache in RAM. Pages being swapped out are compressed into a pool; reads that hit the pool avoid device I/O. When the pool reaches its limit (<code>max_pool_percent</code>), zswap evicts entries in LRU order to the backing swap device. Its docs note the main trade: CPU cycles for less swap I/O, which also reduces writes that wear SSDs, while the pool itself takes RAM, so it pays off only when pages compress well.</p>
+<p>How bad is an SSD access in our latency model? Extend it with a fraction $s$ of accesses that must go to SSD-backed swap at cost $L_{ssd}$:</p>
+<figure><pre><code class="language-latex">\bar{L} = (1-s)\,L_f + s\,L_{ssd}</code></pre><figcaption>Simplified: all non-swap accesses hit DRAM at L_f = 100 ns; ignores the CPU cost of handling the fault and of readahead (reading neighbouring swap pages along with the one that faulted).</figcaption></figure>
+<figure><p><strong>Animation: Average access cost when a small share goes to SSD swap</strong></p><ol><li>Baseline: every access hits DRAM at 100 ns.</li><li>One access in a thousand going to swap at 10 to 40 us (the paper's SSD range) adds 10 to 40 ns: averages of 109.9 and 139.9 ns.</li><li>At 1% the average becomes 199, 299 or 499 ns. Compare: putting 100% of accesses on 200 ns CXL gives 200 ns. A tiny swap rate can cost as much as no DRAM at all.</li></ol></figure>
+<aside><strong>Key:</strong> <p>CXL can hold <em>warm</em> data because a miss there costs about 2x DRAM. Swap can only hold <em>cold</em> data because a miss there costs about 100x to 400x. That is why demotion tries CXL first and swap last.</p></aside>
+<p>TPP pairs well with its sibling, <strong>TMO</strong> (Transparent Memory Offloading). TMO runs in user space, watches pressure stall information (PSI), a kernel metric of the share of time tasks spend stalled waiting for memory, and keeps pushing reclaim so truly idle memory leaves RAM; TPP decides <em>which tier</em> the remaining pages live in. The paper calls them complementary layers: TMO removes the cold tail, TPP places the warm and hot pages.</p>
+<figure><p><strong>Animation: TPP paper results: share of accesses served from local DRAM</strong></p><ol><li>From the TPP paper (2:1 DRAM to CXL ratio, CXL emulated by a remote socket). Default Linux served 22% of Web1's accesses locally and 78% of Cache2's.</li><li>With TPP, local share rose to 90% and 91%. Throughput loss versus all-local fell from 16.5% to 0.5% (Web1) and from 2% to 0.4% (Cache2).</li></ol></figure>
+<p>A practical bring-up checklist, using only interfaces described in the kernel docs:</p>
+<ol><li>Check tiers: <code>cat /sys/devices/virtual/memory_tiering/memory_tier*/nodelist</code>. If the CXL node shares a tier with DRAM, fix firmware performance data first.</li><li>Enable demotion: <code>echo 1 &gt; /sys/kernel/mm/numa/demotion_enabled</code>.</li><li>Enable promotion: <code>sysctl kernel.numa_balancing=2</code> (or 3 to also keep normal NUMA balancing).</li><li>Optionally cap promotion with <code>kernel.numa_balancing_promote_rate_limit_MBps</code>.</li><li>Watch <code>/proc/vmstat</code>: <code>pgdemote_*</code>, <code>pgpromote_success</code>, <code>pgpromote_candidate</code>, <code>numa_hint_faults</code>.</li></ol>
+<p>The checklist above is system-wide. To steer one workload, combine it with interfaces you already know or that the kernel docs describe:</p>
+<ul><li><strong>Allocation policy</strong>: <code>numactl --preferred-many=0</code> (MPOL_PREFERRED_MANY, from the NUMA course) asks for DRAM first and falls back elsewhere only when DRAM is short.</li><li><strong>Explicit moves</strong>: <code>move_pages(2)</code> moves chosen pages to chosen nodes; <code>mbind()</code> with <code>MPOL_MF_MOVE</code> moves a range that no longer matches its policy.</li><li><strong>Proactive reclaim per cgroup</strong>: writing a size to a cgroup's <code>memory.reclaim</code> reclaims from that cgroup only. With demotion enabled its DRAM pages are demoted first, counted in <code>pgdemote_proactive</code>.</li><li><strong>Per-cgroup placement</strong>: <code>memory.numa_stat</code> gives each memory type's bytes per node (<code>anon N0=... N1=...</code>).</li></ul>
+<figure><pre><code># Needs NUMA nodes and the cgroup v2 memory controller.
+# Latency-critical service: prefer DRAM node 0 for every allocation.
+numactl --preferred-many=0 ./api-server &amp;
+
+# Assumes the batch job runs in cgroup batch and the service in cgroup api.
+# Batch job: push 20 GiB of its cold memory down.
+echo 20G &gt; /sys/fs/cgroup/batch/memory.reclaim
+
+# Check where each cgroup's anonymous memory sits, per node.
+grep '^anon ' /sys/fs/cgroup/batch/memory.numa_stat
+grep '^anon ' /sys/fs/cgroup/api/memory.numa_stat</code></pre><figcaption>Worked example. The batch job's reclaim demotes its pages to CXL and frees DRAM that the service's preferred-many policy then gets. In proactive reclaim, pages that fail to demote are not then swapped from the DRAM node (a comment in shrink_folio_list()).</figcaption></figure>
+<aside><strong>Warn:</strong> <p>A preferred policy only decides where a page is <em>allocated</em>. Demotion ignores mempolicy, so a service's cold pages can still be demoted, and NUMA balancing only scans memory whose policy allows it (lesson 8), so preferred-many pages that spilled to CXL are not promoted back unless the policy was set with the <code>MPOL_F_NUMA_BALANCING</code> flag.</p></aside>
+<figure><pre><code># Is tiering doing anything?
+grep -E 'pgdemote_kswapd|pgdemote_direct|pgpromote_success|pgpromote_candidate|numa_hint_faults ' /proc/vmstat
+
+# Per-node memory use: is the hot process mostly on node 0?
+numastat -p &lt;pid&gt;</code></pre><figcaption>Sample twice a minute apart and compare deltas; absolute counters since boot hide the current trend.</figcaption></figure>
+<aside><strong>Warn:</strong> <p>Symptoms of thrashing: <code>pgdemote_*</code> and <code>pgpromote_success</code> both climbing fast at the same time. Pages are moving down and back up. Either the hot set is larger than DRAM, or headroom is too small. Migration itself consumes memory bandwidth on both tiers.</p></aside>
+<section><p><strong>Predict:</strong> You see high <code>pgdemote_direct</code> but low <code>pgdemote_kswapd</code>. What does that suggest?</p><details><summary>Answer</summary><p>Demotion is happening mostly in <strong>direct reclaim</strong>: allocating threads hit the min watermark and had to demote pages themselves, adding latency to the requests that allocated. kswapd is not keeping up with the allocation rate. More headroom (a higher <code>watermark_scale_factor</code>, which also widens the promo gap) lets background reclaim start earlier.</p></details></section>
+<section><p><strong>Quiz:</strong> DRAM holds a job's hot pages and CXL is full of warm pages touched every few seconds. Another 50 GB of pages are touched about once per hour. Where should those 50 GB go?</p><ol type="A"><li>SSD swap (with zswap in front): one major fault per page per hour is negligible</li><li>Move warm CXL pages to SSD swap so the hourly pages fit on CXL</li><li>DRAM, by demoting some hot pages to CXL</li><li>Nowhere: tiering cannot help this job</li></ol><details><summary>Answer</summary><p><strong>SSD swap (with zswap in front): one major fault per page per hour is negligible</strong>. Cost is access rate times miss cost. An hourly page pays one 10 to 40 us fault per hour, which is nothing; a warm page on swap would fault every few seconds. The coldest pages belong in the lowest tier.</p></details></section>
+<section><p><strong>Quiz:</strong> Why does TPP not use CXL memory as a fast swap device instead of a NUMA node?</p><ol type="A"><li>Swap cannot be placed on byte-addressable memory</li><li>CXL devices do not support writes</li><li>Swap semantics turn every access into a major fault and a full-page copy, losing CXL's direct cache-line loads</li><li>The kernel cannot migrate pages to CXL</li></ol><details><summary>Answer</summary><p><strong>Swap semantics turn every access into a major fault and a full-page copy, losing CXL's direct cache-line loads</strong>. The value of CXL is that warm pages can be read in place with a load at roughly 2x DRAM latency. Treating it as swap would add a fault and a 4 KiB copy to every access to a swapped page.</p></details></section>
+<p><a href="/courses/tiered-memory/6">← What moving a page costs: migration step by step</a>  ·  <a href="/courses/tiered-memory/8">When bandwidth decides: loaded latency and weighted interleave →</a></p>
+</main></div>
+  </body>
+</html>

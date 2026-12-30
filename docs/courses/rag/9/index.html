@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Building a RAG test set: questions, references, judge checks (Retrieval-augmented generation: the pipeline and its failures, lesson 9) | DevDump</title>
+    <meta name="description" content="Lesson 8 scored one question. One question tells you little: our toy Strategy B fails it at k = 3 but might pass every other question, or fail them all. You need a test set: a list of questions, each with what a correct system should retrieve and say. Barnett et al. call generating realistic…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/rag/9" />
+    <meta property="og:title" content="Building a RAG test set: questions, references, judge checks (Retrieval-augmented generation: the pipeline and its failures, lesson 9)" />
+    <meta property="og:description" content="Lesson 8 scored one question. One question tells you little: our toy Strategy B fails it at k = 3 but might pass every other question, or fail them all. You need a test set: a list of questions, each with what a correct system should retrieve and say. Barnett et al. call generating realistic…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/rag/9" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/rag.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Building a RAG test set: questions, references, judge checks","url":"https://devdump.katkode.com/courses/rag/9","isPartOf":{"@type":"Course","name":"Retrieval-augmented generation: the pipeline and its failures","url":"https://devdump.katkode.com/courses/rag"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/rag.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/rag">Retrieval-augmented generation: the pipeline and its failures</a> · lesson 9 of 12</p><h1>Building a RAG test set: questions, references, judge checks</h1>
+<p>Lesson 8 scored one question. One question tells you little: our toy Strategy B fails it at k = 3 but might pass every other question, or fail them all. You need a <strong>test set</strong>: a list of questions, each with what a correct system should retrieve and say. Barnett et al. call generating realistic domain-relevant questions and answers an open problem and say validation is only really feasible during operation. So build a small set now, and grow it from real traffic.</p>
+<p>Where questions come from, best first:</p>
+<ol><li><strong>Real logged queries</strong>, with the chunks that answer them marked by someone who knows the documents. They have users' words, typos and vague phrasing.</li><li><strong>Hand-written golden questions</strong> with a reference answer and the chunk ids that support it, written before launch.</li><li><strong>Synthetic questions</strong>: an LLM reads sampled chunks and writes questions about them. The Ragas library builds a knowledge graph from your documents and, by default, splits its questions equally between single-hop specific, multi-hop abstract and multi-hop specific ones (among those the graph supports). ARES generates synthetic questions too, and keeps only those that retrieve the passage they were written from as the top result.</li></ol>
+<p>Cover the cases that break RAG, not just the easy ones:</p>
+<ul><li><strong>Single fact</strong>, one chunk answers it.</li><li><strong>Multi-fact or multi-document</strong>, such as our main question, or one comparing vacation and sick-day carry-over.</li><li><strong>Paraphrase</strong>: the user's words differ from the document's (<em>main carer</em> for <em>primary caregiver</em>).</li><li><strong>Unanswerable</strong> (FP 1): nothing in the corpus answers it, and the correct output is <em>I do not know</em>. Without these you cannot measure abstention.</li><li><strong>Freshness</strong>: questions whose answer changed in the newest version of a document (lesson 4).</li></ul>
+<p>For each question store the facts or chunk ids that a good context must contain, plus a reference answer.</p>
+<figure><pre><code>TESTSET = [  # (id, question, facts a chunk must contain, kind)
+ (&quot;q01&quot;, &quot;How long is parental leave for a secondary caregiver, and who&quot;
+         &quot; approves the leave request?&quot;,
+         [&quot;secondary caregiver receives 6 weeks&quot;, &quot;People team, who approve&quot;], &quot;multi-fact&quot;),
+ (&quot;q02&quot;, &quot;How many weeks does the primary caregiver receive?&quot;,
+         [&quot;primary caregiver receives 16 weeks&quot;], &quot;copies the wording&quot;),
+ (&quot;q08&quot;, &quot;Up to what amount can a team manager approve expenses?&quot;,
+         [&quot;approve expenses up to 500&quot;], &quot;single&quot;),
+ (&quot;q09&quot;, &quot;How many days a week can I work from home?&quot;, [&quot;3 days a week&quot;], &quot;paraphrase&quot;),
+ (&quot;q10&quot;, &quot;My partner just had a baby and I am not the main carer. How much&quot;
+         &quot; time off do I get?&quot;, [&quot;secondary caregiver receives 6 weeks&quot;], &quot;paraphrase&quot;),
+ (&quot;q11&quot;, &quot;Is there paid bereavement leave?&quot;, [], &quot;unanswerable: expect I do not know&quot;),
+ (&quot;q12&quot;, &quot;Which carries over to next year: unused vacation days or unused sick days?&quot;,
+         [&quot;5 unused days carry over&quot;, &quot;Sick days do not carry over&quot;], &quot;two documents&quot;),
+ # ... 12 in all
+]
+
+def recall_at_k(ranked_chunks, facts, k):   # share of facts found in the top k
+    found = {f for c in ranked_chunks[:k] for f in facts if f.lower() in c.lower()}
+    return len(found) / len(facts)
+
+def reciprocal_rank(ranked_chunks, facts):  # 1 / rank of first chunk with any fact
+    for r, c in enumerate(ranked_chunks, 1):
+        if any(f.lower() in c.lower() for f in facts): return 1 / r
+    return 0.0</code></pre><figcaption>Seven of the 12 questions. The other five are single facts: 20 vacation days, 5 days carry over, the manager approves vacation, 10 sick days, the sick note. Each fact is a phrase copied from its document; a chunk covers a fact if it contains it, so labels survive new chunk boundaries.</figcaption></figure>
+<p>Two retrieval metrics, defined here on facts rather than chunk ids (<em>Search evaluation basics</em>, not a prerequisite of this course, covers them in depth). <strong>Recall@k</strong> here is the share of a question's needed facts found somewhere in the top k chunks; for a two-fact question it can be 0, 0.5 or 1. <strong>MRR</strong> (mean reciprocal rank) averages 1 over the rank of the first chunk that holds any needed fact, so 1 means the first hit is useful and 0.25 means the first useful chunk is 4th. Unanswerable questions have no facts, so they are left out of both and scored on abstention instead. We ran the 11 answerable questions through five retrievers.</p>
+<figure><p><strong>Animation: 11 answerable Northwind questions, five retrievers</strong></p><ol><li>Recall@1. Whole documents (A) win at k = 1 because one chunk holds a whole policy. Plain toy windows (B) do worst: 0.682.</li><li>Recall@3. The title prefix lifts toy B from 0.864 to 0.909, and MiniLM B with titles reaches 0.955. Most questions are easy; the averages are decided by q01, q08, q10 and q12.</li><li>Recall@5. Toy A and MiniLM B + title find every fact. Both toy B variants stay at 0.909 because of one question, q10, the paraphrase, which no word-count retriever can match.</li><li>MRR. MiniLM puts a useful chunk first more often (0.955) than any toy variant. Toy A's 1.0 recall@5 hides a 0.25 reciprocal rank on q10: its useful document was 4th.</li></ol></figure>
+<section><p><strong>Predict:</strong> The toy B retriever finds the 6 weeks chunk at rank 1 for <em>How many weeks does a secondary caregiver receive?</em> What happens for the user's version, <em>My partner just had a baby and I am not the main carer. How much time off do I get?</em></p><details><summary>Answer</summary><p><strong>It scores 0.</strong> D1.3 shares no word with the user's version (baby, carer and time off never appear in it), so its cosine is 0 and it ranks below five chunks that share one stray word. The synthetic-style question copies the document's own words (secondary caregiver receive weeks) and scores 0.645. This is the bias of synthetic test sets: questions written from a chunk reuse its wording, so they overstate how well retrieval will work on real users. MiniLM put D1.3 first for the user's version (0.599) and second for the synthetic one, just behind D1.2, which also mentions caregivers.</p></details></section>
+<p><strong>Generation side.</strong> We ran the full pipeline of lesson 7 (MiniLM with title prefixes, 60-word budget, qwen3:8b) on all 12 questions. It answered the 11 answerable ones correctly and, for q11, said the sources do not mention bereavement leave. The 16 answer sentences were all supported by their contexts, so faithfulness was 1.0 everywhere. One answer still had a citation problem: for q12 it cited D2.2 and D3.1, but the sick-day rule is in D3.2, which was also in the prompt. Faithfulness checks the whole context and passed; ALCE citation recall checks only the cited chunks and would fail it. Measure both.</p>
+<p><strong>Calibrate the judge before you trust it.</strong> An LLM judge is a model whose errors you must measure. Label a set by hand, run the judge on it, and count agreements. ARES does this at scale: it fine-tunes small judges on synthetic positives and negatives (its strong negatives include contradictory answers written by an LLM), then uses about 150 or more human-labeled examples with prediction-powered inference (PPI), a statistical method that combines the judge's labels on many examples with human labels on a few to put a confidence interval on each score.</p>
+<p>We built a 30-statement set: the 16 real answer sentences (all supported) plus 14 corrupted ones we wrote by changing a number, swapping who approves, or adding a claim no source makes. Then we asked qwen3:8b, as a judge, whether each was supported by its question's context.</p>
+<figure><p><strong>Animation: Judge (qwen3:8b) vs hand labels, 30 statements</strong></p><ol><li>28 of 30 agree. 15 real sentences judged supported and 13 of 14 corrupted ones caught, including 8 weeks, 25 days, 18 months and the manager approving parental leave.</li><li>The dangerous error: Finance approves expenses up to 500 dollars, a swapped role, judged supported. The context says team managers approve up to 500 and finance reviews larger amounts.</li><li>The other miss is our splitting artifact: This policy is also mentioned in source [5] lost its meaning once [5] was stripped, and the judge called it unsupported. Clean statement splitting matters as much as the judge.</li></ol></figure>
+<aside><strong>Warn:</strong> <p>Thirty statements is a spot check, not a measurement: one more miss would move agreement by over 3 points. Note which kinds of error the judge misses (here, swapped roles) and add more cases of that kind. <em>LLM-as-judge for relevance labeling</em> and <em>Evaluating generated text</em> cover agreement statistics, judge biases and significance tests; this course does not repeat them.</p></aside>
+<aside><strong>Key:</strong> <p>A RAG test set needs questions with labeled facts or chunks, including paraphrases, multi-document and unanswerable cases; retrieval metrics (recall@k, MRR) and generation metrics (faithfulness, citation quality) computed on it; and a judge whose agreement with hand labels you have measured on your own data.</p></aside>
+<section><p><strong>Quiz:</strong> Your synthetic test set gives recall@5 of 0.95, but users complain the assistant cannot find answers. What is the most likely bias?</p><ol type="A"><li>Recall@5 is computed wrongly when k is odd</li><li>The test set has too many unanswerable questions</li><li>The embedding model is overfit to the test set</li><li>Synthetic questions reuse the wording of the chunk they came from, so they match far better than real users' phrasing</li></ol><details><summary>Answer</summary><p><strong>Synthetic questions reuse the wording of the chunk they came from, so they match far better than real users' phrasing</strong>. An LLM writing questions from a chunk borrows its terms (secondary caregiver, carry over), which retrievers match easily. Real users write main carer and time off. In our run the copy-the-wording question ranked D1.3 first for the toy retriever, while the user's version scored 0 for it. Add real logged queries and paraphrases.</p></details></section>
+<section><p><strong>Quiz:</strong> For q12 the answer is faithful to the context, but its citations point to D2.2 and D3.1, while the sick-day rule is in D3.2, also in the prompt. Which metric catches this?</p><ol type="A"><li>Context recall</li><li>ALCE citation recall, since the cited passages together do not entail the statement</li><li>Faithfulness, since the statement is wrong</li><li>MRR, since the relevant chunk was ranked low</li></ol><details><summary>Answer</summary><p><strong>ALCE citation recall, since the cited passages together do not entail the statement</strong>. Faithfulness compares the statement with the whole context, which contains D3.2, so it passes. Citation recall checks whether the cited passages, D2.2 plus D3.1, entail the statement; D3.1 ends at Sick days and never says they do not carry over, so it fails. Context recall and MRR are retrieval metrics and were fine.</p></details></section>
+<p><a href="/courses/rag/8">← Evaluating retrieval and generation separately</a>  ·  <a href="/courses/rag/10">The seven failure points and how to debug them →</a></p>
+</main></div>
+  </body>
+</html>

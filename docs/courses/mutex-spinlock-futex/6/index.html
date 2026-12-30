@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Waiting for a condition: condition variables and reader-writer locks (Mutexes, spinlocks and futexes: how locks really wait, lesson 6) | DevDump</title>
+    <meta name="description" content="A mutex makes threads take turns. Often a thread must instead wait until some state changes: a consumer waits until a queue is non-empty. A condition variable does this. wait(mutex) releases the mutex and sleeps, then relocks before returning; notifyone wakes one waiter and notifyall wakes them…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/mutex-spinlock-futex/6" />
+    <meta property="og:title" content="Waiting for a condition: condition variables and reader-writer locks (Mutexes, spinlocks and futexes: how locks really wait, lesson 6)" />
+    <meta property="og:description" content="A mutex makes threads take turns. Often a thread must instead wait until some state changes: a consumer waits until a queue is non-empty. A condition variable does this. wait(mutex) releases the mutex and sleeps, then relocks before returning; notifyone wakes one waiter and notifyall wakes them…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/mutex-spinlock-futex/6" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/mutex-spinlock-futex.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Waiting for a condition: condition variables and reader-writer locks","url":"https://devdump.katkode.com/courses/mutex-spinlock-futex/6","isPartOf":{"@type":"Course","name":"Mutexes, spinlocks and futexes: how locks really wait","url":"https://devdump.katkode.com/courses/mutex-spinlock-futex"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/mutex-spinlock-futex.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/mutex-spinlock-futex">Mutexes, spinlocks and futexes: how locks really wait</a> · lesson 6 of 8</p><h1>Waiting for a condition: condition variables and reader-writer locks</h1>
+<p>A mutex makes threads take turns. Often a thread must instead wait until some state changes: a consumer waits until a queue is non-empty. A <strong>condition variable</strong> does this. <code>wait(mutex)</code> releases the mutex and sleeps, then relocks before returning; <code>notify_one</code> wakes one waiter and <code>notify_all</code> wakes them all. The OSTEP course covered how to use one; this lesson builds one on a futex, following Bos chapter 9, and then builds a reader-writer lock the same way.</p>
+<p>The danger is the lost wake-up from lesson 4 in a new form. The waiter must give up the mutex and then sleep, and a notify that lands between the two must not be lost. The queue itself cannot be the futex word, because it is protected by the mutex, not by atomics.</p>
+<p>Bos's trick: make the condition variable a 32-bit counter that every notify changes. <code>wait</code> reads the counter <em>before</em> unlocking the mutex, unlocks, then calls FUTEX_WAIT with the value it read. If any notify happened after the unlock, the counter differs and the wait returns at once. Rust's standard library condition variable on Linux is this design (<a href="https://github.com/rust-lang/rust/blob/master/library/std/src/sys/sync/condvar/futex.rs">futex.rs</a>).</p>
+<figure><pre><code>pub struct Condvar { counter: AtomicU32 }
+
+impl Condvar {
+    pub fn notify_one(&amp;self) {
+        self.counter.fetch_add(1, Relaxed);   // every notify changes it
+        wake_one(&amp;self.counter);
+    }
+    pub fn notify_all(&amp;self) {
+        self.counter.fetch_add(1, Relaxed);
+        wake_all(&amp;self.counter);
+    }
+    pub fn wait&lt;'a, T&gt;(&amp;self, guard: MutexGuard&lt;'a, T&gt;) -&gt; MutexGuard&lt;'a, T&gt; {
+        let counter_value = self.counter.load(Relaxed); // before unlocking
+        let mutex = guard.mutex;
+        drop(guard);                                    // unlock
+        wait(&amp;self.counter, counter_value);  // sleeps only if unchanged
+        mutex.lock()
+    }
+}</code></pre><figcaption>Bos's minimal condition variable (Rust Atomics and Locks, ch. 9). wait and wake_one/wake_all are the futex-style calls.</figcaption></figure>
+<figure><p><strong>Animation: The notify that slips in before the sleep</strong></p><ol><li>The consumer holds the mutex, sees the queue empty and decides to wait. Still holding the mutex, it reads the condition variable's counter: 7.</li><li>It unlocks the mutex. Before it reaches the kernel, the producer locks the mutex, pushes an item and unlocks.</li><li>The producer notifies: the counter goes from 7 to 8, and FUTEX_WAKE finds nobody asleep yet. With a plain sleep and wake, this signal would now be lost.</li><li>The consumer calls FUTEX_WAIT(&amp;counter, 7). The kernel rereads 8, which is not 7, so it returns at once. The consumer relocks the mutex and finds the item.</li></ol></figure>
+<p>Why is Relaxed enough for the counter? The waiter reads it while holding the mutex, and a notifier changes the data under the same mutex before notifying, so the mutex's happens-before edge guarantees the waiter's read sees the value from <em>before</em> that notify's increment. Whether the later FUTEX_WAIT sees 7 or 8 does not matter: the kernel compares and blocks atomically, so it either refuses to sleep or sleeps in time to be woken. (Acquire and release themselves are the memory-ordering course's topic.)</p>
+<aside><strong>Key:</strong> <p>A condition variable never stores &quot;a signal happened&quot;. It stores a counter that changes on every notify, read while the mutex is held and passed as FUTEX_WAIT's expected value. Any notify after that moment changes the counter, so it cannot be lost.</p></aside>
+<p>Returning from <code>wait</code> does not mean the condition holds. The futex wait can return spuriously. Bos also points out that a notify landing while one waiter sits between its load and its sleep stops that waiter from sleeping <em>and</em> wakes a second one. And between waking and relocking, another thread can take the item. So callers always loop: <code>while (queue empty) wait(...)</code>, the rule from OSTEP.</p>
+<p>To see how often this happens, the same design was written in C on macOS's futex-like <code>os_sync_wait_on_address</code>, which Apple's header describes as an atomic compare-and-wait meant for building condition variables and semaphores. One producer pushed 200,000 items to two consumers. In 5 runs, between 4,409 and 7,361 of the 83,213 to 91,474 returns from wait (about 5 to 9 percent; the share moves with machine load) found the queue still empty. Every item was consumed every time.</p>
+<figure><pre><code>// The same condition variable in C on macOS's os_sync_wait_on_address
+typedef struct { atomic_uint c; } cond_t;
+
+static void cwait(cond_t *cv, mutex_t *m) {
+  uint32_t v = atomic_load_explicit(&amp;cv-&gt;c, memory_order_relaxed); // under m
+  munlock(m);
+  os_sync_wait_on_address(&amp;cv-&gt;c, v, 4, OS_SYNC_WAIT_ON_ADDRESS_NONE);
+  mlock(m);
+}
+static void cnotify_one(cond_t *cv) {
+  atomic_fetch_add_explicit(&amp;cv-&gt;c, 1, memory_order_relaxed);
+  os_sync_wake_by_address_any(&amp;cv-&gt;c, 4, OS_SYNC_WAKE_BY_ADDRESS_NONE);
+}
+
+// consumer: the loop is required
+mlock(&amp;M);
+while (items == 0) { waits++; cwait(&amp;NOT_EMPTY, &amp;M); if (items == 0) empty_returns++; }
+items--;
+munlock(&amp;M);</code></pre><figcaption>The C port used for the measurement; mutex_t, mlock and munlock are lesson 5's three-state mutex on the same call. With if instead of while, each of those thousands of empty returns would pop from an empty queue.</figcaption></figure>
+<section><p><strong>Quiz:</strong> Spot the bug: <code>lock(m); if (queue_empty()) wait(cv, m); item = pop(); unlock(m);</code> with two consumer threads.</p><ol type="A"><li>Nothing: wait relocks the mutex before returning</li><li>notify_one must be called while holding the mutex</li><li>wait can return while the queue is still empty (a spurious or stolen wake-up), and pop then runs on an empty queue</li><li>The counter can overflow after 4 billion notifies</li></ol><details><summary>Answer</summary><p><strong>wait can return while the queue is still empty (a spurious or stolen wake-up), and pop then runs on an empty queue</strong>. wait returning only means &quot;look again&quot;. Another consumer may have taken the item between the wake-up and the relock, or the wait returned spuriously. The fix is while instead of if. The counter overflow is real but negligible: it needs exactly 2^32 missed notifies in a tiny window.</p></details></section>
+<p><code>notify_all</code> has its own cost. All the woken waiters immediately try to lock the same mutex, one wins and the rest block again: the <strong>thundering herd</strong>. Linux's <code>FUTEX_CMP_REQUEUE</code> avoids it. It checks that the condvar's futex word still holds an expected value (if not, it fails with EAGAIN), wakes at most <code>val</code> waiters (typically 0 or 1), and moves up to <code>val2</code> of the rest onto the wait queue of a second futex word, the mutex's, without waking them. It arrived in Linux 2.6.7 as a replacement for the older <code>FUTEX_REQUEUE</code>, because the value check closes races.</p>
+<figure><p><strong>Animation: notify_all: wake the herd, or requeue it</strong></p><ol><li>Three threads, W1 to W3, sleep on the condition variable's futex word. The mutex is free and its futex queue is empty.</li><li>FUTEX_WAKE with INT_MAX wakes all three. They race for the mutex; one wins and two block on the mutex's futex at once. Three wake-ups, two wasted: the thundering herd.</li><li>FUTEX_CMP_REQUEUE instead: check the condvar word still holds the expected value, wake 1 waiter, and move the rest onto the mutex's queue without waking them.</li><li>When W1 unlocks the mutex, the mutex's normal unlock wakes W2, and later W3. Each thread wakes once, exactly when it can get the lock.</li></ol></figure>
+<aside><strong>Warn:</strong> <p>Requeueing is subtle. A requeued thread later wakes from the mutex's futex, so it must lock with state 2 (&quot;maybe waiters&quot;), not the normal path, or it can strand the next sleeper; and the condvar must know which mutex its waiters use. Many skip it: glibc's current <a href="https://github.com/bminor/glibc/blob/master/nptl/pthread_cond_broadcast.c">pthread_cond_broadcast</a> just calls futex_wake with INT_MAX, as does Rust's notify_all.</p></aside>
+<p>A <strong>reader-writer lock</strong> (rwlock) lets many readers hold it at once, or one writer alone. Bos's minimal version is one 32-bit state: the number of readers, or <code>u32::MAX</code> when write-locked. A reader CASes the state from s to s + 1 unless it is MAX, in which case it waits on the word. A writer CASes 0 to MAX, otherwise it waits with the value it saw. The last reader out (1 to 0) wakes one writer; a writer's unlock wakes everyone, since it cannot tell waiting readers from writers.</p>
+<p>The flaw: if readers keep overlapping, the count never reaches 0 and a writer waits forever. This is <strong>writer starvation</strong>.</p>
+<p>Bos's fix stores twice the reader count plus 1 if a writer is waiting. New readers may enter only while the state is even. A waiting writer makes it odd, so new readers queue up, the current ones drain, and the last one out (3 to 1) wakes the writer. The writer sleeps on a separate <code>writer_wake_counter</code>, so the reader count changing does not keep waking it.</p>
+<figure><p><strong>Animation: Writer-waiting bit: state = 2 x readers, plus 1 if a writer waits</strong></p><ol><li>Bos's starvation-free version. State 0: unlocked. Even states let readers in; odd states make new readers wait. Write-locked is u32::MAX, shown as MAX.</li><li>R1 and R2 read-lock: each CAS adds 2, so the state goes 0 to 2 to 4. Two readers hold the lock at once.</li><li>Writer W arrives. State 4 is above 1, so W cannot lock yet. It sets the low bit, 4 to 5, then sleeps on a separate writer_wake_counter.</li><li>R1 unlocks (5 to 3) and at once wants to read again. State 3 is odd, so R1 must wait. In the naive lock it would walk straight back in.</li><li>R2 unlocks: its fetch_sub sees 3 and leaves 1, so it was the last reader with a writer waiting. It bumps writer_wake_counter and wakes W.</li><li>W changes 1 to MAX and owns the lock. R1 keeps waiting.</li><li>W unlocks: it stores 0, bumps writer_wake_counter for any other writer and wakes all waiters on the state. R1 reads again: 0 to 2.</li></ol></figure>
+<p>Both versions were ported to C on <code>os_sync_wait_on_address</code> and tested with three reader threads that hold the read lock for a short spin and immediately take it again, so their holds overlap, and a writer that arrives after 20 ms. Five runs of each. These ports are for teaching: Apple's header recommends os_unfair_lock or pthread mutexes for real locks, because os_sync_wait_on_address gives no priority-inversion avoidance.</p>
+<figure><p><strong>Animation: Time for a writer to get in while 3 readers overlap</strong></p><ol><li>Five runs each. Naive: in every run the writer was still waiting when the test stopped the readers at 1,000 ms. With the bit, it got in within 2 ms every time (the test polls every millisecond).</li></ol></figure>
+<p>One more futex tool: Linux 5.16 added <code>futex_waitv</code>, which waits on several futex words at once (up to <code>FUTEX_WAITV_MAX</code>). It checks every word against its expected value, failing with EAGAIN on any mismatch, then sleeps until any one of them is woken and returns the index of one woken entry. It lets a thread wait for &quot;whichever of these changes first&quot; without one thread per word. Newer kernels also offer standalone <code>futex_wait</code>, <code>futex_wake</code> and <code>futex_requeue</code> system calls (the futex2 interface, with flags for the word's size and NUMA node); the classic <code>futex()</code> call is still what glibc and Rust use.</p>
+<section><p><strong>Quiz:</strong> Readers R1 and R2 hold a reader-writer lock and writer W is waiting. Reader R3 now arrives. Under Bos's naive design and under the writer-waiting-bit design, does R3 get in before W?</p><ol type="A"><li>Naive: yes, R3 joins at once. Writer-bit: no, the state is odd, so R3 waits until W has had its turn</li><li>Both: yes, readers never wait for writers</li><li>Both: no, a waiting writer always blocks new readers</li><li>Naive: no. Writer-bit: yes</li></ol><details><summary>Answer</summary><p><strong>Naive: yes, R3 joins at once. Writer-bit: no, the state is odd, so R3 waits until W has had its turn</strong>. The naive state is just a reader count, and a reader only waits on MAX, so R3 increments 2 to 3 and joins, which is how a stream of readers starves W. With the bit, W made the state odd (2 x 2 + 1 = 5), and readers may only enter on even states.</p></details></section>
+<p><a href="/courses/mutex-spinlock-futex/5">← Building a mutex on a futex: the three-state lock</a>  ·  <a href="/courses/mutex-spinlock-futex/7">Locks in real systems: kernels, priorities and choices →</a></p>
+</main></div>
+  </body>
+</html>

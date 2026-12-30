@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>How programs talk to drivers: device objects, IRPs and IOCTLs (Windows kernel and driver security: BYOVD and kernel hardening, lesson 2) | DevDump</title>
+    <meta name="description" content="Plain idea. The fan app cannot call a function inside the driver directly; kernel code lives behind the boundary. Instead it opens a named object that the driver created, and sends it numbered requests. Tiny example: the app opens \\.\ToyFan and asks for request number 0x80016000, meaning &quot;read…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/kernel-driver-security/2" />
+    <meta property="og:title" content="How programs talk to drivers: device objects, IRPs and IOCTLs (Windows kernel and driver security: BYOVD and kernel hardening, lesson 2)" />
+    <meta property="og:description" content="Plain idea. The fan app cannot call a function inside the driver directly; kernel code lives behind the boundary. Instead it opens a named object that the driver created, and sends it numbered requests. Tiny example: the app opens \\.\ToyFan and asks for request number 0x80016000, meaning &quot;read…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/kernel-driver-security/2" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/kernel-driver-security.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"How programs talk to drivers: device objects, IRPs and IOCTLs","url":"https://devdump.katkode.com/courses/kernel-driver-security/2","isPartOf":{"@type":"Course","name":"Windows kernel and driver security: BYOVD and kernel hardening","url":"https://devdump.katkode.com/courses/kernel-driver-security"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/kernel-driver-security.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/kernel-driver-security">Windows kernel and driver security: BYOVD and kernel hardening</a> · lesson 2 of 16</p><h1>How programs talk to drivers: device objects, IRPs and IOCTLs</h1>
+<p><strong>Plain idea.</strong> The fan app cannot call a function inside the driver directly; kernel code lives behind the boundary. Instead it opens a named object that the driver created, and sends it numbered requests. Tiny example: the app opens <code>\\.\ToyFan</code> and asks for request number <code>0x80016000</code>, meaning &quot;read the fan speed&quot;. <strong>ToyFan</strong> is a made-up driver from Fabrikam, the fictional company Microsoft uses in its own documentation; we use it throughout this course.</p>
+<p>Three terms, each defined once:</p>
+<ul><li>A <strong>device object</strong> is the kernel object a driver creates to receive requests. It has a name such as <code>\Device\ToyFan</code>, a symbolic link that user mode can open, and a <strong>security descriptor</strong> that says who may open it (the access check from <em>Windows for security</em>).</li><li>An <strong>IRP</strong> (I/O request packet) is the structure the <strong>I/O manager</strong>, the part of the kernel that routes I/O, builds for every request and hands to the driver.</li><li>An <strong>IOCTL</strong> (input/output control) is a 32-bit request code for device-specific operations, sent by user mode with <code>DeviceIoControl</code> and delivered to the driver as an <code>IRP_MJ_DEVICE_CONTROL</code> request.</li></ul>
+<figure><p><strong>Animation: One IOCTL from an app to ToyFan and back</strong></p><ol><li>The app opens the device. The I/O manager runs the normal access check: the caller's token against the device object's security descriptor. Only then does the app get a handle.</li><li>The app sends IOCTL 0x80016000. Its Access bits say READ_DATA, and this handle was granted read, so the I/O manager builds an IRP and calls the driver's dispatch routine.</li><li>The driver reads the hardware register, copies the answer into the system buffer and completes the IRP. Everything the driver did ran in kernel mode.</li><li>A request whose Access bits demand WRITE_DATA is refused by the I/O manager for this read-only handle. The driver never sees it. This check works only if the driver declared the right bits.</li></ol></figure>
+<p><strong>Inside the 32-bit code.</strong> Microsoft's <em>Defining I/O Control Codes</em> page gives the layout, built by the <code>CTL_CODE</code> macro as <code>(DeviceType &lt;&lt; 16) | (Access &lt;&lt; 14) | (Function &lt;&lt; 2) | Method</code>:</p>
+<ul><li><strong>DeviceType</strong> (bits 16 to 30) and the <em>Common</em> bit (31): vendors use 0x8000 to 0xFFFF, so the top bit of their value lands in bit 31 and sets Common.</li><li><strong>Access</strong> (bits 14 and 15): <code>FILE_ANY_ACCESS</code> (0), <code>FILE_READ_DATA</code> (1), <code>FILE_WRITE_DATA</code> (2) or both. &quot;The I/O manager will create IRPs and call the driver with a particular IOCTL only if the caller requested the specified access rights.&quot;</li><li><strong>Function</strong> (bits 2 to 12): vendors use 0x800 to 0xFFF, which sets bit 13, the <em>Custom</em> bit.</li><li><strong>Method</strong> (bits 0 and 1): how buffers travel. <code>METHOD_BUFFERED</code> (0) copies data through a kernel buffer; <code>METHOD_IN_DIRECT</code> and <code>METHOD_OUT_DIRECT</code> (1, 2) lock the caller's pages; <code>METHOD_NEITHER</code> (3) hands the driver raw user-mode addresses &quot;without validating or mapping them&quot;.</li></ul>
+<figure><p><strong>Animation: Decoding ToyFan's SET_SPEED code, 0x8001A004</strong></p><ol><li>The six fields of an IOCTL, high bits on the left. Common and Custom are single bits that mark vendor-defined values.</li><li>DeviceType 0x8001 is in the vendor range, so its top bit lands in bit 31 (the Common bit) and bits 30 to 16 hold 0x0001. Function 0x801 is in the vendor range, so its top bit lands in bit 13 (the Custom bit) and bits 12 to 2 hold 0x001.</li><li>Access 2 means FILE_WRITE_DATA: the I/O manager delivers this IOCTL only on a handle opened with write access. Method 0 is METHOD_BUFFERED, the safest default.</li><li>If the vendor had written FILE_ANY_ACCESS (0) here, any process holding any handle to the device could send it. The bit is the vendor's choice, not Windows'.</li></ol></figure>
+<figure><pre><code># Build and decode I/O control codes for a made-up driver, ToyFan.
+METHOD = {0: &quot;BUFFERED&quot;, 1: &quot;IN_DIRECT&quot;, 2: &quot;OUT_DIRECT&quot;, 3: &quot;NEITHER&quot;}
+ACCESS = {0: &quot;ANY_ACCESS&quot;, 1: &quot;READ_DATA&quot;, 2: &quot;WRITE_DATA&quot;, 3: &quot;READ|WRITE&quot;}
+
+def ctl_code(device_type, function, method, access):
+    return (device_type &lt;&lt; 16) | (access &lt;&lt; 14) | (function &lt;&lt; 2) | method
+
+def decode(code):
+    return {&quot;device&quot;: hex(code &gt;&gt; 16), &quot;access&quot;: ACCESS[(code &gt;&gt; 14) &amp; 3],
+            &quot;function&quot;: hex((code &gt;&gt; 2) &amp; 0xFFF), &quot;method&quot;: METHOD[code &amp; 3]}
+
+TOYFAN = 0x8001                                  # vendor range is 0x8000-0xFFFF
+GET_SPEED = ctl_code(TOYFAN, 0x800, 0, 1)        # read the fan speed
+SET_SPEED = ctl_code(TOYFAN, 0x801, 0, 2)        # change the fan speed
+for name, code in [(&quot;GET_SPEED&quot;, GET_SPEED), (&quot;SET_SPEED&quot;, SET_SPEED)]:
+    print(name, hex(code), decode(code))
+
+# Output:
+# GET_SPEED 0x80016000 {'device': '0x8001', 'access': 'READ_DATA', 'function': '0x800', 'method': 'BUFFERED'}
+# SET_SPEED 0x8001a004 {'device': '0x8001', 'access': 'WRITE_DATA', 'function': '0x801', 'method': 'BUFFERED'}</code></pre><figcaption>Build and decode ToyFan's two IOCTLs with the CTL_CODE formula. Run it with python3; the output is real.</figcaption></figure>
+<section><p><strong>Predict:</strong> ToyFan's device object has a security descriptor that lets every user open it for reading. Its GET_SPEED IOCTL is declared READ_DATA and its SET_SPEED IOCTL WRITE_DATA. A standard user opens the device with read access. Which requests reach the driver?</p><details><summary>Answer</summary><p>Only GET_SPEED. The open succeeds (the ACL grants read), and the I/O manager compares each IOCTL's Access bits with the access granted on the handle. SET_SPEED needs write, so it is rejected before the driver runs. Two checks cooperate: the device ACL (who may open) and the Access bits (what each handle may ask). A driver that declares FILE_ANY_ACCESS throws away the second check.</p></details></section>
+<section><p><strong>Quiz:</strong> Which IOCTL transfer method gives a driver the caller's raw user-mode buffer addresses without any validation by the I/O manager?</p><ol type="A"><li>METHOD_BUFFERED</li><li>METHOD_IN_DIRECT</li><li>METHOD_OUT_DIRECT</li><li>METHOD_NEITHER</li></ol><details><summary>Answer</summary><p><strong>METHOD_NEITHER</strong>. With METHOD_NEITHER, the IRP carries the user-mode virtual addresses as given to DeviceIoControl, unvalidated and unmapped. The driver must probe them and wrap every access in an exception handler. Buffered I/O copies through a kernel buffer; direct I/O locks the pages and maps them with an MDL (memory descriptor list).</p></details></section>
+<section><p><strong>Quiz:</strong> An IOCTL code ends in the two bits 00 and has Access bits 00. What does that tell you?</p><ol type="A"><li>It is buffered and any handle may send it</li><li>It is direct I/O and needs admin rights</li><li>It is METHOD_NEITHER and read-only</li><li>It is reserved for Microsoft</li></ol><details><summary>Answer</summary><p><strong>It is buffered and any handle may send it</strong>. Method 0 is METHOD_BUFFERED and Access 0 is FILE_ANY_ACCESS, so any process with any handle to the device can send it. Whether that is dangerous depends on what the handler does, which is the subject of the BYOVD lessons.</p></details></section>
+<p><a href="/courses/kernel-driver-security/1">← Why Windows trusts drivers: the kernel line and the admin line</a>  ·  <a href="/courses/kernel-driver-security/3">Driver signing: from cross-signing to Microsoft's portal →</a></p>
+</main></div>
+  </body>
+</html>

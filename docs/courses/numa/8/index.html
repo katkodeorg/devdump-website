@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Designing NUMA-aware software, and how placement fails in production (NUMA: placing memory and threads on multi-socket machines, lesson 8) | DevDump</title>
+    <meta name="description" content="So far each lesson tuned one program's placement. Real servers are built around it. Tiny example: a key-value server on 2 nodes with one shared request queue. Any worker can pick any request, so a request for a key stored on node 0 lands on a node 1 worker about half the time, and every miss on…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/numa/8" />
+    <meta property="og:title" content="Designing NUMA-aware software, and how placement fails in production (NUMA: placing memory and threads on multi-socket machines, lesson 8)" />
+    <meta property="og:description" content="So far each lesson tuned one program's placement. Real servers are built around it. Tiny example: a key-value server on 2 nodes with one shared request queue. Any worker can pick any request, so a request for a key stored on node 0 lands on a node 1 worker about half the time, and every miss on…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/numa/8" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/numa.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Designing NUMA-aware software, and how placement fails in production","url":"https://devdump.katkode.com/courses/numa/8","isPartOf":{"@type":"Course","name":"NUMA: placing memory and threads on multi-socket machines","url":"https://devdump.katkode.com/courses/numa"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/numa.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/numa">NUMA: placing memory and threads on multi-socket machines</a> · lesson 8 of 8</p><h1>Designing NUMA-aware software, and how placement fails in production</h1>
+<p>So far each lesson tuned one program's placement. Real servers are built around it. Tiny example: a key-value server on 2 nodes with one shared request queue. Any worker can pick any request, so a request for a key stored on node 0 lands on a node 1 worker about half the time, and every miss on that key is remote.</p>
+<p>The structural fix is to <strong>partition by node</strong>: one worker pool, request queue and memory arena per node, and a router that sends each request to the node that owns its data. You shard by node rather than by thread. The <em>Tail latency</em> course has a measured case: Memcached spread over two sockets had a worse tail because its memory sat on one node, and one instance per node fixed it.</p>
+<figure><p><strong>Animation: Shard by node: one pool, queue and arena per node</strong></p><ol><li>Common naive layout: one shared queue, workers on both nodes, and data placed by whichever thread touched it first. Any worker may touch any shard, so about half the misses are remote.</li><li>Shard by node: the router sends each request to the node that owns its key. Each node has its own queue, pinned workers and memory arena, so a request's misses stay local.</li><li>The cost moves to the router: a skewed key distribution overloads one node while the other idles, which a shared queue would have absorbed. Sharding trades load balance for locality.</li></ol></figure>
+<p>Data that every node reads needs a decision: <strong>replicate</strong> or <strong>interleave</strong>. Take a 2 GiB read-mostly routing table on a 2-node server.</p>
+<ul><li><strong>Replicate</strong>: one copy per node, 4 GiB in total, so it costs 2 GiB extra and every miss is local. Writes must update every copy.</li><li><strong>Interleave</strong> (lesson 4): one 2 GiB copy, but half of each thread's misses are remote, and that half also uses link bandwidth.</li></ul>
+<p>With wICE's measured latencies, interleaving raises the average miss from 89.2 to 115.9 ns, 30 percent. For read-mostly data that fits several times over in RAM, replicas usually win; interleave what is large, written often, or both.</p>
+<figure><p><strong>Animation: Read-mostly table: replicate or interleave (wICE latencies)</strong></p><ol><li>Average miss latency from lesson 5's formula with wICE's L = 89.2 ns and r = 1.60. A replica on every node makes every miss local: 89.2 ns.</li><li>Interleaving over 2 nodes makes half the misses remote: (89.2 + 142.7) / 2 = 115.9 ns. Over 4 nodes, three quarters are remote: 129.3 ns.</li><li>All remote: 142.7 ns. Simplified: the 4-node bar assumes every remote node costs the same r, which sub-NUMA siblings do not, and it ignores the link bandwidth the remote half uses.</li></ol></figure>
+<p><strong>Locks and counters.</strong> A lock taken by threads on both sockets moves its cache line across the link on many handoffs. On wICE, MLC measured a cache-to-cache transfer of a modified line at 127 ns between sockets against 64 ns within one. A <strong>NUMA-aware lock</strong> reduces those trips by handing the lock to a waiter on the holder's socket first. Earlier designs were hierarchical, one sub-lock per socket, so they need space that grows with the socket count. Dave Dice and Alex Kogan's <a href="https://arxiv.org/abs/1810.05600">Compact NUMA-Aware Locks</a> (CNA) fit in one word: a variant of the MCS lock (a queue lock where each waiter spins on its own queue entry; see the <em>Mutexes, spinlocks and futexes</em> course) whose waiters form two queues, those on the holder's socket and the rest. The authors built it into qspinlock, the kernel's spinlock, for their evaluation; mainline <a href="https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/kernel/locking">kernel/locking</a> has no CNA code. Preferring local waiters trades fairness for locality, so such a lock must eventually serve the other queue.</p>
+<p>Counters follow the same idea without a lock: give each node its own slot, in that node's memory and on its own cache line, add to the local slot and sum the slots only when someone reads the total. Writes stay on one node; the rare reader pays the remote reads. Why one shared line is slow, in coherence terms, is the <em>False sharing</em> course's subject.</p>
+<figure><pre><code>#define _GNU_SOURCE
+#include &lt;numa.h&gt;
+#include &lt;sched.h&gt;
+#include &lt;stdatomic.h&gt;
+#define MAX_NODES 64
+struct slot { _Alignas(64) atomic_long n; };
+static struct slot *slot[MAX_NODES];
+
+void counter_init(void) {       /* each node's slot in that node's memory */
+  for (int i = 0; i &lt;= numa_max_node(); i++)
+    slot[i] = numa_alloc_onnode(sizeof(struct slot), i); /* a page each */
+}
+void counter_add(long v) {      /* writers touch only their own node */
+  int node = numa_node_of_cpu(sched_getcpu());
+  atomic_fetch_add_explicit(&amp;slot[node]-&gt;n, v, memory_order_relaxed);
+}
+long counter_read(void) {       /* the rare reader pays the remote reads */
+  long s = 0;
+  for (int i = 0; i &lt;= numa_max_node(); i++)
+    s += atomic_load_explicit(&amp;slot[i]-&gt;n, memory_order_relaxed);
+  return s;
+}</code></pre><figcaption>A per-node counter with libnuma. A thread may migrate between reading its CPU and adding; the atomic add keeps the total correct either way. It needs libnuma on a multi-node Linux machine; syntax-checked only.</figcaption></figure>
+<p><strong>Runtimes and databases</strong> build these choices in. <a href="https://openjdk.org/jeps/345">JEP 345</a> (JDK 14) made Java's G1 collector NUMA-aware under <code>-XX:+UseNUMA</code>: heap regions are spread evenly over the nodes at start-up, and a thread allocating new objects preferentially gets a free region on the node it is bound to, so young objects stay local; the old generation is not kept node-local. The JEP notes the parallel collector had been NUMA-aware for many years. MySQL's <code>innodb_numa_interleave</code> (MySQL 8.4 manual, InnoDB options) sets MPOL_INTERLEAVE for mysqld while the InnoDB buffer pool is allocated, then restores MPOL_DEFAULT; it defaults to on where MySQL was built with NUMA support.</p>
+<p><strong>Devices</strong> sit on one node too. Each PCI device reports its node in <code>/sys/bus/pci/devices/.../numa_node</code>. A network card's DMA buffers, the CPU that takes its interrupt and the thread that consumes its packets should share that node. The kernel's networking scaling guide suggests at least one RSS receive queue per memory domain (a set of CPUs sharing a memory level such as a NUMA node), and pointing RPS at CPUs in the interrupting CPU's memory domain; interrupt CPUs are set in <code>/proc/irq/N/smp_affinity</code>. The <em>Kernel bypass</em> course owns RSS itself. In Kubernetes, the kubelet's Topology Manager aligns CPU, memory (with the Memory Manager enabled) and device allocations per container (per pod with the pod scope); with the <code>single-numa-node</code> policy it rejects a pod whose resources cannot all come from one node.</p>
+<p>Now the failures. <strong>Node-local exhaustion</strong>: under the default local policy, one node can fill up while another has free memory. What happens next is set by <code>vm.zone_reclaim_mode</code>. At 0, the default, allocations are satisfied from other nodes. Nonzero bits make the allocator reclaim locally first: 1 turns zone reclaim on, 2 lets it write out dirty pages, 4 lets it swap. The kernel docs say to leave it disabled for file servers and workloads that benefit from cached data, since caching matters more than locality, and to consider it only when each partition of the workload fits within one node.</p>
+<p>The classic case is Jeremy Cole's 2010 <em>MySQL swap insanity</em> post. A server with 64 GB of RAM in two nodes ran MySQL with a 48 GB InnoDB buffer pool, and Linux swapped out large amounts of memory, buffer pool pages included, though the system was never short of memory overall. <code>numa_maps</code> showed why: under the default policy the pool's single big allocation filled node 0 first and spilled the rest to node 1. With node 0 out of free memory, allocations on node 0 swapped pages out instead of the kernel freeing cache on node 1. Cole notes that zone_reclaim_mode did not seem to help. The fix was one line: start mysqld under <code>numactl --interleave all</code>. DBT2 benchmarks showed identical performance in the normal case, and the repeatable swapping stopped.</p>
+<figure><pre><code># before: default policy (lines joined; Cole wrapped them)
+2aaaaad3e000 default anon=13240527 dirty=13223315 swapcache=3440324 active=13202235 N0=7865429 N1=5375098
+# after: numactl --interleave all
+2aaaaad3e000 interleave=0-1 anon=13359067 dirty=13359067 N0=6679535 N1=6679532
+
+# numamaps.py: GiB per node for each mapping in a numa_maps file
+import re, sys
+for line in open(sys.argv[1]):
+    f = line.split()
+    if len(f) &lt; 2 or f[0].startswith('#'): continue
+    m = re.search(r'kernelpagesize_kB=(\d+)', line)
+    kb = int(m.group(1)) if m else 4    # Cole's lines omit it
+    nodes = re.findall(r'\b(N\d+)=(\d+)', line)
+    print(f[0], f[1], {k: round(int(v) * kb / 2**20, 2) for k, v in nodes})
+
+$ python3 numamaps.py cole.txt     # GiB per node, 4 KiB pages assumed
+2aaaaad3e000 default {'N0': 30.0, 'N1': 20.5}
+2aaaaad3e000 interleave=0-1 {'N0': 25.48, 'N1': 25.48}</code></pre><figcaption>The buffer pool's numa_maps lines from Jeremy Cole's post, saved as cole.txt, a 9-line parser and its output: parsing text needs no NUMA machine. The lines show no page size, so 4 KiB is assumed.</figcaption></figure>
+<figure><p><strong>Animation: MySQL swap insanity: buffer pool pages per node</strong></p><ol><li>Cole's server: 64 GB in two nodes, 32276 and 32320 MiB as numactl printed them (31.5 and 31.6 GiB). The InnoDB buffer pool is configured at 48 GB.</li><li>Default policy: the pool's mapping holds 30.0 GiB on node 0 and 20.5 GiB on node 1. Node 0 is nearly full with one allocation and, per Cole, ran out of free memory once other processes took the rest.</li><li>With node 0 exhausted, a local allocation there made the kernel swap out pages, including buffer pool pages, although node 1 still held memory used only for caches.</li><li>Fix: start mysqld under numactl --interleave all. The pool splits 25.5 / 25.5 GiB, both nodes keep room for caches, and in Cole's repeatable tests the swapping stopped.</li></ol></figure>
+<p><strong>Bind policies and containers.</strong> <code>numactl --membind</code> and a cgroup's <code>cpuset.mems</code> (the nodes a container's tasks may allocate from) both make the allowed nodes a wall. When they fill, <code>numactl(8)</code> says allocation fails, and the kernel's OOM killer looks only at the allowed nodes: <a href="https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/mm/oom_kill.c">mm/oom_kill.c</a> classifies the event as CONSTRAINT_MEMORY_POLICY or CONSTRAINT_CPUSET, sizes it by the allowed nodes' memory plus swap, and logs <code>oom-kill:constraint=...,nodemask=...</code>. A process can be killed while <code>free</code> shows plenty: check that constraint field first.</p>
+<aside><strong>Warn:</strong> <p>Interleaving everything is not a cure-all. Cole's post also suggests keeping per-query memory on the local policy and interleaving only the shared pool. Interleave big shared structures, keep private data local, and keep headroom on every node so no single node runs dry.</p></aside>
+<aside><strong>Key:</strong> <p>Design for nodes: shard work and memory per node, replicate read-mostly data when RAM allows, keep written lines and device paths node-local. In production, watch per-node free memory, not just the total, and read the OOM constraint before blaming a leak.</p></aside>
+<section><p><strong>Quiz:</strong> A service pinned with numactl on a 2-node server is OOM-killed while the machine shows 60 GiB free. What is the most likely cause?</p><ol type="A"><li>A memory leak that free does not see</li><li>Its memory is bound to one node (--membind or cpuset.mems) and that node filled up</li><li>Interleaving put half its pages on a node that was full</li><li>Automatic NUMA balancing migrated too many pages</li></ol><details><summary>Answer</summary><p><strong>Its memory is bound to one node (--membind or cpuset.mems) and that node filled up</strong>. With a bind policy or cpuset, only the allowed nodes count. The OOM killer reports constraint=CONSTRAINT_MEMORY_POLICY or CONSTRAINT_CPUSET and sizes the event by those nodes. The free memory sits on the other node, which the service may not use. Interleave and preferred policies fall back instead of failing.</p></details></section>
+<section><p><strong>Quiz:</strong> A read-only 1 GiB lookup table is hit by threads on all 4 nodes of a server with 256 GiB of RAM. Replicate or interleave?</p><ol type="A"><li>Replicate: 3 GiB extra (about 1.2 percent of RAM) makes every lookup local</li><li>Interleave: replication always wastes memory</li><li>Interleave: three quarters remote is the same cost as local</li><li>Neither: bind the table to node 0 so it has one home</li></ol><details><summary>Answer</summary><p><strong>Replicate: 3 GiB extra (about 1.2 percent of RAM) makes every lookup local</strong>. Four copies cost 3 GiB more, about 1.2 percent of 256 GiB, and nothing has to keep them in sync because the table is read-only. Interleaving over 4 nodes makes about 75 percent of misses remote and sends that traffic over the links. Binding to node 0 makes three nodes all-remote and loads one controller.</p></details></section>
+<section><p><strong>Quiz:</strong> A file server's throughput drops after someone sets vm.zone_reclaim_mode=1, though the machine as a whole is not short of memory. What best explains it?</p><ol type="A"><li>Zone reclaim moves every page to node 0</li><li>The setting turns off the page cache</li><li>Nodes now reclaim their own page cache before allocating remotely, so cached file data is thrown away for locality</li><li>It enables swapping, which was off before</li></ol><details><summary>Answer</summary><p><strong>Nodes now reclaim their own page cache before allocating remotely, so cached file data is thrown away for locality</strong>. With zone reclaim on, the allocator reclaims locally before going off node, discarding page cache that the file server depends on. The kernel docs say to leave it disabled for file servers and workloads that benefit from caching. Swapping needs bit 4, which value 1 does not set.</p></details></section>
+<p><a href="/courses/numa/7">← Keeping threads near their data: pinning, balancing and diagnosis</a>  </p>
+</main></div>
+  </body>
+</html>

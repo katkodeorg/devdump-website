@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Build the limiter: RPM and TPM buckets, header feedback, throttling (Calling LLM APIs at scale: concurrency, rate limits, retries, caching, lesson 3) | DevDump</title>
+    <meta name="description" content="Lesson 2 described the bucket; now we write it. Start with a tiny case. Your limits are 50 requests per minute and 40,000 input tokens per minute, and you have 10 requests of 5,000 tokens each. The request limit is nowhere near binding, yet the 10 requests carry 50,000 tokens, so a client that…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/async-batching-caching/3" />
+    <meta property="og:title" content="Build the limiter: RPM and TPM buckets, header feedback, throttling (Calling LLM APIs at scale: concurrency, rate limits, retries, caching, lesson 3)" />
+    <meta property="og:description" content="Lesson 2 described the bucket; now we write it. Start with a tiny case. Your limits are 50 requests per minute and 40,000 input tokens per minute, and you have 10 requests of 5,000 tokens each. The request limit is nowhere near binding, yet the 10 requests carry 50,000 tokens, so a client that…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/async-batching-caching/3" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/async-batching-caching.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Build the limiter: RPM and TPM buckets, header feedback, throttling","url":"https://devdump.katkode.com/courses/async-batching-caching/3","isPartOf":{"@type":"Course","name":"Calling LLM APIs at scale: concurrency, rate limits, retries, caching","url":"https://devdump.katkode.com/courses/async-batching-caching"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/async-batching-caching.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/async-batching-caching">Calling LLM APIs at scale: concurrency, rate limits, retries, caching</a> · lesson 3 of 10</p><h1>Build the limiter: RPM and TPM buckets, header feedback, throttling</h1>
+<p>Lesson 2 described the bucket; now we write it. Start with a tiny case. Your limits are 50 requests per minute and 40,000 input tokens per minute, and you have 10 requests of 5,000 tokens each. The request limit is nowhere near binding, yet the 10 requests carry 50,000 tokens, so a client that only counts requests gets 429s on the last few.</p>
+<p>So every call draws from two buckets: one token from a <strong>request bucket</strong> and $n$ tokens from a <strong>token bucket</strong>, where $n$ is the size of that request. The variable size is the hard part: the client has to know $n$ before it sends.</p>
+<p>Where does $n$ come from?</p>
+<ul><li><strong>A counting endpoint.</strong> Anthropic's <code>messages/count_tokens</code> takes the same input as a message and returns a count, which its docs call an estimate that can differ slightly from the real usage. They also note that newer models use a tokenizer that produces roughly 30 percent more tokens for the same text, so count against the model you will call.</li><li><strong>A local estimate.</strong> OpenAI's rate-limit guide says its own limiter estimates tokens from the character count of the request. The lab in this course uses 4 characters per token as its estimate.</li></ul>
+<p>Either way, reconcile after the call: the response's usage fields say what was really consumed, and the bucket is corrected by the difference.</p>
+<p>Output tokens differ by provider, which changes when you charge them:</p>
+<ul><li><strong>Anthropic</strong> counts output tokens as they are generated and ignores <code>max_tokens</code> for OTPM, so the client debits the actual <code>output_tokens</code> after the response.</li><li><strong>OpenAI</strong> counts the larger of <code>max_tokens</code> and the input estimate when the request is admitted, so the client must reserve that amount up front.</li></ul>
+<p>Anthropic also says input tokens are estimated at the start of each request and adjusted during it, and that only uncached input counts toward ITPM, so prompt cache reads (lesson 7) cost nothing against ITPM or ramp limits; the request still counts toward RPM.</p>
+<figure><pre><code>import asyncio, time
+
+class TokenBucket:
+    def __init__(self, rate, capacity):
+        self.rate, self.capacity = rate, capacity   # tokens/s, max
+        self.level, self.t = capacity, time.monotonic()
+        self.lock = asyncio.Lock()        # waiters queue in order
+
+    def _refill(self):
+        now = time.monotonic()
+        self.level = min(self.capacity,
+                         self.level + (now - self.t) * self.rate)
+        self.t = now
+
+    async def acquire(self, n=1):
+        if n &gt; self.capacity:             # could never be admitted
+            raise ValueError(f'needs {n}, bucket holds {self.capacity}')
+        async with self.lock:
+            self._refill()
+            if self.level &lt; n:            # sleep exactly the deficit
+                await asyncio.sleep((n - self.level) / self.rate)
+                self._refill()
+            self.level -= n
+
+    def debit(self, n):                   # post-hoc charge or refund
+        self._refill(); self.level -= n   # may go negative
+
+    def observe_remaining(self, remaining):
+        self._refill()                    # server sees other workers
+        self.level = min(self.level, remaining)</code></pre><figcaption>Run in this course's lab. acquire computes the wait as deficit / rate instead of polling. The lock makes waiters line up, so the bucket behaves like the queueing limiter from lesson 2's last scene.</figcaption></figure>
+<figure><pre><code>rpm  = TokenBucket(rate=1000 / 60, capacity=20)      # illustrative limits
+itpm = TokenBucket(rate=400_000 / 60, capacity=40_000)
+otpm = TokenBucket(rate=80_000 / 60, capacity=8_000)
+
+async def send(req):
+    est = estimate_input_tokens(req)    # count_tokens or chars / 4
+    await rpm.acquire(1)
+    await itpm.acquire(est)
+    await otpm.acquire(0)               # waits only if a debit left it negative
+    resp = await api_call(req)
+    u = resp.usage
+    # cache writes count toward ITPM, cache reads do not (lesson 7)
+    itpm.debit(u.input_tokens + u.cache_creation_input_tokens - est)
+    otpm.debit(u.output_tokens)         # Anthropic: actual output counts
+    return resp</code></pre><figcaption>Anthropic-style accounting: reconcile the input estimate and charge output after the call. For OpenAI, acquire the larger of est and max_tokens up front instead. estimate_input_tokens and api_call are placeholders.</figcaption></figure>
+<figure><p><strong>Animation: Measured: request-only limiter versus request plus token limiter</strong></p><ol><li>Mock server: 100 requests/s and 60,000 input tokens/s (time-scaled). 300 requests of 100 to 1,500 tokens, 249,343 tokens in all. Counting only requests drew 43 429s (42 in two reruns).</li><li>Seconds to finish. The 429s were not just noise: each cost at least the 1 s Retry-After, so the run that respected the token limit finished first, 4.47 s against 4.99 s.</li></ol></figure>
+<p><strong>Shared limits.</strong> Limits are per organization (and optionally per workspace), not per process. In the lab, 4 workers each ran a local bucket at 95 requests/s against one server limit of 100/s, 600 requests in all. Over three runs:</p>
+<ul><li>each bucket at the full 95/s: 187 to 210 429s, 7.1 to 7.4 s;</li><li>each at a quarter, 23.75/s: 10 429s every run, 6.65 to 6.66 s;</li><li>full rate, but lowering the bucket level to the server's <code>remaining</code> header after each response: 184 to 197 429s, 6.4 to 7.4 s;</li><li>full rate that halves on every 429 and adds 0.5/s on every success: 20 to 23 429s, 7.8 to 8.7 s.</li></ul>
+<p>The header fix failed because it corrects the bucket's <em>level</em> once, while each bucket keeps <em>refilling</em> at 95/s: four of them still offer 380/s. Feedback has to change the rate. Halving on rejection adapts without knowing the worker count, but it probes and backs off, so it was slower than a known split.</p>
+<figure><p><strong>Animation: Measured: four workers sharing one 100 req/s limit</strong></p><ol><li>429s for 600 requests, one run (three runs: 187 to 210, 10, 184 to 197, 20 to 23). Four buckets that each believe they own the limit send four times too much; the remaining header fixed the level, not the refill rate.</li><li>Wall time in seconds, same run. Only the quarter split was steady (6.65 to 6.66 s over three runs); the full-rate runs swung between 6.4 and 7.4 s. The adaptive rate needs no coordination but pays for probing (7.8 to 8.7 s).</li></ol></figure>
+<p>Several processes or machines can coordinate in two ways. Split the limit: each of $W$ workers gets a bucket at rate $r / W$, simple and correct while $W$ is fixed. Or share one bucket in a central store such as Redis, updated atomically on every acquire, which adapts to any number of workers at the cost of a network round trip per call. Libraries exist for the single-process part: <a href="https://aiolimiter.readthedocs.io/en/latest/">aiolimiter</a> implements a leaky bucket as <code>AsyncLimiter(max_rate, time_period=60)</code>, and <code>acquire(amount)</code> takes a weighted amount.</p>
+<p>When the server keeps rejecting anyway, Google's SRE book (chapter <em>Handling Overload</em>) describes <strong>adaptive throttling</strong> on the client. Each client keeps two counts over the last two minutes: <strong>requests</strong>, everything the application attempted, and <strong>accepts</strong>, the ones the backend accepted. While they are about equal nothing happens. Once requests exceed $K$ times accepts, the client rejects new requests itself, without sending them, with this probability:</p>
+<figure><pre><code class="language-latex">p_{\text{reject}} = \max\left(0,\ \frac{\text{requests} - K \cdot \text{accepts}}{\text{requests} + 1}\right)</code></pre><figcaption>From the SRE book. With K = 2, clients keep sending until they make twice as many requests as the backend accepts. A smaller K throttles harder: with K = 1.1 the backend rejects only about one request for every 10 it accepts.</figcaption></figure>
+<figure><pre><code>import collections, random, time
+
+class AdaptiveThrottle:
+    def __init__(self, K=2.0, window=120.0):
+        self.K, self.window = K, window
+        self.events = collections.deque()      # (time, accepted 0/1)
+
+    def allow(self):
+        now = time.monotonic()
+        while self.events and self.events[0][0] &lt; now - self.window:
+            self.events.popleft()
+        req = len(self.events)
+        acc = sum(a for _, a in self.events)
+        p = max(0.0, (req - self.K * acc) / (req + 1))
+        return random.random() &gt;= p, now
+
+    def record(self, now, accepted):           # call for every attempt,
+        self.events.append((now, int(accepted)))   # local rejects too</code></pre><figcaption>Local rejections are recorded as attempts that were not accepted, as the book prescribes: as demand grows relative to what the backend accepts, the rejection probability rises.</figcaption></figure>
+<figure><p><strong>Animation: Measured: backend rejections per second, 4 workers at 4x capacity</strong></p><ol><li>No throttling: 4 workers each try 40 requests/s against a backend that accepts 40/s. It rejects 120 every second, and rejecting still costs it work.</li><li>Adaptive throttling, K = 2 (window shortened to 2 s for a 10 s run). Backend rejections fall to 7 to 15 per second in this run (6 to 19 over three runs) while it still accepts 39 to 41; the clients fail about 110 requests/s locally, at no cost to the server.</li></ol></figure>
+<p>The SRE book reports that in large overloads with this scheme, backends end up rejecting about one request for each request they process; this toy run landed below that, so treat the ratio as an order of magnitude, not a law. For an LLM batch job a local rejection should mean <em>requeue for later</em>, not <em>drop</em>; for interactive traffic it means fail fast with a clear error instead of adding to the overload.</p>
+<aside><strong>Key:</strong> <p>A client-side limiter needs two buckets per model (requests and tokens), an input estimate before the call and a correction after it, and a plan for limits shared with other workers: split the rate, share the bucket, or adapt the rate to 429s. Fixing the bucket's level from headers is not enough.</p></aside>
+<section><p><strong>Quiz:</strong> Your local input-token bucket has capacity 8,000 and refills at 8,000 per minute. A single request arrives with an estimated 9,000 input tokens. What must the limiter do?</p><ol type="A"><li>Wait about 68 seconds until 9,000 tokens have accumulated, then send</li><li>Take 8,000 tokens now and the remaining 1,000 next minute</li><li>Send it without acquiring, since the server makes the final decision</li><li>Fail fast with a clear error (or route it elsewhere, such as splitting the input or a batch job): the bucket can never hold 9,000 tokens, so waiting would never end</li></ol><details><summary>Answer</summary><p><strong>Fail fast with a clear error (or route it elsewhere, such as splitting the input or a batch job): the bucket can never hold 9,000 tokens, so waiting would never end</strong>. The level is capped at capacity, so it never reaches 9,000 and a naive wait loops forever. The lab's TokenBucket raises immediately for that reason. Taking tokens in two parts admits a request the limit cannot hold, and bypassing the limiter just converts the problem into a 429 at the server.</p></details></section>
+<section><p><strong>Quiz:</strong> Three workers share an organization limit of 300 requests per minute. Each runs a local token bucket at 300 per minute and, after every response, sets its bucket level to the <code>requests-remaining</code> header if that is lower. 429s barely drop. Why?</p><ol type="A"><li>The remaining header is rounded, so the correction is too small</li><li>Each bucket still refills at 300 per minute, so together they offer up to 900; correcting the level once does not change the rate</li><li>Headers are only sent on 429 responses</li><li>The workers should read the reset header instead, which fixes the problem</li></ol><details><summary>Answer</summary><p><strong>Each bucket still refills at 300 per minute, so together they offer up to 900; correcting the level once does not change the rate</strong>. This is what the lab measured over three runs: 184 to 197 429s with header feedback versus 187 to 210 without, no real change. The level drops, then refills at the full rate. Give each worker a third of the rate, share one bucket, or cut the rate on 429s.</p></details></section>
+<p><a href="/courses/async-batching-caching/2">← Rate limits as token buckets: RPM, token limits and headers</a>  ·  <a href="/courses/async-batching-caching/4">Retries that do not stampede: backoff, jitter and Retry-After →</a></p>
+</main></div>
+  </body>
+</html>

@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>What happens on kubectl apply: API server, watches and reconcile loops (Containers and Kubernetes: namespaces, cgroups and scheduling, lesson 7) | DevDump</title>
+    <meta name="description" content="Run kubectl apply on a Deployment of three replicas and, a few seconds later, three containers are running on machines you never named. No component told a node to start anything. Understanding why tells you what a controller is, why the cluster converges after failures, and why a pod can sit in…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/containers-kubernetes/7" />
+    <meta property="og:title" content="What happens on kubectl apply: API server, watches and reconcile loops (Containers and Kubernetes: namespaces, cgroups and scheduling, lesson 7)" />
+    <meta property="og:description" content="Run kubectl apply on a Deployment of three replicas and, a few seconds later, three containers are running on machines you never named. No component told a node to start anything. Understanding why tells you what a controller is, why the cluster converges after failures, and why a pod can sit in…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/containers-kubernetes/7" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/containers-kubernetes.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"What happens on kubectl apply: API server, watches and reconcile loops","url":"https://devdump.katkode.com/courses/containers-kubernetes/7","isPartOf":{"@type":"Course","name":"Containers and Kubernetes: namespaces, cgroups and scheduling","url":"https://devdump.katkode.com/courses/containers-kubernetes"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/containers-kubernetes.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/containers-kubernetes">Containers and Kubernetes: namespaces, cgroups and scheduling</a> · lesson 7 of 15</p><h1>What happens on kubectl apply: API server, watches and reconcile loops</h1>
+<p>Run <code>kubectl apply</code> on a Deployment of three replicas and, a few seconds later, three containers are running on machines you never named. No component told a node to start anything. Understanding why tells you what a controller is, why the cluster converges after failures, and why a pod can sit in Pending.</p>
+<p>The <a href="https://kubernetes.io/docs/concepts/architecture/">cluster architecture</a> has a small cast. The <strong>API server</strong> (<code>kube-apiserver</code>) exposes the Kubernetes API and is the front end of the control plane; it scales by running more instances. <strong>etcd</strong> is the consistent, highly available key value store that backs all cluster data. The <strong>scheduler</strong> watches for newly created pods with no assigned node and picks one. The <strong>controller manager</strong> runs the built-in controllers, compiled into one binary and one process. On every node the <strong>kubelet</strong> runs the pods assigned there.</p>
+<figure><p><strong>Animation: Everyone talks to the API server; nobody talks to each other</strong></p><ol><li>The hub. kubectl, controllers, scheduler, kubelets and kube-proxy are all clients of the API server, which stores objects in etcd. There is no arrow from the scheduler to a kubelet.</li><li>A write: kubectl sends the desired state, the API server checks the request and persists it. Nothing has run yet; an object now says what should exist.</li><li>Every other component holds a watch open on the kinds it cares about. A stored change streams out to those watchers, and each one reacts by writing more objects back through the same front door.</li></ol></figure>
+<p>The streaming mechanism is the <strong>watch</strong> (<a href="https://kubernetes.io/docs/reference/using-api/api-concepts/">API concepts</a>). A client lists a collection, and the response carries a <code>resourceVersion</code>, the version of the data in the underlying store. The client then opens a watch from that version, for example <code>GET /api/v1/namespaces/test/pods?watch=1&amp;resourceVersion=10245</code>, and receives a stream of ADDED, MODIFIED and DELETED events for everything that happened after it. If the connection drops, it resumes from the last version it saw.</p>
+<p>History is finite: with etcd 3 the server keeps changes for the last 5 minutes by default. A client that asks for an older version gets HTTP 410 Gone and must clear its cache, list again and watch from the new version. Client libraries wrap this list then watch loop for you; in Go it is the Reflector.</p>
+<figure><p><strong>Animation: One kubectl apply, end to end</strong></p><ol><li>The request is authenticated, authorized and admitted, then the Deployment is stored. container-kubernetes-security takes that front door apart.</li><li>The Deployment controller's watch fires. It owns the rollout, so it creates a ReplicaSet for the current pod template.</li><li>The ReplicaSet controller sees a ReplicaSet wanting 3 pods and owning 0, so it creates 3 pods. They have no nodeName: they are Pending.</li><li>The scheduler watches unbound pods. For each it filters and scores nodes and writes a binding, which sets the pod's nodeName.</li><li>The kubelet on node-2 watches pods bound to its node. It calls the CRI runtime (lesson 4) and reports status. Once readiness passes, the EndpointSlice controller marks the pod's IP ready in matching Services' EndpointSlices (lesson 10).</li></ol></figure>
+<p>The trace also explains the most common status question. A pod's <strong>Pending</strong> phase, per the <a href="https://kubernetes.io/docs/concepts/workloads/pods/pod-lifecycle/">pod lifecycle</a> page, covers time spent waiting to be scheduled as well as time spent downloading images. So Pending has two very different causes. If the pod has no node, the scheduler could not place it and its events say why (lesson 8). If it has a node, its containers are in the Waiting state, and the Reason field says what they are waiting for, such as an image pull.</p>
+<p>Each controller in that trace runs the same loop: read the desired state, observe the actual state, act on the difference. The Kubernetes <a href="https://github.com/kubernetes/community/blob/master/contributors/devel/sig-architecture/api-conventions.md">API conventions</a> state the consequence. The system drives toward the most recent spec regardless of earlier versions: if a value goes from 2 to 5 and then to 3, it need not visit 5 on the way. Its behavior is <strong>level-based</strong> rather than <strong>edge-based</strong>, which enables robust behavior when intermediate state changes are missed.</p>
+<p>An edge-triggered design reacts to each change event, so a lost event is a lost action. A level-triggered one treats an event only as a hint to look again. The controller writing guide puts it bluntly: you cannot count on having seen a field turn from false to true, only on observing that it is true now.</p>
+<figure><pre><code># toy ReplicaSet controller: desired 3 pods; a watch event can be lost
+import itertools
+desired, pods, ids = 3, [], itertools.count(4)
+
+def crash(name, lose_event):
+    pods.remove(name)
+    return None if lose_event else (&quot;DELETED&quot;, name)
+
+def edge(event):          # acts only on the change it was told about
+    if event and event[0] == &quot;DELETED&quot;:
+        pods.append(f&quot;p{next(ids)}&quot;)
+
+def level(_event):        # ignores the event: compares desired with observed
+    while len(pods) &lt; desired:
+        pods.append(f&quot;p{next(ids)}&quot;)
+    while len(pods) &gt; desired:
+        pods.pop()
+
+for name, ctl in [(&quot;edge&quot;, edge), (&quot;level&quot;, level)]:
+    pods[:], ids = [&quot;p1&quot;, &quot;p2&quot;, &quot;p3&quot;], itertools.count(4)
+    ctl(crash(&quot;p1&quot;, lose_event=False))
+    crash(&quot;p2&quot;, lose_event=True)        # the watch dropped this one: no call
+    ctl(None)                           # periodic resync: no event at all
+    print(f&quot;{name:5s}: {len(pods)} pods {pods}&quot;)
+
+# output (python3 -I reconcile.py):
+# edge : 2 pods ['p3', 'p4']
+# level: 3 pods ['p3', 'p4', 'p5']
+</code></pre><figcaption>A toy ReplicaSet controller. One delete event is dropped; the edge-triggered version never recovers the missing pod, while the level-triggered one fixes it on the next resync.</figcaption></figure>
+<p>Many writers share one store, so the API server needs a rule for concurrent updates. It uses <strong>optimistic concurrency</strong>: every object carries a <code>resourceVersion</code>, the server changes it on every modification, and an update that includes a stale version fails with HTTP 409 Conflict. The correct client action, say the conventions, is to GET the object again, reapply the change and retry. The value is currently backed by etcd's modification revision, but clients must treat it as opaque.</p>
+<p>The design choice has a lineage. Google's <a href="https://research.google/pubs/omega-flexible-scalable-schedulers-for-large-compute-clusters/">Omega</a> paper proposed cluster schedulers built on shared state and lock-free optimistic concurrency control instead of one monolithic scheduler, which is the shape of the API server and its many independent clients.</p>
+<figure><pre><code># toy API server with resourceVersion preconditions (optimistic concurrency)
+store = {&quot;rv&quot;: 41, &quot;replicas&quot;: 3, &quot;image&quot;: &quot;web:1&quot;}
+
+def get():
+    return dict(store)
+
+def put(obj):
+    if obj[&quot;rv&quot;] != store[&quot;rv&quot;]:
+        return &quot;409 Conflict&quot;
+    store.update(obj, rv=store[&quot;rv&quot;] + 1)
+    return f&quot;200 OK rv={store['rv']}&quot;
+
+a = get(); b = get()                 # both read rv=41
+a[&quot;replicas&quot;] = 5                    # writer A: the autoscaler
+b[&quot;image&quot;] = &quot;web:2&quot;                 # writer B: a person rolling out
+print(&quot;A:&quot;, put(a))
+print(&quot;B:&quot;, put(b))                  # stale: based on rv=41
+b = get(); b[&quot;image&quot;] = &quot;web:2&quot;      # re-read, re-apply, retry
+print(&quot;B retry:&quot;, put(b))
+print(store)
+
+# output:
+# A: 200 OK rv=42
+# B: 409 Conflict
+# B retry: 200 OK rv=43
+# {'rv': 43, 'replicas': 5, 'image': 'web:2'}
+</code></pre><figcaption>Two writers, one object. Neither locks anything; the second writer's stale resourceVersion is rejected, and a re-read lets both changes survive.</figcaption></figure>
+<p>The last piece is cleanup. A ReplicaSet created by a Deployment, and each pod created by that ReplicaSet, carries an <strong>owner reference</strong> naming its owner (<a href="https://kubernetes.io/docs/concepts/architecture/garbage-collection/">garbage collection</a>). Delete the Deployment and the garbage collector follows the references down, by default with <strong>background cascading deletion</strong>: the owner goes first and the dependents are removed after. Ownership is separate from labels. A Service (lesson 10) finds its EndpointSlices by label, but each slice also names the Service as its owner, so parts of the system do not fight over objects they do not control.</p>
+<aside><strong>Key:</strong> <p>Kubernetes is a database with watchers. You write desired state, every component watches the kinds it owns and writes its own corrections, and each loop compares levels rather than replaying edges. resourceVersion conflicts stop concurrent writers from silently overwriting each other, and owner references tie the generated objects to what generated them.</p></aside>
+<section><p><strong>Quiz:</strong> You delete one pod of a 3-replica Deployment with kubectl. About a second later a new pod with a different name is Running. Which component created it, and why?</p><ol type="A"><li>The ReplicaSet controller: it observes 2 matching pods against a desired 3 and creates one</li><li>The kubelet on that node, which restarts deleted pods it was running</li><li>The Deployment controller, which recreates the exact pod by name</li><li>The scheduler, which keeps a copy of every pod it has bound</li></ol><details><summary>Answer</summary><p><strong>The ReplicaSet controller: it observes 2 matching pods against a desired 3 and creates one</strong>. The pod's owner is a ReplicaSet. Its controller compares the desired count with the pods it observes and creates the difference, which needs no memory of the deleted pod. The new pod then goes through scheduling like any other. The kubelet only restarts containers inside pods that still exist, and the Deployment controller manages ReplicaSets, not individual pods.</p></details></section>
+<section><p><strong>Quiz:</strong> Your controller reads a Deployment, edits an annotation, and the update fails with 409 Conflict. What should it do?</p><ol type="A"><li>Retry the same request with a short delay until it succeeds</li><li>Delete and recreate the object so that the edit wins</li><li>GET the object again, apply the edit to the fresh copy, and submit it with the new resourceVersion</li><li>Remove resourceVersion from the request so that the server skips the check</li></ol><details><summary>Answer</summary><p><strong>GET the object again, apply the edit to the fresh copy, and submit it with the new resourceVersion</strong>. 409 means another writer changed the object after you read it. Resending the stale copy fails forever, and dropping the precondition would overwrite their change. Re-reading, reapplying your change and retrying is the documented client action, and it preserves both writes. Delete and recreate would break ownership, history and every watcher's view of the object.</p></details></section>
+<p><a href="/courses/containers-kubernetes/6">← Kubernetes: pods, requests versus limits, and placement</a>  ·  <a href="/courses/containers-kubernetes/8">Scheduling beyond fit: affinity, taints, topology spread, preemption →</a></p>
+</main></div>
+  </body>
+</html>

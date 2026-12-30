@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Beyond the basic chunk: size classes, thread caches and fragmentation (Stack vs heap, virtual memory, paging and TLB, lesson 4) | DevDump</title>
+    <meta name="description" content="The last lesson's allocator keeps one free list and searches it. Picture a server with 32 threads, each doing millions of malloc(40) and free per second. A single list means one lock that every thread fights over, and a search through chunks of every size to find one that fits. Real allocators…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/stack-heap-virtual-memory/4" />
+    <meta property="og:title" content="Beyond the basic chunk: size classes, thread caches and fragmentation (Stack vs heap, virtual memory, paging and TLB, lesson 4)" />
+    <meta property="og:description" content="The last lesson's allocator keeps one free list and searches it. Picture a server with 32 threads, each doing millions of malloc(40) and free per second. A single list means one lock that every thread fights over, and a search through chunks of every size to find one that fits. Real allocators…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/stack-heap-virtual-memory/4" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/stack-heap-virtual-memory.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Beyond the basic chunk: size classes, thread caches and fragmentation","url":"https://devdump.katkode.com/courses/stack-heap-virtual-memory/4","isPartOf":{"@type":"Course","name":"Stack vs heap, virtual memory, paging and TLB","url":"https://devdump.katkode.com/courses/stack-heap-virtual-memory"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/stack-heap-virtual-memory.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/stack-heap-virtual-memory">Stack vs heap, virtual memory, paging and TLB</a> · lesson 4 of 8</p><h1>Beyond the basic chunk: size classes, thread caches and fragmentation</h1>
+<p>The last lesson's allocator keeps one free list and searches it. Picture a server with 32 threads, each doing millions of <code>malloc(40)</code> and <code>free</code> per second. A single list means one lock that every thread fights over, and a search through chunks of every size to find one that fits. Real allocators avoid both with two ideas: keep a separate list per size, and give each thread (or each CPU) its own cache so the common case touches no lock at all.</p>
+<p>glibc does this in layers, all visible in its <code>malloc.c</code> and <code>arena.c</code>. Each thread has a <strong>tcache</strong> (thread cache): by default 64 singly linked lists, one per chunk size from 32 to 1,040 bytes in 16-byte steps, so requests up to 1,032 bytes (since 2.42 a tunable can add lists for larger sizes). Behind it each <strong>arena</strong> (a heap with its own mutex; on 64-bit, up to 8 per CPU core through glibc 2.43, and since 2.44 at most the larger of 8 and the core count) keeps bins: an <em>unsorted</em> bin where freed chunks wait, <em>small bins</em> that each hold one exact size below 1,024 bytes, and <em>large bins</em> that each hold a range of sizes. Since glibc 2.43 each tcache list holds at most 16 chunks; older releases held 7 and had one more layer, <em>fastbins</em>, which 2.43 removed.</p>
+<figure><p><strong>Animation: Where glibc looks for a 40-byte chunk</strong></p><ol><li>Simplified from glibc's malloc.c. The fast path: this thread's tcache has a list for 48-byte chunks. If it is non-empty, pop one. No lock, a handful of instructions.</li><li>The list is empty, so malloc goes to the thread's arena, a heap with its own mutex. Extra arenas exist so threads rarely wait for the same lock.</li><li>Inside the arena: the small bin holding exactly 48-byte chunks; then the unsorted bin of recently freed chunks, each sorted into its bin unless it fits; then larger bins, splitting a bigger chunk.</li><li>No free chunk fits, so malloc splits 48 bytes off the top chunk, the free space at the end of the heap. If that is too small, the heap grows with a system call.</li><li>free reverses the fast path: the chunk goes into this thread's tcache unless that size's list is full (16 in current glibc), and only then back to the arena, where it can merge with free neighbours.</li></ol></figure>
+<section><p><strong>Predict:</strong> Thread A allocates 40-byte objects and passes them to thread B, which frees them. In glibc, where does each freed chunk go first?</p><details><summary>Answer</summary><p>Into <strong>thread B's</strong> tcache, since the tcache belongs to the freeing thread, whatever arena the chunk came from. Once B's list for that size is full, further frees go back to the chunk's own arena. Meanwhile A keeps missing its own tcache and taking its arena's lock. Producer and consumer threads are exactly the pattern TCMalloc's <em>transfer cache</em> exists for: per its design doc, it lets memory flow quickly from the CPU or thread that frees it to the one that allocates.</p></details></section>
+<p>Allocators designed around this from the start, TCMalloc (thread-caching malloc, from Google) and jemalloc (FreeBSD's C library allocator since 2005), go further with <strong>size classes</strong>. Every small request is rounded up to one of a fixed set of sizes: TCMalloc's design doc gives 60 to 80 classes and the example that 12 bytes rounds to the 16-byte class. Objects of one class are carved from runs of pages that hold only that class, called <strong>spans</strong> in TCMalloc and <strong>slabs</strong> in jemalloc. Because an object's address tells the allocator which span it is in, and the span records the class, objects need no header at all.</p>
+<figure><p><strong>Animation: A slab of 48-byte slots and its bitmap</strong></p><ol><li>Simplified slab: one run of memory cut into eight 48-byte slots, plus a bitmap with one bit per slot. No headers: the slab, not the object, records the size.</li><li>Three malloc(40) calls are rounded up to the 48-byte class and take slots 0, 1 and 2. Finding a slot means finding a 0 bit.</li><li>malloc(33) and malloc(48) round to the same class and take slots 3 and 4. Any request from 33 to 48 bytes lands in this slab.</li><li>Free slots 1 and 3. The holes are exactly one slot wide, and every future request of this class fits any of them, so a slab never has unusable holes.</li><li>The next malloc(44) takes slot 1 (this sketch takes the first 0 bit). Reuse is immediate and needs no splitting or merging.</li><li>The catch: the slab's memory can go back to the page allocator only when every bit is 0. Here three live objects pin all 384 bytes.</li></ol></figure>
+<p>The caches stack up in tiers. TCMalloc's front end is a per-CPU cache (or, in its older mode, per-thread) holding free objects of each class, with no locks. On a miss it takes a <em>batch</em> of objects from the middle end, a transfer cache plus a central free list per class, each behind a mutex. That in turn takes whole spans from the back end, the page heap, which gets memory from the OS. jemalloc similarly has per-thread caches for classes up to 32 KiB by default, in front of arenas (by default up to four per CPU). Each tier is slower but shared, and batching means the slow tiers are visited rarely.</p>
+<p>Worked rounding, from the size-class table in <a href="https://jemalloc.net/jemalloc.3.html">jemalloc(3)</a> for 64-bit with 4 KiB pages: classes go 8, 16, 32, 48, ..., 128 in steps of 16, then four classes per doubling: 160, 192, 224, 256, then 320, 384, 448, 512, and so on. So 100 bytes uses 112, 200 uses 224, 600 uses 640, 1,500 uses 1,536. The worst case sits just past a class boundary: 129 bytes takes 160, wasting 31 bytes, 19 percent. The manual states the bound: about 20 percent internal fragmentation for all but the smallest classes.</p>
+<figure><p><strong>Animation: Header plus rounding vs size classes</strong></p><ol><li>Bytes consumed beyond the request by glibc: request2size adds an 8-byte header, rounds up to 16 and never goes below 32. Total 80 bytes over 2,432 requested, 3.3 percent.</li><li>jemalloc's size classes (16-byte quantum, 4 KiB pages): no header, but the classes widen with size. Total 120 bytes over 2,432, 4.9 percent.</li><li>Neither wins everywhere: tiny objects favour no headers, mid-sized ones favour fine rounding. Size classes buy speed and no external fragmentation inside a slab, at a bounded rounding cost.</li></ol></figure>
+<p>Two kinds of waste, now with names. <strong>Internal fragmentation</strong> is space inside a block the program did not ask for: headers and rounding, as in the chart. <strong>External fragmentation</strong> is free space scattered in pieces too small or too far apart to use, as in the 30-byte heap of the last lesson. Size classes nearly remove external fragmentation within a span, but move it up a level: a span returns to the page heap only when <em>all</em> its objects are free (TCMalloc's design doc), so one live object pins a whole span.</p>
+<p>Below is a complete size-class allocator in miniature: three classes, one <code>mmap</code>'d region split into three parts, a bump pointer for never-used slots, and one LIFO free list per class whose links live inside the free slots themselves. Note how <code>sc_free</code> needs no size: the address alone says which part, and so which class, owns the slot. That is TCMalloc's pagemap idea in one line of arithmetic.</p>
+<figure><pre><code>#include &lt;stdio.h&gt;
+#include &lt;sys/mman.h&gt;
+
+#define SUB (256 &lt;&lt; 10)            /* 256 KiB per size class */
+static const size_t cls[3] = {32, 64, 128};
+static char *base;                 /* one mmap'd region, 3 parts */
+static char *bump[3];              /* next never-used slot per class */
+static void *freelist[3];          /* LIFO list of freed slots */
+
+static int class_of(size_t n) {
+    for (int c = 0; c &lt; 3; c++)
+        if (n &lt;= cls[c]) return c;
+    return -1;                     /* too big: a real allocator mmaps it */
+}
+
+void sc_init(void) {
+    base = mmap(NULL, 3 * SUB, PROT_READ | PROT_WRITE,
+                MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    for (int c = 0; c &lt; 3; c++) bump[c] = base + c * SUB;
+}
+
+void *sc_alloc(size_t n) {
+    int c = class_of(n);
+    if (c &lt; 0) return NULL;
+    if (freelist[c]) {             /* reuse: pop the list head */
+        void *p = freelist[c];
+        freelist[c] = *(void **)p;
+        return p;
+    }
+    if (bump[c] + cls[c] &gt; base + (c + 1) * SUB) return NULL;
+    void *p = bump[c];             /* carve a fresh slot */
+    bump[c] += cls[c];
+    return p;
+}
+
+void sc_free(void *p) {            /* no size needed: the address */
+    int c = ((char *)p - base) / SUB;  /* says which class owns it */
+    *(void **)p = freelist[c];     /* the free slot holds the link */
+    freelist[c] = p;
+}</code></pre><figcaption>sc.c: a segregated free-list allocator with three size classes. Like the real ones, it stores the free-list link inside the freed slot.</figcaption></figure>
+<figure><pre><code>#include &lt;stdio.h&gt;
+#include &lt;stddef.h&gt;
+void sc_init(void); void *sc_alloc(size_t); void sc_free(void *);
+
+int main(void) {
+    static void *p[3000]; static size_t want[3000];
+    size_t asked = 0, given = 0;
+    unsigned x = 12345;
+    sc_init();
+    for (int i = 0; i &lt; 3000; i++) {
+        x = x * 1103515245u + 12345u;          /* fixed pseudo-random */
+        want[i] = 1 + (x &gt;&gt; 16) % 128;         /* sizes 1..128 */
+        p[i] = sc_alloc(want[i]);
+        size_t got = want[i] &lt;= 32 ? 32 : want[i] &lt;= 64 ? 64 : 128;
+        asked += want[i]; given += got;
+    }
+    printf(&quot;asked %zu B, slots %zu B, waste %.1f%%\n&quot;,
+           asked, given, 100.0 * (given - asked) / given);
+    for (int i = 0; i &lt; 3000; i += 2) sc_free(p[i]);
+    void *q = sc_alloc(want[2998]);
+    printf(&quot;freed p[2998] reused: %s\n&quot;, q == p[2998] ? &quot;yes&quot; : &quot;no&quot;);
+    return 0;
+}
+
+/* output (clang -O2 sc.c test.c):
+asked 195060 B, slots 265024 B, waste 26.4%
+freed p[2998] reused: yes */</code></pre><figcaption>test.c: 3,000 requests of 1 to 128 bytes. With classes 32, 64 and 128, internal waste is 26 percent; for the same uniform 1 to 128 byte sizes, jemalloc's nine classes up to 128 would waste about 10 percent. The last line shows LIFO reuse.</figcaption></figure>
+<p>This is why a long-running server's resident memory often creeps up and stays up without any leak. After a burst, the freed objects sit in caches and in partly used spans or heaps, each pinned by a few survivors. Two practical levers: glibc's <a href="https://man7.org/linux/man-pages/man3/malloc_trim.3.html">malloc_trim(3)</a> releases free memory, since glibc 2.8 from all arenas and from every chunk with whole free pages; and you can try another allocator without recompiling by preloading it with <code>LD_PRELOAD</code>, which makes the dynamic loader (<a href="https://man7.org/linux/man-pages/man8/ld.so.8.html">ld.so(8)</a>) load that library first so its <code>malloc</code> and <code>free</code> override glibc's.</p>
+<aside><strong>Warn:</strong> <p>Thread caches are a memory-for-speed trade. jemalloc's manual says it plainly: caching makes allocation very fast but increases memory use and fragmentation, since some objects stay parked in each thread's cache. TCMalloc moved to per-CPU caches because per-thread caches made footprint grow with the number of threads.</p></aside>
+<aside><strong>Key:</strong> <p>Fast allocators round requests to size classes, serve each class from same-size slabs or spans, and put a lock-free per-thread or per-CPU cache in front. The costs are bounded rounding waste, memory parked in caches, and spans pinned by a few live objects.</p></aside>
+<section><p><strong>Quiz:</strong> Using jemalloc's size classes (..., 112, 128, 160, 192, ...), how many bytes does a 129-byte request occupy?</p><ol type="A"><li>129</li><li>144</li><li>256</li><li>160</li></ol><details><summary>Answer</summary><p><strong>160</strong>. Above 128 the classes are spaced 32 apart (four per doubling from 128 to 256), so 129 rounds to 160. The 31 wasted bytes are about 19 percent, near the roughly 20 percent bound the manual gives. 144 would need a 16-byte step there; 256 would be power-of-two rounding.</p></details></section>
+<section><p><strong>Quiz:</strong> After a traffic spike, a service using a size-class allocator frees 90 percent of its small objects, yet its resident memory barely drops. What is the most likely explanation?</p><ol type="A"><li>The allocator must be leaking the freed objects</li><li>The kernel ignores munmap while the process is busy</li><li>Freed objects sit in caches, and most spans still hold a few live objects, so whole spans cannot be returned</li><li>Freed memory is zeroed, which keeps it resident</li></ol><details><summary>Answer</summary><p><strong>Freed objects sit in caches, and most spans still hold a few live objects, so whole spans cannot be returned</strong>. A span or slab goes back to the page heap only when every object in it is free. Survivors scattered across many spans pin them all, and per-thread or per-CPU caches hold more. That is fragmentation, not a leak: the memory is reusable by the same process. Purging caches, malloc_trim with glibc, or a different allocator can help.</p></details></section>
+<p><a href="/courses/stack-heap-virtual-memory/3">← The heap: free lists, chunk headers and where malloc gets memory</a>  ·  <a href="/courses/stack-heap-virtual-memory/5">Walking an x86-64 page table, bit by bit →</a></p>
+</main></div>
+  </body>
+</html>

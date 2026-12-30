@@ -1,1 +1,0 @@
-import{aa as c,r}from"./index-DDO9aeag.js";function f(o="q"){const{search:e}=c(),t=()=>new URLSearchParams(e).get(o),[u,a]=r.useState(()=>t()||"");return r.useEffect(()=>{const s=t();s!=null&&a(s)},[e]),[u,a]}export{f as u};

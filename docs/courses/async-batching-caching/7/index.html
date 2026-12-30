@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Caching: skip repeated calls, and reuse repeated prefixes (Calling LLM APIs at scale: concurrency, rate limits, retries, caching, lesson 7) | DevDump</title>
+    <meta name="description" content="The cheapest LLM call is the one you never make. There are two very different caches, and you usually want both: 1. An application-level response cache, in your code: if an identical request was answered before, return the stored answer without calling the API. 2. Provider prompt caching, on the…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/async-batching-caching/7" />
+    <meta property="og:title" content="Caching: skip repeated calls, and reuse repeated prefixes (Calling LLM APIs at scale: concurrency, rate limits, retries, caching, lesson 7)" />
+    <meta property="og:description" content="The cheapest LLM call is the one you never make. There are two very different caches, and you usually want both: 1. An application-level response cache, in your code: if an identical request was answered before, return the stored answer without calling the API. 2. Provider prompt caching, on the…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/async-batching-caching/7" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/async-batching-caching.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Caching: skip repeated calls, and reuse repeated prefixes","url":"https://devdump.katkode.com/courses/async-batching-caching/7","isPartOf":{"@type":"Course","name":"Calling LLM APIs at scale: concurrency, rate limits, retries, caching","url":"https://devdump.katkode.com/courses/async-batching-caching"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/async-batching-caching.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/async-batching-caching">Calling LLM APIs at scale: concurrency, rate limits, retries, caching</a> · lesson 7 of 10</p><h1>Caching: skip repeated calls, and reuse repeated prefixes</h1>
+<p>The cheapest LLM call is the one you never make. There are two very different caches, and you usually want both:</p>
+<ol><li>An <strong>application-level response cache</strong>, in your code: if an identical request was answered before, return the stored answer without calling the API.</li><li><strong>Provider prompt caching</strong>, on the provider's side: when many requests start with the same long prefix (instructions, tool definitions, a document), the provider reuses its processing of that prefix: before writing anything the model computes internal state for every input token, and the provider stores that state for the prefix and loads it on later requests instead of recomputing it, so input costs less and the response starts sooner. The model still generates a fresh answer every time.</li></ol>
+<p>A response cache needs a <strong>key</strong> that is equal exactly when the answer would be interchangeable. Hash a canonical serialization (one fixed way of turning the inputs into bytes, such as JSON with sorted keys, so equal inputs always give identical bytes) of every input that changes the output: model, system prompt, messages, temperature and other sampling settings, tools, output schema. Then normalize what does not matter, such as case and whitespace for a classification prompt, so that trivially different requests share a key. The hash below is SHA-256, a standard cryptographic hash that turns any byte string into a 256-bit fingerprint: equal payloads give equal keys and different payloads practically never collide.</p>
+<figure><p><strong>Animation: Normalizing before hashing makes two variants share a key</strong></p><ol><li>Request A has prompt &quot;Summarize ticket 17&quot;. Normalizing lowercases and collapses whitespace.</li><li>Everything that changes the output goes in the payload: model, prompt, sampling settings, output schema. json.dumps with sort_keys gives a stable byte string.</li><li>SHA-256 of that string (with schema_id &quot;ticket_summary_v1&quot;). The key for A starts 3b352af977d7.</li><li>Request B is &quot;summarize  ticket 17 &quot; (lowercase, double space, trailing space). After normalization the payload is identical, so the key is the same 3b352af977d7: a cache hit.</li><li>Putting the raw prompt in the payload instead gives a48d0b9a8d68 for A and 88b3064858ff for B: two misses for the same question. Normalize only what cannot change the answer.</li></ol></figure>
+<figure><p><strong>Animation: Simulated hit rate: raw keys versus normalized keys</strong></p><ol><li>10,000 requests over 2,000 distinct questions with Zipf popularity (exponent 1: the k-th most popular is asked in proportion to 1/k), each written in one of 3 surface variants. Raw keys produce 2,555 distinct entries and a 74.5% hit rate.</li><li>Normalizing collapses the variants: 1,443 distinct entries and an 85.6% hit rate. About 44% of the raw-key misses (1,112 of 2,555) were not real misses at all.</li></ol></figure>
+<p>Hit rate $h$, the fraction of requests answered from the cache, drives both cost and latency. A hit costs zero API tokens and takes as long as a cache lookup, $L_h$; a miss costs a full call, $c_{\text{miss}}$, and takes $L_m$. Averaging over requests, a share $h$ pays nothing and waits $L_h$, and a share $1 - h$ pays $c_{\text{miss}}$ and waits $L_m$:</p>
+<figure><pre><code class="language-latex">\text{cost} = (1-h)\,c_{\text{miss}}, \qquad \bar{L} = h\,L_h + (1-h)\,L_m</code></pre><figcaption>Cost is the miss rate 1 - h times the cost of a call; mean latency is the hit share times lookup time plus the miss share times call time, so both are linear in 1 - h. Going from 80% to 90% hits halves the API bill and roughly halves the mean latency (0.404 s to 0.2045 s in the example below).</figcaption></figure>
+<figure><p><strong>Animation: Mean latency versus cache hit rate</strong></p><ol><li>Miss 2.0 s, hit 5 ms (illustrative). At 80% hits the mean is 0.404 s and the cost is 20% of uncached; at 90% it is about 0.20 s and 10%. The last points of hit rate are worth the most.</li></ol></figure>
+<aside><strong>Warn:</strong> <p>A response cache freezes one sample. With temperature above zero, the uncached model would give varied answers; the cache always returns the first one. That is usually fine for labeling and extraction, wrong for &quot;generate 5 different ideas&quot;. Include anything that should produce a different answer in the key, give entries an expiry, and never cache errors.</p></aside>
+<p>Where does the response cache live? A dict dies with the process and is not shared between workers. A <strong>persistent cache</strong> keeps one row per key in SQLite (one file, one machine) or a shared store such as Redis (many machines, per-key expiry). Store the answer plus what you need to audit and expire it: the model, a prompt version and <code>created_at</code>.</p>
+<p>Size is modest. We inserted 100,000 rows with a SHA-256 key, model, prompt version, label and the usage JSON into SQLite: 30.3 MB after VACUUM, about 303 bytes per row, so a million entries is roughly 300 MB.</p>
+<figure><pre><code>import hashlib, json, sqlite3, time
+
+PROMPT_VERSION = 'label-v3'   # bump when the prompt or schema changes
+
+def cache_key(model, text):
+    payload = {'v': PROMPT_VERSION, 'model': model,
+               'text': ' '.join(text.split())}
+    blob = json.dumps(payload, sort_keys=True)
+    return hashlib.sha256(blob.encode()).hexdigest()
+
+db = sqlite3.connect('cache.db')
+db.execute('''CREATE TABLE IF NOT EXISTS cache (
+  ckey TEXT PRIMARY KEY, model TEXT, label TEXT,
+  usage TEXT, created_at REAL)''')
+
+def get(ckey, ttl=30 * 86400):
+    row = db.execute('SELECT label, created_at FROM cache WHERE ckey=?',
+                     (ckey,)).fetchone()
+    return row[0] if row and time.time() - row[1] &lt; ttl else None</code></pre><figcaption>The prompt version is part of the key, so editing the prompt invalidates every old entry without deleting anything. Writes use INSERT ... ON CONFLICT so two workers racing on one key cannot fail.</figcaption></figure>
+<p>Exact-match keys miss paraphrases: &quot;refund my order&quot; and &quot;I want my money back&quot; hash differently. Matching by meaning with embeddings, and compressing prompts, is the subject of the semantic-caching-prompt-compression course; its risk is returning an answer to a question that only looks similar.</p>
+<p><strong>Prompt caching</strong> works on prefixes. Anthropic's version is opt-in with <code>cache_control: {&quot;type&quot;: &quot;ephemeral&quot;}</code> on a content block (or once at the top level for automatic placement); the cached prefix covers tools, then system, then messages, up to that block. Entries have a short default lifetime refreshed on each hit, with a longer option. Usage reports <code>cache_creation_input_tokens</code> and <code>cache_read_input_tokens</code>. <a href="https://developers.openai.com/api/docs/guides/prompt-caching">OpenAI</a> caches prompts above a minimum length; from GPT-5.6 you can also place cache breakpoints explicitly instead of letting it choose, and usage reports <code>cached_tokens</code>.</p>
+<p>Prefixes below a minimum length are not cached at all, with no error: on Anthropic 512 to 4,096 tokens depending on the model (4,096 for Haiku 4.5), on OpenAI 1,024 for GPT-5.6 and later. Both require an <strong>exact prefix match</strong>: change one character early in the prompt and everything after it misses. Put stable content first and per-request content (the ticket, a timestamp) last.</p>
+<p>Pricing details change, but the shape is stable: a cache <strong>write</strong> can cost somewhat more than normal input and a cache <strong>read</strong> costs much less. The plot uses a 3,000-token shared prefix, above the minimum on most current models though not Haiku 4.5's 4,096, and a 200-token per-request suffix. Plug in your provider's current multipliers; the defaults are illustrative: a write at 1.25 times the normal input price and a read at 0.1 times. One request alone pays 3,000 x 1.25 + 200 = 3,950 token units instead of 3,200, which is 1.234 times. Every later request within the lifetime pays 3,000 x 0.1 + 200 = 500 instead of 3,200, so the average falls toward 500 / 3,200, about 0.16 times.</p>
+<figure><p><strong>Animation: Prompt caching: input cost relative to no caching</strong></p><ol><li>One request alone pays the write premium: 1.234x. Two requests already cost 0.695x, ten cost 0.264x, fifty 0.178x. Caching pays off when the prefix is reused within its lifetime.</li><li>A short prefix relative to the suffix leaves little to save, and 500 tokens is below every provider minimum, so in practice it would not be cached at all. Caching helps most for long shared instructions or documents.</li></ol></figure>
+<aside><strong>Tip:</strong> <p>On Anthropic, cache reads also help with rate limits (lessons 2 and 3): they count toward neither ITPM nor ramp limits, while cache writes count toward both, so a high hit rate raises effective input throughput without a limit increase.</p></aside>
+<p>Current numbers, read on the providers' pages on 2026-11-29 (they change; check before relying on them):</p>
+<ul><li><strong>Anthropic</strong> pricing: a 5-minute cache write costs 1.25 times the base input price, a 1-hour write 2 times, and a cache read 0.1 times on most models, 0.05 times on Claude Opus 5.5 and Sonnet 5.5 and 0.025 times on the Fable and Mythos 5.1 and 5.2 models. The page says 5-minute caching pays off after one read and 1-hour caching after two, and that these multipliers stack with the Batch API discount. Its cache lifetime is refreshed each time the entry is used.</li><li><strong>OpenAI</strong> prompt caching guide: for GPT-5.6 and later, writes cost 1.25 times the input rate for the default 30-minute lifetime, 2.5 times for a 12-hour lifetime, and reads 0.1 times on most of these models; the minimum cacheable prefix is 1,024 tokens.</li></ul>
+<figure><pre><code>import anthropic
+
+client = anthropic.Anthropic()
+response = client.messages.create(
+    model=&quot;claude-opus-5-5&quot;,
+    max_tokens=1024,
+    system=[{
+        &quot;type&quot;: &quot;text&quot;,
+        &quot;text&quot;: LONG_LABELING_INSTRUCTIONS,      # stable prefix
+        &quot;cache_control&quot;: {&quot;type&quot;: &quot;ephemeral&quot;},  # or add &quot;ttl&quot;: &quot;1h&quot;
+    }],
+    messages=[{&quot;role&quot;: &quot;user&quot;, &quot;content&quot;: ticket_text}],  # varies
+)
+print(response.usage)   # cache_creation_input_tokens, cache_read_input_tokens</code></pre><figcaption>A sketch, not run in the lab (it needs real API calls). Adapted from Anthropic's prompt caching docs: the breakpoint marks the end of the cached prefix. The docs also show a single top-level cache_control for automatic placement.</figcaption></figure>
+<section><p><strong>Quiz:</strong> You put the current timestamp at the top of the system prompt &quot;for context&quot;, followed by 6,000 tokens of fixed instructions, and mark the instructions for prompt caching. Cache reads stay at zero. Why?</p><ol type="A"><li>Timestamps are filtered out before caching</li><li>The prefix differs on every request because it starts with a new timestamp, so no request ever matches a previous prefix exactly</li><li>Prompt caching only works for the messages part, not the system prompt</li><li>The cache needs at least 10 identical requests before it activates</li></ol><details><summary>Answer</summary><p><strong>The prefix differs on every request because it starts with a new timestamp, so no request ever matches a previous prefix exactly</strong>. Prompt caching matches exact prefixes from the start of the request. Anything that varies, placed before the cached content, makes every prefix unique. Anthropic's docs warn about this trap: content that changes every request, such as a timestamp, must not sit inside the cached prefix. Move the timestamp after the cached block, at the end of the prompt.</p></details></section>
+<section><p><strong>Quiz:</strong> Your response cache hit rate rises from 80% to 90%. Misses take 2 s and cost 1 unit; hits take 5 ms and are free. What happens to API cost and mean latency?</p><ol type="A"><li>Both drop by about 10%</li><li>Cost halves but latency barely changes</li><li>Latency halves but cost barely changes</li><li>Both roughly halve: cost from 0.2 to 0.1 units per request, latency from about 0.40 s to about 0.20 s</li></ol><details><summary>Answer</summary><p><strong>Both roughly halve: cost from 0.2 to 0.1 units per request, latency from about 0.40 s to about 0.20 s</strong>. Both are proportional to the miss rate, which falls from 0.2 to 0.1. Cost per request goes 0.2 to 0.1 units; mean latency goes 0.8 x 0.005 + 0.2 x 2 = 0.404 s to 0.9 x 0.005 + 0.1 x 2 = 0.2045 s.</p></details></section>
+<section><p><strong>Quiz:</strong> You change the labeling prompt to add a new category, but your persistent cache keeps returning labels from the old prompt for repeated tickets. What is the cleanest fix?</p><ol type="A"><li>Delete the cache file every time the prompt changes</li><li>Lower the TTL to one hour</li><li>Include a prompt version in the hashed key and bump it with each prompt change, so old entries simply stop matching</li><li>Normalize text more aggressively so the keys change</li></ol><details><summary>Answer</summary><p><strong>Include a prompt version in the hashed key and bump it with each prompt change, so old entries simply stop matching</strong>. The key must include everything that changes the answer, and the prompt does. A version string in the key invalidates old entries instantly and keeps them available if you roll back. Deleting works but is manual and loses rollback; a short TTL still serves stale answers until expiry and wastes hits.</p></details></section>
+<p><a href="/courses/async-batching-caching/6">← Provider failover: when to switch, hedged requests, what it costs</a>  ·  <a href="/courses/async-batching-caching/8">Batch APIs end to end: submit, poll, sort results, resubmit →</a></p>
+</main></div>
+  </body>
+</html>

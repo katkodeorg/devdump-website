@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Filtering with masks: compress, left-pack and early exit (SIMD: AVX2, AVX-512, Arm Neon and SVE from the lanes up, lesson 6) | DevDump</title>
+    <meta name="description" content="The select in the last lesson wrote every lane. Filtering is harder: from {3, 14, 7, 22} keep the values greater than 10 and write them densely, giving {14, 22} with no gaps. The number of outputs changes from vector to vector, so each vector's survivors must be packed to the front and the output…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/simd/6" />
+    <meta property="og:title" content="Filtering with masks: compress, left-pack and early exit (SIMD: AVX2, AVX-512, Arm Neon and SVE from the lanes up, lesson 6)" />
+    <meta property="og:description" content="The select in the last lesson wrote every lane. Filtering is harder: from {3, 14, 7, 22} keep the values greater than 10 and write them densely, giving {14, 22} with no gaps. The number of outputs changes from vector to vector, so each vector's survivors must be packed to the front and the output…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/simd/6" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/simd.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Filtering with masks: compress, left-pack and early exit","url":"https://devdump.katkode.com/courses/simd/6","isPartOf":{"@type":"Course","name":"SIMD: AVX2, AVX-512, Arm Neon and SVE from the lanes up","url":"https://devdump.katkode.com/courses/simd"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/simd.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/simd">SIMD: AVX2, AVX-512, Arm Neon and SVE from the lanes up</a> · lesson 6 of 8</p><h1>Filtering with masks: compress, left-pack and early exit</h1>
+<p>The select in the last lesson wrote every lane. Filtering is harder: from {3, 14, 7, 22} keep the values greater than 10 and write them <strong>densely</strong>, giving {14, 22} with no gaps. The number of outputs changes from vector to vector, so each vector's survivors must be packed to the front and the output pointer must move by however many there were. This is called <strong>stream compaction</strong> or <strong>left-packing</strong>.</p>
+<p>A compare already gives the mask. What is missing is an instruction that packs the active lanes together.</p>
+<p><strong>AVX-512 has one</strong>: <code>vpcompressd</code> copies the lanes whose mask bit is 1 into consecutive positions, starting at the lowest. With a memory destination it writes only those lanes. The intrinsic <code>_mm512_mask_compressstoreu_epi32(dst, k, v)</code> stores them at <code>dst</code>, and <code>popcount(k)</code> says how far to advance. One portability catch: on AMD Zen 4, <a href="https://uops.info/html-instr/VPCOMPRESSD_M512_K_ZMM.html">uops.info</a> measures this memory-destination form at about 72 cycles per instruction, against about 1.3 for the register form, so portable code often compresses into a register (<code>_mm512_maskz_compress_epi32</code>) and does a full store with spare room, as in the AVX2 version below.</p>
+<figure><pre><code>long filter_gt_avx512(int32_t *out, const int32_t *x, long n, int32_t t) {
+    int32_t *o = out;
+    __m512i vt = _mm512_set1_epi32(t);
+    long i = 0;
+    for (; i + 16 &lt;= n; i += 16) {
+        __m512i v = _mm512_loadu_si512(x + i);
+        __mmask16 k = _mm512_cmpgt_epi32_mask(v, vt);   // 1 bit per lane
+        _mm512_mask_compressstoreu_epi32(o, k, v);       // pack the 1 lanes
+        o += _mm_popcnt_u32(k);                         // advance by count
+    }
+    for (; i &lt; n; i++) if (x[i] &gt; t) *o++ = x[i];
+    return o - out;
+}
+// clang -O2 -mavx512f -mpopcnt -S, target x86_64, loop body:
+//   vmovdqu64  (%rsi,%r9,4), %zmm1
+//   vpcmpgtd   %zmm0, %zmm1, %k1
+//   vpcompressd %zmm1, (%rax) {%k1}
+//   kmovw      %k1, %r8d
+//   popcntl    %r8d, %r8d</code></pre><figcaption>Compiled for an x86-64 target. The scalar tail handles n not divisible by 16; a tail mask as in the previous lesson's masked load, applied to the load and the compare, could replace it.</figcaption></figure>
+<figure><p><strong>Animation: AVX-512 compress store: keep x &gt; 10 from 16 ints</strong></p><ol><li>One 512-bit load brings 16 ints. The threshold t = 10 is broadcast to all lanes.</li><li>vpcmpgtd writes one bit per lane into k1. Lanes 1, 3, 5, 8, 10, 12 and 14 pass (10 is not &gt; 10), so k = 0b0101010100101010 = 0x552A, read from lane 15 down to lane 0.</li><li>vpcompressd writes only the active lanes, packed together from out[0]: 14, 22, 11, 15, 30, 12, 19. Nothing is written past out[6].</li><li>Advance the output pointer by popcount(k) = 7, so the next vector's survivors land at out[7]. That matches a plain scalar filter.</li></ol></figure>
+<p><strong>AVX2 has no compress instruction</strong>, so code emulates it with a lookup table of shuffles. The movemask of an 8-lane compare is a number from 0 to 255. Precompute, for each of the 256 masks, a <code>vpermd</code> index vector that lists the positions of its set bits in order. Then: compare, movemask, load table row, one <code>vpermd</code>, store all 8 lanes, advance by popcount.</p>
+<p>Computing a row by hand: mask 149 is binary 10010101, bits 0, 2, 4 and 7, so row 149 is 0, 2, 4, 7, then four don't-care entries. The table takes 256 x 32 bytes = 8 KiB. Because the store always writes 8 lanes, the output buffer needs room for 7 junk ints past the last real one.</p>
+<figure><p><strong>Animation: AVX2 left-pack: movemask, table row, vpermd</strong></p><ol><li>Eight ints, keep x &gt; 10. AVX2 compares give all-ones lanes in a ymm register, and vmovmskps packs their top bits into an int.</li><li>Lanes 0, 2, 4 and 7 pass, so bits = 1 + 4 + 16 + 128 = 149 (binary 10010101), the same mask as the previous lesson.</li><li>Row 149 of a precomputed 256-row table lists the set-bit positions in order: 0, 2, 4, 7, then filler (0 here). Building it is a loop over all 256 masks done once.</li><li>vpermd moves lanes 0, 2, 4, 7 to the front: 12, 25, 11, 40. All 8 lanes are stored, so the tail holds junk (copies of 12). Advance by popcount(149) = 4; the next store overwrites the junk.</li></ol></figure>
+<figure><pre><code>extern const int32_t lut8[256][8];   // row m: positions of the set bits of m
+...
+    __m256i v = _mm256_loadu_si256((const __m256i *)(x + i));
+    __m256i m = _mm256_cmpgt_epi32(v, vt);
+    int bits = _mm256_movemask_ps(_mm256_castsi256_ps(m));   // 8 bits
+    __m256i idx = _mm256_loadu_si256((const __m256i *)lut8[bits]);
+    _mm256_storeu_si256((__m256i *)o, _mm256_permutevar8x32_epi32(v, idx));
+    o += _mm_popcnt_u32(bits);
+// clang -O2 -mavx2 -mpopcnt -S, target x86_64:
+//   vpcmpgtd %ymm0, %ymm1, %ymm2
+//   vmovmskps %ymm2, %ebx
+//   popcntl %ebx, %r14d
+//   vmovdqu (%r11,%rbx), %ymm2
+//   vpermd %ymm1, %ymm2, %ymm1
+//   vmovdqu %ymm1, (%rax)</code></pre><figcaption>The AVX2 loop body and Clang's x86 output. The table load is the price of not having compress: it is another memory access per vector, though 8 KiB stays hot in L1.</figcaption></figure>
+<p><strong>On Arm</strong>, SVE (lesson 7) has <code>svcompact(pg, v)</code>, which moves the elements active in the predicate <code>pg</code> (SVE's lane mask) to the lowest lanes (for 32 and 64-bit elements in base SVE). Neon has neither compress nor movemask, but the same table idea works with 4 lanes: AND the compare result with {1, 2, 4, 8} and add across lanes (<code>vaddvq_u32</code>) to get a 4-bit mask, then use a 16-row table of <code>tbl</code> byte indices. Unused output bytes get index 0xFF, which <code>tbl</code> turns into 0. Run on an Arm CPU, the 16 ints from the AVX-512 example came out as 14, 22, 11, 15, 30, 12, 19, and 2,000 random arrays of 0 to 69 elements all matched a scalar filter.</p>
+<p>The other big use of a mask is <strong>finding the first match and leaving early</strong>. <code>memchr</code> and <code>strlen</code> compare a whole vector with the target byte, movemask it, and if the mask is 0 move on with one test and one branch per 32 bytes. When it is not 0, the <strong>trailing zero count</strong> (<code>tzcnt</code>, the index of the lowest set bit) is the position of the first match. glibc's AVX2 <code>strlen</code> is built around exactly <code>vpcmpeqb</code>, <code>vpmovmskb</code> and <code>tzcnt</code>. The <code>if (movemask == 0) continue;</code> idea from the last lesson is this pattern.</p>
+<figure><p><strong>Animation: Find the first space in 32 bytes: compare, movemask, tzcnt</strong></p><ol><li>32 bytes of an HTTP request (sp is a space, CR and LF are the line-end bytes). One vpcmpeqb compares all 32 with ' '.</li><li>Matches at bytes 3, 15 and 31. vpmovmskb packs the 32 compare results into one int: bits 3, 15 and 31 set, 0x80008008.</li><li>tzcnt (count trailing zeros) of 0x80008008 is 3: the first space is at byte 3. If the mask had been 0, the loop would skip straight to the next 32 bytes with a single test.</li></ol></figure>
+<figure><pre><code>int find_first32(const uint8_t *p, uint8_t c) {          // AVX2
+    __m256i eq = _mm256_cmpeq_epi8(_mm256_loadu_si256((const __m256i *)p),
+                                   _mm256_set1_epi8((char)c));
+    unsigned bits = (unsigned)_mm256_movemask_epi8(eq);   // 32 bits
+    return bits ? (int)__builtin_ctz(bits) : -1;          // tzcnt
+}
+int find_first16(const uint8_t *p, uint8_t c) {          // Neon
+    uint8x16_t eq = vceqq_u8(vld1q_u8(p), vdupq_n_u8(c));
+    // no movemask: narrow each 16-bit pair to 8 bits, giving 4 bits per byte
+    uint64_t bits = vget_lane_u64(vreinterpret_u64_u8(
+        vshrn_n_u16(vreinterpretq_u16_u8(eq), 4)), 0);
+    return bits ? __builtin_ctzll(bits) / 4 : -1;
+}
+// clang -O2 -march=x86-64-v3: vpcmpeqb, vpmovmskb, tzcntl;
+// tzcnt needs BMI1, so with -mavx2 alone Clang emits bsfl instead.
+// Neon, on &quot;GET /index.html &quot;: ' ' at 3, '.' at 10, 'Z' -1</code></pre><figcaption>Neon's usual substitute for movemask is the shift-right-narrow trick above: each byte of the result holds 4 bits of each of two compare bytes, so the match index is the trailing zero count divided by 4.</figcaption></figure>
+<p><strong>Why the masked tail in the last lesson cannot crash.</strong> A load that touches an unmapped page faults, even if you planned to ignore those bytes. Intel's manual says that no exception can come from a masked-off element and that for some instructions with a memory operand, masked loads among them, memory faults are suppressed for elements whose mask bit is 0; the AVX <code>vmaskmov</code> loads promise the same. So the last iteration of <code>sum_avx512</code> reads <code>a[16..18]</code> and the 13 masked lanes are not accessed in a way that can fault.</p>
+<p>An <strong>unmasked</strong> full-width load past the end of an array is different: it is safe only if it cannot reach the next page. Pages are 4 KiB on x86 (16 KiB on some Arm systems), a multiple of 32, so a 32-byte load from a 32-byte aligned address never crosses a page. glibc's <code>strlen</code> therefore checks whether <code>p mod 4096</code> is above 4096 - 32 before its first unaligned load, and aligns the rest. That is assembly: in C, reading past an object is still undefined behavior and AddressSanitizer flags it.</p>
+<section><p><strong>Predict:</strong> A string routine does one unaligned 32-byte load at an address whose offset within its 4 KiB page is 4080. The string is 5 bytes long and its terminator is inside those 5. Can the load crash?</p><details><summary>Answer</summary><p><strong>Yes.</strong> The load covers page offsets 4080 to 4111, so its last 16 bytes are in the next page. If that page is unmapped, the load faults, even though every byte the routine cares about is in the first page.</p>
+<p>This is exactly the case glibc tests for: 4080 is above 4096 - 32 = 4064, so it takes a separate path for loads near a page end. Aligned loads, masked loads, or SVE's first-faulting loads (lesson 7) are the three ways around it.</p></details></section>
+<p>One more mask tool, for scatters: <strong>conflict detection</strong>. A vectorized histogram does <code>count[idx[i]]++</code> for 16 lanes at once with a gather (load each lane from its own address), add and scatter (store each lane to its own address), which goes wrong when two lanes hold the same index (both read the old count; one increment is lost). The AVX-512 conflict detection instruction <code>vpconflictd</code> compares each lane with all lower lanes and sets bit j when lane j holds the same value. For indices {3, 1, 3, 7, 1, 3, 0, 2} it gives {0, 0, 1, 0, 2, 5, 0, 0}: lane 5 conflicts with lanes 0 and 2 (bits 0 and 2, value 5). Code then handles the conflicting lanes in extra passes.</p>
+<p><strong>Build it: count the bytes equal to c.</strong> On x86 this is compare, movemask, popcount per 32 bytes (Clang's AVX2 output is <code>vpcmpeqb</code>, <code>vpmovmskb</code>, <code>popcntl</code>). On Neon there is no movemask, so keep 16 byte counters instead: a matching lane of <code>vceqq_u8</code> is 0xFF, which is -1 as a byte, so subtracting it adds 1. Byte counters overflow after 255 matches, so flush them every 255 vectors with the widening sum <code>vaddlvq_u8</code>. The test sizes are the tail cases 0, 1, 15, 16, 17 (lanes - 1, lanes, lanes + 1) and sizes around the 255-vector flush point; lesson 8 turns this into a rule.</p>
+<figure><pre><code>long count_neon(const uint8_t *p, long n, uint8_t c) {
+    uint8x16_t vc = vdupq_n_u8(c);
+    uint64_t total = 0; long i = 0;
+    while (i + 16 &lt;= n) {
+        uint8x16_t acc = vdupq_n_u8(0);            // 16 byte counters
+        long stop = i + 16 * 255;                  // flush before overflow
+        if (stop &gt; n - 15) stop = n - 15;
+        for (; i &lt; stop; i += 16)
+            acc = vsubq_u8(acc, vceqq_u8(vld1q_u8(p + i), vc));  // match = -1
+        total += vaddlvq_u8(acc);                  // widen and sum
+    }
+    for (; i &lt; n; i++) total += (p[i] == c);       // scalar tail
+    return (long)total;
+}</code></pre><figcaption>Checked against the scalar loop at n = 0, 1, 15, 16, 17, 4079, 4080, 4097 and 100003. Timed with clang -O2 on one Arm core, best of 5 repetitions per process, 3 separate processes run one at a time.</figcaption></figure>
+<figure><p><strong>Animation: Count bytes equal to c: speedup over scalar, one Arm core</strong></p><ol><li>16 KiB buffer (in L1). Scalar 0.225 ns per byte, auto-vectorized 0.107 (2.0x to 2.1x), Neon 0.023 (9.5x to 9.8x across 3 runs). The compiler widened every byte compare to 64-bit counters.</li><li>64 MiB buffer (from DRAM): auto 2.1x, Neon 10.0x (10.0x to 10.05x), about 44 GB/s, half the 88 GB/s lesson 4 measured. Not memory-bound yet: each vsubq_u8 waits for the last on one accumulator (see below).</li></ol></figure>
+<p>The middle bar is a lesson in widening. The plain loop <code>cnt += (p[i] == c)</code> with a 64-bit <code>cnt</code> was auto-vectorized, but Clang widened each byte compare through 16, 32 and 64-bit lanes (chains of <code>ushll</code> instructions) to add into 64-bit counters. The hand version keeps 8-bit counters and widens once per 255 vectors.</p>
+<p>It is still latency-bound, the lesson 4 trap: every <code>vsubq_u8</code> waits for the previous one on a single <code>acc</code>. Rerun with four accumulators on the same core (one run each), it took 0.0073 ns per byte in L1 instead of 0.0244, and 0.0114 from DRAM, about 88 GB/s: there it finally meets the memory wall.</p>
+<p>Databases run the same filter on whole columns and pass the surviving row positions on as a <strong>selection vector</strong>; the <em>Columnar storage and vectorized execution</em> course covers that side.</p>
+<aside><strong>Key:</strong> <p>A mask from a compare does three jobs: select (blend), filter (compress the active lanes, advance by popcount) and search (movemask, then tzcnt finds the first match; zero means skip). AVX-512 and SVE compress in hardware; AVX2 and Neon use a lookup table of shuffles. Masked loads do not fault on masked-off lanes; unmasked overreads are safe only within a page.</p></aside>
+<section><p><strong>Quiz:</strong> A compress store writes a 16-lane vector under the mask k = 0x0F0F. By how many elements does the output pointer advance?</p><ol type="A"><li>16, one per lane</li><li>4</li><li>15, the highest set bit</li><li>8</li></ol><details><summary>Answer</summary><p><strong>8</strong>. 0x0F0F has bits 0 to 3 and 8 to 11 set, so popcount(k) = 8 lanes were written and the pointer moves by 8. Advancing by 16 leaves gaps of stale data, the classic filter bug.</p></details></section>
+<section><p><strong>Quiz:</strong> Your AVX2 left-pack filter is correct on most inputs but corrupts the memory just past <code>out</code> when nearly every element passes. What was overlooked?</p><ol type="A"><li>vpermd cannot move lanes across 128-bit halves</li><li>The movemask has the bit order reversed</li><li>Each iteration stores all 8 lanes, so the buffer needs 7 spare slots past the last real output</li><li>popcount should be applied to the compare vector, not the mask</li></ol><details><summary>Answer</summary><p><strong>Each iteration stores all 8 lanes, so the buffer needs 7 spare slots past the last real output</strong>. The store always writes 8 ints, of which only popcount(bits) are real. The final iteration can therefore write up to 7 junk ints past the last kept value; size the buffer for that, or finish with a masked or scalar store. vpermd does cross halves, which is why it is used here.</p></details></section>
+<p><a href="/courses/simd/5">← Masks instead of branches: compares, blends and AVX-512</a>  ·  <a href="/courses/simd/7">Arm Neon and SVE: fixed width versus length agnostic →</a></p>
+</main></div>
+  </body>
+</html>

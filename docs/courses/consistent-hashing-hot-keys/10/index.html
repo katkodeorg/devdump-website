@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Lab: a ring under Zipf traffic, a hot-key detector and two fixes (Consistent hashing and hot-key mitigation, lesson 10) | DevDump</title>
+    <meta name="description" content="Time to put the pieces together in about 80 lines of Python, with NumPy for the Zipf sampler. You will build the ring with virtual nodes from lesson 3, drive it with Zipf traffic like lesson 7's example, detect hot keys with Space-Saving from lesson 8, then compare replication with bounded loads…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/consistent-hashing-hot-keys/10" />
+    <meta property="og:title" content="Lab: a ring under Zipf traffic, a hot-key detector and two fixes (Consistent hashing and hot-key mitigation, lesson 10)" />
+    <meta property="og:description" content="Time to put the pieces together in about 80 lines of Python, with NumPy for the Zipf sampler. You will build the ring with virtual nodes from lesson 3, drive it with Zipf traffic like lesson 7's example, detect hot keys with Space-Saving from lesson 8, then compare replication with bounded loads…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/consistent-hashing-hot-keys/10" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/consistent-hashing-hot-keys.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Lab: a ring under Zipf traffic, a hot-key detector and two fixes","url":"https://devdump.katkode.com/courses/consistent-hashing-hot-keys/10","isPartOf":{"@type":"Course","name":"Consistent hashing and hot-key mitigation","url":"https://devdump.katkode.com/courses/consistent-hashing-hot-keys"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/consistent-hashing-hot-keys.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/consistent-hashing-hot-keys">Consistent hashing and hot-key mitigation</a> · lesson 10 of 10</p><h1>Lab: a ring under Zipf traffic, a hot-key detector and two fixes</h1>
+<p>Time to put the pieces together in about 80 lines of Python, with NumPy for the Zipf sampler. You will build the ring with virtual nodes from lesson 3, drive it with Zipf traffic like lesson 7's example, detect hot keys with Space-Saving from lesson 8, then compare replication with bounded loads from lesson 9. Every number below comes from running this code; the three parts run in sequence as one script.</p>
+<figure><pre><code>import bisect, hashlib, itertools, math
+import numpy as np
+
+def h(s):
+    return int(hashlib.md5(s.encode()).hexdigest()[:16], 16)
+
+SERVERS = [f&quot;s{i}&quot; for i in range(10)]
+TOKENS = sorted((h(f&quot;{s}#{t}&quot;), s) for s in SERVERS for t in range(100))
+POS = [p for p, _ in TOKENS]
+_walk = {}
+
+def walk(k):          # distinct servers clockwise from the key: a preference list
+    if k not in _walk:
+        i, seen = bisect.bisect_left(POS, h(f&quot;key:{k}&quot;)), []
+        while len(seen) &lt; len(SERVERS):
+            s = TOKENS[i % len(TOKENS)][1]
+            if s not in seen:
+                seen.append(s)
+            i += 1
+        _walk[k] = seen
+    return _walk[k]
+
+rng = np.random.default_rng(42)
+w = 1.0 / np.arange(1, 1_000_001)               # Zipf s = 1 over a million keys
+stream = rng.choice(len(w), size=200_000, p=w / w.sum()).tolist()
+
+def max_over_avg(route):
+    load = dict.fromkeys(SERVERS, 0)
+    for k in stream:
+        load[route(k)] += 1
+    return round(max(load.values()) / (len(stream) / len(SERVERS)), 3)
+
+print(&quot;plain ring:&quot;, max_over_avg(lambda k: walk(k)[0]))</code></pre><figcaption>Part 1: 10 servers with 100 tokens each, a preference list per key, and 200,000 requests drawn from Zipf (s = 1) over a million keys. Output: plain ring: 1.637</figcaption></figure>
+<p>The busiest server carries 1.64 times the average even with 100 tokens per server. The <em>keys</em> are spread almost evenly; the <em>requests</em> are not. Key 0 alone gets 13,736 of the 200,000 requests (6.9%, matching the 6.95% computed in lesson 7), and its home, s6, also holds a share of ordinary keys. Lesson 7 showed 1.83x with a different placement and exact rates; which server collects which top keys is luck of the hash.</p>
+<figure><pre><code>def space_saving(stream, k):
+    count, err = {}, {}
+    for x in stream:
+        if x in count:
+            count[x] += 1
+        elif len(count) &lt; k:
+            count[x], err[x] = 1, 0
+        else:                                # evict the minimum, inherit its count
+            victim = min(count, key=count.get)
+            m = count.pop(victim)
+            err.pop(victim)
+            count[x], err[x] = m + 1, m
+    return count, err
+
+true = np.bincount(stream)
+for k in (64, 256):
+    count, err = space_saving(stream, k)
+    top = sorted(count, key=count.get, reverse=True)[:10]
+    print(f&quot;k={k}: top 10 =&quot;, top)
+    print(&quot;  overestimate:&quot;, [count[x] - int(true[x]) for x in top])</code></pre><figcaption>Part 2: Space-Saving over the same stream. Output for k = 64: top 10 = [0, 1, 2, 3, 4, 7, 12, 5, 10, 9], overestimates [0, 0, 0, 0, 1, 1148, 1786, 472, 1565, 1439]. For k = 256: top 10 = [0, 1, ..., 9], every overestimate 0.</figcaption></figure>
+<p>With 64 counters the minimum can reach 200,000 / 64 = 3,125, which is more than the true count of key 4 (2,894 requests) and of every key after it. Keys that were evicted and re-entered carry inflated counts, so keys 12 and 10 push out true top-10 keys 6 and 8. With 256 counters the bound drops to 781, well under the 10th key's 1,415, and the top 10 is exact.</p>
+<figure><pre><code>hot = set(top)                       # from the k = 256 detector
+turn = itertools.count()
+
+def replicate(copies):
+    def route(k):
+        if k in hot:                 # spread a hot key's reads over its replicas
+            return walk(k)[next(turn) % copies]
+        return walk(k)[0]
+    return route
+
+print(&quot;hot keys on 4 replicas:&quot;, max_over_avg(replicate(4)))
+print(&quot;hot keys on all 10:&quot;, max_over_avg(replicate(10)))
+
+def bounded(c):                      # treat the whole sample as one window
+    cap = math.ceil(c * len(stream) / len(SERVERS))
+    load, moved = dict.fromkeys(SERVERS, 0), 0
+    for k in stream:
+        for i, s in enumerate(walk(k)):
+            if load[s] &lt; cap:
+                load[s] += 1
+                moved += i &gt; 0
+                break
+    avg = len(stream) / len(SERVERS)
+    return round(max(load.values()) / avg, 3), round(moved / len(stream), 3)
+
+for c in (1.1, 1.25, 1.5):
+    print(f&quot;bounded loads c={c}: (max/avg, share forwarded) =&quot;, bounded(c))</code></pre><figcaption>Part 3: two mitigations. Output: hot keys on 4 replicas: 1.217; hot keys on all 10: 1.055; bounded loads c=1.1: (1.1, 0.097); c=1.25: (1.25, 0.052); c=1.5: (1.5, 0.014).</figcaption></figure>
+<figure><p><strong>Animation: Lab: requests per server (thousands of 200,000)</strong></p><ol><li>Plain ring with 100 tokens per server. Average 20k. s6 carries 32.7k (1.64x): it owns key 0, the hottest key, with 13,736 requests.</li><li>The detected top 10 keys spread over their 4-server preference lists. The peak falls to 24.3k (1.22x).</li><li>Top 10 keys spread over all 10 servers: the peak is 21.1k (1.06x).</li><li>No detector, bounded loads with c = 1.25: three servers sit exactly at the cap of 25.0k, and 5.2% of requests were forwarded along the ring.</li></ol></figure>
+<p>What the numbers say:</p>
+<ul><li>Replicating just 10 keys, 0.001% of the key space, onto 4 servers cut the peak from 1.64x to 1.22x; onto all 10 servers, to 1.06x.</li><li>Bounded loads holds the peak exactly at its cap (1.10, 1.25, 1.50) while forwarding only 9.7%, 5.2% and 1.4% of requests, and it needs no detector. Simplified: the lab treats all 200,000 requests as one window, while real bounded loads counts requests in flight.</li><li>Bounded loads only works where any server can answer for a key, such as a cache that can fetch from the origin. A shard holding the only copy needs the replicate-or-split route.</li></ul>
+<section><p><strong>Predict:</strong> Make the traffic more skewed: Zipf s = 1.2 instead of 1. What happens to the plain ring, to 'top 10 on 4 replicas', and to bounded loads at c = 1.25?</p><details><summary>Answer</summary><p>We reran it. Key 0 now gets 19.0% of all requests. Plain ring: 2.70x. Top 10 on 4 replicas: 1.45x, because a quarter of 19% is still almost half a server's average load. Top 10 on all 10: 1.09x. Bounded loads still caps at 1.25x but now forwards 22.7% of requests instead of 5.2%. More skew also made detection easier: k = 64 found the exact top 10.</p></details></section>
+<p>Exercises to try next:</p>
+<ol><li>Remove s3 and count how many keys change their first server, with 100 tokens per server and with 1.</li><li>Replace the ring with rendezvous or a Maglev table from lesson 4 and compare max/avg.</li><li>Run Space-Saving per window of 20,000 requests and swap the hot set halfway through the stream; how many windows does the detector need to notice?</li></ol>
+<section><p><strong>Quiz:</strong> In the lab, replicating the top 10 keys to 4 servers left the peak at 1.22x, not 1.0x. What is the main reason?</p><ol type="A"><li>The detector missed several hot keys</li><li>Space-Saving overestimated, so the wrong keys were replicated</li><li>Virtual nodes were turned off</li><li>Each hot key is spread over only 4 servers, and keys below rank 10 are still placed by the ring alone</li></ol><details><summary>Answer</summary><p><strong>Each hot key is spread over only 4 servers, and keys below rank 10 are still placed by the ring alone</strong>. With k = 256 the detected top 10 was exact. But key 0's 6.9% split four ways still adds about 1.7% of all traffic to each of its 4 servers, which is 17% of a server's average share, and the many keys ranked 11 and below still land unevenly. Spreading the top 10 over all 10 servers brought the peak to 1.06x.</p></details></section>
+<p><a href="/courses/consistent-hashing-hot-keys/9">← Bounded loads and two choices: capping the load per server</a>  </p>
+</main></div>
+  </body>
+</html>

@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Swizzled shared memory: an XOR that removes bank conflicts (CUTLASS and CuTe: tiling GEMMs across the GPU memory hierarchy, lesson 6) | DevDump</title>
+    <meta name="description" content="Recall from the memory hierarchy course: shared memory has 32 banks of 4 bytes, and requests from a warp that hit different words in the same bank are serialized. Now take the tile an MMA wants: an 8x64 FP16 slice of A stored K-major. Each row is 64 x 2 = 128 bytes, exactly one sweep across all 32…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/cutlass-cute/6" />
+    <meta property="og:title" content="Swizzled shared memory: an XOR that removes bank conflicts (CUTLASS and CuTe: tiling GEMMs across the GPU memory hierarchy, lesson 6)" />
+    <meta property="og:description" content="Recall from the memory hierarchy course: shared memory has 32 banks of 4 bytes, and requests from a warp that hit different words in the same bank are serialized. Now take the tile an MMA wants: an 8x64 FP16 slice of A stored K-major. Each row is 64 x 2 = 128 bytes, exactly one sweep across all 32…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/cutlass-cute/6" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/cutlass-cute.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Swizzled shared memory: an XOR that removes bank conflicts","url":"https://devdump.katkode.com/courses/cutlass-cute/6","isPartOf":{"@type":"Course","name":"CUTLASS and CuTe: tiling GEMMs across the GPU memory hierarchy","url":"https://devdump.katkode.com/courses/cutlass-cute"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/cutlass-cute.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/cutlass-cute">CUTLASS and CuTe: tiling GEMMs across the GPU memory hierarchy</a> · lesson 6 of 11</p><h1>Swizzled shared memory: an XOR that removes bank conflicts</h1>
+<p>Recall from the memory hierarchy course: shared memory has 32 banks of 4 bytes, and requests from a warp that hit different words in the same bank are serialized. Now take the tile an MMA wants: an 8x64 FP16 slice of A stored K-major. Each row is 64 x 2 = 128 bytes, exactly one sweep across all 32 banks. Element (r, k) sits at byte 128r + 2k, so its bank is k/2 mod 32: <strong>the bank depends only on k</strong>. Every row starts in bank 0.</p>
+<p>That is fine for reading a row. It is a disaster for reading a column, and the Tensor Core operand loads read columns of 16-byte chunks.</p>
+<p>On Ampere the warp-wide instruction <code>ldmatrix</code> (introduced with Turing, SM75, hence CuTe's <code>SM75_</code> atom names in lesson 7) loads 8x8 matrices of 16-bit values from shared memory into registers: for each matrix, 8 threads supply the address of one 16-byte row. In a K-major tile those 8 rows are 128 bytes apart, so all 8 addresses fall in banks 0 to 3 (for the first k chunk) and the request takes 8 passes instead of 1. Hopper's wgmma and Blackwell's tcgen05.mma read the same 8-row core matrices from shared memory, so they face the same pattern.</p>
+<figure><p><strong>Animation: First bank of each 16-byte chunk, 8x64 FP16 K-major tile</strong></p><ol><li>No swizzle: every 128-byte row spans all 32 banks, so a chunk's bank depends only on its k. Column k 0-7 sits in banks 0 to 3 in all 8 rows.</li><li>ldmatrix gives 8 threads one row address each for the same k chunk: all 8 reads hit banks 0 to 3, an 8-way conflict that the hardware serializes.</li><li>Swizzle&lt;3,4,3&gt; on byte addresses: physical chunk = chunk XOR (row mod 8). Column k 0-7 now starts in banks 0, 4, 8 up to 28: one pass (one wavefront).</li><li>Every column is a permutation of the 8 bank groups, and so is every row, so row-wise writes (Ampere's cp.async and Hopper's TMA copies, lessons 7 and 8) stay conflict-free too.</li></ol></figure>
+<p>The first fix is <strong>padding</strong>: the sgemm_2 tutorial gives its shared tile a stride of bM + 1. For this FP16 tile, padding one element makes rows 130 bytes apart, so row starts drift through the banks, but the rows also start at offsets 0, 2, 4 and so on modulo 16: they are no longer 16-byte aligned, which breaks 128-bit copies and ldmatrix. Padding 8 elements (16 bytes) keeps alignment and also removes the conflict, at the cost of 12.5% more shared memory per tile, but the Hopper GMMA descriptor cannot describe a padded layout at all. It knows exactly four patterns: no swizzle and 32, 64 or 128-byte swizzles.</p>
+<p>CuTe's <code>Swizzle&lt;B,M,S&gt;</code> (unrelated to the threadblock rasterization swizzle of lesson 1) is a function on integer offsets, defined in <code>swizzle.hpp</code>: keep the lowest M bits unchanged, take B bits starting at bit M + S (the YYY mask) and XOR them into the B bits starting at bit M (ZZZ). With byte offsets, <code>Swizzle&lt;3,4,3&gt;</code> keeps the 16 bytes inside a chunk (M = 4), and XORs the row index mod 8 (bits 7 to 9) into the chunk index (bits 4 to 6). A swizzle is a permutation: it moves elements but never merges or drops them, so it only works if every writer and reader applies the same function.</p>
+<figure><pre><code class="language-latex">\operatorname{Swizzle}\langle B,M,S\rangle(x) = x \oplus \big((x \mathbin{\&amp;} \text{yyy}) \gg S\big), \qquad \text{yyy} = (2^B - 1) \ll (M+S)</code></pre><figcaption>The ZZZ bits [M, M+B) are XORed with the YYY bits [M+S, M+S+B). For Swizzle&lt;3,4,3&gt; on bytes: chunk' = chunk XOR (row mod 8), with 16-byte chunks and 128-byte rows.</figcaption></figure>
+<figure><p><strong>Animation: Swizzle&lt;3,4,3&gt; applied to the byte offset of element (5, 16)</strong></p><ol><li>Element (row 5, k 16) of a K-major FP16 tile sits at byte 672 = 0b1010100000: bits 7 to 9 hold the row (5), bits 4 to 6 the 16-byte chunk (2).</li><li>The YYY mask selects B = 3 bits starting at bit M + S = 7: exactly the row index mod 8.</li><li>Shift right by S = 3 and XOR into bits 4 to 6: chunk 2 XOR row 5 = chunk 7. The low M = 4 bits (the byte inside a chunk) never change.</li><li>The element stays in row 5 but moves to chunk 7, logical k 16 now lives where k 56 would be. Readers that apply the same XOR find it again.</li></ol></figure>
+<p>The same pattern shows up with two spellings. CUTLASS's Hopper atoms, such as <code>GMMA::Layout_K_SW128_Atom&lt;half_t&gt;</code>, are a <code>ComposedLayout</code> of <code>Swizzle&lt;3,4,3&gt;</code>, an <code>smem_ptr_flag</code> and an 8x64 K-major layout. The flag means the swizzle is applied to the shared memory <em>pointer address</em> in bytes (the source comment: the swizzle operates on the pointer address, so it does not care about the type). The CuTe <code>sgemm_sm80</code> tutorial instead composes <code>Swizzle&lt;3,3,3&gt;</code> with a layout in half-precision element offsets: M = 3 keeps 8 halves, which is again 16 bytes. For 2-byte elements the two swizzle functions are the same XOR on memory, but the base layouts differ: sgemm_sm80's atom (8,(8,8)):(8,(1,64)) puts the 8 rows of one 16-byte k chunk side by side, so element (m,k) lands at a different address than in the GMMA atom. Both are conflict-free for ldmatrix.</p>
+<figure><pre><code>def swizzle(x, B=3, M=4, S=3):
+    &quot;&quot;&quot;CuTe Swizzle&lt;B,M,S&gt;: XOR bits [M+S, M+S+B) into bits [M, M+B).&quot;&quot;&quot;
+    yyy = ((1 &lt;&lt; B) - 1) &lt;&lt; (M + S)
+    return x ^ ((x &amp; yyy) &gt;&gt; S)
+
+def wavefronts(starts):
+    &quot;&quot;&quot;Each thread reads 16 bytes; count the worst bank's distinct 4-byte words.&quot;&quot;&quot;
+    banks = {}
+    for a in starts:
+        for w in range(a // 4, a // 4 + 4):
+            banks.setdefault(w % 32, set()).add(w)
+    return max(len(words) for words in banks.values())
+
+ROW = 128                      # one row of an 8x64 FP16 K-major tile, in bytes
+for chunk in (0, 3):           # 8 threads read rows 0..7 at one 16-byte chunk
+    plain = [r * ROW + chunk * 16 for r in range(8)]
+    print(f&quot;chunk {chunk}: plain {wavefronts(plain)} wavefronts,&quot;,
+          f&quot;swizzled {wavefronts([swizzle(a) for a in plain])}&quot;)
+print(&quot;row 5, chunk 2 lands in chunk&quot;, (swizzle(5 * ROW + 2 * 16) % ROW) // 16)
+print(&quot;padded rows (+16 B):&quot;, wavefronts([r * 144 for r in range(8)]), &quot;wavefront&quot;)
+print(&quot;padded rows (+2 B) start offsets mod 16:&quot;, [r * 130 % 16 for r in range(8)])
+# output:
+# chunk 0: plain 8 wavefronts, swizzled 1
+# chunk 3: plain 8 wavefronts, swizzled 1
+# row 5, chunk 2 lands in chunk 7
+# padded rows (+16 B): 1 wavefront
+# padded rows (+2 B) start offsets mod 16: [0, 2, 4, 6, 8, 10, 12, 14]</code></pre><figcaption>A 10-line bank model (simplified: it counts the most distinct 4-byte words any bank must serve for 8 threads reading 16 bytes each; it ignores how hardware groups larger requests). It runs with plain Python on any CPU.</figcaption></figure>
+<p>Swizzle width follows the tile. Colfax's WGMMA tutorial lists the GMMA atoms: no swizzle (16-byte core matrices), 32-byte (<code>Swizzle&lt;1,4,3&gt;</code>, 2 chunks permuted), 64-byte (<code>Swizzle&lt;2,4,3&gt;</code>, 4 chunks) and 128-byte (<code>Swizzle&lt;3,4,3&gt;</code>, 8 chunks), and the atom's length in the contiguous direction always equals the swizzle width: 64 FP16 elements for 128 bytes, 32 for 64. <code>tile_to_shape(atom, Shape&lt;128,64,stages&gt;)</code> then repeats the 8-row atom over the whole multi-stage buffer.</p>
+<p>On Hopper two different hardware units must agree on this permutation. TMA (the Tensor Memory Accelerator, Hopper's copy unit that moves a whole tile between global and shared memory for one issuing thread; lesson 8) writes each k-tile into shared memory applying the swizzle mode stored in its descriptor, and wgmma reads it through a 64-bit shared memory descriptor that also encodes the swizzle mode. If they disagree, nothing faults: the MMA simply reads the wrong elements. CuTe prevents that by deriving both from the one smem layout: <code>make_tma_copy</code> reads the TMA swizzle field from the layout's swizzle, <code>Swizzle&lt;B,4,3&gt;</code> for the four Hopper modes (static_asserts reject swizzles TMA cannot express), and <code>make_gmma_desc</code> reads the same layout.</p>
+<figure><pre><code>using namespace cute;
+// 128-byte swizzle atom for K-major FP16: Sw&lt;3,4,3&gt; o smem_ptr o (8,64):(64,1)
+using SmemAtomA = GMMA::Layout_K_SW128_Atom&lt;half_t&gt;;
+// tile it over a 128x64 k-tile with 4 pipeline stages
+auto sA = tile_to_shape(SmemAtomA{}, make_shape(Int&lt;128&gt;{}, Int&lt;64&gt;{}, Int&lt;4&gt;{}));
+
+// sgemm_sm80: the same XOR on half_t offsets, over a different base layout
+auto sm80_atom = composition(Swizzle&lt;3,3,3&gt;{},
+                             Layout&lt;Shape &lt;_8,Shape &lt;_8, _8&gt;&gt;,
+                                    Stride&lt;_8,Stride&lt;_1,_64&gt;&gt;&gt;{});
+
+// TMA takes its swizzle mode from sA, so copy and wgmma agree
+auto tma_a = make_tma_copy(SM90_TMA_LOAD{}, mA, sA(_,_,0));</code></pre><figcaption>Assembled from CUTLASS's GMMA layout atoms (mma_traits_sm90_gmma.hpp), the sgemm_sm80 tutorial and Colfax's TMA tutorial; mA is the global A tensor. Syntax-checked against a stub header, not compiled against CUTLASS.</figcaption></figure>
+<aside><strong>Key:</strong> <p>A swizzle is an XOR of row bits into column bits. It keeps every 16-byte chunk intact and aligned, spreads any column of 8 chunks over all 32 banks, costs no extra memory, and is the kind of rearrangement TMA and the Tensor Core descriptors are built to understand.</p></aside>
+<aside><strong>Warn:</strong> <p>Swizzled layouts are correct only end to end. The writer (cp.async, TMA), every reader (ldmatrix, wgmma, tcgen05.mma, the epilogue) and the base address alignment must all assume the same pattern. Build every view from one CuTe layout instead of hand-writing offsets. Nsight Compute's shared memory bank-conflict counters show whether a kernel still conflicts.</p></aside>
+<section><p><strong>Quiz:</strong> A K-major FP16 tile has bK = 32, so each row is 64 bytes. Which GMMA swizzle atom matches it?</p><ol type="A"><li>128-byte, Swizzle&lt;3,4,3&gt;</li><li>No swizzle</li><li>64-byte, Swizzle&lt;2,4,3&gt;</li><li>32-byte, Swizzle&lt;1,4,3&gt;</li></ol><details><summary>Answer</summary><p><strong>64-byte, Swizzle&lt;2,4,3&gt;</strong>. The atom's contiguous length must equal the swizzle width: 32 halves x 2 bytes = 64 bytes, so the 64-byte swizzle with B = 2 (4 chunks of 16 bytes permuted). A 128-byte swizzle would need 64 halves per row.</p></details></section>
+<section><p><strong>Quiz:</strong> Without any swizzle, 8 threads of an ldmatrix read the 16-byte chunk at k 24 to 31 from rows 0 to 7 of a 128-byte-row FP16 tile. How many shared memory passes (wavefronts) does that take in the bank model?</p><ol type="A"><li>8, all rows hit banks 12 to 15</li><li>1, the chunks are in different rows</li><li>2, one per pair of rows</li><li>4, one per bank</li></ol><details><summary>Answer</summary><p><strong>8, all rows hit banks 12 to 15</strong>. Chunk 3 (k 24 to 31) starts at byte 48 of every row, so every row's chunk uses banks 12 to 15. Eight different rows means eight different words per bank: 8 passes. With Swizzle&lt;3,4,3&gt; the chunk lands at position 3 XOR row, spreading the 8 reads over all 32 banks.</p></details></section>
+<p><a href="/courses/cutlass-cute/5">← From MMA atoms to TiledMMA and TiledCopy</a>  ·  <a href="/courses/cutlass-cute/7">The Ampere mainloop: cp.async stages and ldmatrix →</a></p>
+</main></div>
+  </body>
+</html>

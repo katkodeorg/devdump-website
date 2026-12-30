@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Build Coconut: stage data, loss mask and the multi-pass forward (Latent reasoning: chain of continuous thought (Coconut), lesson 4) | DevDump</title>
+    <meta name="description" content="Lesson 2 traced inference with three thoughts. Training is where implementations go wrong, usually in one of three places: the hidden state is read from the wrong position, labels are left on the latent slots, or the KV cache is misused between passes. This lesson rebuilds the training path of the…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/latent-reasoning-coconut/4" />
+    <meta property="og:title" content="Build Coconut: stage data, loss mask and the multi-pass forward (Latent reasoning: chain of continuous thought (Coconut), lesson 4)" />
+    <meta property="og:description" content="Lesson 2 traced inference with three thoughts. Training is where implementations go wrong, usually in one of three places: the hidden state is read from the wrong position, labels are left on the latent slots, or the KV cache is misused between passes. This lesson rebuilds the training path of the…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/latent-reasoning-coconut/4" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/latent-reasoning-coconut.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Build Coconut: stage data, loss mask and the multi-pass forward","url":"https://devdump.katkode.com/courses/latent-reasoning-coconut/4","isPartOf":{"@type":"Course","name":"Latent reasoning: chain of continuous thought (Coconut)","url":"https://devdump.katkode.com/courses/latent-reasoning-coconut"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/latent-reasoning-coconut.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/latent-reasoning-coconut">Latent reasoning: chain of continuous thought (Coconut)</a> · lesson 4 of 8</p><h1>Build Coconut: stage data, loss mask and the multi-pass forward</h1>
+<p>Lesson 2 traced inference with three thoughts. Training is where implementations go wrong, usually in one of three places: the hidden state is read from the wrong position, labels are left on the latent slots, or the KV cache is misused between passes. This lesson rebuilds the training path of the official <a href="https://github.com/facebookresearch/coconut">facebookresearch/coconut</a> code (<code>run.py</code>, <code>dataset.py</code>, <code>coconut.py</code>) on a tiny GPT-2-shaped model and checks it with two tests.</p>
+<p><strong>Step 1, tokens.</strong> <code>run.py</code> adds three tokens to the GPT-2 tokenizer: <code>&lt;|start-latent|&gt;</code> (the paper's <code>&lt;bot&gt;</code>), <code>&lt;|end-latent|&gt;</code> (<code>&lt;eot&gt;</code>) and <code>&lt;|latent|&gt;</code>, a placeholder id that marks each thought slot. It resizes the embedding table and copies the embedding of an existing token, <code>&lt;&lt;</code>, into the three new rows; a code comment says this helps stabilize training. GPT-2 ties its input embeddings and LM head (they share one matrix), so the copy also sets the new output rows.</p>
+<p><strong>Step 2, stage data.</strong> <code>dataset.py</code> turns one example into a training sequence for stage $k$: question, <code>&lt;bot&gt;</code>, $k \times c$ latent slots, <code>&lt;eot&gt;</code>, the steps that remain, then <code>### </code> plus the answer and an end-of-sequence token. Labels are <code>-100</code> (PyTorch's ignore index: no loss) on the question, both markers and every latent slot.</p>
+<figure><pre><code># 1. tokenizer: three new tokens, embeddings initialised from an existing token
+tok = AutoTokenizer.from_pretrained(&quot;openai-community/gpt2&quot;)
+tok.add_tokens([&quot;&lt;|start-latent|&gt;&quot;, &quot;&lt;|end-latent|&gt;&quot;, &quot;&lt;|latent|&gt;&quot;])
+BOT, EOT, LAT = tok.convert_tokens_to_ids([&quot;&lt;|start-latent|&gt;&quot;, &quot;&lt;|end-latent|&gt;&quot;, &quot;&lt;|latent|&gt;&quot;])
+cfg = GPT2Config(n_layer=2, n_head=2, n_embd=64, n_positions=1024, vocab_size=50257)
+cfg._attn_implementation = &quot;eager&quot;
+model = GPT2LMHeadModel(cfg).eval()   # tiny random GPT-2 shape
+model.resize_token_embeddings(len(tok))
+E = model.get_input_embeddings().weight
+with torch.no_grad():
+    src = tok.convert_tokens_to_ids(&quot;&lt;&lt;&quot;)
+    for t in (BOT, EOT, LAT): E[t] = E[src]
+
+# 2. stage-k example: first k steps become k*c latent slots, labels -100 on Q, markers, latents
+def build(sample, k, c=1, max_stage=6, pad_to_max=True):
+    q = tok.encode(sample[&quot;question&quot;] + &quot;\n&quot;)
+    steps = [tok.encode(s + &quot;\n&quot;) for s in sample[&quot;steps&quot;]]
+    ans = tok.encode(&quot;### &quot; + sample[&quot;answer&quot;]) + [tok.eos_token_id]
+    if k &gt; max_stage:
+        skip, n = 10000, (max_stage if pad_to_max else min(len(steps), max_stage))
+    else:
+        skip, n = k, k
+    n *= c
+    ids = q + [BOT] + [LAT] * n + [EOT] + sum(steps[skip:], []) + ans
+    labels = [-100] * (len(q) + n + 2) + ids[len(q) + n + 2:]
+    return torch.tensor([ids]), torch.tensor([labels]), n</code></pre><figcaption>Setup and stage builder after run.py and dataset.py. A 2-layer, width-64 GPT-2 with random weights, so it runs on a laptop CPU (real runs use pretrained GPT-2: 12 layers, width 768). Past the last stage all steps drop and the thought count stays at max_stage.</figcaption></figure>
+<p>Run the builder on a real 3-step example, the first 3-step question in the released ProsQA test set: 'Is Sally a hilpus or sterpus?', answered by 'Sally is a scrompus.', 'Every scrompus is a rempus.', 'Every rempus is a sterpus.' With the GPT-2 tokenizer the question (54 facts) is 540 tokens, the three steps are 10, 12 and 11 tokens, and the answer with <code>### </code> and the end token is 9. The figure shows what each stage produces with $c = 1$ and the ProsQA settings (6 stages, padding on).</p>
+<figure><p><strong>Animation: One 3-step ProsQA example across training stages (c = 1)</strong></p><ol><li>Column = training stage. Stage 0 is ordinary CoT with the two markers: 540 + 2 + 33 + 9 = 584 tokens, and all 33 step tokens plus 9 answer tokens get a loss (42).</li><li>Stage 1: step 1 (10 tokens) is replaced by one thought. The sequence shrinks by 9, the loss now covers 23 step tokens plus the answer, and training needs 2 passes.</li><li>Stage 3: all three steps are latent. Only the 9 answer tokens carry a loss, and 4 sequential passes are needed.</li><li>Stages 4 to 6 keep inserting k thoughts although the example has only 3 steps, so length and passes still grow. From stage 7 on the count is held at the maximum, 6.</li></ol></figure>
+<p><strong>Step 3, the forward.</strong> <code>coconut.py</code> finds the latent slots, then runs the model in pieces. Pass 1 computes everything before the first slot (question and <code>&lt;bot&gt;</code>). Each later pass computes exactly one new position, reusing the KV cache for the prefix. Before each pass, the slot about to be computed receives the last hidden state of the position just before it, read after GPT-2's final layer norm. A final pass computes every position after the last slot, and the logits of all passes are joined to compute one loss. This lesson's version follows the same logic for a batch of one; it rebuilds the embedding tensor with <code>torch.cat</code> (the official code instead splits it into a list of rows and restacks them); both avoid writing in place, because an in-place write into a tensor autograd still needs would break the backward pass. Recent transformers releases print a deprecation warning about the <code>past_key_values</code> cache format; the code still runs.</p>
+<figure><p><strong>Animation: The multi-pass training forward on the stage 3 example</strong></p><ol><li>Stage 3: &lt;bot&gt; sits at index 540 and the three latent slots at 541, 542 and 543. The sequence has 554 positions.</li><li>Pass 1 (p = 0) runs positions 0 to 540, the question and &lt;bot&gt;. The cache now holds keys and values for 541 positions.</li><li>The last hidden state, at &lt;bot&gt; (index 540), becomes the input of slot 541. Reading position pos instead of pos - 1 is the classic bug: that position has not been computed yet.</li><li>Pass 2 (p = 1) computes only position 541, thought 1 as input, with the 541 cached positions as context. Its output fills slot 542.</li><li>Pass 3 (p = 2) computes position 542 and fills slot 543. The loop is done after 3 passes.</li><li>The final pass computes positions 543 to 553: the last thought, &lt;eot&gt; and the 9 answer tokens. That is pass 4, matching n + 1 for n = 3.</li><li>Logits from all passes are joined (541 + 1 + 1 + 11 = 554 rows), shifted by one and scored. Only the 9 answer labels count; -100 hides the rest.</li></ol></figure>
+<section><p><strong>Predict:</strong> Test B below compares this cached forward with a reference that recomputes the whole prefix from scratch before every thought. Should the two losses match exactly, roughly, or not at all?</p><details><summary>Answer</summary><p>They should match to floating-point precision, because the cache only stores keys and values that would be recomputed identically. In this run both gave 10.934135. Any visible gap means a position or cache bug, which is why this test is worth writing before any training run.</p></details></section>
+<figure><pre><code>def reference(model, ids, labels):        # no cache: recompute the prefix per thought
+    emb = model.get_input_embeddings()(ids)
+    for pos in (ids[0] == LAT).nonzero().flatten().tolist():
+        h = model(inputs_embeds=emb[:, :pos],
+                  output_hidden_states=True).hidden_states[-1][:, -1]
+        emb = torch.cat([emb[:, :pos], h[:, None], emb[:, pos + 1:]], dim=1)
+    return model(inputs_embeds=emb, labels=labels).loss
+
+x = next(s for s in json.load(open(&quot;prosqa_test.json&quot;)) if len(s[&quot;steps&quot;]) == 3)
+ids, lab, _ = build(x, 0)                 # test A: stage 0 is plain CoT training
+a, _ = coconut_forward(model, ids, lab)
+print(&quot;stage0&quot;, a.item(), model(input_ids=ids, labels=lab).loss.item())
+ids, lab, _ = build(x, 3)                 # test B: cache use is correct
+a, _ = coconut_forward(model, ids, lab)
+print(&quot;stage3&quot;, a.item(), reference(model, ids, lab).item())</code></pre><figcaption>Two unit tests. Real output of this run, rounded to 6 decimals: stage0 10.879549 10.879549 (the stage 0 Coconut loss equals the ordinary teacher-forced loss, since a sequence with no slots takes one pass) and stage3 10.934135 10.934135 (cached and recomputed forwards agree).</figcaption></figure>
+<p><strong>Step 4, the backward.</strong> Nothing in the code stops gradients at the fed-back vector, so the answer loss backpropagates through every pass into the thoughts that produced it: <strong>backpropagation through the chain of thoughts</strong>, the same idea as backpropagation through time in a recurrent network. In this run the latent slots carry no labels, yet each of the three thoughts received a gradient (norms 0.00014, 0.00009 and 0.00005 in the tiny random model). Wrapping <code>h</code> in <code>.detach()</code> would cut exactly those paths, and nothing would train the thoughts to be useful.</p>
+<p>That gradient path has a memory cost. To run backward, autograd keeps the tensors each pass needs, and each pass's attention reads the whole cache, so in this Hugging Face implementation each pass stores its own copy of the cached keys and values (a cache written in place with a custom backward could avoid the copies). The bytes saved for backward were measured on a sequence with only $n$ changing (question, $n$ latent slots, answer), against one ordinary pass over the same tokens.</p>
+<figure><p><strong>Animation: Extra memory saved for backward vs. 0 thoughts (tiny model, MB)</strong></p><ol><li>One ordinary pass over the same token ids: each extra position adds about 0.23 MB of saved activations.</li><li>Coconut's multi-pass forward: about 0.78 MB per thought, because every extra pass keeps its own copy of each layer's cached keys and values (about 555 positions here).</li></ol></figure>
+<p>Scale that to GPT-2 small: one copy of a 557-token cache is 12 layers x 2 (keys and values) x 557 x 768 x 4 bytes, about 41 MB in fp32, and each thought's pass keeps at least one copy, so 6 thoughts add roughly 246 MB per example on top of the usual activations. Time grows too: the $n + 1$ passes run one after another. Both costs grow with $n$, which is why the authors list training efficiency as open work.</p>
+<p><strong>Step 5, the stage loop.</strong> In <code>run.py</code> the stage is <code>epoch // epochs_per_stage</code>, and with <code>reset_optimizer: True</code> AdamW is created afresh at the start of every epoch, which includes every stage switch. The released ProsQA config uses <code>c_thought: 1</code>, <code>epochs_per_stage: 5</code>, <code>max_latent_stage: 6</code>, <code>pad_latent_to_max: True</code>, 50 epochs, learning rate 1e-4 and batch size 32 per GPU. The GSM8k config uses <code>c_thought: 2</code>, 3 epochs per stage and 3 stages, and starts from a CoT-trained checkpoint.</p>
+<p><strong>A run to try.</strong> The README assumes 4 A100 80 GB GPUs: <code>torchrun --nnodes 1 --nproc_per_node 4 run.py args/prosqa_coconut.yaml</code>, after setting <code>save_path</code>. What to expect, from the paper: roughly CoT-level accuracy after stage 0 (the paper's CoT baseline scored 77.5%), abrupt changes in training loss at stage switches because the task changes (the paper saw sharp spikes on GSM8k when adding 3 thoughts at once), and accuracy near the paper's 97.0% once the model reasons with 6 thoughts. On a laptop, use this lesson's tests instead: they catch the bugs that waste GPU days.</p>
+<aside><strong>Warn:</strong> <p>Three silent bugs: feeding the hidden state of the slot's own position instead of the one before it, leaving real labels on latent slots (the model is then trained to predict the placeholder id), and detaching the fed-back vector. All three still train and produce a loss curve; only tests like the ones above catch them.</p></aside>
+<aside><strong>Key:</strong> <p>A Coconut training step is n + 1 cached forward passes whose logits are joined into one loss. Gradients flow back through every pass, so time and stored activations both grow with the number of thoughts.</p></aside>
+<section><p><strong>Quiz:</strong> A stage 2 example with c = 1 has a 540-token question. How many forward passes does training run, and how many positions does the second pass compute?</p><ol type="A"><li>3 passes; the second computes only 1 position, the first thought</li><li>1 pass; teacher forcing computes all positions at once</li><li>3 passes; the second recomputes all 542 positions</li><li>2 passes; the second computes the rest of the sequence</li></ol><details><summary>Answer</summary><p><strong>3 passes; the second computes only 1 position, the first thought</strong>. n thoughts need n + 1 passes, so 3. Pass 1 covers the question and &lt;bot&gt;; the second pass computes just the slot that now holds thought 1, reading earlier positions from the KV cache; the final pass computes the rest.</p></details></section>
+<section><p><strong>Quiz:</strong> To save memory, a teammate changes the forward to feed <code>h.detach()</code> into each slot. Training still runs and the loss falls. What did they lose?</p><ol type="A"><li>Nothing; detach only affects logging</li><li>The KV cache, so every pass now recomputes the prefix</li><li>Labels on the answer tokens</li><li>The gradient path from the answer back through the thoughts, so nothing teaches earlier passes what to put in a thought</li></ol><details><summary>Answer</summary><p><strong>The gradient path from the answer back through the thoughts, so nothing teaches earlier passes what to put in a thought</strong>. Thought slots carry no labels; their only training signal is the gradient that flows back from later text through the fed-back vectors. Detaching removes that signal and does not even save the memory measured above: later positions still attend to earlier passes' cached keys and values, which keep their gradients. The answer loss can still fall by other routes, which is why the bug is silent.</p></details></section>
+<p><a href="/courses/latent-reasoning-coconut/3">← Teaching a model to think without words: the curriculum</a>  ·  <a href="/courses/latent-reasoning-coconut/5">Latent search: one thought, several frontier nodes →</a></p>
+</main></div>
+  </body>
+</html>

@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Randomness in a kernel: seeded dropout with tl.rand (Triton kernels: block-level GPU programming, lesson 5) | DevDump</title>
+    <meta name="description" content="Recall dropout from the kernel fusion course: zero each element with probability p and divide the survivors by 1 - p. Backward must zero the same elements, so the fused chain also wrote a 1-byte keep mask per element: on the 8192 x 4096 BF16 example that is 5N bytes, 167.8 MB, of which 33.6 MB is…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/triton-kernels/5" />
+    <meta property="og:title" content="Randomness in a kernel: seeded dropout with tl.rand (Triton kernels: block-level GPU programming, lesson 5)" />
+    <meta property="og:description" content="Recall dropout from the kernel fusion course: zero each element with probability p and divide the survivors by 1 - p. Backward must zero the same elements, so the fused chain also wrote a 1-byte keep mask per element: on the 8192 x 4096 BF16 example that is 5N bytes, 167.8 MB, of which 33.6 MB is…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/triton-kernels/5" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/triton-kernels.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Randomness in a kernel: seeded dropout with tl.rand","url":"https://devdump.katkode.com/courses/triton-kernels/5","isPartOf":{"@type":"Course","name":"Triton kernels: block-level GPU programming","url":"https://devdump.katkode.com/courses/triton-kernels"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/triton-kernels.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/triton-kernels">Triton kernels: block-level GPU programming</a> · lesson 5 of 9</p><h1>Randomness in a kernel: seeded dropout with tl.rand</h1>
+<p>Recall dropout from the kernel fusion course: zero each element with probability p and divide the survivors by 1 - p. Backward must zero the same elements, so the fused chain also wrote a 1-byte <strong>keep mask</strong> per element: on the 8192 x 4096 BF16 example that is 5N bytes, 167.8 MB, of which 33.6 MB is the mask.</p>
+<p>Triton's low-memory dropout tutorial removes the mask. Its only state is a single int32 <strong>seed</strong>.</p>
+<p>The tool is <code>tl.rand(seed, offsets)</code>: given a scalar seed and a block of int32 offsets, it returns a block of float32 values uniform in [0, 1). Each value depends only on the seed and that element's offset. Call it again with the same seed and offsets, in forward, in backward, or in a recomputed forward under activation checkpointing (dropping activations in forward and recomputing them during backward to save memory), and you get the same numbers. The tutorial points out that this also sidesteps the RNG state juggling that checkpointing otherwise needs.</p>
+<figure><pre><code>@triton.jit
+def _seeded_dropout(x_ptr, output_ptr, n_elements, p, seed,
+                    BLOCK_SIZE: tl.constexpr):
+    pid = tl.program_id(axis=0)
+    block_start = pid * BLOCK_SIZE
+    offsets = block_start + tl.arange(0, BLOCK_SIZE)
+    mask = offsets &lt; n_elements
+    x = tl.load(x_ptr + offsets, mask=mask)
+    random = tl.rand(seed, offsets)        # one uniform float per element
+    x_keep = random &gt; p
+    output = tl.where(x_keep, x / (1 - p), 0.0)
+    tl.store(output_ptr + offsets, output, mask=mask)
+
+# same seed, same mask: backward calls it again instead of reading a mask
+out = seeded_dropout(x, p=0.5, seed=123)</code></pre><figcaption>The seeded dropout kernel from Triton's tutorial. Compare with lesson 2's vector add: the only new line is tl.rand.</figcaption></figure>
+<p>How can thousands of programs draw random numbers with no shared state? A conventional generator keeps a state that advances one step per number, so parallel threads would have to share or split it. Triton uses <strong>Philox</strong> (Salmon, Moraes, Dror and Shaw, 2011), a <strong>counter-based</strong> generator: output number i is a fixed scrambling function of a key and the counter i, so any lane can compute its own number directly.</p>
+<p>In Triton's <code>random.py</code> the offset becomes the counter (low 32 bits, and high 32 bits for 64-bit offsets) and the seed becomes the key. Ten rounds (the default) mix the four 32-bit counter words with multiply-high and XOR steps, adding constants to the key each round. <code>tl.rand</code> takes the first word, treats it as a signed int32, flips negatives with bitwise NOT and scales by 4.6566127342e-10, just under $2^{-31}$, so the result stays below 1.</p>
+<figure><p><strong>Animation: One block of 8 offsets, seed = 123, p = 0.5</strong></p><ol><li>Program 0 with BLOCK_SIZE = 8 holds offsets 0 to 7 and the tutorial's input values (rounded to 3 decimals). No mask tensor exists anywhere in memory.</li><li>tl.rand(123, offsets) computes one uniform float per lane from (seed, offset) alone. Values from a NumPy port of Triton's random.py.</li><li>keep = random &gt; p. Only lanes 1 and 5 exceed 0.5, so they survive; the other six are dropped.</li><li>Survivors are divided by 1 - p = 0.5: -0.479 and -1.430; dropped lanes are 0. These match the tutorial's printed output for seed 123, and running it again with seed 123 gives the same mask.</li></ol></figure>
+<figure><pre><code>import numpy as np
+
+M32 = 0xFFFFFFFF
+def umulhi(a, b): return (a * b) &gt;&gt; 32 &amp; M32         # high 32 bits of a 64-bit product
+
+def philox(seed, c0, c1=0, c2=0, c3=0, n_rounds=10):   # Philox-4x32, as in random.py
+    k0, k1 = seed &amp; M32, seed &gt;&gt; 32 &amp; M32             # the seed is the key
+    for _ in range(n_rounds):
+        _c0, _c2 = c0, c2
+        c0 = umulhi(0xCD9E8D57, _c2) ^ c1 ^ k0
+        c2 = umulhi(0xD2511F53, _c0) ^ c3 ^ k1
+        c1 = 0xCD9E8D57 * _c2 &amp; M32
+        c3 = 0xD2511F53 * _c0 &amp; M32
+        k0 = k0 + 0x9E3779B9 &amp; M32                    # bump the key each round
+        k1 = k1 + 0xBB67AE85 &amp; M32
+    return c0
+
+def rand(seed, offset):                               # tl.rand for one offset
+    x = np.uint32(philox(seed, offset)).view(np.int32)
+    x = ~x if x &lt; 0 else x
+    return np.float32(x) * np.float32(4.6566127342e-10)
+
+print([round(float(rand(123, i)), 4) for i in range(8)])
+# [0.1339, 0.7207, 0.3446, 0.2375, 0.4584, 0.7887, 0.0447, 0.3794]</code></pre><figcaption>A NumPy port of tl.rand from Triton's random.py, which runs without a GPU. It reproduces the tutorial's published table exactly: kept positions 1, 5, 8, 9 for seed 123 and 2, 3, 5, 6 for seed 512.</figcaption></figure>
+<figure><p><strong>Animation: Fused chain on 8192 x 4096 BF16: mask vs seed</strong></p><ol><li>kernel-fusion's fused chain with a stored mask: read x (67.1 MB), write y (67.1 MB), write the 1-byte mask (33.6 MB). 5N = 167.8 MB.</li><li>Seeded: the mask is regenerated from one int32 seed, so its write disappears. 4N = 134.2 MB, 20% less, and backward skips the 33.6 MB mask read too.</li></ol></figure>
+<aside><strong>Warn:</strong> <p>A classic bug. <strong>Same seed, same mask</strong>: two dropout layers with equal shapes and one seed drop exactly the same elements, and so do two training steps, so give every layer and step its own seed.</p></aside>
+<section><p><strong>Predict:</strong> A kernel calls tl.rand(123, tl.arange(0, 4)) in every program instead of using the global offsets. What does program 1 (elements 4 to 7) draw?</p><details><summary>Answer</summary><p>It draws <strong>0.1339, 0.7207, 0.3446, 0.2375</strong>, the same numbers as program 0, because the counter is the lane index 0 to 3 in both. With the global offsets 4 to 7 it would draw 0.4584, 0.7887, 0.0447, 0.3794. Nothing crashes and the overall keep rate still looks right, but the mask repeats every BLOCK_SIZE elements: always pass global offsets, never lane indices.</p></details></section>
+<p>A quick sanity check worth copying into your tests: in the NumPy port, 20,000 draws for one seed had a mean of about 0.50, and with p = 0.1 the kept fraction was about 0.90. If you need several random streams per element, the source notes that <code>tl.randint4x</code> (four 32-bit words per call) is likely faster than calling <code>tl.randint</code> four times.</p>
+<aside><strong>Key:</strong> <p>Counter-based RNG turns randomness into a pure function of (seed, offset). That is what lets a kernel regenerate a dropout mask in backward instead of storing it, and lets every lane draw independently with no shared state.</p></aside>
+<section><p><strong>Quiz:</strong> A training script uses seeded dropout and passes the same seed to forward and backward of a layer. Between them, someone changes BLOCK_SIZE for the backward launch from 1024 to 512. Is the regenerated mask still correct?</p><ol type="A"><li>No, the mask depends on which program generated each element</li><li>Yes, because each value depends only on the seed and the global element offset, not on how elements are grouped into programs</li><li>Only if the number of programs stays the same</li><li>No, Philox state advances once per program</li></ol><details><summary>Answer</summary><p><strong>Yes, because each value depends only on the seed and the global element offset, not on how elements are grouped into programs</strong>. tl.rand(seed, offsets) is a function of the seed and each element's global offset. Changing BLOCK_SIZE regroups the elements into different programs but leaves every offset, and so every random value, unchanged. That holds as long as offsets are global indices, not lane indices.</p></details></section>
+<section><p><strong>Quiz:</strong> Two dropout layers in one step are both called with seed = 7, but the second layer's tensor is twice as long. What happens?</p><ol type="A"><li>The first half of the second layer's mask repeats the first layer's mask</li><li>The masks are independent because the two tensors have different lengths</li><li>The masks are independent because each layer is a separate kernel launch</li><li>The second call raises an error because the seed was already used</li></ol><details><summary>Answer</summary><p><strong>The first half of the second layer's mask repeats the first layer's mask</strong>. tl.rand depends only on the seed and each element's global offset. Offsets 0 to N - 1 exist in both tensors, so the second layer drops exactly the same positions there as the first; only its second half is new. Derive a distinct seed per layer and per step (for example from a step counter and a layer index).</p></details></section>
+<p><a href="/courses/triton-kernels/4">← Long rows and backward passes: layer norm in Triton</a>  ·  <a href="/courses/triton-kernels/6">Tiled matmul: 2D pointer blocks, tl.dot and grouped ordering →</a></p>
+</main></div>
+  </body>
+</html>

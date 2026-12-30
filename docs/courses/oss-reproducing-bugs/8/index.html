@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>End to end: from 'it crashes sometimes' to an issue and a test (Reproducing bugs: minimal repros, delta debugging and git bisect, lesson 8) | DevDump</title>
+    <meta name="description" content="Each earlier lesson used one tool on its own toy. Here they run in order on one bug. The setup is built for this lesson in a throwaway folder: tinystats, a tiny statistics library with 33 commits, where release v0.3 works and v0.4 (24 commits later) has a bug; and analyze.py, a 52-line nightly…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/oss-reproducing-bugs/8" />
+    <meta property="og:title" content="End to end: from 'it crashes sometimes' to an issue and a test (Reproducing bugs: minimal repros, delta debugging and git bisect, lesson 8)" />
+    <meta property="og:description" content="Each earlier lesson used one tool on its own toy. Here they run in order on one bug. The setup is built for this lesson in a throwaway folder: tinystats, a tiny statistics library with 33 commits, where release v0.3 works and v0.4 (24 commits later) has a bug; and analyze.py, a 52-line nightly…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/oss-reproducing-bugs/8" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/oss-reproducing-bugs.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"End to end: from 'it crashes sometimes' to an issue and a test","url":"https://devdump.katkode.com/courses/oss-reproducing-bugs/8","isPartOf":{"@type":"Course","name":"Reproducing bugs: minimal repros, delta debugging and git bisect","url":"https://devdump.katkode.com/courses/oss-reproducing-bugs"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/oss-reproducing-bugs.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/oss-reproducing-bugs">Reproducing bugs: minimal repros, delta debugging and git bisect</a> · lesson 8 of 8</p><h1>End to end: from 'it crashes sometimes' to an issue and a test</h1>
+<p>Each earlier lesson used one tool on its own toy. Here they run in order on one bug. The setup is built for this lesson in a throwaway folder: <strong>tinystats</strong>, a tiny statistics library with 33 commits, where release <code>v0.3</code> works and <code>v0.4</code> (24 commits later) has a bug; and <code>analyze.py</code>, a 52-line nightly report script that reads readings from five sensors and calls <code>tinystats.trimmed_mean(readings, 0.05)</code>. Sometimes the script dies with <code>ZeroDivisionError</code>. Every command and output in this lesson is from a real run with Python 3.12.</p>
+<p><strong>Step 1: record the exact failure and its rate.</strong> Copy the full traceback as text. Then run the script many times and count, because a flaky failure needs a measured rate (lesson 7). Here 23 of 40 runs failed, so $p \approx 0.575$ (a rough estimate: a rerun of 40 gave 15 failures, $p \approx 0.375$, and the script's true rate, from 5 sensors each drawing 15 to 60 readings, is about 0.44) so plan with the lower measured rate: $k_{95} = \lceil \ln 0.05 / \ln 0.625 \rceil = 7$ runs to be 95 percent sure of seeing it once (the single sample 0.575 would suggest only 4). The traceback already says a lot: the division by zero happens in <code>mean</code>, called from <code>trimmed_mean</code>, so <code>trimmed_mean</code> handed <code>mean</code> an empty list.</p>
+<figure><pre><code>Traceback (most recent call last):
+  File &quot;./seeded.py&quot;, line 54, in &lt;module&gt;
+    main()
+  ...
+  File &quot;./seeded.py&quot;, line 30, in summarize
+    &quot;robust_mean&quot;: tinystats.trimmed_mean(readings, 0.05),
+  File &quot;./venv-user/lib/python3.12/site-packages/tinystats/__init__.py&quot;, line 9, in trimmed_mean
+    return mean(kept)
+  File &quot;./venv-user/lib/python3.12/site-packages/tinystats/__init__.py&quot;, line 2, in mean
+    return sum(xs) / len(xs)
+           ~~~~~~~~^~~~~~~~~
+ZeroDivisionError: division by zero</code></pre><figcaption>The traceback from seeded.py, the step 2 copy with a seed added (unseeded failures show the same frames), trimmed in the middle (marked ...). Keep this text: every later script checks for ZeroDivisionError raised through trimmed_mean.</figcaption></figure>
+<p><strong>Step 2: pin the randomness.</strong> <code>load_readings</code> picks a random number of readings per sensor, which is why the failure comes and goes. Adding <code>random.seed(s)</code> after the imports and trying a few seeds: seeds 0 and 1 passed, seed 2 failed, and the seeded script then failed 10 of 10 runs. Seed before you shrink: a reducer needs a deterministic test (C-Reduce's rule from lesson 5), and a flaky one makes it accept or reject cuts by luck.</p>
+<p><strong>Step 3: clean room.</strong> Two fresh venvs, one with the latest release <code>v0.4</code> and one with <code>main</code> (this project's stand-in for a nightly), each containing nothing but tinystats: both failed 10 of 10. So the bug is in tinystats itself, not in the rest of the environment, and it is not fixed on main yet.</p>
+<p><strong>Step 4: shrink.</strong> By hand first: print the readings of the sensor that failed (<code>north</code>, 18 values), paste them inline, and drop the logging, JSON output and other sensors. That gives 7 lines, one statement each. Then let the ddmin from lesson 5 finish, with a test that returns FAIL only for a ZeroDivisionError whose traceback passes through <code>trimmed_mean</code>. A second ddmin pass over the list itself shrinks the data.</p>
+<figure><pre><code># hand-shrunk input to ddmin (7 lines; the list has 18 values)
+import tinystats
+readings = [22.38, 21.55, 22.66, 24.77, 21.39, 18.19, 20.19, ...]
+count = len(readings)
+m = tinystats.mean(readings)
+med = tinystats.median(readings)
+robust = tinystats.trimmed_mean(readings, 0.05)
+print(count, m, med, robust)
+
+# ddmin over lines (20 test runs):
+import tinystats
+readings = [22.38, 21.55, 22.66, 24.77, 21.39, 18.19, 20.19, ...]
+robust = tinystats.trimmed_mean(readings, 0.05)
+
+# ddmin over the list (6 test runs):
+data: [19.92]</code></pre><figcaption>Real output of the reduction script (lists abbreviated with ...). 7 lines to 3 in 20 runs, then 18 values to 1 in 6 runs.</figcaption></figure>
+<p>The reduced repro, <code>tinystats.trimmed_mean([19.92], 0.05)</code>, is short enough to reason about. With one value and proportion 0.05, the number to trim from each end is <code>k = int(1 * 0.05) = 0</code>. Trimming nothing should return 19.92. The same holds for any list shorter than 20 values at this proportion, which is the pattern worth writing in the report, just as Rocklin's example noted that the order of dates was critical.</p>
+<figure><pre><code>import sys
+sys.path.insert(0, &quot;.&quot;)              # import tinystats from the checked-out commit
+try:
+    import tinystats
+    result = tinystats.trimmed_mean([19.92], 0.05)
+except ZeroDivisionError:
+    sys.exit(1)                      # the bug: bad
+except Exception:
+    sys.exit(125)                    # something else broke: cannot test, skip
+sys.exit(0 if result == 19.92 else 125)
+
+# git bisect start v0.4 v0.3
+# git bisect run python3.12 ../repro_bisect.py
+# Bisecting: 11 revisions left to test after this (roughly 4 steps)
+# ...
+# 11e73342dadf2df06e830f17c67d1ed6e1368b4a is the first bad commit
+#     refactor: trimmed_mean slices once
+
+# git show 11e7334 -- tinystats
+# -    kept = xs[k:len(xs) - k]
+# +    kept = xs[k:-k]</code></pre><figcaption>Step 5: the minimal repro as a bisect test with lesson 6's exit codes. 24 suspect commits, 5 tests, and the first bad commit is a one-line refactor.</figcaption></figure>
+<p>The diff explains everything. <code>xs[k:len(xs) - k]</code> and <code>xs[k:-k]</code> look equivalent, but when <code>k</code> is 0, <code>-k</code> is also 0, so the slice becomes <code>xs[0:0]</code>, which is always empty. The old code kept every element; the refactor kept none whenever nothing was meant to be trimmed.</p>
+<figure><p><strong>Animation: Machine time for each step of the worked example</strong></p><ol><li>Step 1: run the original script 40 times to measure how often it fails. 10.7 s, by far the slowest step, because every run sleeps while it loads five sensors.</li><li>Step 2: try seeds 0, 1, 2 and confirm seed 2 fails 10 of 10 runs (1.6 s). Step 3: two fresh venvs, the latest release and main, 10 runs each (2.4 s).</li><li>Steps 4 and 5: ddmin needs 26 in-process runs (0.02 s, too thin to see) and bisect needs 5 runs of the 3-line repro (0.24 s). Hand shrinking and writing the issue are human time, not shown.</li><li>The alternative: bisect right after step 1 with the unseeded script, up to 4 runs per commit. Measured: 5.2 s, about 20 times the 0.24 s minimal-repro bisect, and still risky: at p = 0.44 all 4 runs pass at a bad commit about 10 percent of the time.</li></ol></figure>
+<p><strong>Step 6: write the issue.</strong> Follow the project's template. PyTorch's, for example, asks for a description, a minimal self-contained snippet, what you observed instead of what you expected with the full traceback, and the <code>collect_env.py</code> output. Add what only you know after this work: the first bad commit and the pattern. If the bug could be a vulnerability (for example an ASan heap-buffer-overflow in a library), read the project's SECURITY.md first; <a href="https://docs.github.com/en/code-security/getting-started/adding-a-security-policy-to-your-repository">GitHub's docs</a> describe it as the file that says how to report one, often privately rather than in a public issue.</p>
+<figure><pre><code>Title: trimmed_mean raises ZeroDivisionError when nothing is trimmed (k == 0)
+
+### Describe the bug
+Since 0.4, trimmed_mean fails whenever len(xs) * proportion &lt; 1.
+
+    import tinystats
+    tinystats.trimmed_mean([19.92], 0.05)
+
+Expected: 19.92 (nothing to trim). Actual:
+
+    ZeroDivisionError: division by zero
+    (full traceback: raised in mean, called from trimmed_mean)
+
+Fails for any list shorter than 20 values at proportion 0.05.
+First bad commit (git bisect, v0.3 good, v0.4 bad): 11e7334
+&quot;refactor: trimmed_mean slices once&quot;: xs[k:-k] is empty when k == 0.
+Also fails on main.
+
+### Versions
+tinystats 0.4.0 (also main), Python 3.12.5, macOS arm64</code></pre><figcaption>The finished report. Everything in it was observed in steps 1 to 5.</figcaption></figure>
+<p><strong>Step 7: turn the repro into a test.</strong> A <strong>regression test</strong> keeps a fixed bug from coming back. Write it now, before the fix exists, marked <strong>xfail</strong> (expected to fail). pytest's docs say <code>strict=True</code> makes an unexpected pass (XPASS) fail the suite, and <code>raises=</code> reports a failure with any other exception as a regular failure. So the marked test is green today, stays green only while it fails with the exception the issue describes (<code>raises=</code> checks the type, not the message), and turns red the moment someone fixes the bug, telling them to remove the marker in the fix PR.</p>
+<figure><pre><code>import pytest
+import tinystats
+
+
+@pytest.mark.xfail(strict=True, raises=ZeroDivisionError,
+                   reason=&quot;trimmed_mean drops everything when k == 0 (issue #NNN)&quot;)
+def test_trimmed_mean_when_nothing_is_trimmed():
+    # 1 value x 0.05 rounds down to k = 0: nothing should be trimmed
+    assert tinystats.trimmed_mean([19.92], 0.05) == 19.92
+
+# at v0.4:
+# 1 xfailed in 0.01s
+# after restoring xs[k:len(xs) - k]:
+# [XPASS(strict)] trimmed_mean drops everything when k == 0 (issue #NNN)
+# FAILED tests/test_trimmed_mean.py::test_trimmed_mean_when_nothing_is_trimmed</code></pre><figcaption>Real pytest 9.2 output at the bad release and with the fix applied. The fix PR deletes the xfail line and the test becomes an ordinary passing test.</figcaption></figure>
+<aside><strong>Key:</strong> <p>Order matters: record the failure and its rate, make it deterministic, prove it in a clean room, shrink it, then bisect with the small repro, file it, and leave a strict xfail test behind. Each step makes the next one cheaper and more trustworthy.</p></aside>
+<section><p><strong>Quiz:</strong> Why seed the script (step 2) before running ddmin (step 4) rather than after?</p><ol type="A"><li>Seeding makes the script run faster, so ddmin finishes sooner</li><li>ddmin only works on Python code that imports random</li><li>ddmin trusts each test result; with a flaky test it rejects good cuts and keeps bad ones by luck, so the test must be deterministic first</li><li>Seeds must be removed before shrinking, or ddmin will delete them</li></ol><details><summary>Answer</summary><p><strong>ddmin trusts each test result; with a flaky test it rejects good cuts and keeps bad ones by luck, so the test must be deterministic first</strong>. ddmin accepts a cut only when the test says FAIL. If the unseeded script fails about half the time, a perfectly good cut is rejected half the time and the result depends on luck. Pinning the seed makes every test answer stable.</p></details></section>
+<section><p><strong>Quiz:</strong> After the fix lands, CI fails with <code>[XPASS(strict)]</code> on the test from step 7. What should the fix PR do?</p><ol type="A"><li>Remove the xfail marker so the test becomes an ordinary regression test that must pass</li><li>Change strict=True to strict=False so the suite goes green</li><li>Delete the test, since the bug is fixed</li><li>Mark the test as skipped</li></ol><details><summary>Answer</summary><p><strong>Remove the xfail marker so the test becomes an ordinary regression test that must pass</strong>. XPASS(strict) is the signal the marker was designed to give: the bug is gone. Removing the marker keeps the test as a guard against the bug returning. Loosening strictness or deleting or skipping the test throws that guard away.</p></details></section>
+<p><a href="/courses/oss-reproducing-bugs/7">← Intermittent bugs, seeds, and environment differences</a>  </p>
+</main></div>
+  </body>
+</html>

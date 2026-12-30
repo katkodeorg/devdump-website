@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Lab: grid vs KD-tree vs STR R-tree, and Z-order vs Hilbert (Geospatial indexing and geo filters, lesson 11) | DevDump</title>
+    <meta name="description" content="The last lab puts three indexes side by side on the same points: a uniform grid (fixed 100 m cells, a dictionary from cell to points), a KD-tree built like Lucene's BKD tree (split at the median of the wider side until at most 32 points remain), and an STR-packed R-tree with 32 entries per node…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/geospatial-indexing/11" />
+    <meta property="og:title" content="Lab: grid vs KD-tree vs STR R-tree, and Z-order vs Hilbert (Geospatial indexing and geo filters, lesson 11)" />
+    <meta property="og:description" content="The last lab puts three indexes side by side on the same points: a uniform grid (fixed 100 m cells, a dictionary from cell to points), a KD-tree built like Lucene's BKD tree (split at the median of the wider side until at most 32 points remain), and an STR-packed R-tree with 32 entries per node…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/geospatial-indexing/11" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/geospatial-indexing.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Lab: grid vs KD-tree vs STR R-tree, and Z-order vs Hilbert","url":"https://devdump.katkode.com/courses/geospatial-indexing/11","isPartOf":{"@type":"Course","name":"Geospatial indexing and geo filters","url":"https://devdump.katkode.com/courses/geospatial-indexing"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/geospatial-indexing.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/geospatial-indexing">Geospatial indexing and geo filters</a> · lesson 11 of 11</p><h1>Lab: grid vs KD-tree vs STR R-tree, and Z-order vs Hilbert</h1>
+<p>The last lab puts three indexes side by side on the same points: a <strong>uniform grid</strong> (fixed 100 m cells, a dictionary from cell to points), a <strong>KD-tree</strong> built like Lucene's BKD tree (split at the median of the wider side until at most 32 points remain), and an <strong>STR-packed R-tree</strong> with 32 entries per node (lesson 7). Each holds 200,000 points in a 10 km square, first spread uniformly, then <strong>clustered</strong> (90% of points in 20 Gaussian clusters with a 150 m spread). Each query result is checked against SciPy's <code>cKDTree</code>, and we count points examined rather than time, because pure-Python timings say little about real engines.</p>
+<figure><pre><code>def knn(self, p, k):            # Grid method; self.c = cell size (m)
+    gx, gy = int(p[0] // self.c), int(p[1] // self.c)
+    best, ring = [], 0
+    while True:
+        for i in range(gx - ring, gx + ring + 1):
+            for j in range(gy - ring, gy + ring + 1):
+                if max(abs(i - gx), abs(j - gy)) != ring:
+                    continue            # only the new ring
+                for idx in self.b.get((i, j), ()):
+                    best.append((math.dist(p, self.p[idx]), idx))
+        best = sorted(best)[:k]
+        # distance from p to the outside of the searched block
+        edge = min(p[0] - (gx - ring) * self.c, (gx + ring + 1) * self.c - p[0],
+                   p[1] - (gy - ring) * self.c, (gy + ring + 1) * self.c - p[1])
+        if len(best) == k and best[-1][0] &lt;= edge:
+            return best
+        ring += 1</code></pre><figcaption>The grid's KNN from the benchmark script: ring expansion with lesson 8's stopping rule, on planar coordinates in meters. The KD-tree and R-tree use best-first search with MINDIST.</figcaption></figure>
+<section><p><strong>Predict:</strong> On the clustered points, which index examines the most points to answer a 100 m x 100 m box query, and why?</p><details><summary>Answer</summary><p><strong>The grid, by far:</strong> 1,318 points examined for 346 matches, against 523 for the KD-tree and 651 for the R-tree. Its cells are fixed, so a cell in a cluster's core holds up to 982 points, and a query touching that cell must scan them all. The trees split where the data is, so dense areas get small leaves; the Elastic blog makes the same point about BKD trees adapting to density.</p></details></section>
+<figure><p><strong>Animation: Points examined per query (200,000 points)</strong></p><ol><li>Uniform data, 100 x 100 m boxes (21 matches each on average): all three examine 80 to 100 points. When density is even, fixed cells are as good as adaptive ones.</li><li>Clustered data, same box size (346 matches on average): the grid examines 1,318 points, the KD-tree 523, the R-tree 651.</li><li>k = 10 nearest neighbors on uniform data: grid 166 points (its 100 m cells hold 20 each, and the rule needs a full extra ring), KD-tree 66, R-tree 77.</li><li>k = 10 on clustered data: the grid jumps to 1,122 points while both trees stay under 100 (61 and 98). Best-first search touches only leaves near the query, however dense.</li></ol></figure>
+<p>Nodes visited tell the other half. For the clustered box query the KD-tree visited 85 nodes against the R-tree's 27 and the grid's 4 cells: a binary tree has many small inner nodes, while an R-tree node holds 32 entries. On disk, a node is a page read, which is why disk-based structures (R-trees, Lucene's block KD tree) use wide nodes or blocks of many points.</p>
+<p><strong>Z-order vs Hilbert.</strong> Lesson 5 claimed the Hilbert curve keeps neighbors closer in key order. We can measure what that buys an index: on a 1,024 x 1,024 grid, how many contiguous key ranges must be scanned to read every cell of a query square?</p>
+<figure><p><strong>Animation: Key ranges needed to read a square (300 random squares)</strong></p><ol><li>Average number of separate key ranges. Hilbert needs about half as many as Z-order at every size: 7.8 vs 13.8, 32.3 vs 62.6, 97.5 vs 192.3.</li><li>Why: on Hilbert every pair of consecutive keys is adjacent on the grid, but on Z-order only half are, and one step in key order can jump 1,024 cells. Each jump inside a square starts a new range.</li></ol></figure>
+<p>Finally, a real engine. SQLite ships an R*Tree module (named after Beckmann et al.'s design) as a virtual table. We load the same kind of 200,000 points around Paris, query the lesson 1 bounding box for 500 m around the Louvre, and refine with haversine.</p>
+<figure><pre><code>import sqlite3, random, math
+from flatdist import haversine              # the lab before
+db = sqlite3.connect(&quot;:memory:&quot;)
+db.execute(&quot;CREATE VIRTUAL TABLE pts USING rtree(id, minlat, maxlat, minlon, maxlon)&quot;)
+random.seed(1)
+rows = []
+for i in range(1, 200_001):                 # 200,000 points around Paris
+    lat, lon = 48.86 + random.uniform(-0.1, 0.1), 2.34 + random.uniform(-0.15, 0.15)
+    rows.append((i, lat, lat, lon, lon))
+db.executemany(&quot;INSERT INTO pts VALUES (?,?,?,?,?)&quot;, rows)
+
+q, r = (48.861111, 2.336389), 500
+dlat = math.degrees(r / 6371000)
+dlon = math.degrees(math.asin(math.sin(r / 6371000) / math.cos(math.radians(q[0]))))
+sql = (&quot;SELECT id, minlat, minlon FROM pts WHERE maxlat &gt;= ? AND minlat &lt;= ?&quot;
+       &quot; AND maxlon &gt;= ? AND minlon &lt;= ?&quot;)       # overlap test: safe with rounding
+args = (q[0] - dlat, q[0] + dlat, q[1] - dlon, q[1] + dlon)
+print(db.execute(&quot;EXPLAIN QUERY PLAN &quot; + sql, args).fetchall()[0][3])
+cand = db.execute(sql, args).fetchall()
+hits = [c for c in cand if haversine(*q, c[1], c[2]) &lt;= r]
+brute = sum(haversine(*q, la, lo) &lt;= r for _, la, _, lo, _ in rows)
+print(len(cand), &quot;candidates,&quot;, len(hits), &quot;matches, brute force&quot;, brute)</code></pre><figcaption>Output: SCAN pts VIRTUAL TABLE INDEX 2:D1B0D3B2 (the query plan uses the R*Tree), then 410 candidates, 324 matches, brute force 324. That is 21% false positives, as predicted in lesson 1, and no missed rows.</figcaption></figure>
+<aside><strong>Warn:</strong> <p>SQLite's <a href="https://www.sqlite.org/rtree.html">R*Tree docs</a> say coordinates are stored as 32-bit floats, rounded outward so boxes are never smaller than given. That is right for overlap queries like ours but can make a 'fully inside the query box' test miss entries on the edge, so query by overlap and let the exact test decide. The coordinates the R*Tree returns are rounded too (about 0.4 m at Paris), so a real table refines with exact coordinates kept in an ordinary table, joined by id.</p></aside>
+<section><p><strong>Quiz:</strong> Your points are taxi pickups: very dense downtown, sparse in the suburbs. You need fast 10-nearest-taxi queries. Which index is the weakest choice, and why?</p><ol type="A"><li>A uniform grid, because fixed cells hold huge numbers of points downtown, so each KNN query scans them all</li><li>An STR-packed R-tree, because bulk loading ignores density</li><li>A KD-tree, because it cannot do KNN</li><li>All three examine the same number of points</li></ol><details><summary>Answer</summary><p><strong>A uniform grid, because fixed cells hold huge numbers of points downtown, so each KNN query scans them all</strong>. In our clustered test the grid examined 1,122 points per 10-NN query, against 61 (KD-tree) and 98 (R-tree). STR does follow density (it sorts the actual points), and KD-trees answer KNN with best-first search. A grid only works if its cell size matches the local density, which one size cannot do everywhere.</p></details></section>
+<section><p><strong>Quiz:</strong> A key-value store sorts rows by a 2D cell key. Switching the key from Z-order to Hilbert order mostly reduces what?</p><ol type="A"><li>The number of false positives inside each cell</li><li>The size of each key in bytes</li><li>The number of points stored per cell</li><li>The number of separate key-range scans a box query needs</li></ol><details><summary>Answer</summary><p><strong>The number of separate key-range scans a box query needs</strong>. The cells and their contents are identical; only their order changes. Hilbert order keeps more of a query box contiguous, so it needed about half as many ranges in our test. Key size is the same, and false positives depend on cell size, not order.</p></details></section>
+<p><a href="/courses/geospatial-indexing/10">← Lab: geohash, neighbors and a radius query from scratch</a>  </p>
+</main></div>
+  </body>
+</html>

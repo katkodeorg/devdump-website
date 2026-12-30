@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Planning memory ahead of time: lifetimes and static buffer offsets (GPU memory allocators and suballocation, lesson 7) | DevDump</title>
+    <meta name="description" content="Everything so far decides where a tensor goes at the moment it is created, without knowing what comes next. But when the whole graph of operations is known before it runs, as in an inference engine running a fixed model, allocation becomes an offline packing problem. Solve it once, then every run…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/gpu-memory-allocators/7" />
+    <meta property="og:title" content="Planning memory ahead of time: lifetimes and static buffer offsets (GPU memory allocators and suballocation, lesson 7)" />
+    <meta property="og:description" content="Everything so far decides where a tensor goes at the moment it is created, without knowing what comes next. But when the whole graph of operations is known before it runs, as in an inference engine running a fixed model, allocation becomes an offline packing problem. Solve it once, then every run…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/gpu-memory-allocators/7" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/gpu-memory-allocators.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Planning memory ahead of time: lifetimes and static buffer offsets","url":"https://devdump.katkode.com/courses/gpu-memory-allocators/7","isPartOf":{"@type":"Course","name":"GPU memory allocators and suballocation","url":"https://devdump.katkode.com/courses/gpu-memory-allocators"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/gpu-memory-allocators.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/gpu-memory-allocators">GPU memory allocators and suballocation</a> · lesson 7 of 9</p><h1>Planning memory ahead of time: lifetimes and static buffer offsets</h1>
+<p>Everything so far decides where a tensor goes at the moment it is created, without knowing what comes next. But when the whole graph of operations is known before it runs, as in an inference engine running a fixed model, allocation becomes an offline packing problem. Solve it once, then every run uses the same offsets in one preallocated block: no search, no splitting, no fragmentation at run time.</p>
+<p>Pisarchyk and Lee (Google, 2020) frame it with one record per intermediate tensor: its <strong>usage interval</strong> [first op, last op], the indices of the first and last operator that use it as input or output in execution order, plus its size. Their rule: no two tensors with intersecting usage intervals can share memory. Tensors whose intervals do not intersect may.</p>
+<p>A small example: seven intermediate tensors, T0 to T6, produced and consumed by ops 0 to 6. Most live for two ops, from the op that writes them to the op that reads them. T1 is a skip connection, written at op 1 and read again at op 4, like the residual input of a block. Sizes are in MiB, and all numbers below come from a script.</p>
+<figure><p><strong>Animation: Seven intermediate tensors and their lifetimes</strong></p><ol><li>Op i runs during [i, i+1). Each bar spans a tensor's usage interval, from the op that writes it to the last op that reads it. T1 is a skip connection: written at op 1, read again at op 4.</li><li>At op 1, T0, T1 and T2 are live: 32 + 8 + 48 = 88 MiB. At op 3, T1, T3 and T4: 8 + 40 + 56 = 104 MiB, the largest of any op. No plan can use less than 104 MiB.</li><li>T2 (ops 1 to 2) and T4 (ops 3 to 4) are never live at the same time, so they may occupy the same bytes. Finding many such pairs is the whole game.</li></ol></figure>
+<figure><pre><code class="language-latex">\text{naive} = \sum_t s_t, \qquad \text{lower bound} = \max_{\text{op}} \sum_{t \,:\, f_t \le \text{op} \le l_t} s_t</code></pre><figcaption>s_t is tensor t's size and [f_t, l_t] its usage interval. The paper calls the inner sum the op's breadth: everything in it must be in memory while that op runs.</figcaption></figure>
+<p>The paper's <strong>Greedy by Size for Offset Calculation</strong> places one large arena and gives each tensor an offset in it:</p>
+<ol><li>Sort tensors by size, largest first.</li><li>For each tensor, look only at already placed tensors whose intervals intersect its own, in offset order, and find the gaps between them.</li><li>Take the smallest gap that fits; if none fits, place it after the highest of those tensors.</li></ol>
+<p>Large tensors go first because they are the hardest to fit; small ones fill the gaps left over. Note that step 2 ignores tensors whose lifetimes are disjoint, which is exactly how memory gets reused.</p>
+<figure><p><strong>Animation: Greedy by size: packing 7 tensors into one arena</strong></p><ol><li>Each lane is one op; the axis is the offset in one arena, in MiB. Largest first: T4 (56 MiB, live at ops 3 to 4). Nothing is placed yet, so it goes at offset 0.</li><li>T2 (48 MiB, ops 1 to 2) never overlaps T4 in time, so it ignores T4 and takes offset 0 too: the same bytes, used at different times.</li><li>T3 (40 MiB, ops 2 to 3) overlaps T2 at op 2 and T4 at op 3. No gap below them fits, so it goes right after the highest of them: offset 56.</li><li>T0 (32 MiB, ops 0 to 1) overlaps only T2 (0 to 48). It goes at 48; T3 at 56 is irrelevant because their lifetimes are disjoint.</li><li>T5 (24 MiB, ops 4 to 5) overlaps only T4 (0 to 56), so it lands at 56, reusing bytes T3 and T0 used earlier.</li><li>T6 (16 MiB, ops 5 to 6) overlaps only T5 (56 to 80). The gap from 0 to 56 is the smallest that fits, so it takes offset 0.</li><li>Last and smallest, the skip connection T1 (8 MiB, ops 1 to 4) overlaps T0, T2, T3, T4 and T5; the first free spot is 96. Arena: 104 MiB, equal to the lower bound.</li></ol></figure>
+<figure><pre><code># Greedy by Size for Offset Calculation (Pisarchyk and Lee, Algorithm 3)
+tensors = [  # name, first op, last op, size in MiB
+    (&quot;T0&quot;, 0, 1, 32), (&quot;T1&quot;, 1, 4, 8), (&quot;T2&quot;, 1, 2, 48), (&quot;T3&quot;, 2, 3, 40),
+    (&quot;T4&quot;, 3, 4, 56), (&quot;T5&quot;, 4, 5, 24), (&quot;T6&quot;, 5, 6, 16)]
+
+def plan(tensors):
+    placed = []                                   # (offset, size, first, last)
+    offsets = {}
+    for name, f, l, size in sorted(tensors, key=lambda t: -t[3]):
+        prev, best, best_gap = 0, None, None
+        for off, sz, f2, l2 in sorted(placed):    # by offset
+            if max(f, f2) &lt;= min(l, l2):          # lifetimes overlap
+                gap = off - prev
+                if gap &gt;= size and (best_gap is None or gap &lt; best_gap):
+                    best, best_gap = prev, gap    # smallest gap that fits
+                prev = max(prev, off + sz)
+        offsets[name] = prev if best is None else best
+        placed.append((offsets[name], size, f, l))
+    return offsets, max(o + s for o, s, _, _ in placed)
+
+offsets, total = plan(tensors)
+naive = sum(t[3] for t in tensors)
+bound = max(sum(s for _, f, l, s in tensors if f &lt;= op &lt;= l) for op in range(7))
+print(&quot;offsets:&quot;, offsets)
+print(f&quot;naive {naive} MiB, plan {total} MiB, lower bound {bound} MiB&quot;)
+
+# Output (Python 3.15):
+# offsets: {'T4': 0, 'T2': 0, 'T3': 56, 'T0': 48, 'T5': 56, 'T6': 0, 'T1': 96}
+# naive 224 MiB, plan 104 MiB, lower bound 104 MiB</code></pre><figcaption>Algorithm 3 of the paper in Python, run on the example; the output is real.</figcaption></figure>
+<section><p><strong>Predict:</strong> Now let a dynamic allocator handle the same seven tensors as they appear, in program order: put each at the lowest free offset that fits, and free it after its last use. Will it also need 104 MiB?</p><details><summary>Answer</summary><p><strong>No: 184 MiB.</strong> T0 goes at 0, then the long-lived T1 at 32 and T2 at 40. When T0 dies, its 32 MiB hole is too small for T3 (40 MiB), so T3 goes on top at 88. When T2 dies, the holes are 0 to 32 and 40 to 88, both too small for T4 (56 MiB), so T4 goes to 128. The small T1 pins the middle. This is fragmentation caused by lifetimes, which the <em>Memory fragmentation</em> course treats in depth. The planner wins because it sees the future.</p></details></section>
+<figure><p><strong>Animation: Arena size for the same seven tensors</strong></p><ol><li>Giving every tensor its own memory costs the sum, 224 MiB. The lower bound, the largest set live at one op, is 104 MiB.</li><li>Online first fit in program order, lowest free offset, freeing each tensor after its last use: 184 MiB. The 8 MiB T1 lands at 32 between T0 and T2, so the holes they leave are too small for T3 and T4.</li><li>Greedy by size, which sees all lifetimes in advance: 104 MiB, the lower bound. Same tensors, same order of execution, 80 MiB less.</li></ol></figure>
+<p>The paper compares two ways to share. <strong>Shared Objects</strong> assigns each tensor to one of a few whole buffers, each sized for the largest tensor ever placed in it; it suits GPU textures, which must be used whole. <strong>Offset Calculation</strong> places tensors at offsets in one arena; it works for CPU memory and GPU buffers, but not for textures. A Shared Objects solution converts to an Offset one by laying the buffers end to end, but not the reverse. Here both reach 104 MiB (buffers of 56, 40 and 8 MiB).</p>
+<p>On real models, Greedy by Size for offsets reaches the lower bound on MobileNet v1 and v2, Inception v3, PoseNet and BlazeFace; for MobileNet v2 that is 5.742 MB against 26.313 MB naive. On DeepLab v3 it is 4.653 MB, within 8% of the 4.320 MB bound, and the paper recommends trying both Greedy by Size and Strip Packing Best-fit before the first inference. The authors thank the TensorFlow Lite team for adopting these strategies in its memory manager.</p>
+<p>The limits are the flip side of the gains. The plan needs every size known in advance; the paper says tensors with dynamically changing sizes need the algorithm rerun as sizes become known, and it applies the strategies to inference only, since training must keep intermediates alive for the backward pass. That is why training frameworks keep a runtime caching allocator, and why dynamic shapes fall back to one.</p>
+<p>Running a plan needs an API that lets you choose offsets. On Apple GPUs that is a placement heap (<code>MTLHeapType.placement</code>), which Apple's docs recommend &quot;when you need direct control over memory use and heap fragmentation&quot;. Lesson 9 runs this exact plan on one.</p>
+<aside><strong>Warn:</strong> <p>Misconception: &quot;memory sharing between tensors needs a smart runtime allocator.&quot; A runtime allocator can only react to the request in front of it. When lifetimes are known, an offline plan can reach the lower bound, as here, while a simple online first-fit policy on the same requests needed 77% more memory here (184 versus 104 MiB); how much an online allocator loses depends on the order and sizes.</p></aside>
+<aside><strong>Key:</strong> <p>Static planning turns allocation into packing rectangles of size x lifetime. The lower bound is the largest set of tensors live at one op; greedy by size often reaches it. It needs static shapes; a caching allocator does not.</p></aside>
+<section><p><strong>Quiz:</strong> A tensor U of 48 MiB has usage interval [2, 5] and is placed second. T, already at offset 0, is 64 MiB with interval [6, 8]. Where does greedy by size put U?</p><ol type="A"><li>At offset 0, because T's lifetime does not intersect U's</li><li>At offset 64, right after T</li><li>In a new arena, because 48 MiB does not fit in T's 64 MiB</li><li>At offset 16, to align U's end with T's end</li></ol><details><summary>Answer</summary><p><strong>At offset 0, because T's lifetime does not intersect U's</strong>. Only placed tensors whose usage intervals intersect the new one constrain it. [2, 5] and [6, 8] do not intersect, so U sees an empty arena and takes offset 0, reusing T's bytes at a different time.</p></details></section>
+<section><p><strong>Quiz:</strong> Why does the paper sort tensors by size, largest first?</p><ol type="A"><li>Because larger tensors are always live longer</li><li>Because the arena size must be a power of two</li><li>Because large tensors are hardest to place, while small ones can fill the gaps that remain</li><li>Because execution order puts the largest tensors first</li></ol><details><summary>Answer</summary><p><strong>Because large tensors are hardest to place, while small ones can fill the gaps that remain</strong>. Placing big rectangles first leaves small leftover gaps that later, smaller tensors fit into. Placing small tensors first can strand them in the middle, as T1 did for the online allocator, forcing big ones to the top.</p></details></section>
+<p><a href="/courses/gpu-memory-allocators/6">← Expandable segments: growing one segment with virtual memory</a>  ·  <a href="/courses/gpu-memory-allocators/8">Equal-size blocks, and diagnosing an out-of-memory error →</a></p>
+</main></div>
+  </body>
+</html>

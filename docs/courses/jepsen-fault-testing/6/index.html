@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Beyond clean partitions: lost fsyncs, clocks and partial networks (Jepsen-style fault testing: nemeses, histories and checkers, lesson 6) | DevDump</title>
+    <meta name="description" content="A tiny experiment first. A store appends each insert to its log with write(), acknowledges it, and calls fsync() in the background every 300 ms. The nemesis runs kill -9 on it and restarts it. Are acknowledged inserts lost? No: write() put the bytes in the operating system's page cache, which…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/jepsen-fault-testing/6" />
+    <meta property="og:title" content="Beyond clean partitions: lost fsyncs, clocks and partial networks (Jepsen-style fault testing: nemeses, histories and checkers, lesson 6)" />
+    <meta property="og:description" content="A tiny experiment first. A store appends each insert to its log with write(), acknowledges it, and calls fsync() in the background every 300 ms. The nemesis runs kill -9 on it and restarts it. Are acknowledged inserts lost? No: write() put the bytes in the operating system's page cache, which…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/jepsen-fault-testing/6" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/jepsen-fault-testing.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Beyond clean partitions: lost fsyncs, clocks and partial networks","url":"https://devdump.katkode.com/courses/jepsen-fault-testing/6","isPartOf":{"@type":"Course","name":"Jepsen-style fault testing: nemeses, histories and checkers","url":"https://devdump.katkode.com/courses/jepsen-fault-testing"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/jepsen-fault-testing.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/jepsen-fault-testing">Jepsen-style fault testing: nemeses, histories and checkers</a> · lesson 6 of 9</p><h1>Beyond clean partitions: lost fsyncs, clocks and partial networks</h1>
+<p>A tiny experiment first. A store appends each insert to its log with <code>write()</code>, acknowledges it, and calls <code>fsync()</code> in the background every 300 ms. The nemesis runs <code>kill -9</code> on it and restarts it. Are acknowledged inserts lost? No: <code>write()</code> put the bytes in the operating system's page cache, which belongs to the kernel, not to the killed process, so the restarted store replays them. A power cut would have dropped them. Recall from fsync-wal-group-commit that only <code>fsync</code> makes data durable: <strong>kill tests restart logic, not durability.</strong></p>
+<p><strong>LazyFS</strong> closes that gap. It is a FUSE file system (a file system implemented by an ordinary user process) with its own page cache that only flushes data when the application explicitly asks, which its README describes as useful for simulating power failures and losing unsynced data. Jepsen's <code>jepsen.lazyfs</code> namespace mounts a database's data directory on LazyFS; its docstring suggests calling <code>lose-unfsynced-writes!</code> as part of the database's kill, after killing the process. It also offers <code>checkpoint!</code> (write all unsynced data through to the underlying file system, without an fsync) and a small nemesis whose <code>:f</code> is <code>:lose-unfsynced-writes</code>. LazyFS itself can also tear writes: persist only some parts of one <code>write</code>, or some writes of a sequence, then crash.</p>
+<figure><pre><code>(defn lose-unfsynced-writes!
+  &quot;Takes a lazyfs map or a lazyfs DB. Asks the local node to lose any writes to
+  the given lazyfs map which have not been fsynced yet.&quot;
+  [db-or-lazyfs-map]
+  (if (instance? DB db-or-lazyfs-map)
+    (recur (:lazyfs db-or-lazyfs-map))
+    (do (info &quot;Losing un-fsynced writes to&quot; (:dir db-or-lazyfs-map))
+        (fifo! db-or-lazyfs-map &quot;lazyfs::clear-cache&quot;)
+        :done)))</code></pre><figcaption>From jepsen/src/jepsen/lazyfs.clj (not run here): the fault is one command, written to LazyFS's control FIFO (a named pipe).</figcaption></figure>
+<figure><pre><code>def run(seed, fsync_before_ack, fault, duration=10_000):
+    rng = random.Random(seed)
+    disk, cache, mem = [], [], set()  # disk, page cache, RAM
+    up, restart_at, hist, inflight = True, None, [], []
+    t, next_flush, next_fault, elem = 0.0, 300, 1000, 0
+    while t &lt; duration:
+        t += rng.uniform(0.5, 4)
+        if restart_at and t &gt;= restart_at:
+            mem = set(disk) | set(cache)  # restart: replay
+            up, restart_at = True, None
+        if t &gt;= next_flush and up:
+            disk += cache; cache = []  # background fsync
+            next_flush += 300
+        if t &gt;= next_fault:  # nemesis, every second
+            next_fault += 1000
+            if up:
+                for op in inflight:
+                    op[&quot;type&quot;] = &quot;info&quot;  # unknown
+                inflight = []
+                if fault == &quot;lose-unfsynced&quot;:
+                    cache = []  # LazyFS clear-cache
+                mem, up = set(), False  # kill -9
+                restart_at = t + 300
+        for op in [o for o in inflight if t - o[&quot;t&quot;] &gt;= 2]:
+            op[&quot;type&quot;] = &quot;ok&quot;; inflight.remove(op)  # acked
+        if not up:
+            hist.append({&quot;f&quot;: &quot;add&quot;, &quot;value&quot;: elem, &quot;type&quot;: &quot;fail&quot;})
+            elem += 1; continue
+        op = {&quot;f&quot;: &quot;add&quot;, &quot;value&quot;: elem, &quot;type&quot;: None, &quot;t&quot;: t}; elem += 1
+        cache.append(op[&quot;value&quot;]); mem.add(op[&quot;value&quot;])  # write()
+        if fsync_before_ack:
+            disk += cache; cache = []
+        hist.append(op); inflight.append(op)
+    for op in inflight:
+        op[&quot;type&quot;] = &quot;ok&quot;
+    return hist, sorted(mem if up else set(disk) | set(cache))</code></pre><figcaption>The toy store and its nemesis (lazy.py). write() lands in a page cache, a background fsync every 300 ms moves it to disk, and once a second the nemesis kills the process (and, under lose-unfsynced, drops the page cache too, like LazyFS's clear-cache); it restarts 300 ms later.</figcaption></figure>
+<section><p><strong>Predict:</strong> Run the toy store above under two nemeses: <code>kill</code> alone, and <code>lose-unfsynced</code> (kill, then drop the un-fsynced data). A fault fires every second of a 10 second run. Roughly how many acknowledged inserts does each lose, out of about 3,200?</p><details><summary>Answer</summary><p>Kill loses none. Losing un-fsynced writes loses, at every fault, everything acknowledged since the last background fsync: 435, 432 and 421 in three seeds. Acknowledging only after fsync makes both nemeses lose nothing.</p></details></section>
+<figure><p><strong>Animation: Acknowledged inserts lost in one 10 s run (seed 0)</strong></p><ol><li>kill -9 only: nothing lost even though the store acknowledges before fsync, because the kernel still holds the written pages. This test would pass a store that is not durable.</li><li>LazyFS-style fault: kill, then drop every un-fsynced page. 435 of 3,218 acknowledged inserts vanish. Same store, same workload, different fault.</li><li>Acknowledging only after fsync: 0 lost under both faults. The set checker counts the unacknowledged inserts that survived as recovered (16 in this seed), which is allowed.</li></ol></figure>
+<figure><pre><code>def check_set(hist, final):        # the classification of jepsen.checker/set
+    final = set(final)
+    attempts = {o[&quot;value&quot;] for o in hist}
+    adds = {o[&quot;value&quot;] for o in hist if o[&quot;type&quot;] == &quot;ok&quot;}
+    return {&quot;valid&quot;: not (adds - final) and not (final - attempts),
+            &quot;acknowledged&quot;: len(adds), &quot;lost&quot;: len(adds - final),
+            &quot;unexpected&quot;: len(final - attempts),
+            &quot;recovered&quot;: len(final &amp; attempts - adds)}
+
+for fsync in (False, True):
+    for fault in (&quot;kill&quot;, &quot;lose-unfsynced&quot;):
+        r = [check_set(*run(s, fsync, fault)) for s in range(3)]
+        print(f&quot;fsync_before_ack={fsync!s:5} fault={fault:15}&quot;,
+              &quot;acked&quot;, [x[&quot;acknowledged&quot;] for x in r],
+              &quot;lost&quot;, [x[&quot;lost&quot;] for x in r],
+              &quot;recovered&quot;, [x[&quot;recovered&quot;] for x in r],
+              &quot;valid&quot;, [x[&quot;valid&quot;] for x in r])</code></pre><figcaption>The checker, the same classification as jepsen.checker/set (lesson 8), and the loop over three seeds. Adds attempted while the store is down are recorded as fail.</figcaption></figure>
+<figure><pre><code>$ python3 lazy.py     # 3 seeds x 10 s, a fault every second
+fsync_before_ack=False fault=kill            acked [3218, 3239, 3219] lost [0, 0, 0] recovered [16, 15, 14] valid [True, True, True]
+fsync_before_ack=False fault=lose-unfsynced  acked [3218, 3239, 3219] lost [435, 432, 421] recovered [4, 4, 3] valid [False, False, False]
+fsync_before_ack=True  fault=kill            acked [3218, 3239, 3219] lost [0, 0, 0] recovered [16, 15, 14] valid [True, True, True]
+fsync_before_ack=True  fault=lose-unfsynced  acked [3218, 3239, 3219] lost [0, 0, 0] recovered [16, 15, 14] valid [True, True, True]</code></pre><figcaption>Real output of the two blocks above, which are lazy.py with its defaults inlined and comments trimmed (prepend import random). acked: acknowledged adds; lost: acknowledged but missing from the final read; recovered: info adds that survived. Simplified: one node, a modeled page cache.</figcaption></figure>
+<p><strong>Clock faults</strong> matter wherever code trusts local time: leases and lock TTLs, timeouts, timestamp ordering, and the maximum clock offset that hybrid logical clock databases assume (lamport-hybrid-logical-clocks covers HLCs and uncertainty). Jepsen's clock nemesis disables NTP (the Network Time Protocol service that keeps clocks in sync) and then <em>bumps</em> a clock (a one-time jump; its generator picks offsets from about -288 to +288 seconds, exponentially distributed), <em>strobes</em> it (flipping back and forth by 4 ms to 262 s, every 1 ms to 1 s, for up to 32 s), or <em>resets</em> it. Jepsen's analysis of CockroachDB, a distributed SQL database, kept offsets below CockroachDB's default threshold at the time, 250 ms, and saw linearizable keys; it notes that stale reads can occur when the offset exceeds that threshold.</p>
+<p>The lesson 4 harness has a third read mode that shows this. In <em>lease</em> mode the leader answers reads locally while its own clock says its lease is valid: 100 ms from the start of the last heartbeat round a majority acknowledged. Followers wait at least 150 ms without hearing from a leader before electing a new one, so with honest clocks the old lease always expires first. Now add a clock fault: at the moment the nemesis isolates the leader, it also bumps that leader's clock back by 400 ms.</p>
+<figure><pre><code># class Node: a replication round (heartbeats, writes and quorum reads)
+def start_round(self, purpose):
+    self.round_id += 1
+    r = {&quot;acks&quot;: {self.name}, &quot;purpose&quot;: purpose, &quot;start_clock&quot;: self.clock(),
+         &quot;data&quot;: dict(self.data), &quot;version&quot;: self.version}
+    self.rounds[self.round_id] = r
+    for o in NODES:
+        if o != self.name:
+            self.sim.send(self.name, o, {&quot;t&quot;: &quot;append&quot;, &quot;term&quot;: self.term,
+                                         &quot;round&quot;: self.round_id, &quot;data&quot;: r[&quot;data&quot;],
+                                         &quot;version&quot;: r[&quot;version&quot;]})
+
+def on_ack(self, src, m):
+    if self.role != &quot;leader&quot; or m[&quot;term&quot;] != self.term:
+        return
+    r = self.rounds.get(m[&quot;round&quot;])
+    if r is None or len(r[&quot;acks&quot;]) &gt;= MAJ:
+        return
+    r[&quot;acks&quot;].add(src)
+    if len(r[&quot;acks&quot;]) &gt;= MAJ:  # 2 of 3 hold this state
+        self.ready = True
+        self.committed = dict(r[&quot;data&quot;])
+        self.lease_until = max(self.lease_until, r[&quot;start_clock&quot;] + LEASE)
+        p = r[&quot;purpose&quot;]
+        if p and p[&quot;kind&quot;] == &quot;write&quot;:
+            self.inflight = None
+            self.reply(p[&quot;req&quot;], &quot;ok&quot;)
+            self.next_write()
+        elif p and p[&quot;kind&quot;] == &quot;read&quot;:
+            self.reply(p[&quot;req&quot;], &quot;ok&quot;, self.data.get(p[&quot;req&quot;][&quot;op&quot;][&quot;key&quot;]))</code></pre><figcaption>One replication round in the lesson 4 harness (class Node), used for heartbeats every 10 ms, writes and quorum reads. When 2 of 3 nodes hold the round's state, the leader extends its lease to the round's start on its own clock plus 100 ms: the line a clock bump breaks.</figcaption></figure>
+<figure><p><strong>Animation: A lease outlives its leader after a clock bump (seed 0)</strong></p><ol><li>Time 0 is 3000 ms into the run. The nemesis isolates n2, the leader, and moves its clock back 400 ms. n2's lease really ended at 84.3 ms, but on its clock, now 400 ms behind, the lease looks valid until 484.3 ms.</li><li>n2 believes its lease runs to 484.3 ms. Meanwhile n1 and n3, hearing nothing, elect n1 at 188.9 ms in term 3. This is legal: the old lease has really expired.</li><li>A client writes 3 through n3; the new leader commits it by 323.3 ms. At 340.9 ms another client reads the key through n2 and gets 4, the old value. Stale read; it happens again at 444.8 ms.</li></ol></figure>
+<p>Across 10 seeds, the lease store passed every run with partitions alone and every run with pauses alone, and failed 9 of 10 with partitions plus clock bumps. Pauses did not break it because the lease check reads the clock when each request is handled: a paused process wakes up with real time, and its clock, already past the lease. A lock lease is different: the holder checks it and acts later, elsewhere, so a pause in between does break it. The clock fault breaks exactly the assumption the lease rests on, bounded clock error. Quorum reads, which use no clock at all, passed even with all three faults.</p>
+<figure><pre><code>$ python3 matrix.py      # the last four configurations
+lease  partition   timeouts-as=info invalid runs 0/10  bad keys 0/80
+lease  pause       timeouts-as=info invalid runs 0/10  bad keys 0/80
+lease  partition+clock timeouts-as=info invalid runs 9/10  bad keys 22/80
+quorum partition+clock+pause timeouts-as=info invalid runs 0/10  bad keys 0/80</code></pre><figcaption>Real output of lesson 4's driver, the last four of its nine configurations.</figcaption></figure>
+<p><strong>Partial partitions.</strong> Alquraan and colleagues (OSDI 2018) studied 136 network-partitioning failures from 25 systems: 80% had catastrophic effects such as data loss or stale reads, and 29% were caused by <em>partial</em> partitions, which isolate some nodes from some but not all others, so nodes disagree about who is up. A further 2.2% came from <em>simplex</em> partitions, where traffic flows in only one direction. Jepsen's <code>:majorities-ring</code> (lesson 5) is a partial partition, and because a grudge lists for each node the peers whose packets it drops on input, it can also express one-way cuts.</p>
+<p><strong>Packets and files.</strong> The packet nemesis uses <code>tc</code> (Linux traffic control) and netem, its network emulator, to delay, drop, corrupt, duplicate, reorder or rate-limit packets: it targets retry logic, idempotence and timeouts. File corruption flips bits with a given probability or truncates data files: it targets checksums and the code that decides where a damaged log ends (fsync-wal-group-commit covers record framing and CRCs).</p>
+<p><strong>Scheduling and healing.</strong> The combined nemesis waits about 10 seconds (randomized) between fault operations by default, and every fault package that can be undone carries a <em>final generator</em> that undoes it: heal partitions, reset clocks, resume paused and restart killed processes. Tests then wait and read everything once more. Without that healed phase, missing data and unavailability look the same. Jepsen's analysis of Redpanda, a Kafka-compatible streaming log, made the healing phase last up to an hour of repeated polling, and still found a run where 9,988 of 11,225 acknowledged messages never appeared.</p>
+<aside><strong>Warn:</strong> <p>Match the fault to the mechanism you distrust: kill for restart and recovery code, LazyFS for durability, pauses and clocks for leases and timeouts, partial partitions for failure detectors and leader election, packet faults for retries. A fault that never touches a mechanism cannot test it.</p></aside>
+<section><p><strong>Quiz:</strong> A store acknowledges writes after <code>write()</code> but before <code>fsync()</code>. Which nemesis is designed to expose the lost acknowledged writes?</p><ol type="A"><li>kill -9 and restart the database process</li><li>Pause the process with SIGSTOP for longer than the election timeout</li><li>Killing the process, then having LazyFS lose un-fsynced writes</li><li>A :majority network partition during writes</li></ol><details><summary>Answer</summary><p><strong>Killing the process, then having LazyFS lose un-fsynced writes</strong>. Only dropping the un-fsynced data simulates power loss. A plain kill leaves the page cache intact, so the restarted process finds every acknowledged write; in the toy, kill lost 0 while lose-unfsynced lost 435. Pauses and partitions do not touch the page cache at all.</p></details></section>
+<section><p><strong>Quiz:</strong> In the harness, lease reads survived 600 ms leader pauses but failed with clock bumps. Why the difference?</p><ol type="A"><li>The lease is checked against the leader's clock at each request, and a pause advances that clock along with real time while a bump does not</li><li>Pauses never isolate a leader, so no new leader is elected</li><li>Clock bumps also drop packets</li><li>The checker skips reads that happen during pauses</li></ol><details><summary>Answer</summary><p><strong>The lease is checked against the leader's clock at each request, and a pause advances that clock along with real time while a bump does not</strong>. During a pause followers do elect a new leader, but when the old leader resumes, its clock shows the lease expired and it refuses to answer. A clock moved back 400 ms makes the expired lease look valid, so the old leader serves stale reads, which is what the lease design assumes cannot happen.</p></details></section>
+<p><a href="/courses/jepsen-fault-testing/5">← The nemesis: partitions, crashes and pauses</a>  ·  <a href="/courses/jepsen-fault-testing/7">Elle: catching isolation anomalies in transactions →</a></p>
+</main></div>
+  </body>
+</html>

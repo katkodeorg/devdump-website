@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>TorchInductor: loop-level IR, scheduling and code generation (ML compilers: torch.compile, XLA and MLIR, lesson 8) | DevDump</title>
+    <meta name="description" content="TorchInductor, torch.compile's default backend, turns the ATen graph into code in three phases (PyTorch 2 paper, section 4): lowering into its own loop-level IR, scheduling (fusion, kernel order, memory planning) and code generation (Triton for GPUs, C++ with OpenMP, compiler directives that split…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/ml-compilers/8" />
+    <meta property="og:title" content="TorchInductor: loop-level IR, scheduling and code generation (ML compilers: torch.compile, XLA and MLIR, lesson 8)" />
+    <meta property="og:description" content="TorchInductor, torch.compile's default backend, turns the ATen graph into code in three phases (PyTorch 2 paper, section 4): lowering into its own loop-level IR, scheduling (fusion, kernel order, memory planning) and code generation (Triton for GPUs, C++ with OpenMP, compiler directives that split…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/ml-compilers/8" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/ml-compilers.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"TorchInductor: loop-level IR, scheduling and code generation","url":"https://devdump.katkode.com/courses/ml-compilers/8","isPartOf":{"@type":"Course","name":"ML compilers: torch.compile, XLA and MLIR","url":"https://devdump.katkode.com/courses/ml-compilers"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/ml-compilers.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/ml-compilers">ML compilers: torch.compile, XLA and MLIR</a> · lesson 8 of 14</p><h1>TorchInductor: loop-level IR, scheduling and code generation</h1>
+<p>TorchInductor, torch.compile's default backend, turns the ATen graph into code in three phases (PyTorch 2 paper, section 4): <strong>lowering</strong> into its own loop-level IR, <strong>scheduling</strong> (fusion, kernel order, memory planning) and <strong>code generation</strong> (Triton for GPUs, C++ with OpenMP, compiler directives that split loops across CPU threads, for CPUs, plus a wrapper that calls the kernels).</p>
+<p>Lowering translates each ATen op into IR nodes. The paper counted lowerings for 433 operators (1605 with overloads); an operator without one becomes a <strong>fallback kernel</strong> that calls the original PyTorch implementation.</p>
+<p>The IR is <strong>define-by-run</strong>: the body of each loop is ordinary Python. A <code>Pointwise</code> node stores an <code>inner_fn(index)</code> that says how to compute one element by calling primitive operations in the <code>ops</code> namespace: <code>ops.load</code>, <code>ops.store</code>, <code>ops.reduction</code>, math ops, masking and random numbers (54 primitives at the time of the paper).</p>
+<p>The trick is that <code>ops</code> is <strong>virtualized</strong>: it can be pointed at different implementations. Point it at an analysis handler and calling <code>inner_fn</code> records which buffers and indices it reads. Point it at a code printer and the same call writes Triton or C++. Here is the real loop body Inductor logged for <code>torch.relu(x * w + b)</code> on shapes (4, 8), (8,), (8,):</p>
+<figure><pre><code>class op0_loop_body:
+    var_ranges = {p0: 4, p1: 8}
+    index0 = 8*p0 + p1
+    index1 = p1
+    def body(self, ops):
+        get_index = self.get_index('index0')
+        load = ops.load('arg0_1', get_index)       # x[p0, p1]
+        get_index_1 = self.get_index('index1')
+        load_1 = ops.load('arg1_1', get_index_1)   # w[p1]
+        mul = ops.mul(load, load_1)
+        get_index_2 = self.get_index('index1')
+        load_2 = ops.load('arg2_1', get_index_2)   # b[p1]
+        add = ops.add(mul, load_2)
+        relu = ops.relu(add)
+        get_index_3 = self.get_index('index0')
+        store = ops.store('buf0', get_index_3, relu, None)
+        return store</code></pre><figcaption>Real TORCH_LOGS=&quot;ir_pre_fusion&quot; output (comments added). Indices are SymPy (a Python symbolic math library) expressions: x is read at 8*p0 + p1, w and b at p1, which is broadcasting.</figcaption></figure>
+<p>Notice this is already one node <em>before</em> fusion: when one pointwise op feeds another, lowering simply calls the producer's <code>inner_fn</code> inside the consumer's, so chains of pointwise ops collapse during lowering. The scheduler's fusion handles the harder cases, such as reductions. <code>torch.softmax(x, -1)</code> on a 4 x 8 input lowered to four nodes: a max reduction (buf0), subtract and exp (buf1), a sum reduction (buf2) and a divide (buf3). After fusion the log showed one <code>OuterLoopFusedSchedulerNode(SchedulerNode, SchedulerNode, SchedulerNode, SchedulerNode)</code> and one C++ kernel, <code>cpp_fused__softmax_0</code>. How the scheduler scores and legality-checks fusions is the Kernel fusion course's lesson 6.</p>
+<figure><p><strong>Animation: Softmax: buffers before and after scheduling</strong></p><ol><li>Before fusion: four scheduler nodes, each writing its own buffer. As four kernels, the 4x8 exp buffer would be written and read back.</li><li>After fusion: one kernel per row computes max, exp, sum and divide. The wrapper allocates buf0, buf2 and buf3 only: buf1 lives inside the kernel and is never allocated.</li></ol></figure>
+<p><strong>Code generation.</strong> For GPUs Inductor writes Triton. The paper's example for <code>log2</code> is a pointwise kernel over blocks of <code>XBLOCK</code> elements: <code>xindex = xoffset + tl.arange(0, XBLOCK)</code>, a mask for the ragged end, <code>tl.load</code>, <code>tl.log</code>, a multiply by 1.4426950408889634 (1/ln 2), <code>tl.store</code>. Small reductions become <strong>persistent reductions</strong> that keep a whole row in registers; large ones loop with an accumulator. Matmuls and convolutions come from templates of handwritten Triton, filled in with the Jinja templating library.</p>
+<p>For CPUs it writes C++ with OpenMP. The vectorized variant maps math to PyTorch's <code>at::vec::Vectorized</code> class. The kernel generated on a laptop CPU for the GELU chain shows both: <code>#pragma omp parallel num_threads(2)</code>, an outer <code>#pragma omp for</code> loop over rows, and an inner loop stepping 4 floats at a time with <code>at::vec::Vectorized&lt;float&gt;::loadu(...)</code> and <code>tmp16.tanh()</code>.</p>
+<figure><p><strong>Animation: The generated wrapper: call() for relu(x * w + b)</strong></p><ol><li>The wrapper is generated Python (a C++ wrapper also exists, with lower overhead). It unpacks inputs and clears the list so inputs can be freed early.</li><li>It checks sizes and strides match what the kernel was specialized for: (4, 8) with strides (8, 1), and two vectors of 8.</li><li>Memory planning: exactly one output buffer is allocated. No intermediate for x * w or for the add exists anywhere.</li><li>One launch of the fused C++ kernel named after the ops it absorbed: add, mul, relu.</li><li>Inputs are released as soon as they are dead and the output is returned. This file is cached on disk and reused by later runs.</li></ol></figure>
+<aside><strong>Key:</strong> <p>Inductor = lowering into a define-by-run loop IR (inner functions over symbolic indices), a scheduler that fuses and plans memory, and code generators for Triton and C++/OpenMP, glued together by a generated wrapper that allocates buffers and launches kernels.</p></aside>
+<aside><strong>Tip:</strong> <p>To read what Inductor produced, run with <code>TORCH_LOGS=&quot;output_code&quot;</code>: it prints the whole generated module, kernels and wrapper, and the path of the cached file. Counting the kernel calls in <code>call()</code> tells you how many kernels a graph became.</p></aside>
+<section><p><strong>Quiz:</strong> Why does TorchInductor make its loop IR 'define-by-run' Python functions over an <code>ops</code> namespace?</p><ol type="A"><li>Because Python is faster than C++ for code generation</li><li>The same inner function can be analyzed (record memory accesses) or printed as Triton or C++ just by swapping what <code>ops</code> points to</li><li>To let users edit the generated kernels by hand</li><li>Because Triton requires Python input</li></ol><details><summary>Answer</summary><p><strong>The same inner function can be analyzed (record memory accesses) or printed as Triton or C++ just by swapping what <code>ops</code> points to</strong>. Virtualized ops make one representation serve many purposes. Analysis, dependency tracking, and every code generator reuse the same lowering code, which keeps adding a new operator cheap.</p></details></section>
+<section><p><strong>Quiz:</strong> In the softmax example, which buffer disappears after fusion and why?</p><ol type="A"><li>buf0, the row max, because maxima are recomputed</li><li>buf3, the output, because softmax is computed in place</li><li>None: fusion only reduces kernel launches, never buffers</li><li>buf1, the exp values, because the fused kernel keeps them on chip within one row</li></ol><details><summary>Answer</summary><p><strong>buf1, the exp values, because the fused kernel keeps them on chip within one row</strong>. buf1 was only consumed by the sum and the divide, which are now in the same kernel. The small row statistics buf0 and buf2 are still allocated by the wrapper, and buf3 is the output.</p></details></section>
+<p><a href="/courses/ml-compilers/7">← AOTAutograd: functional graphs, decompositions and backward</a>  ·  <a href="/courses/ml-compilers/9">Compile modes, caches and paying for compile time →</a></p>
+</main></div>
+  </body>
+</html>

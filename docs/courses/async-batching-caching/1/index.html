@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Why a plain loop is too slow and a plain gather is too fast (Calling LLM APIs at scale: concurrency, rate limits, retries, caching, lesson 1) | DevDump</title>
+    <meta name="description" content="Suppose you must label 1,000 support tickets with an LLM, using the structured output prompts from the prerequisite course. Each call spends almost all of its time waiting: the request travels to the provider, the model generates tokens, the response travels back. Your program does a few…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/async-batching-caching/1" />
+    <meta property="og:title" content="Why a plain loop is too slow and a plain gather is too fast (Calling LLM APIs at scale: concurrency, rate limits, retries, caching, lesson 1)" />
+    <meta property="og:description" content="Suppose you must label 1,000 support tickets with an LLM, using the structured output prompts from the prerequisite course. Each call spends almost all of its time waiting: the request travels to the provider, the model generates tokens, the response travels back. Your program does a few…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/async-batching-caching/1" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/async-batching-caching.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Why a plain loop is too slow and a plain gather is too fast","url":"https://devdump.katkode.com/courses/async-batching-caching/1","isPartOf":{"@type":"Course","name":"Calling LLM APIs at scale: concurrency, rate limits, retries, caching","url":"https://devdump.katkode.com/courses/async-batching-caching"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/async-batching-caching.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/async-batching-caching">Calling LLM APIs at scale: concurrency, rate limits, retries, caching</a> · lesson 1 of 10</p><h1>Why a plain loop is too slow and a plain gather is too fast</h1>
+<p>Suppose you must label 1,000 support tickets with an LLM, using the structured output prompts from the prerequisite course. Each call spends almost all of its time waiting: the request travels to the provider, the model generates tokens, the response travels back. Your program does a few milliseconds of work per call and then sits idle.</p>
+<p>Python's standard library for this kind of waiting is <code>asyncio</code>. A function written with <code>async def</code> is a coroutine: at each <code>await</code> it pauses while its request is on the network, and the <strong>event loop</strong>, a scheduler running on one thread, resumes another coroutine that is ready. Anything you can <code>await</code> is an <strong>awaitable</strong>; a <strong>task</strong> is a coroutine handed to the event loop so it runs concurrently with the others.</p>
+<p>A plain <code>for</code> loop that awaits each call in turn wastes that idle time, because nothing else is running while it waits. With a mean latency of about 1.68 s (the six simulated calls below total 10.1 s, and 10.1 / 6 is about 1.683 s), 1,000 calls take about 1,683 s, roughly 28 minutes.</p>
+<p>The opposite mistake is to fire all 1,000 at once with <code>asyncio.gather</code>. <code>gather</code> runs every awaitable concurrently and returns results in the same order as the inputs. Nothing limits how many are in flight, so the provider sees a sudden spike, rejects most of it with HTTP <strong>429 Too Many Requests</strong>, and you pay for the rejected attempts in wasted time and retries.</p>
+<p>What you want is <strong>bounded concurrency</strong>: keep a fixed number $C$ of requests in flight, starting a new one as soon as one finishes.</p>
+<p>The standard tool is <code>asyncio.Semaphore</code>. The Python docs describe it as an internal counter: <code>acquire()</code> decrements it, <code>release()</code> increments it, and when <code>acquire()</code> finds the counter at zero it blocks until some other task releases. Each unit of that counter is a <strong>permit</strong>: <code>Semaphore(C)</code> starts with C permits, so at most C tasks can hold one at a time. Writing <code>async with sem:</code> acquires on entry and releases on exit, even if the body raises.</p>
+<p>Create one task per item, but put the semaphore <em>inside</em> the task around the API call. All tasks exist, yet only $C$ of them are past the gate at any moment.</p>
+<figure><p><strong>Animation: Six calls: one at a time versus a semaphore of 3</strong></p><ol><li>Sequential loop: each call waits for the previous one. Latencies 1.6, 1.3, 2.3, 1.1, 2.1 and 1.7 s add up to 10.1 s, and the CPU is idle almost the whole time.</li><li>Semaphore(3): calls 1 to 3 acquire the three permits at t = 0. Calls 4 to 6 are already created as tasks but block in acquire because the counter is zero.</li><li>At 1.3 s call 2 finishes and releases its permit, so call 4 starts in that slot. A permit is handed over the moment one frees up.</li><li>Call 1 frees a slot at 1.6 s (call 5 starts) and call 3 at 2.3 s (call 6 starts). Everything is done at 4.0 s instead of 10.1 s, and never more than 3 requests were in flight.</li></ol></figure>
+<figure><pre><code>import asyncio
+
+sem = asyncio.Semaphore(3)          # at most 3 calls in flight
+
+async def label(client, ticket):
+    async with sem:                  # acquire, release on exit
+        async with asyncio.timeout(60):   # Python 3.11+
+            return await client.classify(ticket)
+
+async def label_all(client, tickets):
+    async with asyncio.TaskGroup() as tg:
+        tasks = [tg.create_task(label(client, t)) for t in tickets]
+    return [t.result() for t in tasks]   # same order as tickets</code></pre><figcaption>client.classify stands in for your SDK call. TaskGroup and asyncio.timeout were added in Python 3.11.</figcaption></figure>
+<p>Two details in that code matter. <code>asyncio.timeout(60)</code> cancels the call if it takes too long and raises <code>TimeoutError</code> outside the block, so one hung connection cannot hold a permit forever. <code>asyncio.TaskGroup</code> (Python 3.11) awaits every task when the block exits; if one task raises, the docs say the remaining tasks are cancelled and the errors surface together as an <code>ExceptionGroup</code>.</p>
+<aside><strong>Warn:</strong> <p><code>gather</code> does not cancel siblings on failure. With the default <code>return_exceptions=False</code>, the first exception propagates to the caller but the docs state the other awaitables &quot;won't be cancelled and will continue to run&quot;. If you want per-item errors without losing the batch, pass <code>return_exceptions=True</code> and inspect each result; if one failure should stop everything, use a <code>TaskGroup</code>.</p></aside>
+<p>How large should $C$ be? <strong>Little's law</strong> from queueing theory (John Little proved it in 1961) says that in steady state, when work arrives and finishes at the same average rate, the number in the system equals the throughput times the time each item spends there. Rearranged, throughput equals the number in flight divided by the time each spends in the system. The intuition: write $\bar L$, read L-bar, for the mean latency, the average time one request spends in flight. Each of the $C$ slots finishes one request every $\bar L$ seconds on average, so together they finish $C / \bar L$ requests per second. A limit of R requests per minute allows R / 60 per second; setting $C / \bar L$ equal to that and solving for $C$ gives the largest safe concurrency, R times $\bar L$ over 60:</p>
+<figure><pre><code class="language-latex">\text{throughput} = \frac{C}{\bar{L}} \quad\Longrightarrow\quad C_{\max} = \text{RPM}_{\text{limit}} \cdot \frac{\bar{L}}{60}</code></pre><figcaption>In words: throughput is concurrency C divided by mean latency L-bar in seconds, so the largest C under a requests per minute limit is that limit times L-bar over 60. Requests per minute is one of several limits; the next lesson adds token limits.</figcaption></figure>
+<p>With $\bar L = 1.68$ s and $C = 20$, throughput is 20 / 1.68, about 11.9 requests per second (about 714 per minute) and 1,000 calls take about 84 s instead of 28 minutes. If your allowed rate were an illustrative 600 requests per minute, 600 x 1.68 / 60 is 16.8, so $C$ should stay at 16 or below; a bigger semaphore only produces 429s faster.</p>
+<aside><strong>Key:</strong> <p>A semaphore limits <strong>how many</strong> requests are in flight, not <strong>how fast</strong> they start. Concurrency times the inverse of latency gives your request rate, so when latency drops (short prompts, short outputs) the same semaphore sends requests faster. Pair it with a rate limiter, covered next.</p></aside>
+<p>Creating one task per item is fine for 1,000 tickets. For a million it is not: every pending task is a live coroutine object waiting on the semaphore. Measured with Python 3.15 and <code>tracemalloc</code>: 100,000 tasks blocked on a <code>Semaphore(20)</code> held 134.4 MB, about 1,344 bytes each, so a million would need about 1.3 GB before a single call finished.</p>
+<p>The alternative is a <strong>worker pool</strong>: a fixed number of worker coroutines pull items from an <code>asyncio.Queue</code>. The Python docs describe <code>Queue(maxsize)</code>: <code>put()</code> waits when the queue is full, <code>task_done()</code> marks an item finished and <code>join()</code> waits until every item is done. Twenty workers feeding from a queue capped at 1,000 items held 0.03 MB in the same measurement.</p>
+<figure><pre><code>import asyncio
+
+async def worker(q, client, db):
+    while True:
+        ticket_id, text = await q.get()
+        try:
+            label = await client.classify(text)
+            db.upsert(ticket_id, label)      # keyed by item id
+        except Exception as e:               # one bad item must not
+            db.record_error(ticket_id, e)    # kill the worker
+        finally:
+            q.task_done()
+
+async def run(tickets, client, db, n_workers=20):
+    q = asyncio.Queue(maxsize=1000)          # bounded: producer waits
+    workers = [asyncio.create_task(worker(q, client, db))
+               for _ in range(n_workers)]
+    for item in tickets:                      # can be a lazy generator
+        await q.put(item)
+    await q.join()                            # every item processed
+    for w in workers:
+        w.cancel()</code></pre><figcaption>The number of workers is the concurrency limit, so no semaphore is needed. Results finish out of order, so each one is written with its item id rather than collected into a list by position.</figcaption></figure>
+<p>A third limit hides in your HTTP client: its <strong>connection pool</strong>. <a href="https://www.python-httpx.org/advanced/resource-limits/">httpx</a> defaults to <code>max_connections</code> 100 and <code>max_keepalive_connections</code> 20, and raises <code>PoolTimeout</code> when a request waits too long for a free connection; <a href="https://docs.aiohttp.org/en/stable/client_advanced.html">aiohttp</a>'s <code>TCPConnector</code> defaults to <code>limit=100</code>. A semaphore of 200 over a pool of 100 means half your permits wait inside the client, where their timers may already be running. Keep the pool at least as large as $C$, or let the pool be the limit.</p>
+<section><p><strong>Quiz:</strong> You wrap 5,000 calls in <code>asyncio.gather(*[call(x) for x in items])</code> with no semaphore. Call 37 raises an exception after 0.4 s. What happens to the other calls?</p><ol type="A"><li>They keep running in the background; gather re-raises the first exception to the awaiting code</li><li>All other calls are cancelled immediately and an ExceptionGroup is raised</li><li>gather waits for every call to finish, then raises the first exception</li><li>The event loop stops and the program exits</li></ol><details><summary>Answer</summary><p><strong>They keep running in the background; gather re-raises the first exception to the awaiting code</strong>. With return_exceptions=False, gather propagates the first exception immediately, and the Python docs say the other awaitables are not cancelled. They continue, so you can lose their results and still be throttled by them. Cancelling siblings and raising an ExceptionGroup is TaskGroup behavior.</p></details></section>
+<section><p><strong>Quiz:</strong> Your semaphore is 20 and mean latency is 2.0 s, giving about 600 requests per minute. You add a response cache and 60% of calls now return in 5 ms. What happens to the request rate seen by the provider if you keep the semaphore at 20?</p><ol type="A"><li>It drops to 40% of before, because 60% of calls never reach the provider</li><li>It stays about the same; the 20 permits now cycle mostly through slow misses, so misses still go out at roughly 20 per 2 s</li><li>It doubles, because the semaphore is released faster</li><li>It becomes unpredictable, because cache hits hold permits</li></ol><details><summary>Answer</summary><p><strong>It stays about the same; the 20 permits now cycle mostly through slow misses, so misses still go out at roughly 20 per 2 s</strong>. Hits take 5 ms, so their permits free up almost immediately and are reused by misses. In steady state nearly all 20 permits are held by misses, which still arrive at about C / L = 10 per second. The semaphore caps in-flight work, not rate, so the provider sees about the same rate while total throughput rises. Check the cache before acquiring the semaphore so hits do not consume permits at all.</p></details></section>
+<section><p><strong>Quiz:</strong> You must label 5 million records. Version A creates one task per record behind a Semaphore(50); version B runs 50 workers that pull from an asyncio.Queue(maxsize=2000). Both send at most 50 calls at once. What is the practical difference?</p><ol type="A"><li>None: both keep 50 requests in flight, so memory and speed are the same</li><li>A is faster because all 5 million tasks are ready to run immediately</li><li>B is unsafe because workers may process the same record twice</li><li>A holds millions of pending coroutines in memory (about 1.3 KB each measured here, several GB in total); B holds 50 workers plus at most 2,000 queued items</li></ol><details><summary>Answer</summary><p><strong>A holds millions of pending coroutines in memory (about 1.3 KB each measured here, several GB in total); B holds 50 workers plus at most 2,000 queued items</strong>. Concurrency is the same, but A materializes every pending call as a task waiting on the semaphore. The measurement in this lesson found about 1,344 bytes per pending task, so 5 million is roughly 6.7 GB. B's memory is bounded by the queue size. Each queue item is taken by exactly one get(), so workers do not share records.</p></details></section>
+<p>  <a href="/courses/async-batching-caching/2">Rate limits as token buckets: RPM, token limits and headers →</a></p>
+</main></div>
+  </body>
+</html>

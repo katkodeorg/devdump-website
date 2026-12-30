@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>seccomp: filtering system calls at the door (OS security, privilege and isolation, lesson 9) | DevDump</title>
+    <meta name="description" content="Lesson 1 said the system call is the only door into the kernel. Linux has hundreds of them; Docker's documentation counts &quot;300+&quot;. How many does a program really need? The Firecracker paper puts a trivial Linux program at 15 distinct syscalls and a typical Ubuntu installation at 224 (plus 52 ioctl…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/os-security-isolation/9" />
+    <meta property="og:title" content="seccomp: filtering system calls at the door (OS security, privilege and isolation, lesson 9)" />
+    <meta property="og:description" content="Lesson 1 said the system call is the only door into the kernel. Linux has hundreds of them; Docker's documentation counts &quot;300+&quot;. How many does a program really need? The Firecracker paper puts a trivial Linux program at 15 distinct syscalls and a typical Ubuntu installation at 224 (plus 52 ioctl…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/os-security-isolation/9" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/os-security-isolation.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"seccomp: filtering system calls at the door","url":"https://devdump.katkode.com/courses/os-security-isolation/9","isPartOf":{"@type":"Course","name":"OS security, privilege and isolation","url":"https://devdump.katkode.com/courses/os-security-isolation"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/os-security-isolation.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/os-security-isolation">OS security, privilege and isolation</a> · lesson 9 of 17</p><h1>seccomp: filtering system calls at the door</h1>
+<p>Lesson 1 said the system call is the only door into the kernel. Linux has hundreds of them; Docker's documentation counts &quot;300+&quot;. How many does a program really need? The Firecracker paper puts a trivial Linux program at 15 distinct syscalls and a typical Ubuntu installation at 224 (plus 52 <code>ioctl</code> calls; <code>ioctl</code>, input/output control, is the catch-all call for device-specific requests). Every syscall a process can make is kernel code it can reach, and kernel bugs are the worst kind.</p>
+<p><strong>seccomp</strong> (secure computing) lets a process tell the kernel which doors it will never use again.</p>
+<p>It has two modes:</p>
+<ul><li><strong>Strict mode</strong> (Linux 2.6.12; the prctl interface since 2.6.23): after entering it, the thread may call only <code>read</code>, <code>write</code>, <code>_exit</code> and <code>sigreturn</code>; anything else kills it. Built for number-crunching on untrusted data that arrives through an already-open pipe.</li><li><strong>Filter mode</strong> (Linux 3.5), often called <strong>seccomp-bpf</strong>: the process installs a small program in <strong>BPF</strong> (Berkeley Packet Filter, a tiny instruction set first used to filter network packets in the kernel). The kernel runs it on every syscall the process makes.</li></ul>
+<p>The filter sees a <code>struct seccomp_data</code>: the syscall number <code>nr</code>, the architecture <code>arch</code>, the instruction pointer and the six raw arguments. It returns an action. In precedence order: <code>KILL_PROCESS</code>, <code>KILL_THREAD</code>, <code>TRAP</code> (send SIGSYS), <code>ERRNO</code> (fail with a chosen error), <code>USER_NOTIF</code>, <code>TRACE</code>, <code>LOG</code>, <code>ALLOW</code>.</p>
+<figure><p><strong>Animation: A seccomp-bpf filter (from seccomp(2)) deciding three calls</strong></p><ol><li>Instruction [0] loads the architecture. [1] compares it with x86-64: it matches, so execution continues.</li><li>[2] loads the syscall number. [3] checks that no x32 bit is set (59 is far below the limit).</li><li>[4] matches the blocked number, so [5] returns ERRNO with 99. execve never runs; the program sees error 99. Output quoted from the man page.</li><li>Another call: [4] does not match, jumps to [6], ALLOW. The kernel runs write normally.</li><li>A call made with the 32-bit calling convention has different numbers. The arch check jumps straight to [7] and kills the process, so nobody slips past by switching ABI.</li></ol></figure>
+<p>That filter is a <strong>deny-list</strong>: it blocks one call and allows the rest. <code>seccomp(2)</code> strongly recommends the opposite, an <strong>allow-list</strong>, because a deny-list must be updated every time a dangerous syscall is added, and the same effect can often be reached another way (block <code>open</code> and the attacker uses <code>openat</code>). Two more rules from the man page and kernel docs:</p>
+<ul><li>Always check <code>arch</code>, and on x86-64 handle the x32 numbering bit (x32 is a second ABI, or application binary interface, that runs 64-bit code with 32-bit pointers and marks its syscall numbers with bit 30), or a deny-list can be bypassed.</li><li>A process must first set <strong>no_new_privs</strong> (lesson 7) or hold <code>CAP_SYS_ADMIN</code>. This stops an unprivileged user from installing a filter and then running a setuid program that misbehaves under it. Filters are inherited by children and can only be added, never removed.</li></ul>
+<figure><pre><code>/* allow-list with libseccomp (Linux only): kill on anything not listed */
+#include &lt;seccomp.h&gt;
+#include &lt;sys/prctl.h&gt;
+
+int lock_down(void)
+{
+    if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0) return -1;
+    scmp_filter_ctx ctx = seccomp_init(SCMP_ACT_KILL_PROCESS);
+    if (ctx == NULL) return -1;
+    int rc = 0;
+    rc |= seccomp_rule_add(ctx, SCMP_ACT_ALLOW, SCMP_SYS(read), 0);
+    rc |= seccomp_rule_add(ctx, SCMP_ACT_ALLOW, SCMP_SYS(write), 1,
+                           SCMP_A0(SCMP_CMP_EQ, 1));      /* stdout only */
+    rc |= seccomp_rule_add(ctx, SCMP_ACT_ALLOW, SCMP_SYS(exit_group), 0);
+    if (rc == 0) rc = seccomp_load(ctx);                   /* now enforced */
+    seccomp_release(ctx);
+    return rc;
+}</code></pre><figcaption>libseccomp builds the BPF program, arch check included, from readable rules (seccomp_init(3), seccomp_rule_add(3)). Afterwards only read, write to fd 1 and exit work; anything else kills the process, even hidden libc calls (malloc may call brk), so set up first.</figcaption></figure>
+<p><strong>Containers use this by default.</strong> Docker's default profile is an allow-list: <code>defaultAction</code> is <code>SCMP_ACT_ERRNO</code>, and a long list of names is set to <code>SCMP_ACT_ALLOW</code>. Docker says it disables &quot;around 44 system calls out of 300+&quot;, including <code>mount</code>, <code>kexec_load</code>, the module-loading calls, <code>keyctl</code> and <code>add_key</code> (the kernel keyring is not namespaced), <code>unshare</code> and namespace-creating <code>clone</code> flags, and the <code>io_uring</code> calls (a fast asynchronous I/O interface), blocked after a run of kernel exploits through them. <code>/proc/&lt;pid&gt;/status</code> shows <code>Seccomp: 2</code> for a process in filter mode.</p>
+<p><strong>Limits.</strong> The kernel documentation states plainly: &quot;System call filtering isn't a sandbox.&quot; A filter cannot follow pointers, so it cannot see the path string passed to <code>openat</code>; deciding <em>which files</em> is the job of an LSM or of Landlock (unprivileged self-sandboxing for file access). A filter also does nothing about bugs in the syscalls it allows.</p>
+<p><strong>Defender view.</strong> Since Linux 4.14 each kill by a filter goes to the audit log (<code>type=SECCOMP</code>, with the syscall number); a burst from one service deserves an alert.</p>
+<figure><pre><code>{
+  &quot;defaultAction&quot;: &quot;SCMP_ACT_ERRNO&quot;,
+  &quot;defaultErrnoRet&quot;: 1,
+  &quot;syscalls&quot;: [
+    { &quot;names&quot;: [&quot;accept&quot;, &quot;accept4&quot;, &quot;access&quot;, &quot;adjtimex&quot;, &quot;alarm&quot;, &quot;bind&quot;, &quot;brk&quot;, &quot;...&quot;],
+      &quot;action&quot;: &quot;SCMP_ACT_ALLOW&quot; },
+    { &quot;names&quot;: [&quot;socket&quot;], &quot;action&quot;: &quot;SCMP_ACT_ALLOW&quot;,
+      &quot;args&quot;: [ { &quot;index&quot;: 0, &quot;value&quot;: 3, &quot;op&quot;: &quot;SCMP_CMP_LT&quot; } ] }
+  ]
+}</code></pre><figcaption>Excerpt of Docker's default seccomp profile (moby/profiles default.json; the first rule lists 359 names in the current file). The second rule shows argument filtering: socket is allowed only for some address families.</figcaption></figure>
+<section><p><strong>Quiz:</strong> A filter blocks <code>open</code> by number but allows everything else. The sandboxed program needs to read /etc/shadow. What happens?</p><ol type="A"><li>It cannot read any files</li><li>It calls openat (or another route) instead, which the deny-list never mentioned</li><li>seccomp follows the path and blocks shadow</li><li>The kernel blocks it because shadow is sensitive</li></ol><details><summary>Answer</summary><p><strong>It calls openat (or another route) instead, which the deny-list never mentioned</strong>. Deny-lists fail open: anything not named is allowed. That is why seccomp(2) recommends allow-lists. And even an allow-list cannot inspect the path, because filters cannot dereference pointers.</p></details></section>
+<section><p><strong>Quiz:</strong> Why does the kernel require no_new_privs (or CAP_SYS_ADMIN) before an unprivileged process may install a seccomp filter?</p><ol type="A"><li>To make filters faster</li><li>So that a user cannot apply a filter and then run a setuid-root program, making it fail in unexpected, exploitable ways while it holds root</li><li>It does not; any process may install filters freely</li><li>Because BPF needs root to compile</li></ol><details><summary>Answer</summary><p><strong>So that a user cannot apply a filter and then run a setuid-root program, making it fail in unexpected, exploitable ways while it holds root</strong>. With no_new_privs set, execve can no longer raise privileges, so a filter installed by an unprivileged user never constrains a program running with more privilege than that user had.</p></details></section>
+<p><a href="/courses/os-security-isolation/8">← Privilege separation: OpenSSH's design case</a>  ·  <a href="/courses/os-security-isolation/10">Namespaces and cgroups: the building blocks of containers →</a></p>
+</main></div>
+  </body>
+</html>

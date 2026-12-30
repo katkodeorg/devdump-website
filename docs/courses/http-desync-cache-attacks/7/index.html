@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>CL.0 and client-side desync: when a server ignores the body (HTTP request smuggling and web cache attacks, lesson 7) | DevDump</title>
+    <meta name="description" content="So far two servers disagreed. A single server can disagree with itself if it answers some requests without reading their body. Researchers call this CL.0: the sender framed the body with Content-Length, but this server behaves as if Content-Length were 0 on some route, for example a static file, a…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/http-desync-cache-attacks/7" />
+    <meta property="og:title" content="CL.0 and client-side desync: when a server ignores the body (HTTP request smuggling and web cache attacks, lesson 7)" />
+    <meta property="og:description" content="So far two servers disagreed. A single server can disagree with itself if it answers some requests without reading their body. Researchers call this CL.0: the sender framed the body with Content-Length, but this server behaves as if Content-Length were 0 on some route, for example a static file, a…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/http-desync-cache-attacks/7" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/http-desync-cache-attacks.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"CL.0 and client-side desync: when a server ignores the body","url":"https://devdump.katkode.com/courses/http-desync-cache-attacks/7","isPartOf":{"@type":"Course","name":"HTTP request smuggling and web cache attacks","url":"https://devdump.katkode.com/courses/http-desync-cache-attacks"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/http-desync-cache-attacks.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/http-desync-cache-attacks">HTTP request smuggling and web cache attacks</a> · lesson 7 of 15</p><h1>CL.0 and client-side desync: when a server ignores the body</h1>
+<p>So far two servers disagreed. A single server can disagree with <em>itself</em> if it answers some requests without reading their body. Researchers call this <strong>CL.0</strong>: the sender framed the body with Content-Length, but this server behaves as if Content-Length were 0 on some route, for example a static file, a redirect or an error page. The unread body stays on the connection and becomes the start of the next request.</p>
+<p>Why would a server skip the body? Handlers for static files or errors often never look at it, and the server answers immediately. RFC 9112 section 9.3 forbids that shortcut: a server MUST read the entire request message body or close the connection after sending its response, otherwise the remaining data would be misinterpreted as the next request.</p>
+<figure><pre><code>def serve(conn, drain):
+    &quot;&quot;&quot;Answer each request on one keep-alive connection, in order.&quot;&quot;&quot;
+    log = []
+    while conn:
+        head, _, conn = conn.partition(b&quot;\r\n\r\n&quot;)
+        line = head.split(b&quot;\r\n&quot;)[0]
+        n = 0
+        for h in head.split(b&quot;\r\n&quot;)[1:]:
+            k, _, v = h.partition(b&quot;:&quot;)
+            if k.lower() == b&quot;content-length&quot;:
+                n = int(v)
+        if line.startswith(b&quot;GET /static/&quot;) and not drain:
+            pass                     # bug: answered early, body left unread
+        else:
+            conn = conn[n:]          # consume exactly Content-Length bytes
+        log.append(line.decode())
+    return log
+
+one = (b&quot;GET /static/logo.png HTTP/1.1\r\nHost: s.example\r\n&quot;
+       b&quot;Content-Length: 8\r\n\r\nLEFTOVER&quot;)
+two = b&quot;GET /inbox HTTP/1.1\r\nHost: s.example\r\n\r\n&quot;
+print(&quot;buggy:&quot;, serve(one + two, drain=False))
+print(&quot;fixed:&quot;, serve(one + two, drain=True))</code></pre><figcaption>A toy server with one buggy route: requests to /static/ are answered without consuming their body.</figcaption></figure>
+<p>Output:</p>
+<pre><code>buggy: ['GET /static/logo.png HTTP/1.1', 'LEFTOVERGET /inbox HTTP/1.1']
+fixed: ['GET /static/logo.png HTTP/1.1', 'GET /inbox HTTP/1.1']</code></pre>
+<p>With the bug, the 8-byte body of the first request is never consumed, so the second request is read as <code>LEFTOVERGET /inbox</code>. With the fix (consume exactly Content-Length bytes on every route, even ones that ignore the body), the second request is read correctly.</p>
+<p>In 2022 Kettle showed why this is worse than it looks, in <em>Browser-Powered Desync Attacks</em>. If a server ignores the body, <strong>the victim's own browser</strong> can be the front end. A malicious page makes the browser send a cross-site request with a body to the vulnerable site; the browser then reuses that same connection for the user's next real request to the site, which the server reads with the attacker's prefix. This <strong>client-side desync</strong> needs no proxy at all, so single-server sites and internal networks are exposed. The talk demonstrated it against targets including Apache, Akamai, Varnish, Amazon and several web VPNs (virtual private network portals).</p>
+<figure><p><strong>Animation: Client-side desync at the level of ideas</strong></p><ol><li>The victim visits the attacker's page. Script on it asks the browser to send a request with a body to the vulnerable site.</li><li>The browser opens a connection to the site and sends the request, body included.</li><li>The server answers request 1 on a route that ignores the body. The body bytes stay unread on the connection.</li><li>The browser reuses the open connection for the user's next request to the site, carrying the user's cookies.</li><li>The server reads the leftover body plus request 2 as one request, so the user's own browser delivered the attacker's prefix. Fix: consume the body or close the connection.</li></ol></figure>
+<p>Vendor advisories show the pattern (a third, Cloudflare's, follows below):</p>
+<ul><li><strong>Apache HTTP Server, CVE-2022-22720</strong> (fixed in 2.4.53, March 2022, credited to James Kettle): the server &quot;fails to close inbound connection when errors are encountered discarding the request body, exposing the server to HTTP Request Smuggling&quot;.</li><li><strong>Cisco ASA (Adaptive Security Appliance) and FTD (Firepower Threat Defense), CVE-2022-20713</strong> (published 10 August 2022, CVSS 4.3, credited to Kettle): a client-side request smuggling flaw in the VPN web client services, letting an attacker who lures a user to a malicious site reflect input into that user's browser. Cisco listed no workaround, only fixed software.</li></ul>
+<p><strong>Cloudflare Pingora, CVE-2025-4366</strong>: in Cloudflare's open-source proxy framework, on a <strong>cache hit</strong> the leftover request body was not consumed, so it could prefix the next request on the same HTTP/1.1 connection. Cloudflare's post-mortem says it was reported through its bug bounty on 11 April 2025 (credited to Kettle and Wannes Verwimp), mitigated by 12 April 06:44 UTC by turning off the affected component, patched, and cached assets were invalidated before traffic returned. Users of the open-source crates (Rust packages) were told to upgrade to Pingora 0.5.0 or later.</p>
+<aside><strong>Key:</strong> <p>Every code path must leave the connection in a known state: either it consumed exactly the declared body, or it closes the connection. Cache hits, redirects, errors and static files are the paths that forget.</p></aside>
+<section><p><strong>Quiz:</strong> Why can a client-side desync affect a site that has no reverse proxy at all?</p><ol type="A"><li>Because browsers ignore Content-Length</li><li>Because the victim's browser reuses its connection to the site, so the browser plays the front end and the site's own unread body bytes prefix the user's next request</li><li>Because DNS caches the body</li><li>Because TLS is disabled</li></ol><details><summary>Answer</summary><p><strong>Because the victim's browser reuses its connection to the site, so the browser plays the front end and the site's own unread body bytes prefix the user's next request</strong>. The disagreement is between the browser, which framed the body correctly, and the server, which skipped it. The browser's connection reuse then delivers the leftover bytes ahead of the user's real request.</p></details></section>
+<section><p><strong>Quiz:</strong> In the Pingora bug, why did a cache hit matter?</p><ol type="A"><li>Cache hits are slower</li><li>Cache hits disable TLS</li><li>The cache stored the request body</li><li>On the cache-hit path the proxy answered from cache without consuming the request body, so leftover bytes stayed on the connection</li></ol><details><summary>Answer</summary><p><strong>On the cache-hit path the proxy answered from cache without consuming the request body, so leftover bytes stayed on the connection</strong>. Normally the body is read or the connection is not reused. The cache-hit shortcut skipped that step, which is exactly the CL.0 pattern in the toy server.</p></details></section>
+<p><a href="/courses/http-desync-cache-attacks/6">← HTTP/2 framing, and how downgrading brings desync back</a>  ·  <a href="/courses/http-desync-cache-attacks/8">The 2025 endgame: 0.CL, Expect and upstream HTTP/1.1 →</a></p>
+</main></div>
+  </body>
+</html>

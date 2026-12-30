@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Recovering structs and types from offsets (Binary reverse engineering: ARM64, compiled languages and firmware, lesson 7) | DevDump</title>
+    <meta name="description" content="Compiled code never mentions a struct. It only says &quot;read one byte at pointer + 1&quot; or &quot;write 4 bytes at pointer + 0x14&quot;. Type recovery is the work of turning those offsets back into a struct definition, and it is what makes decompiler output readable. Tiny example: if a function reads (byte )(p +…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/binary-reverse-engineering/7" />
+    <meta property="og:title" content="Recovering structs and types from offsets (Binary reverse engineering: ARM64, compiled languages and firmware, lesson 7)" />
+    <meta property="og:description" content="Compiled code never mentions a struct. It only says &quot;read one byte at pointer + 1&quot; or &quot;write 4 bytes at pointer + 0x14&quot;. Type recovery is the work of turning those offsets back into a struct definition, and it is what makes decompiler output readable. Tiny example: if a function reads (byte )(p +…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/binary-reverse-engineering/7" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/binary-reverse-engineering.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Recovering structs and types from offsets","url":"https://devdump.katkode.com/courses/binary-reverse-engineering/7","isPartOf":{"@type":"Course","name":"Binary reverse engineering: ARM64, compiled languages and firmware","url":"https://devdump.katkode.com/courses/binary-reverse-engineering"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/binary-reverse-engineering.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/binary-reverse-engineering">Binary reverse engineering: ARM64, compiled languages and firmware</a> · lesson 7 of 16</p><h1>Recovering structs and types from offsets</h1>
+<p>Compiled code never mentions a struct. It only says &quot;read one byte at pointer + 1&quot; or &quot;write 4 bytes at pointer + 0x14&quot;. <strong>Type recovery</strong> is the work of turning those offsets back into a struct definition, and it is what makes decompiler output readable.</p>
+<p>Tiny example: if a function reads <code>*(byte *)(p + 1)</code>, copies <code>n</code> bytes to <code>p + 2</code>, and writes a 4-byte zero to <code>p + 0x14</code>, then <code>p</code> points to something with a byte at offset 1, a buffer starting at offset 2, and a 32-bit field at offset 20. Name them and the function explains itself.</p>
+<p>Our test subject is a small config-file parser we wrote, <code>cfg.c</code>, built for ARM64 with <code>-O2 -fno-inline</code> and stripped. One function reads a record from a buffer into a struct. Here is Ghidra 12.2's decompiler output for it, exactly as printed: no names, no types, only offsets.</p>
+<figure><pre><code>int FUN_00400940(undefined1 *param_1,ulong param_2,undefined1 *param_3)
+{
+  byte bVar1;
+  if (param_2 &lt; 2) {
+    return -1;
+  }
+  *param_3 = *param_1;
+  bVar1 = param_1[1];
+  param_3[1] = bVar1;
+  memcpy(param_3 + 2,param_1 + 2,(ulong)bVar1);
+  *(undefined4 *)(param_3 + 0x14) = 0;
+  return bVar1 + 2;
+}</code></pre><figcaption>Ghidra headless decompilation of the stripped cfg_v1. undefined1 and undefined4 are Ghidra's names for '1 byte (or 4 bytes) of unknown type'.</figcaption></figure>
+<p>Read it field by field:</p>
+<ul><li><code>*param_3 = *param_1</code>: offset 0 of the output receives the first input byte. A 1-byte field.</li><li><code>param_3[1] = bVar1</code>: offset 1 gets the second byte, and the same value is used as a length for <code>memcpy</code>. A 1-byte <strong>length</strong> field.</li><li><code>memcpy(param_3 + 2, param_1 + 2, len)</code>: a byte buffer starts at offset 2. Its size is not stated anywhere in this function.</li><li><code>*(undefined4 *)(param_3 + 0x14) = 0</code>: a 4-byte field at offset 20.</li><li>Return value <code>len + 2</code>: how many input bytes were consumed.</li></ul>
+<p>What sits between offset 2 and offset 20? Probably the buffer. C's layout rules help: each field is placed at the next offset that is a multiple of its alignment (4 for a 32-bit int), so a buffer at offset 2 followed by an int at 20 suggests a buffer of 16 bytes (offsets 2 to 17) plus 2 bytes of padding. A <code>char name[18]</code> filling offsets 2 to 19 would fit too; the patched build's check against 16 settles it. The struct's total size is a multiple of its largest alignment: 24 bytes.</p>
+<figure><p><strong>Animation: Rebuilding struct record from the offsets, one byte per cell</strong></p><ol><li>Offsets 0 and 1: two single bytes. The second one is also passed to memcpy as the length, so call it len.</li><li>Offset 2 onwards: the memcpy destination. Its end is not in this function; the next known field gives an upper bound.</li><li>Offset 20 (0x14): a 4-byte field written as zero. 4-byte alignment explains 2 padding bytes at 18 and 19 if the buffer is 16 bytes.</li><li>The hypothesis: struct { u8 type; u8 len; char name[16]; u8 pad[2]; u32 flags; }, 24 bytes. Now ask the security question: len can be up to 255 but name holds 16.</li></ol></figure>
+<p>Next you teach the decompiler. In Ghidra you would open the Data Type Manager, create the structure and set the function's signature; the same steps can be scripted. We ran a 36-line Ghidra script that defines <code>struct record</code> with those fields, renames the function <code>parse_record</code>, and sets its parameters to <code>(byte *buf, ulong n, record *out)</code>. The script printed the struct's size as 24, matching our layout, and the decompiler re-ran with the new types. The output below is the patched build of the same program (lesson 15 compares the two builds).</p>
+<figure><pre><code>int parse_record(byte *buf,ulong n,record *out)
+{
+  byte bVar1;
+  int iVar2;
+  uint uVar3;
+  if (n &lt; 2) {
+    return -1;
+  }
+  out-&gt;type = *buf;
+  bVar1 = buf[1];
+  out-&gt;len = bVar1;
+  uVar3 = (uint)bVar1;
+  if ((bVar1 &lt; 0x10 || uVar3 == 0x10) &amp;&amp; ((ulong)uVar3 + 2 &lt;= n)) {
+    memcpy(out-&gt;name,buf + 2,(ulong)uVar3);
+    out-&gt;flags = 0;
+    iVar2 = uVar3 + 2;
+  }
+  else {
+    iVar2 = -1;
+  }
+  return iVar2;
+}</code></pre><figcaption>Real Ghidra output after our script applied the struct and signature to the fixed build (cfg_v2).</figcaption></figure>
+<p>Two reading skills show up here. First, decompilers sometimes split one comparison into two: <code>bVar1 &lt; 0x10 || uVar3 == 0x10</code> is simply <code>len &lt;= 16</code>, because the ARM64 code used <code>b.hi</code> (unsigned higher) against 0x10. Second, <strong>signedness comes from the instructions, not the decompiler's types</strong>: <code>b.hi</code>, <code>b.cs</code>, <code>b.lo</code> are unsigned comparisons; <code>b.gt</code>, <code>b.ge</code>, <code>b.lt</code> are signed. A length check done with a signed comparison lets a negative value through, which the memory-safety course showed is how many overflows start.</p>
+<p><strong>Arrays of structs</strong> show up as a <strong>stride</strong>: the index multiplied by the struct size. With a 24-byte struct you will see an index multiplied by 24, often built from shifts and adds such as <code>(i &lt;&lt; 4) + (i &lt;&lt; 3)</code>.</p>
+<section><p><strong>Quiz:</strong> A loop reads <code>ldr x8, [x0, x9, lsl #3]</code> then <code>add x9, x9, #1</code>. What is the element size of the array at x0?</p><ol type="A"><li>8 bytes</li><li>1 byte</li><li>3 bytes</li><li>9 bytes</li></ol><details><summary>Answer</summary><p><strong>8 bytes</strong>. lsl #3 multiplies the index by 8, and the load fills the 64-bit x8, so each element is one 8-byte value (a pointer, a long, or a small struct read whole). In a scaled load the shift is log2 of the access size.</p></details></section>
+<section><p><strong>Quiz:</strong> The decompiler shows <code>if ((int)len &lt; 0x20) memcpy(dst, src, len);</code> and the assembly uses <code>b.ge</code> after <code>cmp w2, #0x20</code>. Why does this matter?</p><ol type="A"><li>b.ge is a signed comparison, so a negative len passes the check and then becomes a huge size_t in memcpy</li><li>It does not; signed and unsigned compares are the same</li><li>b.ge means the copy never happens</li><li>Because 0x20 is a pointer</li></ol><details><summary>Answer</summary><p><strong>b.ge is a signed comparison, so a negative len passes the check and then becomes a huge size_t in memcpy</strong>. A signed check lets negative values through; memcpy's size parameter is unsigned, so -1 becomes the maximum value. Confirm signedness in the branch instruction, then fix the decompiler's types to match.</p></details></section>
+<p><a href="/courses/binary-reverse-engineering/6">← Compiler idioms: multiply to divide, tables and branchless code</a>  ·  <a href="/courses/binary-reverse-engineering/8">C++ binaries: name mangling, vtables and RTTI →</a></p>
+</main></div>
+  </body>
+</html>

@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Beyond attention: sorting-free top-k and top-p sampling (FlashInfer: an attention engine for LLM serving, lesson 8) | DevDump</title>
+    <meta name="description" content="After the last layer, every request needs one sampled token. Take a toy vocabulary of 6 tokens with probabilities 0.04, 0.30, 0.12, 0.24, 0.20, 0.10 and top-p 0.8. Recall top-p (the Build a GPT course covers it): keep the smallest set of most likely tokens whose total reaches $p$, renormalize,…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/flashinfer/8" />
+    <meta property="og:title" content="Beyond attention: sorting-free top-k and top-p sampling (FlashInfer: an attention engine for LLM serving, lesson 8)" />
+    <meta property="og:description" content="After the last layer, every request needs one sampled token. Take a toy vocabulary of 6 tokens with probabilities 0.04, 0.30, 0.12, 0.24, 0.20, 0.10 and top-p 0.8. Recall top-p (the Build a GPT course covers it): keep the smallest set of most likely tokens whose total reaches $p$, renormalize,…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/flashinfer/8" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/flashinfer.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Beyond attention: sorting-free top-k and top-p sampling","url":"https://devdump.katkode.com/courses/flashinfer/8","isPartOf":{"@type":"Course","name":"FlashInfer: an attention engine for LLM serving","url":"https://devdump.katkode.com/courses/flashinfer"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/flashinfer.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/flashinfer">FlashInfer: an attention engine for LLM serving</a> · lesson 8 of 8</p><h1>Beyond attention: sorting-free top-k and top-p sampling</h1>
+<p>After the last layer, every request needs one sampled token. Take a toy vocabulary of 6 tokens with probabilities 0.04, 0.30, 0.12, 0.24, 0.20, 0.10 and top-p 0.8. Recall top-p (the Build a GPT course covers it): keep the smallest set of most likely tokens whose total reaches $p$, renormalize, sample. Sorted, the running total goes 0.30, 0.54, 0.74, 0.86, so tokens 1, 3, 4 and 2 survive with mass 0.86, and token 1 is drawn with probability $0.30/0.86 = 0.349$.</p>
+<p>The textbook implementation does exactly that on the GPU: sort the whole row, take a cumulative sum, mask everything past the cut, and scatter the result back to vocabulary order. FlashInfer's sampling blog (March 2025) quotes vLLM's code for it and points out the cost: a full sort of a row as long as the vocabulary, often 128K entries or more, for every request at every step, spread over several kernel launches. Replacing it, the blog reports, cut overall sampling time by more than 50% for three models served by vLLM on one H100.</p>
+<figure><pre><code># Sort-based top-p, the pattern FlashInfer replaces (abridged from vLLM code quoted in the blog)
+logits_sort, idx = logits.sort(dim=-1, descending=False)     # full sort
+probs_sum = logits_sort.softmax(dim=-1).cumsum(dim=-1)
+mask = probs_sum &lt;= 1 - p.unsqueeze(dim=1)                   # the low tail
+mask[:, -1] = False                                          # keep at least one
+logits_sort.masked_fill_(mask, -float(&quot;inf&quot;))
+logits = torch.empty_like(logits_sort).scatter_(-1, idx, logits_sort)  # unsort</code></pre><figcaption>Illustrative, not run. Each line is at least one pass over the vocabulary, and the sort dominates.</figcaption></figure>
+<p>Step one needs no sort: <strong>inverse transform sampling</strong>. Draw $u$ uniformly from $[0, 1)$, walk the vocabulary in its natural order adding up probabilities, and return the first token where the running sum passes $u$. On the GPU one thread block handles one row; it sums chunks (for example 1,024 threads x 4 values) with the block reduce and scan primitives of CUB (NVIDIA's library of CUDA parallel building blocks), skips whole chunks whose sum does not reach $u$, and stops early once it has. That samples from the <strong>full</strong> distribution. Filtering is step two.</p>
+<p>The trick is a test that needs no sort. Token $j$ belongs to the top-p set exactly when the tokens <strong>more likely than it</strong> hold less than $p$ of the mass: $\sum_{i:\,p_i &gt; p_j} p_i &lt; p$. Token 2 ($p = 0.12$): above it lie 0.30, 0.24 and 0.20, total 0.74, less than 0.8, so it is in. Token 5 ($p = 0.10$): above it lie 0.86, so it is out. One pass computes that sum.</p>
+<p>So: sample a token, test it, and if it fails, every token with probability at or below it fails too. Raise a floor called the <strong>pivot</strong> to its probability, and sample again among tokens above the floor only. That is rejection sampling, and the whole loop runs inside one kernel. Top-k uses the same loop with a count instead of a mass: accept $j$ when fewer than $k$ tokens are more likely.</p>
+<p><strong>Dual-pivot rejection sampling</strong> (FlashInfer 0.2.3) bounds the rounds. Keep a range: <code>low</code>, known to fail, and <code>high</code>, known to pass. Each round samples among tokens above <code>low</code> (with $u$ scaled by $q$, the mass above <code>low</code>), sets pivot 0 to the drawn token's probability and pivot 1 to the midpoint of pivot 0 and <code>high</code>, and tests both in one pass:</p>
+<ol><li>Pivot 0 passes: accept the token.</li><li>Pivot 0 fails, pivot 1 passes: the new range is (pivot 0, pivot 1).</li><li>Both fail: the new range is (pivot 1, <code>high</code>).</li></ol>
+<p>Each failed round at least halves the range, so the number of rounds is $O(\log(1/\epsilon))$ for floating point precision $\epsilon$. The blog initializes <code>high</code> to the largest probability; the kernel at commit <code>e2d163f</code> starts it at 1. Samples stay exact, but the worst-case bound loosens: the first rounds that pass pivot 1 only pull <code>high</code> down from 1 toward the largest probability.</p>
+<figure><p><strong>Animation: The top-p rejection loop on the toy row (FlashInfer kernel logic)</strong></p><ol><li>Round 1: no floor yet, $q = 1$. The uniform draw 0.03 lands on token 0 (it is first in vocabulary order and has 0.04).</li><li>Pivot 0 is 0.04 and the mass above it is 0.96, not below 0.8: reject. Pivot 1 is 0.52, with nothing above it: that passes, so case 2 shrinks the range to (0.04, 0.52).</li><li>Round 2: draw 0.95, scaled by $q = 0.96$ to 0.912. Skipping token 0, the running sum passes 0.912 at token 5 (0.10). Mass above 0.10 is 0.86: reject. Pivot 1 = 0.31 passes, so the range becomes (0.10, 0.31).</li><li>Round 3: draw 0.50, scaled to 0.43, lands on token 3 (0.24). Mass above it is 0.30 &lt; 0.8: accept token 3. Three rounds, and no sort anywhere.</li></ol></figure>
+<figure><p><strong>Animation: The floor rises; tokens at or below it leave the race</strong></p><ol><li>Round 1: all 6 tokens are eligible. The draw picks t0, the least likely, and the test rejects it.</li><li>Round 2: floor 0.04 removes t0; we sample among 0.96 of the mass. The draw picks t5 (0.10), which also fails.</li><li>Round 3: floor 0.10 removes t5 too. Every remaining token is in the top-p set, so any draw now passes; this one is t3.</li><li>The distribution the sampler produces: the top-p set renormalized by 0.86 (0.349, 0.140, 0.279, 0.233), exactly the sort-based answer, as the script below checks.</li></ol></figure>
+<figure><pre><code>from fractions import Fraction as F
+p = [F(x, 100) for x in (4, 30, 12, 24, 20, 10)]
+TOP_P = F(8, 10)
+above = lambda x: sum(v for v in p if v &gt; x)  # mass above x
+
+def draw(u, low):  # inverse CDF over p &gt; low
+    acc = 0
+    for i, v in enumerate(p):
+        if v &gt; low:
+            acc += v
+            if acc &gt; u: return i
+
+def step(j, low, high):  # one dual-pivot round
+    piv0, piv1 = p[j], (p[j] + high) / 2
+    if above(piv0) &lt; TOP_P: return None                 # accept j
+    if above(piv1) &lt; TOP_P: return piv0, piv1, above(piv0)
+    return piv1, high, above(piv1)
+
+low, high, q = F(0), F(1), F(1)
+for x in (F(3, 100), F(95, 100), F(50, 100)):
+    j = draw(x * q, low)
+    nxt = step(j, low, high)
+    print(f&quot;low {float(low):.2f} high {float(high):.2f}: token {j}&quot;,
+          &quot;accepted&quot; if nxt is None else &quot;rejected&quot;)
+    if nxt is None: break
+    low, high, q = nxt
+
+def dist(low=F(0), high=F(1)):  # exact, by enumeration
+    out = [F(0)] * len(p)
+    for j, v in enumerate(p):
+        if v &lt;= low: continue
+        nxt = step(j, low, high)
+        if nxt is None: out[j] += v / above(low); continue
+        sub = dist(nxt[0], nxt[1])
+        out = [o + v / above(low) * s for o, s in zip(out, sub)]
+    return out
+
+keep, c = [], 0                       # textbook top-p: sort, then cut
+for j in sorted(range(6), key=lambda i: -p[i]):
+    if c &gt;= TOP_P: break
+    keep.append(j); c += p[j]
+ref = [p[j] / c if j in keep else 0 for j in range(6)]
+print([round(float(x), 4) for x in dist()], dist() == ref)</code></pre><figcaption>Runs on CPU with exact fractions. Real output: token 0 rejected, token 5 rejected, token 3 accepted; then [0.0, 0.3488, 0.1395, 0.2791, 0.2326, 0.0] True. dist() sums over every possible draw sequence, so True means the rejection sampler's output distribution equals the sort-based one exactly.</figcaption></figure>
+<p>Why is the output distribution exact, not approximate? The blog proves it for top-k (top-p is the same argument). Let $T$ be the set to keep and $Z$ its mass. Whatever the current floor, it sits below every token of $T$, because the floor only ever rises to probabilities of rejected tokens or to midpoints that failed. A round draws a token of $T$ in proportion to its probability, or draws a rejected token and starts over with fewer outsiders. Rejected draws never change the relative odds among tokens of $T$, so the token finally returned is $j$ with probability $p_j / Z$. The script checks this by enumerating every path.</p>
+<p>Why are rounds few? A round fails only when the draw lands outside the set, and the chance of that is the outsiders' share of the mass still above the floor: 0.14 in round 1 of the toy. Enumerating every path of the toy gives 1.144 rounds on average. Real distributions are peaked, so the outside mass is usually small too, and the dual pivot caps the bad cases. Each round is two passes over the row (a sampling pass that stops early and a pass that sums above both pivots), against a sort plus several full passes.</p>
+<p>The API lives in <code>flashinfer.sampling</code>: <code>top_p_sampling_from_probs</code>, <code>top_k_sampling_from_probs</code>, <code>min_p_sampling_from_probs</code> (min-p keeps tokens whose probability is at least min_p times the largest), and <code>top_k_top_p_sampling_from_logits</code> for the common combination, with <code>filter_apply_order</code> either <code>&quot;top_k_first&quot;</code> (top-k, then top-p within it) or <code>&quot;joint&quot;</code> (both tests in every round). <code>top_p_renorm_probs</code> and <code>top_k_renorm_probs</code> return the filtered, renormalized distribution instead of a sample, for composing filters. <code>chain_speculative_sampling</code> verifies draft tokens with a different rejection test (accept a draft token when a uniform draw falls below the target-to-draft probability ratio) (the optional Speculative decoding course, outside this course's prerequisites, covers the method).</p>
+<figure><pre><code># GPU only.
+logits = model_output[:, -1, :]                  # [batch, vocab]
+seed = torch.tensor([1234], dtype=torch.int64, device=&quot;cuda&quot;)
+offset = torch.tensor([0], dtype=torch.int64, device=&quot;cuda&quot;)
+tokens = flashinfer.sampling.top_k_top_p_sampling_from_logits(
+    logits, top_k=50, top_p=0.9, filter_apply_order=&quot;top_k_first&quot;,
+    seed=seed, offset=offset)                    # tensors keep it CUDA-graph safe
+# docs: you must update seed or offset between calls yourself</code></pre><figcaption>Per the docs, top_k and top_p may be scalars or per-request tensors, deterministic defaults to True, and seed and offset must be tensors for CUDA graph capture.</figcaption></figure>
+<aside><strong>Warn:</strong> <p>Two traps from the blog and docs. Floating-point prefix sums computed in parallel are not guaranteed to be monotonic even for non-negative inputs, so a naive kernel can return an invalid token; FlashInfer handles this explicitly. And a fixed seed does not make a sample independent of batch position: the docs note that the output row index feeds the random stream, so moving a request to another slot changes its draw.</p></aside>
+<p>Sampling is one of several non-attention kernel families in the library now. A quick tour of the docs: <a href="https://docs.flashinfer.ai/api/norm.html">normalization</a> (RMSNorm, fused add plus RMSNorm), RoPE, appending new K and V into the paged cache, <a href="https://docs.flashinfer.ai/api/gemm.html">GEMM</a> in BF16, FP8 and FP4, <a href="https://docs.flashinfer.ai/api/fused_moe.html">fused mixture-of-experts layers</a> with several backends, and <a href="https://docs.flashinfer.ai/api/comm.html">communication</a> such as all-reduce over CUDA IPC buffers. The list changes fast; the docs are the current reference.</p>
+<section><p><strong>Predict:</strong> Set top_p to 1.0 on the toy row. How many rounds does the rejection loop take, and which distribution does it sample from?</p><details><summary>Answer</summary><p>Always exactly one round, from the full distribution. A token is accepted when the mass strictly above it is below 1.0, and that mass is at most $1 - p_j$, which is below 1 for any token with nonzero probability. So the first draw always passes and the kernel reduces to plain inverse transform sampling.</p></details></section>
+<section><p><strong>Quiz:</strong> On the toy row with top-p 0.8, which first-round draws get rejected?</p><ol type="A"><li>Only draws of token 0</li><li>Draws of tokens 2 and 5, the two smallest in the kept set</li><li>Draws of token 1, since it alone holds less than 0.8</li><li>Draws of tokens 0 and 5: the 0.14 of mass outside the top-p set</li></ol><details><summary>Answer</summary><p><strong>Draws of tokens 0 and 5: the 0.14 of mass outside the top-p set</strong>. A token passes when the mass of more likely tokens is below 0.8. Token 0 has 0.96 above it and token 5 has 0.86, so both fail; token 2 has 0.74 above it and passes. The rejected mass is $0.04 + 0.10 = 0.14$, the chance round 1 fails. Token 1 is the most likely and always passes.</p></details></section>
+<section><p><strong>Quiz:</strong> Why can't the sampler skip the rejection loop and just accept the first inverse-transform draw?</p><ol type="A"><li>Because inverse transform sampling needs sorted probabilities</li><li>Because the first draw comes from the full distribution, so tokens outside the top-p set would sometimes be returned</li><li>Because the first draw is not random until the pivot is set</li><li>Because GPUs cannot compute prefix sums in one pass</li></ol><details><summary>Answer</summary><p><strong>Because the first draw comes from the full distribution, so tokens outside the top-p set would sometimes be returned</strong>. Inverse transform sampling over the unsorted row is correct for the full distribution, which includes the tail that top-p must exclude: token 0 would come out 4% of the time. The test plus resampling above a rising floor removes exactly those outcomes while keeping the relative odds of the tokens that remain.</p></details></section>
+<aside><strong>Key:</strong> <p>Top-p and top-k need no sort. Sample with an inverse CDF in vocabulary order, test the draw by summing the mass above it, and on failure resample above a rising floor. The result is exactly the filtered distribution, usually in one or two rounds, all inside one kernel.</p></aside>
+<p><a href="/courses/flashinfer/7">← MLA in FlashInfer: attention over a compressed latent cache</a>  </p>
+</main></div>
+  </body>
+</html>

@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Memory safety strategy: the Rule of 2, MiraclePtr, Rust and RLBox (Browser security internals: architecture, sandboxes and patch gaps, lesson 11) | DevDump</title>
+    <meta name="description" content="Plain idea: you cannot fix memory bugs one at a time fast enough, so decide where memory-unsafe code is allowed to meet attacker data, and reduce how much such code there is. Chromium writes the first half down as a rule every new feature must pass. Tiny example: a feature wants to decode PNG…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/browser-security-internals/11" />
+    <meta property="og:title" content="Memory safety strategy: the Rule of 2, MiraclePtr, Rust and RLBox (Browser security internals: architecture, sandboxes and patch gaps, lesson 11)" />
+    <meta property="og:description" content="Plain idea: you cannot fix memory bugs one at a time fast enough, so decide where memory-unsafe code is allowed to meet attacker data, and reduce how much such code there is. Chromium writes the first half down as a rule every new feature must pass. Tiny example: a feature wants to decode PNG…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/browser-security-internals/11" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/browser-security-internals.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Memory safety strategy: the Rule of 2, MiraclePtr, Rust and RLBox","url":"https://devdump.katkode.com/courses/browser-security-internals/11","isPartOf":{"@type":"Course","name":"Browser security internals: architecture, sandboxes and patch gaps","url":"https://devdump.katkode.com/courses/browser-security-internals"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/browser-security-internals.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/browser-security-internals">Browser security internals: architecture, sandboxes and patch gaps</a> · lesson 11 of 15</p><h1>Memory safety strategy: the Rule of 2, MiraclePtr, Rust and RLBox</h1>
+<p>Plain idea: you cannot fix memory bugs one at a time fast enough, so decide <em>where</em> memory-unsafe code is allowed to meet attacker data, and reduce how much such code there is. Chromium writes the first half down as a rule every new feature must pass.</p>
+<p>Tiny example: a feature wants to decode PNG images sent by web pages, in C, inside the browser process. That is attacker input, an unsafe language and high privilege at once. Move the decoding into a sandboxed process, or use a memory-safe decoder, and one of the three goes away.</p>
+<p><strong>The Rule of 2.</strong> Chromium's <a href="https://chromium.googlesource.com/chromium/src/+/main/docs/security/rule-of-2.md">Rule of 2</a> names three properties: untrustworthy inputs; an unsafe implementation language (one that lacks memory safety, including at least C, C++ and assembly); and high privilege. &quot;Pick no more than 2.&quot; Ways to comply, from the document:</p>
+<ul><li><strong>Lower the privilege</strong>: launch a sandboxed utility process to handle the data. Its example: converting a PNG to Skia's bitmap type in a sandboxed process, so the high-privilege side only receives a simple, safe format (this is <strong>normalisation</strong>).</li><li><strong>Use a safe language</strong>: Rust for third-party libraries (its example is a QR code generator), Java on Android, Swift on iOS.</li><li><strong>Trust the source</strong>: data from a verified trusted source may be parsed at high privilege in an unsafe language.</li></ul>
+<p>The reason, from Chromium's <a href="https://www.chromium.org/Home/chromium-security/memory-safety/">memory safety page</a>: of 912 high or critical security bugs affecting Stable since 2015, about 70% were memory-safety bugs, and half of those were use-after-free.</p>
+<figure><pre><code># Rule of 2 review: untrustworthy input, unsafe language, high privilege.
+# Pick no more than two. (Inventory is a made-up design review.)
+components = [
+    # name,                        untrusted, unsafe, privileged
+    (&quot;image decoder in renderer&quot;,   True,  True,  False),
+    (&quot;image decoder in browser&quot;,    True,  True,  True),
+    (&quot;font parser rewritten in Rust&quot;, True, False, False),
+    (&quot;settings page (browser UI)&quot;,  False, True,  True),
+    (&quot;JSON parser in Rust, browser&quot;, True,  False, True),
+]
+for name, untrusted, unsafe, privileged in components:
+    n = untrusted + unsafe + privileged
+    verdict = &quot;VIOLATES Rule of 2&quot; if n == 3 else &quot;ok&quot;
+    fixes = []
+    if n == 3:
+        fixes = [&quot;move to a sandboxed utility process&quot;,
+                 &quot;rewrite in a memory-safe language&quot;,
+                 &quot;normalise input in a sandbox first&quot;]
+    print(f&quot;{name:31} {n}/3 {verdict}&quot;)
+    for f in fixes:
+        print(f&quot;{'':35}- {f}&quot;)</code></pre><figcaption>A design-review helper that counts the three properties for each component.</figcaption></figure>
+<figure><pre><code>image decoder in renderer       2/3 ok
+image decoder in browser        3/3 VIOLATES Rule of 2
+                                   - move to a sandboxed utility process
+                                   - rewrite in a memory-safe language
+                                   - normalise input in a sandbox first
+font parser rewritten in Rust   1/3 ok
+settings page (browser UI)      2/3 ok
+JSON parser in Rust, browser    2/3 ok</code></pre><figcaption>Output of python3 l11_rule2.py.</figcaption></figure>
+<figure><p><strong>Animation: Rule of 2: count the properties, never all three</strong></p><ol><li>Rows are components from the toy review; a 1 means the component has that property. Untrusted input in an unsafe language is fine in a sandboxed renderer.</li><li>The same decoder in the browser process scores 3: one bug there is a sandbox escape with no renderer bug needed.</li><li>Rewriting the parser in Rust drops the unsafe-language column; a JSON parser in Rust may even run privileged.</li><li>Browser UI code is unsafe and privileged but does not take untrusted input, so it passes. Each row is allowed at most two of the three.</li></ol></figure>
+<p><strong>MiraclePtr.</strong> Recall from <strong>Exploit mitigations: ASLR, DEP, canaries and CFI</strong>: MiraclePtr (BackupRefPtr) quarantines freed memory that protected <code>raw_ptr</code> fields still refer to, turning many use-after-free bugs in the browser process into unexploitable ones. Chrome treats a way around it as a vulnerability in its own right: the 2024 VRP review lists a MiraclePtr Bypass Reward raised to USD 250,128, and the year's top Chrome award (USD 100,115) went to a MiraclePtr bypass.</p>
+<p><strong>Fonts and Rust: a case for replacing a parser.</strong> Fonts are programs as much as data: TrueType hinting and CFF charstrings need small virtual machines to run. CVE-2020-15999 was a heap overflow in FreeType, the font library Chrome used, fixed in <a href="https://chromereleases.googleblog.com/2020/10/stable-channel-update-for-desktop_20.html">Chrome 86.0.4240.111</a> on 20 October 2020 after an in-the-wild report by Sergei Glazunov. Project Zero's <a href="https://googleprojectzero.github.io/0days-in-the-wild/0day-RCAs/2020/CVE-2020-15999.html">analysis</a>: <code>Load_SBit_Png</code> truncated an embedded PNG's width and height to 16 bits when sizing a buffer, but passed the full 32-bit values to libpng, so images wider or taller than 65535 overflowed it. It was chained with a Windows kernel bug and, on Android, with CVE-2020-16010 from lesson 6.</p>
+<p>Chrome's answer was to replace FreeType for web fonts. Dominik Röttsches, Rod Sheeter and Chad Brokaw describe <a href="https://developer.chrome.com/blog/memory-safety-fonts">Fontations</a> (March 2025), a family of Rust font libraries whose Skrifa component replaces the parts of FreeType Skia used. Keeping up with FreeType fuzzing findings cost at least a quarter of an engineer; fuzzing Skrifa had found 39 bugs, none security critical. Rollout: Chrome 128 for less common formats, Chrome 133 for all web fonts on Linux, Android and ChromeOS, system fonts on Linux and Android in Chrome 136, and FreeType removed from Blink in Chrome 145.</p>
+<p><strong>RLBox: sandboxing inside the process.</strong> Some components are too small or entangled for their own process. Mozilla's answer is RLBox, built with researchers from UC San Diego, Stanford and UT Austin and described in <a href="https://www.usenix.org/conference/usenixsecurity20/presentation/narayan">Retrofitting Fine Grain Isolation in the Firefox Renderer</a> (USENIX Security 2020). A C library is compiled to WebAssembly, so it cannot touch memory outside its own region, and RLBox's C++ types make every crossing explicit. The paper sandboxes libjpeg, libpng, libtheora, libvpx, libvorbis and zlib in experiments, and reports the Graphite font-shaping library sandboxed this way in production Firefox; the <a href="https://www.mozilla.org/en-US/firefox/95.0/releasenotes/">Firefox 95 release notes</a> say RLBox was then enabled on all platforms. The <a href="https://rlbox.dev/">RLBox documentation</a> states the rule: every value from the sandboxed library must be validated before Firefox uses it, because a compromised library could otherwise abuse Firefox code. RLBox enforces this by marking such values <strong>tainted</strong>.</p>
+<aside><strong>Warn:</strong> <p>Misconception: &quot;a sandbox makes a memory bug harmless.&quot; It makes it worth less. A sandboxed decoder bug still gives code execution inside that sandbox, which is why Chromium still fixes and rewards such bugs as High, and why the Rule of 2 prefers removing the unsafe language when it can.</p></aside>
+<section><p><strong>Quiz:</strong> A team wants to parse a new image format sent by web pages, in C++, inside the browser process, to show a preview in the address bar. Which change does NOT satisfy the Rule of 2?</p><ol type="A"><li>Decode in a sandboxed utility process and pass a simple bitmap to the browser</li><li>Use a memory-safe Rust decoder in the browser process</li><li>Only decode images from a verified trusted source</li><li>Keep it in the browser process but add extra fuzzing</li></ol><details><summary>Answer</summary><p><strong>Keep it in the browser process but add extra fuzzing</strong>. Fuzzing finds bugs but leaves all three properties in place: untrusted input, unsafe language, high privilege. The other options each remove one property: privilege, unsafe language, or untrusted input.</p></details></section>
+<section><p><strong>Quiz:</strong> Why does RLBox mark values returned by a sandboxed library as tainted?</p><ol type="A"><li>To speed up WebAssembly</li><li>Because the library may already be compromised, so its outputs (lengths, pointers, indexes) are attacker-controlled until checked</li><li>Because WebAssembly cannot return integers</li><li>To log them</li></ol><details><summary>Answer</summary><p><strong>Because the library may already be compromised, so its outputs (lengths, pointers, indexes) are attacker-controlled until checked</strong>. The RLBox documentation: values from the sandboxed library must be validated before use, because a compromised library could otherwise abuse Firefox code. Tainted types force the host to check, for example, that a length is in range. It is the in-process version of the IPC rule from lesson 5.</p></details></section>
+<p><a href="/courses/browser-security-internals/10">← Containing the engine: pointer cages, the V8 sandbox and JIT policy</a>  ·  <a href="/courses/browser-security-internals/12">Case: CVE-2023-4863, one image library inside everything →</a></p>
+</main></div>
+  </body>
+</html>

@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Length penalties inside RL: Kimi k1.5 and DAPO (Efficient reasoning: overthinking and length control, lesson 4) | DevDump</title>
+    <meta name="description" content="Lesson 2 compressed traces offline. RL offers a more direct lever: add a length term to the reward and let the policy discover where it can cut. The Kimi k1.5 report notes that response length grows significantly during RL training; lesson 3 showed that part of such growth can come from the loss…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/efficient-reasoning/4" />
+    <meta property="og:title" content="Length penalties inside RL: Kimi k1.5 and DAPO (Efficient reasoning: overthinking and length control, lesson 4)" />
+    <meta property="og:description" content="Lesson 2 compressed traces offline. RL offers a more direct lever: add a length term to the reward and let the policy discover where it can cut. The Kimi k1.5 report notes that response length grows significantly during RL training; lesson 3 showed that part of such growth can come from the loss…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/efficient-reasoning/4" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/efficient-reasoning.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Length penalties inside RL: Kimi k1.5 and DAPO","url":"https://devdump.katkode.com/courses/efficient-reasoning/4","isPartOf":{"@type":"Course","name":"Efficient reasoning: overthinking and length control","url":"https://devdump.katkode.com/courses/efficient-reasoning"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/efficient-reasoning.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/efficient-reasoning">Efficient reasoning: overthinking and length control</a> · lesson 4 of 8</p><h1>Length penalties inside RL: Kimi k1.5 and DAPO</h1>
+<p>Lesson 2 compressed traces offline. RL offers a more direct lever: add a length term to the reward and let the policy discover where it can cut. The Kimi k1.5 report notes that response length grows significantly during RL training; lesson 3 showed that part of such growth can come from the loss itself, and that part is best fixed in the loss. But even with an unbiased loss, a correctness-only reward has no reason to prefer a short correct answer over a long one. Kimi found the growth brought better performance but was costly at training and inference time, and overthinking is often not what users want.</p>
+<p>Recall GRPO: for one prompt the policy samples a group of $k$ responses, each gets a scalar reward, and each response's advantage is its reward minus the group mean, divided by the group standard deviation. With a 0/1 correctness reward, every correct response in a group gets the <strong>same</strong> advantage, however long it is.</p>
+<p>Kimi k1.5 adds a <strong>length reward</strong> computed within each group of $k$ sampled responses. Kimi does not train with GRPO itself. Its update is a variant of <strong>online mirror descent</strong>: at each iteration the current model becomes the reference, and the new policy maximizes expected reward minus $\tau$ times its KL divergence from that reference, so every step stays close to the previous policy. The exact solution needs a normalizer that Kimi approximates with the <strong>mean reward</strong> of the $k$ samples, so the update is a policy gradient with the group mean as baseline, no division by the standard deviation. GRPO uses the same mean baseline and only rescales by the std, so plugging the same reward into GRPO below keeps the ordering of advantages. With $\text{len}(i)$ the length of response $i$ and min_len, max_len the extremes in the group:</p>
+<figure><pre><code class="language-latex">\lambda_i = 0.5 - \frac{\text{len}(i) - \text{min\_len}}{\text{max\_len} - \text{min\_len}}, \qquad \text{len\_reward}(i) = \begin{cases} \lambda_i &amp; \text{if correct} \\ \min(0, \lambda_i) &amp; \text{if wrong} \end{cases}</code></pre><figcaption>In words: $\lambda_i$ is 0.5 minus where response $i$ sits between the shortest and longest length in its group, as a fraction of that range: +0.5 (shortest) to -0.5 (longest). Wrong answers get at most 0, so brevity never pays when wrong. If all lengths are equal the term is 0.</figcaption></figure>
+<figure><p><strong>Animation: One GRPO group with the Kimi k1.5 length reward</strong></p><ol><li>Correctness reward only. A, B and C all get 1 and the same advantage (+0.816): GRPO reinforces the 1900-token answer exactly as much as the 300-token one.</li><li>Length reward. min_len = 300, max_len = 1900, so lambda = 0.5 - (len - 300) / 1600: 0.5, 0.25, -0.5 for the right ones. Wrong D gets min(0, 0.375) = 0, wrong E gets -0.25.</li><li>Total reward with an illustrative weight 0.5 on the length term: 1.25, 1.125, 0.75, 0, -0.125.</li><li>Group-normalized advantages (dividing by the population standard deviation, over k rather than k - 1): +1.147, +0.926, +0.265, -1.059, -1.279. The long correct answer is still reinforced, but far less than the short one.</li></ol></figure>
+<p>Two details from the report matter in practice. The length reward is added to the correctness reward with a weighting parameter (its value is not given). And it slowed training early on, so they <strong>warm it up</strong>: standard RL first, then a constant length penalty for the rest of training. For their long2short RL phase they also sharply reduced the maximum rollout length. The resulting short model scored 60.8 Pass@1 (percent of problems solved by one sampled answer) on AIME 2024 while using 3,272 tokens on average.</p>
+<p>DAPO (Decoupled Clip and Dynamic sAmpling Policy Optimization, from ByteDance Seed and Tsinghua AIR, 2025) meets length from the other side: the <strong>maximum</strong> length. RL rollouts are truncated at a limit, and the default is to give truncated samples a punitive reward. DAPO argues that this injects <strong>reward noise</strong>: a sound reasoning process can be punished purely for being long. Their first fix, <strong>overlong filtering</strong>, masks truncated samples out of the loss. Their second, <strong>soft overlong punishment</strong>, adds a graded penalty:</p>
+<figure><pre><code class="language-latex">R_{\text{length}}(y) = \begin{cases} 0 &amp; |y| \le L_{\max} - L_{\text{cache}} \\ \dfrac{(L_{\max} - L_{\text{cache}}) - |y|}{L_{\text{cache}}} &amp; L_{\max} - L_{\text{cache}} &lt; |y| \le L_{\max} \\ -1 &amp; |y| &gt; L_{\max} \end{cases}</code></pre><figcaption>$|y|$ is the response length, $L_{\max}$ the hard limit and $L_{\text{cache}}$ the soft zone just below it. The penalty is 0 up to $L_{\max} - L_{\text{cache}}$, falls linearly to -1 at $L_{\max}$, and is -1 beyond. It is added to the rule-based correctness reward.</figcaption></figure>
+<figure><p><strong>Animation: DAPO soft overlong punishment</strong></p><ol><li>DAPO's setting: expected maximum 16,384 tokens plus a 4,096-token soft zone, so generation stops at 20,480. Below 16,384 the penalty is 0.</li><li>Inside the soft zone the penalty falls linearly: a correct 18,432-token answer earns 1 - 0.5 = 0.5. At 20,480 and beyond (truncated) it is -1.</li><li>Shrink the soft zone to 1,024 tokens and the ramp becomes a near cliff, close to the default of simply punishing truncated samples.</li></ol></figure>
+<figure><pre><code>def length_rewards(lengths, correct, step, w=0.5, warmup=100,
+                   l_max=20480, l_cache=4096):
+    &quot;&quot;&quot;One group of completions for one prompt. Returns total rewards.&quot;&quot;&quot;
+    lo, hi = min(lengths), max(lengths)
+    out = []
+    for n, ok in zip(lengths, correct):
+        r = 1.0 if ok else 0.0
+        # Kimi k1.5 group-relative length reward, after warm-up
+        if step &gt;= warmup and hi &gt; lo:
+            lam = 0.5 - (n - lo) / (hi - lo)
+            r += w * (lam if ok else min(0.0, lam))
+        # DAPO soft overlong punishment
+        if n &gt; l_max:
+            r += -1.0
+        elif n &gt; l_max - l_cache:
+            r += ((l_max - l_cache) - n) / l_cache
+        out.append(r)
+    return out
+
+def grpo_adv(r):
+    m = sum(r) / len(r)
+    sd = (sum((x - m) ** 2 for x in r) / len(r)) ** 0.5
+    return [(x - m) / sd for x in r]
+
+L = [300, 700, 1900, 500, 1500]
+C = [True, True, True, False, False]
+for step in (50, 500):
+    r = length_rewards(L, C, step)
+    print(step, [round(x, 3) for x in r],
+          [round(a, 3) for a in grpo_adv(r)])
+print(length_rewards([18432], [True], 500))</code></pre><figcaption>Both rewards per group, as a GRPO trainer calls them. Output: at step 50 (warm-up) only correctness counts, advantages 0.816 and -1.225; at step 500 rewards 1.25, 1.125, 0.75, 0, -0.125 and advantages 1.147, 0.926, 0.265, -1.059, -1.279, as in the figure. A lone 18,432-token correct answer gets 0.5.</figcaption></figure>
+<p>In DAPO's ablation, which adds one component at a time, on AIME 2024 (accuracy averaged over 32 samples per problem, written avg@32; Qwen2.5-32B base), naive GRPO reached 30; adding overlong filtering gave 36; clip-higher, which raises the upper clipping bound on the policy ratio so unlikely tokens can grow, gave 38; soft overlong punishment then gave 41. These are cumulative additions, so each number includes the earlier fixes.</p>
+<aside><strong>Warn:</strong> <p>DAPO's soft penalty is a <strong>training stability</strong> tool, not a conciseness objective. It is zero for any length below 16,384 tokens, so it does nothing about a 2,000-token answer to an easy question. Kimi's group-relative reward is the one that pushes toward shorter correct answers at every length.</p></aside>
+<p>A third design normalizes length per prompt. Arora and Zanette (CMU, 2025) multiply correctness by a length discount: the reward is $1 - \alpha f$ for a correct response and 0 for a wrong one, where $f$ squashes the response's length, standardized by the mean and standard deviation of the <strong>correct</strong> responses' lengths for that prompt, through a sigmoid $\sigma$. Because $f$ stays between 0 and 1 and $\alpha &lt; 1$, a correct answer, however long, always beats a wrong one. One coefficient $\alpha$ sets how hard the model is pushed; lesson 8 compares the resulting models.</p>
+<figure><pre><code class="language-latex">r(x, y) = \mathbb{1}\{y = y^\star\}\,\big(1 - \alpha\, f(\text{len}(y))\big), \qquad f = \sigma\!\Big(\frac{\text{len}(y) - \text{mean}(x)}{\text{std}(x)}\Big)</code></pre><figcaption>mean(x) and std(x) are estimated from the correct rollouts for prompt $x$ during training, so a 9,000-token answer to a hard problem is judged against other answers to that problem, not against GSM8K answers.</figcaption></figure>
+<p>Arora and Zanette also show why they do <strong>not</strong> divide advantages by the group std. In a group where every response is correct, each reward is $1 - \alpha f_i$, so its deviation from the mean is $-\alpha (f_i - \bar f)$ and the std is $\alpha$ times the std of the $f_i$. Dividing one by the other cancels $\alpha$: the shortest answer gets the same advantage whether $\alpha$ is 0.01 or 0.4 (about $+\sqrt 3$ if the rewards are spread uniformly). The knob stops working, and in their runs normalized advantages cut length quickly but took accuracy down with it. The same cancellation hits the Kimi weight in this lesson's GRPO example whenever a group is all correct; Kimi's own update uses the mean-only baseline, which keeps the weight meaningful.</p>
+<aside><strong>Tip:</strong> <p>Group-relative length rewards are scale-free: a 300 vs 1,900 token group and a 3,000 vs 19,000 token group get the same +0.5 to -0.5 spread. That keeps the term meaningful on both easy and hard prompts, where absolute lengths differ by 10x.</p></aside>
+<aside><strong>Key:</strong> <p>A length term changes which correct answers GRPO reinforces most. Without it, all correct answers in a group are equal; with it, the shortest correct one gets the largest advantage.</p></aside>
+<section><p><strong>Quiz:</strong> In a GRPO group, all 8 sampled responses are correct but their lengths differ. With correctness reward only, what is the policy gradient signal from this group?</p><ol type="A"><li>Zero: every reward is equal, so every advantage is 0, and length gets no push either way</li><li>Strongly favors the shortest response</li><li>Strongly favors the longest response</li><li>Negative for all responses, since the mean is subtracted</li></ol><details><summary>Answer</summary><p><strong>Zero: every reward is equal, so every advantage is 0, and length gets no push either way</strong>. Equal rewards give zero advantages, so the group teaches nothing. Kimi's length reward breaks the tie inside such groups, which is exactly where length can be cut without hurting accuracy.</p></details></section>
+<section><p><strong>Quiz:</strong> A team trains with a hard rule 'reward = -1 if truncated at 8K tokens' and sees training become unstable as responses approach 8K. Which change follows the DAPO findings?</p><ol type="A"><li>Raise the penalty to -10 so the model learns faster</li><li>Remove the correctness reward for long responses</li><li>Mask truncated samples from the loss, or ramp the penalty linearly over a soft zone before the limit</li><li>Lower the learning rate only for long responses</li></ol><details><summary>Answer</summary><p><strong>Mask truncated samples from the loss, or ramp the penalty linearly over a soft zone before the limit</strong>. Overlong filtering (masking) and soft overlong punishment both reduce reward noise from punishing reasoning that was merely cut off. A bigger cliff adds more noise, not less.</p></details></section>
+<section><p><strong>Quiz:</strong> You train with the Arora-Zanette reward and GRPO's std-normalized advantages. On prompts where all 8 samples are correct, you double alpha from 0.1 to 0.2. What happens to the advantages in those groups?</p><ol type="A"><li>They double, so the push toward short answers doubles</li><li>Nothing: alpha cancels between the deviation and the std, so the advantages are identical</li><li>They halve, because the std grows faster than the deviation</li><li>They become zero, because all samples are correct</li></ol><details><summary>Answer</summary><p><strong>Nothing: alpha cancels between the deviation and the std, so the advantages are identical</strong>. Every reward is $1 - \alpha f_i$, so both the deviation from the mean and the std scale with alpha and the ratio does not. Zero would be right for a correctness-only reward; here the length term breaks the tie. To keep alpha meaningful, use the plain deviation (no std), as Arora and Zanette do.</p></details></section>
+<p><a href="/courses/efficient-reasoning/3">← Why RL makes reasoning long: the length bias in the policy loss</a>  ·  <a href="/courses/efficient-reasoning/5">L1: putting the token budget in the prompt →</a></p>
+</main></div>
+  </body>
+</html>

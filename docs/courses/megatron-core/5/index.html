@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Context parallelism: balanced causal splits and the KV ring (Megatron-Core performance: TP, PP, CP, MoE, FP8 and MFU, lesson 5) | DevDump</title>
+    <meta name="description" content="Take a sequence of 8 tokens and two GPUs, so CP = 2. Every layer except attention treats tokens independently, so each GPU can run the norms and linear layers on its own 4 tokens and store only their activations. Attention is the exception: a query must see the keys and values of all earlier…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/megatron-core/5" />
+    <meta property="og:title" content="Context parallelism: balanced causal splits and the KV ring (Megatron-Core performance: TP, PP, CP, MoE, FP8 and MFU, lesson 5)" />
+    <meta property="og:description" content="Take a sequence of 8 tokens and two GPUs, so CP = 2. Every layer except attention treats tokens independently, so each GPU can run the norms and linear layers on its own 4 tokens and store only their activations. Attention is the exception: a query must see the keys and values of all earlier…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/megatron-core/5" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/megatron-core.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Context parallelism: balanced causal splits and the KV ring","url":"https://devdump.katkode.com/courses/megatron-core/5","isPartOf":{"@type":"Course","name":"Megatron-Core performance: TP, PP, CP, MoE, FP8 and MFU","url":"https://devdump.katkode.com/courses/megatron-core"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/megatron-core.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/megatron-core">Megatron-Core performance: TP, PP, CP, MoE, FP8 and MFU</a> · lesson 5 of 10</p><h1>Context parallelism: balanced causal splits and the KV ring</h1>
+<p>Take a sequence of 8 tokens and two GPUs, so CP = 2. Every layer except attention treats tokens independently, so each GPU can run the norms and linear layers on its own 4 tokens and store only their activations. Attention is the exception: a query must see the keys and values of all earlier tokens, wherever they live. The Megatron Core docs describe CP as exactly this: inputs and all activations split along the sequence, plus an exchange of KV chunks for attention.</p>
+<p>CP sits in the GPU count $\text{TP} \times \text{CP} \times \text{PP} \times \text{DP}$ next to the other axes. A CP group is the set of GPUs that hold different pieces of the same sequences: with TP = 2 and CP = 2 on 4 GPUs, GPUs 0 and 2 exchange KV, and so do GPUs 1 and 3. Because all GPUs in a CP group hold the same weights, their gradients are summed together with the data-parallel ones.</p>
+<p>Two ideas from the <em>Long context: RoPE scaling, YaRN and Ring Attention</em> course (outside this course's prerequisites; its lessons 5 and 6 go deeper) are used here, so in brief. <strong>Online softmax</strong>: attention for one query can be computed one KV block at a time by keeping a running max $m$ of the scores, a running sum $l$ of $e^{\text{score} - m}$ and a running weighted sum $o$ of values; when a block raises the max, the old $l$ and $o$ are multiplied by $e^{m_{\text{old}} - m_{\text{new}}}$, and at the end $o / l$ is exact attention in any block order. <strong>Ring Attention</strong> passes KV blocks around a ring of GPUs while each computes on the block it holds. This lesson is about how Megatron Core applies them: which tokens each GPU gets, what one ring step costs, and the four communication types it offers.</p>
+<section><p><strong>Predict:</strong> Split the 8 tokens contiguously: GPU 0 gets tokens 0-3, GPU 1 gets tokens 4-7. Under a causal mask token $i$ attends to $i + 1$ keys. How many query-key scores does each GPU compute?</p><details><summary>Answer</summary><p>GPU 0: 1 + 2 + 3 + 4 = <strong>10</strong>. GPU 1: 5 + 6 + 7 + 8 = <strong>26</strong>, 2.6 times as many. For long sequences the ratio approaches 3 (the second half of a causal triangle has three times the area of the first). The ring advances in lockstep, so GPU 0 idles most of the time.</p></details></section>
+<figure><p><strong>Animation: Causal attention work on CP = 2, 8 tokens (1 = GPU 0, 2 = GPU 1)</strong></p><ol><li>Each cell is one query-key score that must be computed; 0 means masked (the key is in the future). Contiguous split: GPU 0 owns queries 0-3 and computes 10 scores.</li><li>GPU 1 owns queries 4-7 and computes 26 scores, 2.6 times as many. As sequences grow the ratio tends to 3, and the whole ring waits for GPU 1.</li><li>Megatron's split: 4 chunks of 2 tokens. GPU 0 takes chunks 0 and 3 (tokens 0, 1, 6, 7), GPU 1 takes chunks 1 and 2 (tokens 2-5). Each computes exactly 18 scores.</li><li>Off-diagonal work is also halved evenly: GPU 0's queries meet GPU 1's keys in 8 cells (rows 6-7, columns 2-5), exactly half of the 4 x 4 block.</li></ol></figure>
+<p>Megatron cuts the sequence into $2 \times \text{CP}$ chunks and gives rank $i$ chunks $i$ and $2\,\text{CP} - 1 - i$, an early chunk and the matching late one (<code>get_batch_on_this_cp_rank</code> in Megatron Core; Llama 3 used the same assignment). For CP = 2 that is chunks (0, 3) and (1, 2), 18 scores each. The sequence length must be divisible by $2 \times \text{CP}$.</p>
+<p>The split also balances every ring step. On the diagonal step a GPU attends its own two chunks; on every other step it meets one other GPU's chunks and exactly half of that block is unmasked, so all GPUs do equal work at every step. The docs credit this, plus using cuDNN (NVIDIA's library of tuned deep-learning kernels) and open-source flash attention kernels, for Megatron's CP being faster than plain Ring Attention.</p>
+<figure><p><strong>Animation: The p2p ring with CP = 4 (one layer, forward pass)</strong></p><ol><li>Step 0: every GPU computes attention of its own queries against its own KV chunk (the diagonal blocks) and, at the same time, sends that KV chunk to the next GPU.</li><li>Step 1: each GPU computes on the chunk it just received, merging the partial result into its running max, sum and output, and forwards the chunk.</li><li>Step 2 sends the last chunk each GPU still needs; step 3 computes on it with no further send. After CP - 1 = 3 transfers every query has met every key, and the result is exact.</li><li>Backward: each GPU kept only its own KV chunk, so the chunks travel the ring again, and the partial KV gradients computed on every GPU are summed back to each chunk's owner: the docs' reduce-scatter of KV gradients.</li></ol></figure>
+<figure><pre><code>import torch
+torch.manual_seed(0); S, D, CP = 8, 4, 2
+q, k, v = (torch.randn(S, D) for _ in range(3))
+causal = torch.triu(torch.ones(S, S, dtype=torch.bool), 1)
+ref = torch.softmax((q @ k.T / D**0.5).masked_fill(causal, -1e9), -1) @ v
+c = S // (2 * CP)                       # 2*CP chunks; rank r gets r and 2CP-1-r
+pos = [torch.cat([torch.arange(r*c, r*c+c), torch.arange((2*CP-1-r)*c, (2*CP-r)*c)])
+       for r in range(CP)]
+out = torch.zeros(S, D)
+for r in range(CP):
+    qp = pos[r]; m = torch.full((2*c,), -1e9); l = torch.zeros(2*c); o = torch.zeros(2*c, D)
+    for step in range(CP):              # ring: KV chunk of rank r-step arrives
+        kp = pos[(r - step) % CP]
+        mask = kp[None] &gt; qp[:, None]
+        s = (q[qp] @ k[kp].T / D**0.5).masked_fill(mask, -1e9)
+        m2 = torch.maximum(m, s.max(-1).values); a = torch.exp(m - m2)
+        p = torch.exp(s - m2[:, None]).masked_fill(mask, 0)
+        l = l * a + p.sum(-1); o = o * a[:, None] + p @ v[kp]; m = m2
+        print(f&quot;rank {r} step {step}: {int((~mask).sum())} score pairs&quot;)
+    out[qp] = o / l[:, None]
+print(&quot;tokens:&quot;, [p.tolist() for p in pos])
+print(&quot;max |CP - full| =&quot;, f&quot;{(out - ref).abs().max().item():.1e}&quot;)
+# Output (run on CPU):
+# rank 0 step 0: 10 score pairs
+# rank 0 step 1: 8 score pairs
+# rank 1 step 0: 10 score pairs
+# rank 1 step 1: 8 score pairs
+# tokens: [[0, 1, 6, 7], [2, 3, 4, 5]]
+# max |CP - full| = 1.2e-07</code></pre><figcaption>CP = 2 simulated on one CPU with PyTorch: balanced chunks, a 2-step ring and the online-softmax merge reproduce full causal attention to float rounding, with 10 + 8 = 18 scores per rank. Real CP runs this inside Transformer Engine's attention on GPUs.</figcaption></figure>
+<p><strong>When does the ring hide its traffic?</strong> Let $c = s/\text{CP}$ be the tokens per GPU, $H$ the query heads, $H_{kv}$ the KV heads, $d$ the head size, $F$ the GPU's FLOP/s and $B$ the link's bytes per second. An off-diagonal step computes half of a $c \times c$ block, $2c^2Hd$ FLOPs (the $QK^T$ and weights-times-$V$ products cost $2c^2Hd$ each for a full block). Meanwhile the GPU sends its K and V chunks in BF16: $2 \times c \times H_{kv} d \times 2 = 4cH_{kv}d$ bytes. The send is hidden when compute takes longer:</p>
+<figure><pre><code class="language-latex">\frac{2c^2Hd}{F} \ge \frac{4cH_{kv}d}{B} \quad\Longleftrightarrow\quad c \ge \frac{2H_{kv}}{H}\cdot\frac{F}{B}</code></pre><figcaption>Compute grows with c squared and traffic with c, so long sequences always win. Grouped-query attention helps directly: with 8 KV heads for 64 query heads (Llama 3 70B's layout) the KV chunk is 8 times smaller than with full multi-head attention.</figcaption></figure>
+<figure><p><strong>Animation: One ring step: attention compute vs KV transfer (H100, 64 heads)</strong></p><ol><li>8 KV heads (grouped-query attention) over a 25 GB/s link: the transfer hides once each GPU holds about 9,900 tokens. Compute grows as c squared, transfer only as c.</li><li>Same link with 64 KV heads (no GQA): the KV chunk is 8 times larger and the break-even moves to about 79,000 tokens per GPU.</li><li>Inside a server at an assumed 400 GB/s, 8 KV heads hide behind compute from about 620 tokens per GPU. Simplified: peak FLOP/s, forward only, no kernel overheads.</li></ol></figure>
+<p>Worked numbers from the formula, for 64 query heads of size 128 and 8 KV heads at the H100's dense BF16 peak of 989 TFLOP/s (the spec sheet's 1,979 is with sparsity): a 32K sequence on CP = 4 gives $c$ = 8,192 tokens per GPU. One step computes $1.10 \times 10^{12}$ FLOPs, 1.11 ms at peak, and sends a 33.6 MB KV chunk: 1.34 ms at 25 GB/s (exposed) but 0.08 ms at 400 GB/s (hidden). This fits the parallelism guide's advice to use CP for sequences of 8K tokens and longer, and is why CP groups prefer fast links.</p>
+<p><strong>Four ways to move KV.</strong> <code>--cp-comm-type</code> chooses, and it can be set per layer (<code>--cp-comm-type p2p p2p a2a ...</code>):</p>
+<ul><li><code>p2p</code> (default): the ring above. Sends are asynchronous and overlap attention compute.</li><li><code>allgather</code>: gather all K and V before attention, as Llama 3 did. Simple and flexible for unusual masks, but not overlapped.</li><li><code>a2a</code>: like DeepSpeed Ulysses, an all-to-all regroups Q, K and V so each GPU holds the full sequence for a subset of heads.</li><li><code>a2a+p2p</code>: hierarchical. All-to-all inside a low-level group (for example over NVLink) and the p2p ring across groups (for example over InfiniBand); the group sizes come from <code>--hierarchical-context-parallel-sizes</code>.</li></ul>
+<aside><strong>Warn:</strong> <p><code>a2a</code> splits heads, so Transformer Engine requires the number of query heads <strong>and</strong> of KV heads on each GPU to be divisible by CP. TP has already divided the heads: with 8 KV heads and TP = 4 each GPU holds 2, so a2a works for CP = 2 but is rejected for CP = 4. The p2p ring has no head constraint, which is one reason it is the default.</p></aside>
+<p>CP versus more TP: TP's per-layer all-reduce volume stays near $8bsh$ however large $t$ gets (lesson 2), while CP divides both the attention compute and the KV traffic per GPU by CP and moves only K and V, which grouped-query attention makes small. The docs' Figure 2 shows GPT 175B runs combining TP and CP beating full recomputation, which costs about 30%. With the distributed optimizer, the optimizer state is also sharded across the CP ranks (lesson 6).</p>
+<aside><strong>Key:</strong> <p>CP splits every activation along the sequence. Megatron balances causal work by giving rank i chunks i and 2CP - 1 - i, and hides the KV ring when each GPU holds enough tokens: c at least 2(H_kv / H)(F / B).</p></aside>
+<section><p><strong>Quiz:</strong> A model has 64 query heads and 8 KV heads and trains with TP = 4 and CP = 4 at 32K tokens. Which <code>--cp-comm-type</code> will Transformer Engine reject?</p><ol type="A"><li>a2a, because each GPU holds only 2 KV heads and 2 is not divisible by CP = 4</li><li>p2p, because the ring needs the sequence to be divisible by 64</li><li>allgather, because it cannot be combined with TP</li><li>None of them; any type works with grouped-query attention</li></ol><details><summary>Answer</summary><p><strong>a2a, because each GPU holds only 2 KV heads and 2 is not divisible by CP = 4</strong>. a2a scatters heads across the CP group, so the per-GPU query heads (64 / 4 = 16) and KV heads (8 / 4 = 2) must both be divisible by CP. 2 is not divisible by 4. p2p only needs the sequence divisible by 2 x CP = 8; a2a+p2p with an a2a group of 2 would also work.</p></details></section>
+<section><p><strong>Quiz:</strong> A CP group is moved from NVLink inside one server to GPUs on different servers, and the ring's KV transfers become exposed. Which change most directly hides them again?</p><ol type="A"><li>Raise CP so each GPU holds fewer tokens and sends smaller chunks</li><li>Switch from grouped-query to multi-head attention</li><li>Use contiguous chunks instead of the 2 x CP split</li><li>Lower CP so each GPU holds more tokens, since compute grows as c squared and traffic only as c</li></ol><details><summary>Answer</summary><p><strong>Lower CP so each GPU holds more tokens, since compute grows as c squared and traffic only as c</strong>. The break-even is c at least 2(H_kv/H)(F/B). A slower link raises it, so each GPU needs more tokens: a smaller CP (or longer sequences). Raising CP shrinks compute faster than traffic. More KV heads makes the chunk bigger, and contiguous chunks unbalance the ring.</p></details></section>
+<p><a href="/courses/megatron-core/4">← Activation memory: sequence parallelism, selective recompute, CP</a>  ·  <a href="/courses/megatron-core/6">Distributed optimizer and hiding communication behind compute →</a></p>
+</main></div>
+  </body>
+</html>

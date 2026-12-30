@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Randomized schedulers with guarantees: PCT and shuttle (Concurrency testing with loom, shuttle, Miri and ThreadSanitizer, lesson 4) | DevDump</title>
+    <meta name="description" content="loom is exhaustive, so its cost explodes with threads and steps, and it models at most 5 threads, counting the main thread. A stress test scales to any size, but the OS picks its schedules with a heavily skewed distribution, and a failure cannot be replayed. The middle ground keeps loom's best…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/concurrency-testing/4" />
+    <meta property="og:title" content="Randomized schedulers with guarantees: PCT and shuttle (Concurrency testing with loom, shuttle, Miri and ThreadSanitizer, lesson 4)" />
+    <meta property="og:description" content="loom is exhaustive, so its cost explodes with threads and steps, and it models at most 5 threads, counting the main thread. A stress test scales to any size, but the OS picks its schedules with a heavily skewed distribution, and a failure cannot be replayed. The middle ground keeps loom's best…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/concurrency-testing/4" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/concurrency-testing.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Randomized schedulers with guarantees: PCT and shuttle","url":"https://devdump.katkode.com/courses/concurrency-testing/4","isPartOf":{"@type":"Course","name":"Concurrency testing with loom, shuttle, Miri and ThreadSanitizer","url":"https://devdump.katkode.com/courses/concurrency-testing"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/concurrency-testing.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/concurrency-testing">Concurrency testing with loom, shuttle, Miri and ThreadSanitizer</a> · lesson 4 of 8</p><h1>Randomized schedulers with guarantees: PCT and shuttle</h1>
+<p>loom is exhaustive, so its cost explodes with threads and steps, and it models at most 5 threads, counting the main thread. A stress test scales to any size, but the OS picks its schedules with a heavily skewed distribution, and a failure cannot be replayed. The middle ground keeps loom's best property, <strong>controlling the scheduler</strong> so every run is reproducible, and gives up exhaustiveness: pick schedules at random, but with a plan that comes with a probability guarantee.</p>
+<p>The plan comes from the PCT paper (Probabilistic Concurrency Testing, Burckhardt, Kothari, Musuvathi and Nagarakatte, ASPLOS 2010). Its key idea is the <strong>depth</strong> of a bug: the minimum number of ordering constraints between steps that are enough to trigger it, whatever else happens.</p>
+<ul><li>Use before init (thread 2 reads a field before thread 1 sets it) needs one constraint: depth 1.</li><li>Check-then-act (thread 2 tests a pointer, thread 1 nulls it, thread 2 uses it) needs two: depth 2.</li><li>A lock-order deadlock (T1 locks a then b, T2 locks b then a) needs two: depth 2.</li></ul>
+<p>The lost update from the first lesson needs L2 before S1 and L1 before S2, so it has depth 2.</p>
+<p>PCT, given $n$ threads, at most $k$ steps and a target depth $d$, works like this (Fig. 7 of the paper):</p>
+<ol><li>Give the threads distinct random priorities $d, d+1, \ldots, d+n-1$.</li><li>Pick $d-1$ random <strong>change points</strong> $k_1, \ldots, k_{d-1}$ among the steps $1..k$.</li><li>Always run the highest-priority thread that can run. Right after the execution's $k_i$-th step, drop the running thread's priority to $d-i$, below every starting priority.</li></ol>
+<p>That is the whole algorithm: one random permutation and $d-1$ random step numbers per run.</p>
+<figure><p><strong>Animation: PCT runs on the counter (n = 2, k = 4, d = 2), script-computed</strong></p><ol><li>Draw: thread 1 gets priority 3, thread 2 gets 2, change point k1 = 1. Thread 1 runs first because it has the higher priority, and L1 reads 0.</li><li>Step 1 was the change point, so thread 1 drops to priority 1. Thread 2 is now highest: L2 also reads 0, and S2 writes 1.</li><li>Thread 1 finally runs S1 and writes 1 again: the lost update. The schedule is L1 L2 S2 S1, and it is fully determined by the three random draws, so it can be replayed.</li><li>Same priorities, change point k1 = 2: thread 1 has already finished both steps, so the drop changes nothing and the run is serial (num = 2). Change points at 3 or 4 also give serial runs.</li></ol></figure>
+<figure><pre><code class="language-latex">\Pr[\text{one PCT run finds a depth-}d\text{ bug}] \ \ge\ \frac{1}{n\,k^{\,d-1}}</code></pre><figcaption>The paper's worst-case bound for any program with at most n threads and k steps. For d = 1 it is 1/n, for d = 2 it is 1/(nk).</figcaption></figure>
+<p>Where the bound comes from, in the paper's argument: for a depth 1 bug, the thread whose step must come <em>last</em> has to have the lowest priority of all $n$ threads, which a random permutation gives with probability $1/n$. Each further constraint needs a change point to land on one particular step, and a change point picks a step uniformly out of $k$, which costs another factor of $1/k$. So every extra constraint multiplies the work by $k$, not by the number of schedules. The paper also shrinks $k$ in practice: change points are only needed before synchronization operations, so $k$ counts synchronization steps rather than instructions.</p>
+<section><p><strong>Predict:</strong> For the counter, n = 2, k = 4, d = 2. Compute the bound, then guess the real chance per run, and compare the number of runs needed for a 95% chance of finding the bug with the stress test from the first lesson (p = 1 in a million).</p><details><summary>Answer</summary><p>The bound is $1/(2 \times 4) = 1/8$. Enumerating all 8 equally likely draws (2 priority orders times 4 change points) with a script, <strong>2 of 8 find the bug</strong>, so the real chance is 1/4. Runs for 95%: about 11 at 1/4, 23 at the worst-case 1/8, and about 3 million for the stress test. The draws that succeed are exactly the ones that put the change point right after the first thread's load.</p></details></section>
+<figure><p><strong>Animation: Runs needed: PCT's worst-case bound against a stress test</strong></p><ol><li>The counter: the bound 1/8 reaches 95% in 23 runs. The stress curve on the right needs about 3 million.</li><li>10 threads and 100 synchronization steps, depth 2: the bound is 1/1,000, so about 3,000 runs give 95%. Still far left of the stress curve.</li><li>Same program, depth 3: 1/100,000 per run, about 300,000 runs. Each extra constraint costs a factor of k, which is why PCT is aimed at shallow bugs.</li></ol></figure>
+<p><strong>shuttle</strong> (from AWS Labs, inspired by loom) implements PCT and plain random scheduling for Rust. As with loom, you swap imports to <code>shuttle::sync</code> and <code>shuttle::thread</code> and wrap the test body:</p>
+<ul><li><code>check_random(f, iterations)</code> picks the next thread at random at every step.</li><li><code>check_pct(f, iterations, depth)</code> runs PCT. Its docs say it follows the implementation in Microsoft's Coyote (a concurrency testing framework for .NET), and its source shows the details: the first iteration runs oldest-task-first to measure the step count, and change points are only placed where more than one task can run.</li><li><code>check_dfs(f, None)</code> (or <code>Some(n)</code> to cap iterations) enumerates every interleaving for tiny tests (no partial order reduction).</li><li>On failure shuttle prints an encoded schedule; <code>shuttle::replay(f, schedule)</code> reruns exactly that execution once.</li></ul>
+<figure><pre><code>use shuttle::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+use shuttle::sync::Arc;
+use shuttle::thread;
+
+fn counter() {
+    let num = Arc::new(AtomicUsize::new(0));
+    let hs: Vec&lt;_&gt; = (0..2).map(|_| {
+        let n = num.clone();
+        thread::spawn(move || {
+            let c = n.load(SeqCst);
+            n.store(c + 1, SeqCst);
+        })
+    }).collect();
+    for h in hs { h.join().unwrap(); }
+    assert_eq!(2, num.load(SeqCst));
+}
+
+#[test]
+fn pct_finds_it() { shuttle::check_pct(counter, 1000, 2); }   // 1000 runs, depth 2
+
+#[test]
+fn replay_it() { shuttle::replay(counter, &quot;910211efeac7e6c8d8c8c61c90049224240000&quot;); }
+
+// Output of pct_finds_it (shuttle 0.8.1, run here):
+// test panicked in task 'main-thread'
+// failing schedule:
+// &quot;
+// 910211efeac7e6c8d8c8c61c90049224240000
+// &quot;
+// pass that string to `shuttle::replay` to replay the failure
+// assertion `left == right` failed
+//   left: 2
+//  right: 1</code></pre><figcaption>Run here with shuttle 0.8.1; the current 0.9 release keeps the same check_random, check_pct, check_dfs and replay signatures. The schedule string differs on each run because the seed is random; replay_it with that string failed the same way on each of 3 reruns.</figcaption></figure>
+<figure><p><strong>Animation: Share of shuttle iterations that hit the bug (10,000 each, measured)</strong></p><ol><li>The 2-thread counter. Depth 1 never finds this depth 2 bug: with no change point, the highest-priority thread always runs to the end. Random scheduling does well on a bug this shallow and short.</li><li>The same counter with 10 threads: random hits a lost update in essentially every iteration (9,999 of 10,000 on a rerun), PCT depth 2 in 27% and depth 3 in 47%. loom could not run this at all, since it models at most 5 threads.</li><li>A bug that needs one thread to run far ahead: a reader sees the value only after all 20 of a writer's increments. Random: 0 of 10,000, since every step is a coin flip. PCT depth 1: 67%, twice its 1/n bound of 1/3 (main counts as a task).</li></ol></figure>
+<aside><strong>Warn:</strong> <p>shuttle's documented tradeoff: it is <strong>not sound</strong> (a passing shuttle test does not prove the code is correct), but it scales to much larger tests than loom. Its atomics page is explicit: &quot;Shuttle models <em>all</em> atomic operations as if they were using SeqCst ordering.&quot; A Relaxed flag that fails to publish data is invisible to it; that is loom's job. And it has no checked <code>UnsafeCell</code>, so plain-data races are TSan's or Miri's job.</p></aside>
+<figure><p><strong>Animation: Choosing a controlled scheduler (qualitative, from the docs)</strong></p><ol><li>1 means supported, 0 not. loom is the only one that checks every execution within its bounds and the only one that models weaker orderings.</li><li>shuttle wins on size: many threads, long tests. All three are deterministic, so a failure can always be replayed.</li><li>Only PCT carries the per-run guarantee. Random has no such bound, and as the far-ahead bug showed, it can miss a shallow bug that PCT finds in two runs out of three.</li></ol></figure>
+<aside><strong>Key:</strong> <p>Use loom for small primitives whose orderings are subtle, and shuttle's PCT (with random as a cheap second opinion) for larger concurrent components built on locks, channels and SeqCst atomics. Set the PCT depth at least as high as the bugs you hunt: depth 1 can never find a depth 2 bug.</p></aside>
+<section><p><strong>Quiz:</strong> A two-lock deadlock needs T1 to take lock a before T2, and T2 to take lock b before T1. Your test has 4 threads and about 50 synchronization steps. What per-run chance does PCT guarantee at depth 2?</p><ol type="A"><li>1/4</li><li>1/200</li><li>1/2,500</li><li>1/50</li></ol><details><summary>Answer</summary><p><strong>1/200</strong>. The deadlock has depth 2, so the bound is 1/(n k^(d-1)) = 1/(4 x 50) = 1/200. About 600 runs give a 95% chance, even in the worst case.</p></details></section>
+<section><p><strong>Quiz:</strong> A shuttle test of a lock-free stack built only on Relaxed and Acquire/Release atomics passes 100,000 PCT iterations. What does that tell you about its orderings?</p><ol type="A"><li>Nothing: shuttle runs every atomic as SeqCst, so bugs that need a weaker ordering cannot appear</li><li>They are correct, since PCT's bound makes 100,000 runs conclusive</li><li>They are correct on x86 but not on Arm</li><li>Only that Relaxed loads were explored, not Acquire loads</li></ol><details><summary>Answer</summary><p><strong>Nothing: shuttle runs every atomic as SeqCst, so bugs that need a weaker ordering cannot appear</strong>. shuttle's docs say it models all atomic operations as SeqCst. A missing Release or Acquire needs a weak-memory outcome to fail, and shuttle never produces one. Check the orderings with loom on a small model, and use shuttle for schedule bugs in the bigger picture.</p></details></section>
+<p><a href="/courses/concurrency-testing/3">← Preemption bounds, weak memory and what loom cannot see</a>  ·  <a href="/courses/concurrency-testing/5">ThreadSanitizer: catching races with vector clocks at runtime →</a></p>
+</main></div>
+  </body>
+</html>

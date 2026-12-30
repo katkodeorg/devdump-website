@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>The map of a process: segments, /proc/PID/maps and ASLR (Stack vs heap, virtual memory, paging and TLB, lesson 1) | DevDump</title>
+    <meta name="description" content="OSTEP's first virtual memory chapter has a short program that prints the address of main, of a malloc result and of a local variable. The code address is lowest, the heap comes next, and the stack sits at the far other end of a huge space. Every one of those numbers is a virtual address. This…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/stack-heap-virtual-memory/1" />
+    <meta property="og:title" content="The map of a process: segments, /proc/PID/maps and ASLR (Stack vs heap, virtual memory, paging and TLB, lesson 1)" />
+    <meta property="og:description" content="OSTEP's first virtual memory chapter has a short program that prints the address of main, of a malloc result and of a local variable. The code address is lowest, the heap comes next, and the stack sits at the far other end of a huge space. Every one of those numbers is a virtual address. This…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/stack-heap-virtual-memory/1" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/stack-heap-virtual-memory.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"The map of a process: segments, /proc/PID/maps and ASLR","url":"https://devdump.katkode.com/courses/stack-heap-virtual-memory/1","isPartOf":{"@type":"Course","name":"Stack vs heap, virtual memory, paging and TLB","url":"https://devdump.katkode.com/courses/stack-heap-virtual-memory"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/stack-heap-virtual-memory.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/stack-heap-virtual-memory">Stack vs heap, virtual memory, paging and TLB</a> · lesson 1 of 8</p><h1>The map of a process: segments, /proc/PID/maps and ASLR</h1>
+<p>OSTEP's first virtual memory chapter has a short program that prints the address of <code>main</code>, of a <code>malloc</code> result and of a local variable. The code address is lowest, the heap comes next, and the stack sits at the far other end of a huge space. Every one of those numbers is a <strong>virtual</strong> address. This lesson draws the whole map of one process on Linux x86-64, so the stack, heap and page-table lessons that follow all have a place to point to.</p>
+<figure><pre><code>#include &lt;stdio.h&gt;
+#include &lt;stdlib.h&gt;
+
+int counter = 7;               /* initialized global */
+static int zeros[1000];        /* zero-initialized global */
+const char *msg = &quot;hello&quot;;     /* msg points at a string literal */
+
+int main(void) {
+    int local = 1;
+    char *small = malloc(100);     /* small: from the brk heap */
+    char *big = malloc(1 &lt;&lt; 20);   /* 1 MiB: its own mmap */
+    printf(&quot;code   %p\n&quot;, (void *)main);
+    printf(&quot;rodata %p\n&quot;, (void *)msg);
+    printf(&quot;data   %p\n&quot;, (void *)&amp;counter);
+    printf(&quot;bss    %p\n&quot;, (void *)zeros);
+    printf(&quot;heap   %p\n&quot;, (void *)small);
+    printf(&quot;mmap   %p\n&quot;, (void *)big);
+    printf(&quot;stack  %p\n&quot;, (void *)&amp;local);
+    FILE *f = fopen(&quot;/proc/self/maps&quot;, &quot;r&quot;);   /* Linux only */
+    for (int c; f &amp;&amp; (c = fgetc(f)) != EOF; )
+        putchar(c);
+    return 0;
+}</code></pre><figcaption>Linux only. One variable of each kind, then the process's own map. Build with <code>cc map.c</code>, run it twice, and compare.</figcaption></figure>
+<p>The map comes from <code>/proc/PID/maps</code> (<code>self</code> means the reading process). Each line is one <strong>virtual memory area</strong> (VMA): a contiguous range of addresses with one set of permissions and one backing, either a file or nothing. The columns, from <a href="https://man7.org/linux/man-pages/man5/proc_pid_maps.5.html">proc_pid_maps(5)</a> (the number in parentheses is the manual section: 2 for system calls, 3 for library functions, 5 for file formats): the address range; the permissions <code>r</code>, <code>w</code>, <code>x</code>, then <code>p</code> for a private mapping (copy-on-write: writes go to a private copy, never back to the file) or <code>s</code> for a shared one; the offset into the file; the device and inode (a file's number on its file system; 0 means no file); and the path. A blank path is an <strong>anonymous mapping</strong>, memory backed by no file. Pseudo-paths name the special ones: <code>[heap]</code>, <code>[stack]</code> and <code>[vdso]</code>.</p>
+<figure><pre><code>00400000-00452000 r-xp 00000000 08:02 173521      /usr/bin/dbus-daemon
+00651000-00652000 r--p 00051000 08:02 173521      /usr/bin/dbus-daemon
+00652000-00655000 rw-p 00052000 08:02 173521      /usr/bin/dbus-daemon
+00e03000-00e24000 rw-p 00000000 00:00 0           [heap]
+...
+35b1c00000-35b1dac000 r-xp 00000000 08:02 135870  /usr/lib64/libc-2.15.so
+35b1fac000-35b1fb0000 r--p 001ac000 08:02 135870  /usr/lib64/libc-2.15.so
+35b1fb0000-35b1fb2000 rw-p 001b0000 08:02 135870  /usr/lib64/libc-2.15.so
+...
+7fffb2c0d000-7fffb2c2e000 rw-p 00000000 00:00 0   [stack]
+7fffb2d48000-7fffb2d49000 r-xp 00000000 00:00 0   [vdso]</code></pre><figcaption>Real lines from the example in proc_pid_maps(5), from an older program loaded at a fixed address, with some lines left out. Note the lines per file: code r-xp, read-only data r--p, writable data rw-p (the full example also has a ---p gap line inside libc).</figcaption></figure>
+<figure><p><strong>Animation: One process, low addresses on the left</strong></p><ol><li>Not to scale. The executable's own pieces come first: code (text), read-only constants such as string literals (rodata), initialized globals (data) and zero-initialized globals (bss).</li><li>The [heap] starts above bss: right at its end without heap randomization, a random distance above it at the default randomize_va_space = 2. malloc(100) lands here, and the heap grows upward as glibc moves its top edge, the program break.</li><li>Far above, in a wide area below the stack: the 1 MiB malloc as an anonymous mapping (blank pathname) and shared libraries such as libc, each mapped from its file.</li><li>The [stack] sits near the top of the user half and grows down toward the mappings. rsp, the stack pointer register, marks its top (next lesson). The [vdso] (virtual dynamic shared object) is a small library the kernel maps into every process.</li><li>The gaps (...) are most of the space. They have no VMA and no page tables, so they cost nothing, and touching them gets SIGSEGV, the signal for an invalid memory access.</li><li>Permissions: no region is both writable and executable. Code and the vdso are r-x, rodata is read-only, and data, heap, mappings and stack are rw-.</li></ol></figure>
+<p>Two facts about this picture matter for every later lesson. First, it is <strong>sparse</strong>. On x86-64, Linux gives each process about 128 TiB of user addresses, a number the page-walk lesson derives (MiB, GiB and TiB are binary units of $2^{20}$, $2^{30}$ and $2^{40}$ bytes), and a typical program's VMAs add up to a few megabytes or gigabytes. Second, the kernel keeps this list of VMAs for every process. When a later lesson says a page fault handler checks that an address lies in a valid region, these lines are the regions it checks.</p>
+<p>Which way things grow follows from the layout. The heap starts above bss (at a random distance under the default ASLR setting, below) and grows upward as the C library raises the <em>program break</em>, the heap's top edge, with the <code>brk</code> system call. On Linux that library is usually <strong>glibc</strong>, the GNU C library. The main thread's stack grows downward from near the top, and the kernel keeps a guard gap below it (next lesson). Large <code>malloc</code> blocks, thread stacks and shared libraries are placed in the wide area in between, each by the <code>mmap</code> system call, which maps a new range of pages into the address space. As OSTEP points out, every process uses memory-mapped files even if it never calls <code>mmap</code>, because the loader maps the executable and its shared libraries this way.</p>
+<p><strong>Permissions</strong> are enforced by hardware. Each page-table entry carries them, including the NX (no-execute) bit, which AMD added to x86 and Intel matched with XD: the CPU refuses to run instructions from a page marked no-execute. So bytes an attacker manages to write onto the stack or heap cannot simply be executed. A program changes a range's permissions with <code>mprotect(2)</code>. A page with no permissions at all (<code>PROT_NONE</code>) is a <strong>guard page</strong>: any access faults, which turns running off the end of a stack into an immediate SIGSEGV instead of silent corruption.</p>
+<figure><p><strong>Animation: Same program, three runs (OSTEP's output)</strong></p><ol><li>OSTEP runs a short program that prints the address of a local variable. Run 1 on a modern Linux system prints 0x7ffd3e55d2b4.</li><li>Run 2 prints 0x7ffe1033b8f4: the stack moved by about 3.3 GiB. Even the low 12 bits changed, so the variable's offset within its page moved too.</li><li>Run 3 prints 0x7ffe45522e94, about 4.1 GiB above run 1. Every run gets a new layout.</li><li>The kernel picks these offsets itself, under the control of kernel.randomize_va_space. Set it to 0 and the three runs would print the same address.</li></ol></figure>
+<p><strong>Address space layout randomization</strong> (ASLR) is why your two runs print different numbers. The kernel setting <code>kernel.randomize_va_space</code> (<a href="https://docs.kernel.org/admin-guide/sysctl/kernel.html">sysctl docs</a>) has three values: 0 turns it off; 1 randomizes the mmap base, the stack and the vdso, and so shared libraries and the code of position-independent executables (PIE) too; 2 also randomizes the heap and is the default unless the kernel was built with <code>CONFIG_COMPAT_BRK</code>. The point, per OSTEP, is defense: attacks that hijack a return address (return-to-libc, return-oriented programming) need to know where useful code sits, and with random placement most such attempts crash instead of taking control.</p>
+<section><p><strong>Predict:</strong> A program computes a pointer that lands in the gap between the heap and the mapping area, and writes to it. The page tables have no entry for it. What does the kernel do?</p><details><summary>Answer</summary><p>It sends <strong>SIGSEGV</strong>. The MMU raises a page fault, the kernel looks for a VMA containing the address, finds none, and has nothing to fix. Contrast this with a fault inside a VMA that simply has no frame yet: that one the kernel fills in and the program never notices (the page-fault lesson). A fault only becomes a crash when the address is outside every VMA or the access breaks the VMA's permissions.</p></details></section>
+<aside><strong>Warn:</strong> <p>A big line in <code>/proc/PID/maps</code> is not memory in use. A VMA only says which addresses the program may touch; Linux's memory concepts docs note that anonymous mappings usually just define those areas, and physical pages arrive on first access. A 1 GiB mapping that was never written uses almost no RAM.</p></aside>
+<aside><strong>Key:</strong> <p>A process is one sparse virtual address space: a handful of VMAs (code, data, bss, heap, mappings, libraries, stack, vdso), each with its own permissions and backing, separated by vast unmapped gaps, at addresses ASLR moves on every run.</p></aside>
+<section><p><strong>Quiz:</strong> Which line of <code>/proc/self/maps</code> contains the global <code>int counter = 7;</code> from the program above?</p><ol type="A"><li>The executable's r-xp line</li><li>The [heap] line</li><li>The executable's rw-p line</li><li>The [stack] line</li></ol><details><summary>Answer</summary><p><strong>The executable's rw-p line</strong>. An initialized global is part of the data segment, loaded from the executable file and writable, so it lives in the executable's rw-p mapping. Code is r-xp and not writable; the heap only holds malloc'ed blocks; the stack holds locals like <code>local</code>.</p></details></section>
+<section><p><strong>Quiz:</strong> A machine runs with <code>kernel.randomize_va_space = 1</code>. Across runs of a PIE program, which region keeps the same position relative to the program's own data segment?</p><ol type="A"><li>The [heap], because heap randomization is only added at setting 2</li><li>The [stack]</li><li>Shared libraries such as libc</li><li>The [vdso]</li></ol><details><summary>Answer</summary><p><strong>The [heap], because heap randomization is only added at setting 2</strong>. Setting 1 randomizes the mmap base, the stack and the vdso (so libraries move too) and the PIE code start; the data segment moves with the code. Only setting 2 adds heap randomization, so at 1 the heap starts right where bss ends, run after run.</p></details></section>
+<p>  <a href="/courses/stack-heap-virtual-memory/2">The stack: memory that frees itself when a function returns →</a></p>
+</main></div>
+  </body>
+</html>

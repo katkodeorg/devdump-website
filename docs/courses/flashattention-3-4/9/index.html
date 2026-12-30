@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Using and measuring the kernels: benchmarks, numerics, decoding (FlashAttention-3 and FlashAttention-4, lesson 9) | DevDump</title>
+    <meta name="description" content="Everything so far was about one kernel's internals. This lesson is about using it: calling it, timing it, checking its accuracy, and reshaping it for decoding. Start with the shape most inference engineers meet first, a decode step: batch 1, 16 heads, one new query row per head and a 32K-token KV…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/flashattention-3-4/9" />
+    <meta property="og:title" content="Using and measuring the kernels: benchmarks, numerics, decoding (FlashAttention-3 and FlashAttention-4, lesson 9)" />
+    <meta property="og:description" content="Everything so far was about one kernel's internals. This lesson is about using it: calling it, timing it, checking its accuracy, and reshaping it for decoding. Start with the shape most inference engineers meet first, a decode step: batch 1, 16 heads, one new query row per head and a 32K-token KV…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/flashattention-3-4/9" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/flashattention-3-4.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Using and measuring the kernels: benchmarks, numerics, decoding","url":"https://devdump.katkode.com/courses/flashattention-3-4/9","isPartOf":{"@type":"Course","name":"FlashAttention-3 and FlashAttention-4","url":"https://devdump.katkode.com/courses/flashattention-3-4"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/flashattention-3-4.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/flashattention-3-4">FlashAttention-3 and FlashAttention-4</a> · lesson 9 of 9</p><h1>Using and measuring the kernels: benchmarks, numerics, decoding</h1>
+<p>Everything so far was about one kernel's internals. This lesson is about using it: calling it, timing it, checking its accuracy, and reshaping it for decoding. Start with the shape most inference engineers meet first, a decode step: batch 1, 16 heads, one new query row per head and a 32K-token KV cache. The forward grid has one thread block per (batch, head, query tile), so it launches 16 thread blocks on a GPU with 132 SMs, and each walks all 32K keys alone. Most of the GPU idles. The fix comes at the end of the lesson, after measurement and numerics.</p>
+<p><strong>Implementation and results.</strong> FlashAttention-4 is written entirely in CuTe-DSL, the Python-embedded domain-specific language of CUTLASS, which compiles to PTX, NVIDIA's assembly-like virtual instruction set, and then to machine code. Compiling one kernel took 2.5 s for the forward and 1.4 s for the backward, versus 55 s and 45 s for FlashAttention-3's C++ templates (22x and 32x faster). On B200 with BF16 the paper reports up to 1613 TFLOPs/s, 71.7% of 2.25 PFLOPS, 1.1 to 1.3x faster than cuDNN 9.13 and 2.1 to 2.7x faster than Triton (OpenAI's Python-based language and compiler for GPU kernels) in the forward pass. The authors note that newer cuDNN releases have since adopted many of these techniques and perform similarly.</p>
+<figure><pre><code># FlashAttention-3 (Hopper): built from the repo's hopper/ directory
+from flash_attn_3 import flash_attn_interface
+out = flash_attn_interface.flash_attn_func(q, k, v, causal=True)
+
+# FlashAttention-4 (CuTe-DSL, Hopper and Blackwell): pip install flash-attn-4
+from flash_attn.cute import flash_attn_func
+out, lse = flash_attn_func(q, k, v, causal=True)  # lse is None unless return_lse=True or grads are needed</code></pre><figcaption>Entry points as documented in the Dao-AILab/flash-attention README. q, k, v are (batch, seqlen, heads, head_dim) tensors on the GPU. K and V may have fewer heads than Q (grouped-query attention), as long as Q's head count is a multiple of theirs. Check the README for current requirements. For custom masks or score changes (sliding window, ALiBi, document masks), PyTorch's FlexAttention can generate FlashAttention-4 kernels on Hopper and Blackwell; that backend is still experimental. On AMD GPUs, the repository's ROCm build (Composable Kernel or Triton backend) provides FlashAttention-2, not the Hopper and Blackwell kernels of this course.</figcaption></figure>
+<p><strong>Measuring.</strong> Benchmarks report TFLOPs/s from lesson 3's formula: $4 \cdot N^2 \cdot d \cdot \text{heads} \cdot \text{batch}$ FLOPs over the measured time, halved for causal and multiplied by 2.5 for the backward. Utilization is that divided by the GPU's dense peak (989 TFLOPS for H100 FP16). The FlashAttention-3 paper's setup is a good template: an H100 80GB SXM5 with the clock fixed at 1830 MHz (the clock the 989 assumes), sequence lengths 512 to 16k with the batch chosen so every run has 16k tokens, hidden dimension 2048 (16 heads at $d = 128$), and the average of 100 repetitions. The <em>Microbenchmarking pitfalls</em> course covers warm-up, clocks and statistics in general.</p>
+<figure><pre><code># Needs an NVIDIA GPU with flash-attn installed.
+import torch, torch.nn.functional as F
+from flash_attn import flash_attn_func  # FA3: flash_attn_interface, FA4: flash_attn.cute
+
+def time_ms(fn, iters=100, warmup=10):
+    for _ in range(warmup):
+        fn()
+    start = torch.cuda.Event(enable_timing=True)
+    end = torch.cuda.Event(enable_timing=True)
+    torch.cuda.synchronize()
+    start.record()
+    for _ in range(iters):
+        fn()
+    end.record()
+    torch.cuda.synchronize()
+    return start.elapsed_time(end) / iters       # milliseconds per call
+
+B, H, d = 4, 16, 128
+for N in (1024, 2048, 4096, 8192, 16384):
+    q, k, v = (torch.randn(B, N, H, d, device=&quot;cuda&quot;, dtype=torch.bfloat16)
+               for _ in range(3))
+    qt, kt, vt = (x.transpose(1, 2) for x in (q, k, v))  # SDPA: (B, H, N, d)
+    for causal in (False, True):
+        flops = 4 * B * H * N * N * d / (2 if causal else 1)
+        fa = time_ms(lambda: flash_attn_func(q, k, v, causal=causal))
+        sd = time_ms(lambda: F.scaled_dot_product_attention(
+            qt, kt, vt, is_causal=causal))
+        tflops = [flops / (t * 1e-3) / 1e12 for t in (fa, sd)]
+        print(N, causal, [f&quot;{x:.0f} TFLOPs/s&quot; for x in tflops])</code></pre><figcaption>This needs an NVIDIA GPU with flash-attn installed. flash_attn_func takes (batch, seqlen, heads, d) and scaled_dot_product_attention takes (batch, heads, seqlen, d), hence the transpose. CUDA events time GPU work; elapsed_time is in milliseconds. scaled_dot_product_attention picks an implementation from its inputs (a FlashAttention-2 kernel, a memory-efficient kernel, cuDNN attention or a plain C++ fallback); wrap the call in torch.nn.attention.sdpa_kernel to pin one, so you know which kernel the comparison measures.</figcaption></figure>
+<figure><p><strong>Animation: Published forward results, H100 SXM5, FP16, d = 128 (TFLOPs/s)</strong></p><ol><li>FlashAttention-3, non-causal, from the FA3 paper's benchmark figure: 467 to 648 TFLOPs/s, 47% to 65.5% of the 989 peak. Each run has 16k tokens.</li><li>FlashAttention-2 on the same GPU and shapes: 309 to 370 TFLOPs/s, 31% to 37%. It flattens early: the synchronous design, not the sequence length, is its ceiling.</li><li>FlashAttention-3, causal (FLOPs halved in the formula): 292 to 616 TFLOPs/s, 29.5% to 62%. The penalty at short lengths is larger than without the mask.</li></ol></figure>
+<p>Read the whole curve, not just the peak, and test the candidate causes of its left side. Not occupancy: with 16k tokens per run there are always $16384/128 \times 16 = 2048$ query tiles, far more than 132 SMs. Fixed cost per tile: loading $Q_i$, filling the 2-stage pipeline (the first $QK^\top$ has nothing to overlap with), draining it, and writing $O_i$ and $L_i$ happen once per tile, and at $N = 512$ the inner loop has only $\lceil 512/176 \rceil = 3$ iterations to spread them over, against 94 at 16k (with today's 176-wide non-causal key tiles; the 2024 benchmark code may have used other widths, but the ratio is similar). Causal credit: the formula credits half the FLOPs, but at $N = 512$ the kernel computes 10 of 16 tiles (lesson 2), so its reported rate understates the work done. The memory roofline is not the limit either: ideal intensity $N/2 = 256$ FLOPs per byte times 3.35 TB/s allows about 858 TFLOPs/s, because a head's 256 KiB of K and V stays in L2 across its 4 query tiles (lesson 3).</p>
+<section><p><strong>Quiz:</strong> In those benchmarks FlashAttention-3 reaches 467 TFLOPs/s at $N = 512$ but 648 at 16k, and every run has 16k tokens. Which explanation fits best?</p><ol type="A"><li>Too few tiles: at 512 tokens there are not enough thread blocks to fill 132 SMs</li><li>HBM bandwidth: at $N = 512$ the roofline limit is below 467 TFLOPs/s</li><li>The exponential unit runs slower on short rows</li><li>Each thread block runs only 3 key iterations, so per-tile fixed costs (load $Q_i$, fill and drain the pipeline, write $O_i$) are a large share</li></ol><details><summary>Answer</summary><p><strong>Each thread block runs only 3 key iterations, so per-tile fixed costs (load $Q_i$, fill and drain the pipeline, write $O_i$) are a large share</strong>. Batch grows as $N$ shrinks, so there are 2048 query tiles at every length: occupancy is the same. The roofline at $N = 512$ allows about 858 TFLOPs/s, well above 467. MUFU's rate does not depend on row length. What changes is how many inner iterations share each tile's fixed prologue and epilogue: 3 at 512, 94 at 16k.</p></details></section>
+<p><strong>Numerics.</strong> Lesson 5 quoted the FlashAttention-3 paper's RMSE (root mean squared error) against an FP64 reference on inputs with rare large outliers. You can reproduce the shape of that experiment on a CPU: generate Q, K and V with the paper's distribution, compute FP64 attention, and compare versions whose inputs are rounded to BF16, FP16 or FP8 e4m3, with one scale per tensor or per 128-row block, with or without the random Hadamard rotation of Q and K. The <em>FP8 and FP4 training</em> course covers the formats and scaling themselves; here they are only a tool. The <code>ml_dtypes</code> package supplies NumPy types for bfloat16 and float8_e4m3fn.</p>
+<figure><pre><code>import numpy as np
+from ml_dtypes import bfloat16, float8_e4m3fn as e4m3
+rng = np.random.default_rng(0)
+N, d, B = 2048, 128, 128      # sequence, head dim, rows per FP8 scale
+def gen():  # N(0,1) + N(0,100) * Bernoulli(0.001), as in the FA3 paper
+    X = rng.standard_normal((N, d))
+    return X + 10 * rng.standard_normal((N, d)) * (rng.random((N, d)) &lt; 1e-3)
+Q, K, V = gen(), gen(), gen()
+
+def attn(Q, K, V, p_dt=float):  # P is cast to p_dt before P @ V
+    S = Q @ K.T / np.sqrt(d)
+    P = np.exp(S - S.max(1, keepdims=True))
+    return (P.astype(p_dt).astype(float) @ V) / P.sum(1, keepdims=True)
+def cast(X, dt):
+    return X.astype(dt).astype(float)
+def fp8(X, rows):             # one scale per block of rows
+    out = np.empty_like(X)
+    for i in range(0, N, rows):
+        s = np.abs(X[i:i+rows]).max() / 448   # block max lands on 448
+        out[i:i+rows] = cast(X[i:i+rows] / s, e4m3) * s
+    return out
+
+H = np.ones((1, 1))
+while len(H) &lt; d:
+    H = np.block([[H, H], [H, -H]])
+M = np.diag(rng.choice([-1.0, 1.0], d)) @ H / np.sqrt(d)  # orthogonal
+
+ref, h = attn(Q, K, V), np.float16
+runs = {&quot;BF16&quot;: attn(*(cast(X, bfloat16) for X in (Q, K, V)), bfloat16),
+        &quot;FP16&quot;: attn(*(cast(X, h) for X in (Q, K, V)), h)}
+for rows, tag in ((N, &quot;per-tensor&quot;), (B, &quot;per-block&quot;)):
+    runs[&quot;FP8 &quot; + tag] = attn(fp8(Q, rows), fp8(K, rows), fp8(V, rows), h)
+    runs[&quot;FP8 &quot; + tag + &quot; + rotate&quot;] = attn(
+        fp8(Q @ M, rows), fp8(K @ M, rows), fp8(V, rows), h)
+for name, O in runs.items():
+    print(f&quot;{name:24s} RMSE {np.sqrt(np.mean((O - ref) ** 2)):.1e}&quot;)</code></pre><figcaption>Runs on CPU in under a second. Output RMSE: BF16 9.8e-04, FP16 1.4e-04, FP8 per-tensor 1.6e-02, per-tensor + rotate 8.1e-03, per-block 1.3e-02, per-block + rotate 8.1e-03.</figcaption></figure>
+<p>FP16 inputs land at $1.4 \times 10^{-4}$, the same order as the paper's $1.9 \times 10^{-4}$ for FlashAttention-3 in FP16; BF16, with 3 fewer mantissa bits, is about 7x worse. FP8 with one scale per tensor gives $1.6 \times 10^{-2}$. Per-block scales alone help a little ($1.3 \times 10^{-2}$), and rotating Q and K brings either variant to $8.1 \times 10^{-3}$. That is the paper's ablation pattern on this test: dropping block quantization barely mattered ($9.3 \times 10^{-3}$ vs $9.1 \times 10^{-3}$), while dropping incoherent processing returned the error to the baseline ($2.4 \times 10^{-2}$). Simplified: the script rounds only the inputs and $P$ (to FP16) and does the matmuls in FP64, while a real FP8 kernel also feeds $P$ to the second matmul in FP8, so absolute values differ.</p>
+<p><strong>Decoding.</strong> In decode each sequence adds one query row per step, attending to a KV cache of $T$ tokens: $4Td$ FLOPs per head, the per-token attention cost from the <em>GPU and inference basics</em> course. The forward grid parallelizes over batch, heads and query tiles, and one query row is one tile, which is how the opening example ended up with 16 busy SMs. The Flash-Decoding post (Tri Dao, Daniel Haziza, Francisco Massa and Grigory Sizov, 2023) puts it bluntly: at batch size 1, FlashAttention uses less than 1% of the GPU. <strong>Split-KV</strong> adds a parallel dimension over the keys. Cut the cache into chunks; separate thread blocks run FlashAttention over each chunk and write a partial output and its log-sum-exp; a small combine kernel merges them with the same rule that let lesson 1 process keys block by block.</p>
+<figure><pre><code class="language-latex">\mathrm{LSE} = \log \sum_s e^{\mathrm{LSE}_s},\qquad O = \sum_s e^{\mathrm{LSE}_s - \mathrm{LSE}}\; O_s</code></pre><figcaption>$O_s$ is chunk $s
+  </body>
+</html>
+s normalized output and $\mathrm{LSE}_s$ its log-sum-exp. The weights $e^{\mathrm{LSE}_s - \mathrm{LSE}}$ are each chunk's share of the full softmax denominator and sum to 1. The <em>FlashInfer</em> course treats this merge as a general operator.</figcaption></figure>
+<figure><p><strong>Animation: One head of a decode step, 32K keys, with and without split-KV</strong></p><ol><li>No split: one thread block walks all 32K keys, 4 chunks of 2 units each, while SMs 2 to 4 (and on a real GPU most of the others) idle. Simplified model with made-up units.</li><li>Split-KV with 4 chunks: each chunk is its own thread block writing $(O_s, \mathrm{LSE}_s)$, then a combine step merges them. 2.5 units instead of 8 in this model, which ignores launch cost and the HBM bandwidth all SMs share.</li></ol></figure>
+<figure><pre><code>import numpy as np
+rng = np.random.default_rng(0)
+T, d, splits = 4096, 128, 4            # cached context, head dim, KV chunks
+q = rng.standard_normal(d)
+K, V = rng.standard_normal((T, d)), rng.standard_normal((T, d))
+
+def partial(q, K, V):                  # one thread block: FlashAttention on a chunk
+    s = K @ q / np.sqrt(d)
+    m = s.max(); p = np.exp(s - m)
+    return p @ V / p.sum(), m + np.log(p.sum())   # (O_s, LSE_s), O_s normalized
+
+parts = [partial(q, Kc, Vc) for Kc, Vc in
+         zip(np.split(K, splits), np.split(V, splits))]
+O_s = np.array([o for o, _ in parts]); lse_s = np.array([x for _, x in parts])
+
+lse = lse_s.max() + np.log(np.exp(lse_s - lse_s.max()).sum())  # combine kernel
+O = (np.exp(lse_s - lse)[:, None] * O_s).sum(0)
+
+full, _ = partial(q, K, V)
+print(&quot;weights per split:&quot;, np.round(np.exp(lse_s - lse), 3))
+print(&quot;matches unsplit attention:&quot;, np.allclose(O, full))</code></pre><figcaption>Runs on CPU with NumPy. Output: <code>weights per split: [0.236 0.25  0.242 0.272]</code> and <code>matches unsplit attention: True</code>. With random keys each chunk holds about a quarter of the softmax mass.</figcaption></figure>
+<p>How many splits? More splits fill more SMs but write more partial outputs and need the combine. FlashAttention-3's heuristic (<code>hopper/heuristics.h</code>) scores each split count by wave efficiency, $w / \lceil w \rceil$ with $w$ = tiles x splits / SMs (a wave is one round of thread blocks, one per SM; a partial last wave leaves SMs idle), and takes the smallest count within 85% of the best. Its own comment gives 48 tiles on 108 SMs: 2 splits score 0.89, 3 score 0.67. The opening example's 16 tiles on an H100 score 0.12 unsplit and 0.97 with 8 splits, so 8 is chosen. It does not split when the tiles already fill 80% of the SMs (with an exception for very long non-causal KV that exceeds the 50 MB L2 it assumes) or when there are 4 or fewer key blocks. FlashAttention-3's <code>flash_attn_with_kvcache</code> exposes this as <code>num_splits</code> (default 0, the heuristic) and takes paged caches through <code>page_table</code> (<code>block_table</code> in the FlashAttention-2 version); how serving engines drive these entry points is the subject of the <em>vLLM attention backends</em> and <em>FlashInfer</em> courses.</p>
+<aside><strong>Key:</strong> <p>Each generation chases the bottleneck the previous hardware exposed. FlashAttention removed HBM traffic for $S$ and $P$. FlashAttention-2 fixed work partitioning. FlashAttention-3 used Hopper's asynchrony to hide softmax and loads under the matmuls. FlashAttention-4 attacks the exponential unit and shared memory bandwidth, which stopped scaling with Blackwell's tensor cores.</p></aside>
+<section><p><strong>Quiz:</strong> A decode step has 16 tiles (batch 1, 16 heads, one query row each) and a 32K-token KV cache on a 132-SM GPU. What does split-KV change?</p><ol type="A"><li>It drops the chunks with small log-sum-exp, approximating attention</li><li>It reads fewer bytes of the KV cache</li><li>It spreads each head's keys over several thread blocks so many SMs read the cache at once, then merges the partial results exactly</li><li>It packs more query rows into each tile, so the same 16 thread blocks do more work</li></ol><details><summary>Answer</summary><p><strong>It spreads each head's keys over several thread blocks so many SMs read the cache at once, then merges the partial results exactly</strong>. Every key is still read once, plus a small partial output per chunk, and the log-sum-exp merge is exact, so nothing is approximated. The gain is parallelism: 16 thread blocks become 16 times the number of splits, loading the cache in parallel. Packing more query rows per tile is a different trick (used for grouped-query attention), not split-KV.</p></details></section>
+<p><a href="/courses/flashattention-3-4/8">← FlashAttention-4 backward, determinism and scheduling</a>  </p>
+</main></div>
+  </body>
+</html>

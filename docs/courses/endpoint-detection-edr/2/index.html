@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Where a sensor sits: kernel callbacks, minifilters and network filters (How EDR works: telemetry, ETW, Sysmon and endpoint hardening, lesson 2) | DevDump</title>
+    <meta name="description" content="Plain idea. A sensor needs to be told when something happens, reliably and before the attacker can hide it. Polling (asking &quot;what processes exist now?&quot; every second) misses anything that starts and exits between two polls. So Windows offers notification routines: a driver registers a function, and…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/endpoint-detection-edr/2" />
+    <meta property="og:title" content="Where a sensor sits: kernel callbacks, minifilters and network filters (How EDR works: telemetry, ETW, Sysmon and endpoint hardening, lesson 2)" />
+    <meta property="og:description" content="Plain idea. A sensor needs to be told when something happens, reliably and before the attacker can hide it. Polling (asking &quot;what processes exist now?&quot; every second) misses anything that starts and exits between two polls. So Windows offers notification routines: a driver registers a function, and…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/endpoint-detection-edr/2" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/endpoint-detection-edr.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Where a sensor sits: kernel callbacks, minifilters and network filters","url":"https://devdump.katkode.com/courses/endpoint-detection-edr/2","isPartOf":{"@type":"Course","name":"How EDR works: telemetry, ETW, Sysmon and endpoint hardening","url":"https://devdump.katkode.com/courses/endpoint-detection-edr"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/endpoint-detection-edr.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/endpoint-detection-edr">How EDR works: telemetry, ETW, Sysmon and endpoint hardening</a> · lesson 2 of 16</p><h1>Where a sensor sits: kernel callbacks, minifilters and network filters</h1>
+<p><strong>Plain idea.</strong> A sensor needs to be <em>told</em> when something happens, reliably and before the attacker can hide it. Polling (asking &quot;what processes exist now?&quot; every second) misses anything that starts and exits between two polls. So Windows offers <strong>notification routines</strong>: a driver registers a function, and the kernel calls it every time the event happens.</p>
+<p>Two terms first: <strong>user mode</strong> is where ordinary programs run, each in its own address space; <strong>kernel mode</strong> is where the Windows kernel and drivers run, with full access to the machine. A <strong>driver</strong> is a module loaded into the kernel. Windows requires kernel drivers to be signed, which is why vendors go through Microsoft's signing process.</p>
+<p><strong>The main notification routines</strong> (all documented in the Windows Driver Kit, the WDK):</p>
+<ul><li><code>PsSetCreateProcessNotifyRoutineEx</code>: called when any process is created or exits. The callback receives the image file name, the <strong>command line</strong> and the parent process ID, and it may set <code>CreationStatus</code> to an error code to <strong>stop the process from being created</strong>. That last field is how a sensor blocks a launch.</li><li><code>PsSetCreateThreadNotifyRoutine</code>: thread created or deleted.</li><li><code>PsSetLoadImageNotifyRoutine</code>: an image (an EXE or DLL) mapped into memory. Microsoft notes the limit of drivers that can register here was raised from 8 to 64 in an April 2014 update for Windows 8.1, a hint at how many security products want this view.</li><li><code>ObRegisterCallbacks</code>: handle operations on processes, threads and desktops, meaning one process asking for a handle to another. That is the moment a tool asks for access to LSASS.</li><li><code>CmRegisterCallbackEx</code>: registry operations.</li></ul>
+<figure><p><strong>Animation: A process start, seen by a kernel callback</strong></p><ol><li>A user double-clicks a program. Explorer asks the kernel to create a process.</li><li>Before the new process runs, the kernel calls every registered process callback, passing image name, command line and parent ID.</li><li>The sensor driver checks its local rules. It may set CreationStatus to an error, and the process never starts.</li><li>The driver hands the event to the sensor's user-mode service, which enriches it (hashes, signer) and queues it for the backend.</li><li>The service ships the telemetry. The same path runs for thread creation, image loads, handle requests and registry writes.</li></ol></figure>
+<figure><pre><code>// Sketch of a WDK driver registering a process notify routine (not a full driver).
+#include &lt;ntddk.h&gt;
+
+void OnProcess(PEPROCESS Process, HANDLE ProcessId, PPS_CREATE_NOTIFY_INFO CreateInfo)
+{
+    if (CreateInfo == NULL) {
+        return;                      // NULL means the process is exiting
+    }
+    // CreateInfo-&gt;ImageFileName, CreateInfo-&gt;CommandLine, CreateInfo-&gt;ParentProcessId
+    // are queued for the user-mode service here.
+    // To block the launch, a driver sets an error code:
+    // CreateInfo-&gt;CreationStatus = STATUS_ACCESS_DENIED;
+}
+
+// In DriverEntry:   PsSetCreateProcessNotifyRoutineEx(OnProcess, FALSE);
+// When unloading:   PsSetCreateProcessNotifyRoutineEx(OnProcess, TRUE);</code></pre><figcaption>The documented shape of a process-creation callback. A real driver must also be signed, and must remove its callbacks before it unloads.</figcaption></figure>
+<p><strong>Files and network.</strong> File activity reaches sensors through the <strong>Filter Manager</strong> (<code>FltMgr.sys</code>). A <strong>minifilter</strong> driver registers pre-operation and post-operation callbacks for the file I/O it cares about. Minifilters are stacked by <strong>altitude</strong>, a number that fixes their order: pre-operation callbacks run from the highest altitude down, post-operation callbacks in reverse. Antivirus that scans a file before it opens is a minifilter. Network activity is seen through the <strong>Windows Filtering Platform</strong> (WFP), the API on which Windows' own firewall is built; Microsoft lists firewalls, intrusion detection and antivirus among what it is for.</p>
+<p><strong>Starting early and staying alive.</strong> Malware that loads before the sensor could hide from it. <strong>ELAM</strong> (Early Launch Antimalware) lets a certified antimalware driver initialize before other boot-start drivers and decide whether they may load. An ELAM driver also unlocks a second protection: since Windows 8.1, the vendor's user-mode service can run as a <strong>protected process light</strong> (PPL) antimalware service. Then, per Microsoft, non-protected processes, even admin ones, cannot inject threads into it or write its memory, and only code signed with the vendor's certificates may load into it. Sysmon follows the same pattern on a smaller scale: its driver is a boot-start driver and its service runs as a protected process.</p>
+<aside><strong>Warn:</strong> <p>Misconception: &quot;kernel mode makes a sensor untouchable.&quot; A kernel sensor can see everything, but so can any other code that reaches the kernel. An attacker who loads their own driver, or abuses a vulnerable signed one, is on equal footing with the sensor. That is exactly what the EDR-killer lesson covers.</p></aside>
+<section><p><strong>Predict:</strong> The process-creation callback receives a ParentProcessId. Can a defender always trust it as the process that actually asked for the new process to be created?</p><details><summary>Answer</summary><p>No. Microsoft's documentation for <code>PS_CREATE_NOTIFY_INFO</code> says the parent process &quot;is not necessarily the same process as the process that created the new process&quot;. Windows lets a creator nominate a different parent (the documented <code>PROC_THREAD_ATTRIBUTE_PARENT_PROCESS</code> attribute, which needs the <code>PROCESS_CREATE_PROCESS</code> right on the nominated parent). That is why the same structure also carries the ID of the <strong>creating thread</strong>, and why mature sensors record both. A tree that shows only the nominal parent can be made to lie.</p></details></section>
+<section><p><strong>Quiz:</strong> A sensor driver wants to stop <code>invoice.exe</code> from ever running. Where can it do that?</p><ol type="A"><li>In its process-creation callback, by setting CreationStatus to an error code</li><li>In a post-operation file minifilter callback after the EXE is closed</li><li>In the WFP network filter when the process first connects</li><li>In the console, once the alert arrives</li></ol><details><summary>Answer</summary><p><strong>In its process-creation callback, by setting CreationStatus to an error code</strong>. The process-creation callback runs before the new process starts, and the documented CreationStatus field lets the driver fail the creation. A network filter or console action can only act after the process is already running.</p></details></section>
+<section><p><strong>Quiz:</strong> Why does an antimalware vendor bother to ship an ELAM driver?</p><ol type="A"><li>To make the sensor's network traffic faster</li><li>Because Windows refuses to load any driver without ELAM</li><li>To start before other boot drivers and to let its service run as a protected (PPL) process</li><li>To let users uninstall the product without admin rights</li></ol><details><summary>Answer</summary><p><strong>To start before other boot drivers and to let its service run as a protected (PPL) process</strong>. ELAM drivers initialize before other boot-start drivers and can decide whether those load. The ELAM driver also carries the certificate information Windows uses to let the vendor's service run as a protected antimalware service, shielding it from tampering by ordinary admin processes.</p></details></section>
+<p><a href="/courses/endpoint-detection-edr/1">← From antivirus to EDR: sensor, cloud, console and response</a>  ·  <a href="/courses/endpoint-detection-edr/3">ETW: providers, sessions and consumers →</a></p>
+</main></div>
+  </body>
+</html>

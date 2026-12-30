@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Provider failover: when to switch, hedged requests, what it costs (Calling LLM APIs at scale: concurrency, rate limits, retries, caching, lesson 6) | DevDump</title>
+    <meta name="description" content="Lesson 5's breaker diagram ended with an arrow to a fallback provider. This lesson is about that arrow. Failover means sending the same logical request to a different provider, model or region because the first one cannot answer right now. It is an availability decision: the request was already…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/async-batching-caching/6" />
+    <meta property="og:title" content="Provider failover: when to switch, hedged requests, what it costs (Calling LLM APIs at scale: concurrency, rate limits, retries, caching, lesson 6)" />
+    <meta property="og:description" content="Lesson 5's breaker diagram ended with an arrow to a fallback provider. This lesson is about that arrow. Failover means sending the same logical request to a different provider, model or region because the first one cannot answer right now. It is an availability decision: the request was already…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/async-batching-caching/6" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/async-batching-caching.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Provider failover: when to switch, hedged requests, what it costs","url":"https://devdump.katkode.com/courses/async-batching-caching/6","isPartOf":{"@type":"Course","name":"Calling LLM APIs at scale: concurrency, rate limits, retries, caching","url":"https://devdump.katkode.com/courses/async-batching-caching"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/async-batching-caching.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/async-batching-caching">Calling LLM APIs at scale: concurrency, rate limits, retries, caching</a> · lesson 6 of 10</p><h1>Provider failover: when to switch, hedged requests, what it costs</h1>
+<p>Lesson 5's breaker diagram ended with an arrow to a <strong>fallback provider</strong>. This lesson is about that arrow. <strong>Failover</strong> means sending the same logical request to a different provider, model or region because the first one cannot answer right now. It is an availability decision: the request was already going to the model you wanted, and you accept a substitute so the user still gets an answer. Choosing a model by how hard the prompt is, a quality and cost decision, is the llm-routing-cascades course; the end of this lesson compares the two.</p>
+<p>Failover has four parts: deciding which failures justify it, routing between a primary and a secondary with some signal of health, optionally racing the two to cut slow tails, and paying for the switch: different outputs, prompt and schema changes, cold caches, a second set of rate limits and the risk of paying twice. One trap for the first part: Anthropic's errors page says a 400 <code>invalid_request_error</code> also comes back when usage reaches an organization or workspace spend limit you set (the organization's monthly cap from lesson 2 is a 429 instead), so a &quot;400 means fix the request&quot; rule must special-case it.</p>
+<p><strong>Which failures.</strong> Sort each failure into lesson 4's classes, then ask: would a <em>different provider</em> do better than <em>waiting</em>?</p>
+<ul><li><strong>Wait, same provider</strong>: a 429 with <code>retry-after</code>. A healthy provider is pacing your account; failing over only moves the burst.</li><li><strong>Fail over</strong>: errors that say the provider is in trouble: 5xx such as Anthropic's 500 <code>api_error</code> and 529 <code>overloaded_error</code> or OpenAI's 503 <code>server_is_overloaded</code>, connection errors, timeouts. One of these is still a retry (lesson 4); fail over once that provider's breaker is open (lesson 5) or the deadline cannot absorb another backoff.</li><li><strong>Fix, do not fail over</strong>: 400 <code>invalid_request_error</code>, 413 <code>request_too_large</code> and other 4xx mistakes. The secondary rejects them too.</li><li><strong>Quota</strong>: Anthropic's spend-cap 429 has no <code>retry-after</code> and fails until access resumes (error code <code>enforced_spend_limit_reached</code>); <a href="https://developers.openai.com/api/docs/guides/error-codes">OpenAI's quota 429s</a> (codes such as <code>credit_balance_exhausted</code>) say retrying will not help. A second provider bills another account, so fail over and alert.</li></ul>
+<p><strong>Primary and secondary.</strong> The simplest routing is an ordered list: send to the primary, and go to the secondary only when the primary's breaker is open or this attempt failed in a failover class. Keep one breaker per provider (per model and region, if those fail separately), so a sick primary is skipped in microseconds instead of costing every request a timeout. Count failures after any SDK retries, or turn those off (lesson 4): the Anthropic SDK retries 429 and 5xx on its own by default.</p>
+<p>The breaker is a <strong>passive</strong> health check, built from real traffic. An <strong>active</strong> check sends a probe on a timer. The SRE book's chapter on cascading failures separates process health checking, which matters to the scheduler, from service health checking, which matters to the load balancer: a probe that only proves the host answers can pass while real generations time out. A realistic probe for an LLM API is a tiny real request, which costs tokens, so many clients use the breaker's half-open trial as the probe. When it succeeds, traffic returns to the primary: <strong>failback</strong>.</p>
+<p><strong>The secondary has limits too.</strong> Failover moves load; it does not remove it. The SRE book's example: cluster A handles 1,000 requests per second; when cluster B fails, requests to A rise to 1,200 per second, which A cannot handle, so its frontends run out of resources, crash or miss deadlines, and successful requests in A dip well below 1,000. The failure spreads instead of being absorbed.</p>
+<p>With LLM APIs the secondary's limits are your account's limits there: request and token buckets sized for its normal share, plus guards against sudden jumps (Anthropic's ramp limits from lesson 2; OpenAI documents a 429 with code <code>slow_down</code> for a request rate that &quot;increased too quickly&quot;). Anthropic's ramp limit follows your recent peak use of that model, so a secondary that usually idles starts near the floor, and a sudden failover is the jump it rejects. Give each provider its own limiter from lesson 3, sized to that provider's limits, and decide in advance what happens when both are full: queue, shed or degrade. Failback is a sudden jump as well, so bring traffic back gradually.</p>
+<p>The lab puts these pieces together against two fake providers on 127.0.0.1, written with the standard library only. Provider A answers its first three requests with 529, stalls for 1.0 s on the next one, then recovers. B is healthy. The client gives each call a 0.3 s timeout, keeps lesson 5's <code>CircuitBreaker</code> per provider with threshold 3 and reset timeout 0.5 s, and sends 12 requests one after another; r09 has an empty text, which both mocks reject with 400. Each mock counts the requests it received and the answers it produced, which is what a provider would bill. To keep the log short there is no retry layer: each 529 goes straight to B, as when the deadline cannot absorb another backoff.</p>
+<figure><pre><code>import asyncio, json
+
+class Provider:                        # fake LLM API on 127.0.0.1
+    def __init__(self, name, script=()):
+        self.name, self.script = name, list(script)
+        self.seen = self.billed = 0     # requests in, answers made
+
+    async def handle(self, reader, writer):
+        head = await reader.readuntil(b'\r\n\r\n')
+        n = int(head.split(b'content-length: ')[1].split(b'\r\n')[0])
+        body = json.loads(await reader.readexactly(n))
+        self.seen += 1
+        step = self.script.pop(0) if self.script else 'ok'
+        if body['text'] == '':                 # malformed request
+            status, out = 400, {'type': 'invalid_request_error'}
+        elif step == '529':                    # overloaded
+            status, out = 529, {'type': 'overloaded_error'}
+        else:                                  # 'ok' or 'slow'
+            await asyncio.sleep(1.0 if step == 'slow' else 0.05)
+            self.billed += 1                   # the work is done: billed
+            status, out = 200, {'label': f'{self.name}:{len(body[&quot;text&quot;])}'}
+        data = json.dumps(out).encode()
+        try:
+            writer.write(b'HTTP/1.1 %d X\r\ncontent-length: %d\r\n\r\n'
+                         % (status, len(data)) + data)
+            await writer.drain()
+        except ConnectionError:
+            pass                               # client left
+        writer.close()
+
+async def serve(p):                    # port 0: the OS picks a free one
+    srv = await asyncio.start_server(p.handle, '127.0.0.1', 0)
+    return srv, srv.sockets[0].getsockname()[1]</code></pre><figcaption>mock_providers.py. Each Provider follows a script of behaviors, then answers 'ok'. It counts an answer as billed once the work is done, whether or not the client is still listening.</figcaption></figure>
+<figure><pre><code>import asyncio, json
+from breaker import CircuitOpen          # lesson 5's breaker
+
+FAILOVER = {500, 502, 503, 504, 529}  # 429: wait (lesson 4); 4xx: fix
+class ProviderDown(Exception): pass
+
+async def attempt(port, body, timeout=0.3):
+    async with asyncio.timeout(timeout):
+        r, w = await asyncio.open_connection('127.0.0.1', port)
+        data = json.dumps(body).encode()
+        w.write(b'POST /v1/messages HTTP/1.1\r\n'
+                b'content-length: %d\r\n\r\n' % len(data) + data)
+        status = int((await r.readline()).split()[1])
+        await r.readuntil(b'\r\n\r\n')
+        out = json.loads(await r.read()); w.close()
+    if status in FAILOVER: raise ProviderDown(status)
+    return status, out                  # 200, or a 4xx to report
+
+async def route(body, chain):           # primary first, then secondary
+    tried = []
+    for name, port, brk in chain:
+        try:
+            st, out = await brk.call(lambda: attempt(port, body))
+            return tried, name, st, out
+        except CircuitOpen: tried.append(f'{name}:open')
+        except ProviderDown as e: tried.append(f'{name}:{e}')
+        except TimeoutError: tried.append(f'{name}:timeout')
+        except OSError: tried.append(f'{name}:conn')  # refused, reset
+    raise RuntimeError(f'all providers failed {tried}')</code></pre><figcaption>failover.py. 5xx, timeouts and connection errors raise inside the breaker, so it counts them. A 400 is returned, so it neither moves to the next provider nor trips the breaker (lesson 5's breaker treats any returned call as a success).</figcaption></figure>
+<figure><pre><code>import asyncio, time
+from breaker import CircuitBreaker      # lesson 5's class
+from failover import route
+from mock_providers import Provider, serve
+
+async def main():
+    a, b = Provider('A', ['529'] * 3 + ['slow']), Provider('B')
+    (sa, pa), (sb, pb) = await serve(a), await serve(b)
+    chain = [('A', pa, CircuitBreaker(3, 0.5)),
+             ('B', pb, CircuitBreaker(3, 0.5))]
+    t0 = time.monotonic()
+    for i in range(12):
+        body = {'text': '' if i == 9 else 'ticket ' * (i + 1)}
+        tried, name, st, out = await route(body, chain)
+        print(f'{time.monotonic()-t0:.2f}s r{i:02} {tried} {name} {st} {out}')
+        await asyncio.sleep(0.1)
+    await asyncio.sleep(1.0)            # A finishes the abandoned call
+    for p in (a, b): print(f'{p.name}: {p.seen} requests, {p.billed} billed')
+
+asyncio.run(main())</code></pre><figcaption>run_demo.py, the scenario. breaker.py is lesson 5's CircuitBreaker class, unchanged. Needs Python 3.11 or later for asyncio.timeout (3.9 fails); tested with 3.15.</figcaption></figure>
+<figure><pre><code>0.05s r00 ['A:529'] B 200 {'label': 'B:7'}
+0.21s r01 ['A:529'] B 200 {'label': 'B:14'}
+0.36s r02 ['A:529'] B 200 {'label': 'B:21'}
+0.52s r03 ['A:open'] B 200 {'label': 'B:28'}
+0.67s r04 ['A:open'] B 200 {'label': 'B:35'}
+0.83s r05 ['A:open'] B 200 {'label': 'B:42'}
+1.28s r06 ['A:timeout'] B 200 {'label': 'B:49'}
+1.44s r07 ['A:open'] B 200 {'label': 'B:56'}
+1.59s r08 ['A:open'] B 200 {'label': 'B:63'}
+1.70s r09 ['A:open'] B 400 {'type': 'invalid_request_error'}
+1.85s r10 [] A 200 {'label': 'A:77'}
+2.00s r11 [] A 200 {'label': 'A:84'}
+A: 6 requests, 3 billed
+B: 10 requests, 9 billed</code></pre><figcaption>One run on a mock, real output. Each line is printed when the request finishes. A second run printed the same lines apart from the times.</figcaption></figure>
+<p>Reading the log: r00 to r02 each got a 529 from A and were served by B. The third 529 opened A's breaker, so r03 to r05 skipped A without touching the network. r06, the first request after the 0.5 s reset timeout, was the half-open trial: it hit A's stall, timed out after 0.3 s, the breaker reopened and B served it. r09, the malformed request, came back 400 from B (A was skipped only because its breaker was open again); failing over cannot fix a bad request. The next trial, r10, succeeded, the breaker closed and A served the rest.</p>
+<p>Now the bill: 11 requests got an answer, but the mocks produced 12. The mock bills any finished work by design, so this shows the accounting, not a provider's policy. A finished r06 after the client had given up, and B answered it too. A timeout does not mean the provider did no work.</p>
+<p><strong>Hedged requests.</strong> Failover reacts to errors, but some calls fail quietly: they are just slow. Jeffrey Dean and Luiz André Barroso's <em>The Tail at Scale</em> (Communications of the ACM, 2013) describes <strong>hedged requests</strong>: send the request to the replica believed most appropriate, and if it has not answered after a brief delay, send a second copy to another replica, use whichever answers first and cancel the rest. Naive hedging adds unacceptable load, so one variant waits until the first request has been outstanding longer than the 95th-percentile expected latency for its class, which limits extra load to about 5 percent but helps only that slowest small fraction of requests. In a Google benchmark reading 1,000 keys spread over 100 BigTable servers, hedging after a 10 ms delay cut the 99.9th-percentile latency from 1,800 ms to 74 ms while sending just 2 percent more requests. It works because the slowness often comes from interference, such as queueing behind other work, not from the request itself.</p>
+<p>Three differences from the paper matter for LLM calls.</p>
+<ul><li><strong>Answers differ.</strong> Its replicas served the same read-only data. Two providers, or two samples from one, give different answers, so the caller must accept either one.</li><li><strong>Both may bill.</strong> Cancelling saves work on a server you run, but cancelling an HTTP request cannot undo what a provider already processed, and none of the error pages read for this lesson promises not to bill an abandoned call. Count every hedge that was sent as a billed call, as the lab's r06 was.</li><li><strong>Latency depends on length.</strong> Set the hedge delay from the p95 (95th percentile) of a class of similar calls, same model and similar <code>max_tokens</code>, measured on your own traffic.</li></ul>
+<p>Hedge short, latency-critical calls, such as a classifier on a user's request path; cap hedges with a budget, like lesson 5's retry budget; and never hedge a call whose side effects you cannot deduplicate.</p>
+<figure><p><strong>Animation: Failover, failback and a hedge between two providers</strong></p><ol><li>Healthy: A is the primary and its breaker is closed, so requests go there.</li><li>A answers 529, a provider-side error. After the retries lesson 4 allows, the client sends the same request to B and logs that B answered it.</li><li>Enough failures open A's breaker. New requests skip A without a network call and go to B, through B's own rate limiter.</li><li>After the reset timeout, one half-open trial goes to A. It succeeds, the breaker closes and traffic fails back to A, ramped up gradually.</li><li>A hedge: r5 has not answered after the p95 latency of its class, so a copy goes to B. B answers first, the client uses it and cancels A. A may still bill for r5.</li></ol></figure>
+<p><strong>What the switch costs</strong>, even when the secondary is healthy:</p>
+<ul><li><strong>Different outputs.</strong> Another model may answer differently or break your schema: run the validation loop from the llm-prompting-structured-output course on its answers, and test it on your eval set before an outage forces it on you.</li><li><strong>Different request shapes.</strong> Anthropic takes the system prompt as a top-level <code>system</code> parameter and defines a tool with an <a href="https://platform.claude.com/docs/en/agents-and-tools/tool-use/define-tools"><code>input_schema</code></a>; OpenAI's Responses API defines a function tool with <a href="https://developers.openai.com/api/docs/guides/function-calling"><code>parameters</code></a>. Keep one adapter per provider and test both, or the failover path breaks when you need it.</li><li><strong>Cold caches.</strong> The response cache key includes the model (lesson 7), so B's first answers are misses. Prefixes cached at A are not cached at B, so B bills them as full input, or at the cache-write price.</li><li><strong>Token counts.</strong> Each provider tokenizes differently, so estimate input tokens for B's bucket (lesson 3) with B's count.</li></ul>
+<p><strong>Idempotency and duplicate billing.</strong> A generation call is a POST (lesson 9). After a timeout you cannot tell whether the provider dropped the call or is still working; in the lab's r06 it was working, so failover got the user an answer and paid for two. Each hedge sent pays for two. That waste is money, bounded by your timeout and hedge policy. The real danger is side effects: if an answer triggers an email, a write or a tool call, key that step by the logical request id, not the provider attempt, so two answers cannot both act (lesson 9's upserts and sent markers).</p>
+<p>AWS's Builders' Library article on <a href="https://aws.amazon.com/builders-library/making-retries-safe-with-idempotent-APIs/">making retries safe with idempotent APIs</a> describes the server side: the caller sends a unique client request token, and a repeat with different parameters gets a validation error. The provider error pages read for this lesson document no such token for generation calls, so log each provider's request id (Anthropic's <code>request-id</code> header) next to your logical id and reconcile usage per logical request.</p>
+<aside><strong>Key:</strong> <p>Fail over on provider-side failures (5xx, 529, connection errors, timeouts) once the breaker opens or the deadline runs short; wait out rate-limit 429s; fix 4xx requests; alert on quota errors. Give every provider its own breaker, limiter, adapter and cache key, log which model answered, and key side effects by the logical request so a second answer cannot act twice.</p></aside>
+<p><strong>Failover versus routing.</strong> The llm-routing-cascades course routes for <strong>quality and cost</strong>: before anything fails, it decides which model should answer a prompt, judged by how hard the prompt is. Failover routes for <strong>availability</strong>: the chosen model cannot answer now, so which substitute is acceptable? The two stack. The cost router picks a model and the failover layer underneath handles that model's errors, which is how that course's LiteLLM example uses <code>fallbacks</code> after <code>num_retries</code>. Its diagram falls back after repeated 429s, which fits this lesson's rule only once waiting would miss the deadline and B has room under its own limits.</p>
+<p>Two habits carry across. A fallback answer is a separate route with its own cost and quality, so track the fallback rate alongside the routing share. And a failover target should be one the router would accept for that prompt: falling back from a strong model to a weak one trades an outage for exactly the quality loss the router exists to avoid.</p>
+<section><p><strong>Quiz:</strong> Four requests to provider A fail: (1) 429 with <code>retry-after: 2</code>; (2) a third 529 in a row, which opens A's breaker (threshold 3); (3) 400 <code>invalid_request_error</code>; (4) 429 with no <code>retry-after</code> because the organization hit its monthly spend cap. Which should go to provider B?</p><ol type="A"><li>All four: any error from A is a reason to try B</li><li>(2) and (4): A is failing or will not serve this account, while (1) should wait about 2 s for A and (3) must be fixed first</li><li>(1) and (2): both are temporary, so B can absorb them</li><li>Only (3): a different provider may accept the request</li></ol><details><summary>Answer</summary><p><strong>(2) and (4): A is failing or will not serve this account, while (1) should wait about 2 s for A and (3) must be fixed first</strong>. A 429 with retry-after means your account is briefly over its limit on a healthy provider: wait, or the burst lands on B's limits instead. An open breaker means A is failing, so B should serve. A spend-cap 429 will not clear by retrying, but B bills a different account (and someone should be alerted). A malformed request fails on B too, as the lab's r09 did.</p></details></section>
+<p><a href="/courses/async-batching-caching/5">← Timeouts, streaming, circuit breakers and failover</a>  ·  <a href="/courses/async-batching-caching/7">Caching: skip repeated calls, and reuse repeated prefixes →</a></p>
+</main></div>
+  </body>
+</html>

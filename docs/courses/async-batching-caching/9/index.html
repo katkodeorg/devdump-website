@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Idempotent pipelines, in-flight dedupe and the whole client (Calling LLM APIs at scale: concurrency, rate limits, retries, caching, lesson 9) | DevDump</title>
+    <meta name="description" content="Real pipelines crash halfway and get re-run, and retries mean a request may be sent more than once. A step is idempotent if doing it twice has the same effect as doing it once. RFC 9110 uses this to decide what can be retried automatically: PUT, DELETE and safe methods (read-only ones such as GET…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/async-batching-caching/9" />
+    <meta property="og:title" content="Idempotent pipelines, in-flight dedupe and the whole client (Calling LLM APIs at scale: concurrency, rate limits, retries, caching, lesson 9)" />
+    <meta property="og:description" content="Real pipelines crash halfway and get re-run, and retries mean a request may be sent more than once. A step is idempotent if doing it twice has the same effect as doing it once. RFC 9110 uses this to decide what can be retried automatically: PUT, DELETE and safe methods (read-only ones such as GET…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/async-batching-caching/9" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/async-batching-caching.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Idempotent pipelines, in-flight dedupe and the whole client","url":"https://devdump.katkode.com/courses/async-batching-caching/9","isPartOf":{"@type":"Course","name":"Calling LLM APIs at scale: concurrency, rate limits, retries, caching","url":"https://devdump.katkode.com/courses/async-batching-caching"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/async-batching-caching.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/async-batching-caching">Calling LLM APIs at scale: concurrency, rate limits, retries, caching</a> · lesson 9 of 10</p><h1>Idempotent pipelines, in-flight dedupe and the whole client</h1>
+<p>Real pipelines crash halfway and get re-run, and retries mean a request may be sent more than once. A step is <strong>idempotent</strong> if doing it twice has the same effect as doing it once. RFC 9110 uses this to decide what can be retried automatically: PUT, DELETE and safe methods (read-only ones such as GET and HEAD) are idempotent, while a client &quot;SHOULD NOT automatically retry&quot; a non-idempotent request unless it knows the request is actually idempotent.</p>
+<p>An LLM generation call is a POST, but a stateless one (no stored conversation, no server-side tools) changes nothing on the provider except your bill. Retrying it costs money and may give a different answer; it does not corrupt anything. The danger is in <strong>your side effects</strong>: inserting a row, sending an email, charging a card, calling a tool.</p>
+<p>Make side effects idempotent with a stable key per logical operation: the custom_id, the cache key, or a ticket id plus a step name.</p>
+<ul><li>Write results with an <strong>upsert</strong> keyed by that id, not an insert.</li><li>Record the batch id or &quot;done&quot; marker before moving on, and check it on restart.</li><li>For external APIs that support it, pass an <strong>idempotency key</strong>. Stripe's docs describe the pattern: the server saves the result of the first request with a given key and returns it for retries, and errors if the parameters differ.</li></ul>
+<p>One stage of the diagram at the end of this lesson needs its own explanation: <strong>in-flight dedupe</strong>. Two tickets with identical text arrive 3 ms apart. The first is a cache miss and goes to the API. The second checks the cache too, but the first call has not returned yet, so it also misses and pays for an identical call.</p>
+<p>The fix is <strong>single-flight</strong>, a name Go's <code>singleflight</code> package uses for &quot;duplicate function call suppression&quot;: keep a dict from cache key to an <code>asyncio.Future</code>. The first caller with a key, the leader, makes the call; anyone arriving while it runs awaits the same future instead of calling.</p>
+<figure><pre><code>import asyncio
+
+class SingleFlight:
+    def __init__(self):
+        self.inflight = {}                    # key -&gt; Future of the leader's call
+
+    async def do(self, key, fn):
+        fut = self.inflight.get(key)
+        if fut is not None:                   # follower: wait for the leader
+            return await asyncio.shield(fut)
+        fut = asyncio.get_running_loop().create_future()
+        self.inflight[key] = fut
+        try:
+            result = await fn()               # leader: the only real call
+        except asyncio.CancelledError:          # leader cancelled: followers
+            fut.set_exception(RuntimeError('leader cancelled'))  # get a
+            fut.exception(); raise              # normal error, not a cancel
+        except Exception as e:
+            fut.set_exception(e)              # every follower sees the error
+            fut.exception()                   # mark it retrieved
+            raise
+        else:
+            fut.set_result(result)
+            return result
+        finally:
+            del self.inflight[key]            # nothing is remembered afterwards</code></pre><figcaption>Run in the lab: 5 concurrent callers of a failing function made 1 call and all 5 got the RuntimeError; the next 5 callers made 1 fresh call and all got the answer. shield stops one follower's cancellation from cancelling the shared future.</figcaption></figure>
+<aside><strong>Warn:</strong> <p>The failure case is where single-flight goes wrong. When the leader's call raises, every follower must receive that error, and the entry must be removed so the next caller tries again. Never keep a failed future in the dict or write the error to the response cache: one transient 503 would then be served to every later identical request.</p></aside>
+<figure><p><strong>Animation: Measured: API calls for 1,000 requests with 700 distinct texts</strong></p><ol><li>Every request calls the API: 1,000 calls. Of the 300 duplicates, half arrive within 4 positions of their original, half anywhere later.</li><li>With gather over all 1,000 tasks, each checks the empty cache before any call returns, so the cache saves nothing. With 16 queue workers it catches the late duplicates (849 calls); single-flight also merges in-flight ones, reaching the minimum of 700.</li></ol></figure>
+<figure><p><strong>Animation: One request through a well-behaved client</strong></p><ol><li>Hit path: the item is normalized and hashed, the key is found in the cache, and the answer returns in milliseconds without touching any limit.</li><li>Miss path: if an identical request is already in flight, wait for it instead of sending a duplicate. Otherwise take a semaphore permit and a rate-limit token before calling the API.</li><li>Throttled: a 429 or 5xx goes to the retry step, which waits (Retry-After or jittered backoff) and must get a new token before trying again.</li><li>Success: store the answer under its key (never store errors), then return it. The next identical item will take the hit path.</li></ol></figure>
+<aside><strong>Key:</strong> <p>Order of checks for each call: cache first (free, instant), then dedupe in-flight duplicates, then a concurrency limit and a rate limiter, then the API with bounded jittered retries. Anything that is not latency-sensitive goes to a batch job. Every side effect is keyed so that re-running the job is safe.</p></aside>
+<section><p><strong>Quiz:</strong> Your worker calls the LLM to draft a reply, then inserts the draft into <code>replies</code> and emails the customer. A timeout after the email triggers a retry of the whole step. What is the bug and the fix?</p><ol type="A"><li>No bug, because LLM calls are idempotent</li><li>The retry inserts a second row and sends a second email; key the step by ticket id, upsert the row, and record that the email was sent before retrying</li><li>The retry should use a higher temperature to avoid duplicate drafts</li><li>The timeout should be removed so the step never retries</li></ol><details><summary>Answer</summary><p><strong>The retry inserts a second row and sends a second email; key the step by ticket id, upsert the row, and record that the email was sent before retrying</strong>. Generating twice only wastes tokens, but the insert and the email are non-idempotent side effects that happen again. Keying by ticket id with an upsert and an idempotency key at the email provider makes the retry harmless (a sent marker alone narrows the window between sending and recording but does not close it). Removing timeouts trades duplicates for hung workers.</p></details></section>
+<section><p><strong>Quiz:</strong> After a crash, your batch script restarts and immediately submits a new batch for all items. What risk did it create, and what prevents it?</p><ol type="A"><li>None; the provider deduplicates batches automatically</li><li>Results of the old batch will overwrite the new one</li><li>If the first batch was already submitted, every item is processed and billed twice; persist the batch id right after creation and resume polling it on restart</li><li>The new batch will be rejected because custom_ids must be globally unique</li></ol><details><summary>Answer</summary><p><strong>If the first batch was already submitted, every item is processed and billed twice; persist the batch id right after creation and resume polling it on restart</strong>. Nothing in the docs says batches are deduplicated across submissions; custom_id only needs to be unique within a batch. Saving the batch id before polling makes the submission step idempotent: on restart, look up the stored id and resume.</p></details></section>
+<section><p><strong>Quiz:</strong> Your client checks a response cache, then a SingleFlight keyed by the same hash, then calls the API. The leader's call for key k times out. Three followers were waiting on k. What should each follower see, and what happens to the next request for k?</p><ol type="A"><li>The followers get the timeout error; the entry for k is removed, so the next request makes a fresh call</li><li>The followers wait for the leader's retry; the next request reuses the failed result</li><li>The followers each start their own call immediately; the next request hits the cache</li><li>The timeout is cached so that later requests fail fast</li></ol><details><summary>Answer</summary><p><strong>The followers get the timeout error; the entry for k is removed, so the next request makes a fresh call</strong>. A follower is waiting for exactly the leader's outcome, so it sees the same exception (and can apply its own retry policy). Removing the entry in finally means nothing about the failure is remembered: the next request becomes a new leader. Caching errors turns one transient failure into many.</p></details></section>
+<p><a href="/courses/async-batching-caching/8">← Batch APIs end to end: submit, poll, sort results, resubmit</a>  ·  <a href="/courses/async-batching-caching/10">Capstone: label 3,000 tickets against a simulated API and measure it →</a></p>
+</main></div>
+  </body>
+</html>

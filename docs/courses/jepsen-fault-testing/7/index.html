@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Elle: catching isolation anomalies in transactions (Jepsen-style fault testing: nemeses, histories and checkers, lesson 7) | DevDump</title>
+    <meta name="description" content="Registers are fine for single keys, but databases sell multi-key transactions with isolation levels like serializable or snapshot isolation. You could treat the whole database as one object and run a linearizability search, but that explodes even faster, and serializability checking is NP-complete…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/jepsen-fault-testing/7" />
+    <meta property="og:title" content="Elle: catching isolation anomalies in transactions (Jepsen-style fault testing: nemeses, histories and checkers, lesson 7)" />
+    <meta property="og:description" content="Registers are fine for single keys, but databases sell multi-key transactions with isolation levels like serializable or snapshot isolation. You could treat the whole database as one object and run a linearizability search, but that explodes even faster, and serializability checking is NP-complete…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/jepsen-fault-testing/7" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/jepsen-fault-testing.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Elle: catching isolation anomalies in transactions","url":"https://devdump.katkode.com/courses/jepsen-fault-testing/7","isPartOf":{"@type":"Course","name":"Jepsen-style fault testing: nemeses, histories and checkers","url":"https://devdump.katkode.com/courses/jepsen-fault-testing"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/jepsen-fault-testing.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/jepsen-fault-testing">Jepsen-style fault testing: nemeses, histories and checkers</a> · lesson 7 of 9</p><h1>Elle: catching isolation anomalies in transactions</h1>
+<p>Registers are fine for single keys, but databases sell multi-key <strong>transactions</strong> with isolation levels like serializable or snapshot isolation. You could treat the whole database as one object and run a linearizability search, but that explodes even faster, and serializability checking is NP-complete in general with no real-time order to prune the search. The Elle paper reports that Knossos often timed out or ran out of memory after a few hundred transactions.</p>
+<p><em>Serializable</em> means the outcome matches some one-at-a-time order of the transactions. <em>Snapshot isolation</em> (SI) means each transaction reads from a consistent snapshot taken when it starts and commits only if no concurrent transaction wrote the same keys.</p>
+<p>Elle (Kingsbury and Alvaro, PVLDB 2021) builds Atul Adya's <strong>direct serialization graph</strong>: one vertex per transaction and an edge from Ti to Tj when Ti must come before Tj, labelled <strong>ww</strong> (Tj overwrote Ti's version), <strong>wr</strong> (Tj read Ti's version) or <strong>rw</strong> (Ti read a version that Tj then overwrote). A cycle means no serial order exists, and its edge types name the anomaly: <strong>G0</strong> has only ww edges, <strong>G1c</strong> only ww and wr, <strong>G-single</strong> exactly one rw, <strong>G2</strong> at least one rw. G1a (aborted read) and G1b (intermediate read) are checked directly. The definitions, with SQL examples, belong to the mvcc-isolation-levels course (not a prerequisite, so this recall is all you need here); this lesson is about how Elle infers those edges from what clients saw.</p>
+<p>In Elle's reports, G-single is read skew (seeing some of a transaction's effects but not others), a G2 cycle of two adjacent rw edges is write skew, and <strong>G2-item</strong> means the cycle runs through individual keys rather than through predicate reads such as a WHERE clause.</p>
+<p>The catch: clients never see the database's version order. With blind register writes, two transactions that set x to 1 and 2 leave no trace of which came first. Elle's trick is to choose a workload whose reads reveal history. Each object is a list, each write appends a value unique across the test, and each read returns the whole list. That gives <strong>traceability</strong> (a read of [1, 2, 3] implies versions [], [1], [1, 2], [1, 2, 3] in order) and <strong>recoverability</strong> (every value maps to the one transaction that appended it).</p>
+<figure><pre><code>; one completed transaction in the history: micro-ops over keys
+{:type :ok, :f :txn,
+ :value [[:r 34 [2 1]] [:append 36 5] [:append 34 4]]}
+
+; check a whole history against a claimed model
+(elle.list-append/check {:consistency-models [:serializable]
+                         :directory &quot;out&quot;}
+                        history)</code></pre><figcaption>Elle's list-append shape: reads return the full list, appends add a unique element. In SQL databases the list can be a TEXT column updated with CONCAT.</figcaption></figure>
+<p>Here is a real case from the paper's study of TiDB, an open-source distributed SQL database (TiDB claimed snapshot isolation). Three transactions, observed by clients:</p>
+<ul><li>T1: read key 34 as [2, 1], append 5 to key 36, append 4 to key 34</li><li>T2: append 5 to key 34</li><li>T3: read key 34 as [2, 1, 5, 4]</li></ul>
+<figure><p><strong>Animation: Key 34 as an append-only list reveals its own history</strong></p><ol><li>T3 read key 34 as [2, 1, 5, 4]. Because every append adds a unique value at the end, that one read tells us the versions went [], [2], [2, 1], [2, 1, 5], [2, 1, 5, 4] in exactly that order.</li><li>Recoverability: each value was appended by exactly one transaction, so 5 maps to T2 and 4 maps to T1.</li><li>T1 read key 34 as [2, 1]. The next version after [2, 1] was installed by T2's append of 5, so T1 did not see T2: T1 rw T2 (anti-dependency).</li><li>T1 also appended 4, directly after T2's 5. So T2's version came first: T2 ww T1. T1 must be both before and after T2.</li></ol></figure>
+<figure><p><strong>Animation: The inferred dependency graph and its cycle</strong></p><ol><li>T1 read [2, 1] and missed T2's append of 5, so T1 must be ordered before T2. That is an rw (anti-dependency) edge from T1 to T2.</li><li>T3 read the version T1 installed, [2, 1, 5, 4], so T3 comes after T1: a wr edge. Harmless on its own.</li><li>T1's append of 4 directly follows T2's 5, so T2 is also before T1: a ww edge from T2 to T1. Together with the rw edge that is a cycle.</li><li>The cycle T1 to T2 to T1 has exactly one rw edge: G-single (read skew). No serial order can explain it, and snapshot isolation forbids it too, so a database claiming SI is caught.</li></ol></figure>
+<p>Every step is a fast inference. Index who appended which value. For each key, sort all reads by length and check that each is a <strong>prefix</strong> of the next: reads of [1, 2] and [1, 3, 2] cannot both come from one order of appends, and Elle reports that as an <em>incompatible-order</em> anomaly before building any graph. When the reads agree, the longest one is the key's version order (when they disagree, Elle merges them and drops the conflicting elements; appends that no read ever saw stay unordered). Then derive edges and find cycles. A <em>strongly connected component</em> is a group of vertices that can all reach each other, and every cycle lies inside one; Tarjan's algorithm finds them all in O(V + E) time, for V transactions and E edges. The paper reports Elle checking histories of hundreds of thousands of transactions in tens of seconds, where Knossos often stalled after a few hundred.</p>
+<figure><pre><code>def analyze(txns):                     # excerpt of elle_lite.py
+    ...
+    for k, rs in reads.items():          # 1. reads of a key must nest
+        vals = sorted((r for _, r in rs), key=len)
+        for a, b in zip(vals, vals[1:]):
+            if b[:len(a)] != a:
+                anomalies[&quot;incompatible-order&quot;].append((k, a, b))
+        order[k] = vals[-1]              # 2. longest read = version order
+    for k, seq in order.items():         # 3. consecutive appends: ww
+        for x, y in zip(seq, seq[1:]):
+            a, b = writer.get((k, x)), writer.get((k, y))
+            if a is not None and b is not None and a != b:
+                edges[(a, b)].add(&quot;ww&quot;)
+    for k, rs in reads.items():
+        seq = order[k]
+        for tid, r in rs:
+            if r:                        # read ends with w's append: wr
+                w = writer.get((k, r[-1]))
+                if w is not None and w != tid:
+                    edges[(w, tid)].add(&quot;wr&quot;)
+            if len(r) &lt; len(seq) and seq[:len(r)] == r:
+                w = writer.get((k, seq[len(r)]))   # next append: rw
+                if w is not None and w != tid:
+                    edges[(tid, w)].add(&quot;rw&quot;)
+    return anomalies, edges</code></pre><figcaption>The three inference steps in a miniature Elle-style checker written for this course (not Elle itself). Cycles are then found with Tarjan's algorithm and a breadth-first search inside each component.</figcaption></figure>
+<figure><pre><code>$ python3 test_elle.py
+== tidb
+  cycle T1 -rw-&gt; T2 -ww-&gt; T1 =&gt; G-single
+== readme
+  cycle T0 -ww-&gt; T1 -wr-&gt; T0 =&gt; G1c
+== incompatible
+  anomaly incompatible-order [('x', [1, 2], [1, 3, 2])]
+== write-skew
+  cycle T1 -rw-&gt; T2 -rw-&gt; T1 =&gt; G2
+== timeout-as-fail
+  anomaly G1a [('T2', 'x', 7)]
+== timeout-as-info
+  T1 -&gt; T2: wr</code></pre><figcaption>Real output (edge lists trimmed). It reproduces the paper's TiDB G-single and the G1c from Elle's README demo, flags the non-prefix reads, and finds write skew as a two-rw G2.</figcaption></figure>
+<section><p><strong>Predict:</strong> An append of 7 times out and the client records it as <code>fail</code>. A later transaction reads x as [7]. What does an Elle-style checker report, and what if the client had recorded <code>info</code>?</p><details><summary>Answer</summary><p>With <code>fail</code>, the checker must believe the append never happened, so a committed read of 7 is <strong>G1a, an aborted read</strong>: a false alarm if the append really landed. With <code>info</code>, the append may have committed, so the read simply adds a wr edge and nothing is reported (the last two runs above). Lesson 2's rule applies to transactions too: a commit that timed out is indeterminate.</p></details></section>
+<p>Not every system can store lists. With <strong>read-write registers</strong>, blind writes destroy history (the paper's phrase), so Elle falls back on weaker version-order rules: the initial version comes before every write; within one transaction, a read of version xi followed by a write of xj implies xi before xj; and if the database claims per-key linearizability, real-time order between operations on a key orders their versions. Testing Dgraph, a graph database, this way, Elle found T2 failing to observe a write to key 540 that T1 had finished a full three seconds before T2 began.</p>
+<p>Elle can also add edges that come from the test rather than the data: <strong>process</strong> edges (each client's transactions in order, for session guarantees) and <strong>real-time</strong> edges (T1 completed before T2 began). With real-time edges a cycle can violate <em>strict serializability</em> (serializability plus real-time order: a transaction that finished before another began comes first) while every data-only cycle check passes. In the output, <code>:anomaly-types</code> lists what was found, <code>:not</code> the weakest models ruled out, and <code>:also-not</code> the stronger ones that fall with them; with a <code>:directory</code>, Elle writes a text explanation and a graph for each cycle and a plot per strongly connected component.</p>
+<figure><pre><code>; From the Elle README (not run here)
+=&gt; (pprint (a/check {:consistency-models [:serializable], :directory &quot;out&quot;} h))
+{:valid? false,
+ :anomaly-types (:G1c),
+ ...
+ :not #{:read-committed},
+ :also-not #{:consistent-view :cursor-stability ... :serializable
+             :snapshot-isolation :strong-serializable ...}}
+
+$ cat out/G1c.txt
+G1c #0
+Let:
+  T1 = {:index 1, ... :value [[:append :x 2] [:append :y 1]]}
+  T2 = {:index 0, ... :value [[:append :x 1] [:r :y [1]]]}
+
+Then:
+  - T1 &lt; T2, because T2 observed T1's append of 1 to key :y.
+  - However, T2 &lt; T1, because T1 appended 2 after T2 appended 1 to :x: a contradiction!</code></pre><figcaption>Elle's own explanation of the README's three-transaction history. The README recommends checking reported anomalies by hand.</figcaption></figure>
+<p>The TiDB anomalies came from an automatic retry mechanism, enabled by default, that re-applied a conflicting transaction's writes without re-checking; disabling it revealed a second, undocumented retry mechanism. In the same paper Elle found G2-item cycles in YugaByte DB (another distributed SQL database) when its master servers, which hold cluster metadata, crashed or paused, and transactions in the FaunaDB database that failed to observe their own prior writes.</p>
+<aside><strong>Key:</strong> <p>Elle never solves for a transaction order. It designs the workload so reads expose the version order, then turns the history into a dependency graph and looks for cycles. A cycle is a concrete, explainable counterexample, and its edge types name the anomaly.</p></aside>
+<aside><strong>Warn:</strong> <p>Elle is sound but not complete: everything it reports is real, but it can miss anomalies. A cycle found is real, yet missing cycles prove nothing: appends never observed by a later read leave gaps in the version order, and predicate anomalies (like phantoms, rows matching a WHERE clause that appear or vanish between two reads in one transaction) are outside its analysis.</p></aside>
+<section><p><strong>Quiz:</strong> Why does Elle prefer append-only lists over read-write registers?</p><ol type="A"><li>Lists are cheaper to store than integers</li><li>A read of a list reveals the whole sequence of prior versions, so the version order (and ww and rw edges) can be inferred from client observations alone</li><li>Registers cannot be read inside transactions</li><li>Lists make every transaction commit, so there are no aborts to analyze</li></ol><details><summary>Answer</summary><p><strong>A read of a list reveals the whole sequence of prior versions, so the version order (and ww and rw edges) can be inferred from client observations alone</strong>. A blind register write destroys history: you cannot tell which of two writes came first. A list read like [1, 2, 3] traces every version in order, and unique values recover who wrote each one.</p></details></section>
+<section><p><strong>Quiz:</strong> Elle reports a cycle T1 wr T2, T2 rw T3, T3 rw T1. How is it classified?</p><ol type="A"><li>G0, because it is a cycle</li><li>G1c, because it contains a wr edge</li><li>G2, because it has two rw edges</li><li>G-single, because it has exactly one rw edge</li></ol><details><summary>Answer</summary><p><strong>G2, because it has two rw edges</strong>. The cycle has two anti-dependency (rw) edges, so it is G2 but not G-single. G1c cycles contain only ww and wr edges; G0 only ww. Two rw edges is the shape of write skew, which snapshot isolation allows but serializability forbids.</p></details></section>
+<section><p><strong>Quiz:</strong> A snapshot-isolated database is tested with Elle and the report shows only G2 cycles in which two rw edges sit next to each other (like write skew): no G-single, no G1. What should you conclude?</p><ol type="A"><li>The database violates snapshot isolation</li><li>The history is consistent with snapshot isolation, though not with serializability</li><li>Elle failed, because a real system always shows G0</li><li>Nothing, because Elle cannot classify cycles</li></ol><details><summary>Answer</summary><p><strong>The history is consistent with snapshot isolation, though not with serializability</strong>. Snapshot isolation forbids G0, G1 and G-single and allows G2 cycles whose rw edges are adjacent, like write skew. If two rw edges were never adjacent (Elle calls this G-nonadjacent), SI would be violated. Only a claim of serializability makes adjacent-rw G2 a violation, and a clean run never proves SI holds in general.</p></details></section>
+<p><a href="/courses/jepsen-fault-testing/6">← Beyond clean partitions: lost fsyncs, clocks and partial networks</a>  ·  <a href="/courses/jepsen-fault-testing/8">Choosing a workload: register, set, bank, queue and list-append →</a></p>
+</main></div>
+  </body>
+</html>

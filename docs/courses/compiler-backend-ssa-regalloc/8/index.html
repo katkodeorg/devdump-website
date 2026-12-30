@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Writing an LLVM pass that reads phis and the dominator tree (Compiler back ends: SSA, dataflow, instruction selection, regalloc, lesson 8) | DevDump</title>
+    <meta name="description" content="Everything so far you can now see from inside the compiler. LLVM is built from passes, and you can write one, load it into opt as a plugin, and run it on any IR without rebuilding LLVM. A pass under LLVM's new pass manager is a class with a run method. A function pass receives the Function and a…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/compiler-backend-ssa-regalloc/8" />
+    <meta property="og:title" content="Writing an LLVM pass that reads phis and the dominator tree (Compiler back ends: SSA, dataflow, instruction selection, regalloc, lesson 8)" />
+    <meta property="og:description" content="Everything so far you can now see from inside the compiler. LLVM is built from passes, and you can write one, load it into opt as a plugin, and run it on any IR without rebuilding LLVM. A pass under LLVM's new pass manager is a class with a run method. A function pass receives the Function and a…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/compiler-backend-ssa-regalloc/8" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/compiler-backend-ssa-regalloc.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Writing an LLVM pass that reads phis and the dominator tree","url":"https://devdump.katkode.com/courses/compiler-backend-ssa-regalloc/8","isPartOf":{"@type":"Course","name":"Compiler back ends: SSA, dataflow, instruction selection, regalloc","url":"https://devdump.katkode.com/courses/compiler-backend-ssa-regalloc"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/compiler-backend-ssa-regalloc.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/compiler-backend-ssa-regalloc">Compiler back ends: SSA, dataflow, instruction selection, regalloc</a> · lesson 8 of 18</p><h1>Writing an LLVM pass that reads phis and the dominator tree</h1>
+<p>Everything so far you can now see from inside the compiler. LLVM is built from passes, and you can write one, load it into <code>opt</code> as a plugin, and run it on any IR without rebuilding LLVM.</p>
+<p>A pass under LLVM's <strong>new pass manager</strong> is a class with a <code>run</code> method. A function pass receives the <code>Function</code> and a <code>FunctionAnalysisManager</code>, which hands out <strong>analyses</strong> on request: <code>FAM.getResult&lt;DominatorTreeAnalysis&gt;(F)</code> computes the dominator tree the first time anyone asks and returns the cached copy afterwards. The pass returns a <code>PreservedAnalyses</code> object saying which cached analyses are still valid after it ran.</p>
+<p>Our pass changes nothing; for each block it prints how many phis it has and its immediate dominator.</p>
+<figure><pre><code>#include &quot;llvm/IR/Dominators.h&quot;
+#include &quot;llvm/IR/Instructions.h&quot;
+#include &quot;llvm/IR/PassManager.h&quot;
+#include &quot;llvm/Passes/PassBuilder.h&quot;
+#include &quot;llvm/Plugins/PassPlugin.h&quot;  // llvm/Passes/ before LLVM 22
+#include &quot;llvm/Support/raw_ostream.h&quot;
+using namespace llvm;
+
+struct CountPhis : PassInfoMixin&lt;CountPhis&gt; {
+  PreservedAnalyses run(Function &amp;F, FunctionAnalysisManager &amp;FAM) {
+    auto &amp;DT = FAM.getResult&lt;DominatorTreeAnalysis&gt;(F);
+    for (BasicBlock &amp;BB : F) {
+      unsigned Phis = 0;
+      for (PHINode &amp;P : BB.phis()) { (void)P; ++Phis; }
+      auto *IDom = DT.getNode(&amp;BB)-&gt;getIDom();
+      errs() &lt;&lt; F.getName() &lt;&lt; &quot; &quot; &lt;&lt; BB.getName() &lt;&lt; &quot;: &quot; &lt;&lt; Phis
+             &lt;&lt; &quot; phi, idom &quot;
+             &lt;&lt; (IDom ? IDom-&gt;getBlock()-&gt;getName() : &quot;none&quot;) &lt;&lt; &quot;\n&quot;;
+    }
+    return PreservedAnalyses::all();   // we changed nothing
+  }
+};
+
+extern &quot;C&quot; LLVM_ATTRIBUTE_WEAK PassPluginLibraryInfo
+llvmGetPassPluginInfo() {
+  return {LLVM_PLUGIN_API_VERSION, &quot;CountPhis&quot;, &quot;0.1&quot;,
+          [](PassBuilder &amp;PB) {
+    PB.registerPipelineParsingCallback(
+        [](StringRef Name, FunctionPassManager &amp;FPM,
+           ArrayRef&lt;PassBuilder::PipelineElement&gt;) {
+          if (Name != &quot;count-phis&quot;) return false;
+          FPM.addPass(CountPhis());
+          return true;
+        });
+  }};
+}</code></pre><figcaption>CountPhis.cpp, built against Homebrew LLVM 22.1.5. The plugin entry point registers the name count-phis so it can appear in a -passes pipeline.</figcaption></figure>
+<figure><pre><code>$ clang++ -shared -fPIC -std=c++17 -fno-rtti $(llvm-config --cxxflags) \
+    -undefined dynamic_lookup CountPhis.cpp -o CountPhis.dylib   # macOS
+$ clang -O0 -Xclang -disable-O0-optnone -fno-discard-value-names \
+    -S -emit-llvm loop.c -o loop0.ll
+$ opt -load-pass-plugin=./CountPhis.dylib -passes='mem2reg,count-phis' \
+    -disable-output loop0.ll
+f entry: 0 phi, idom none
+f while.cond: 2 phi, idom entry
+f while.body: 0 phi, idom while.cond
+f if.then: 0 phi, idom while.body
+f if.else: 0 phi, idom while.body
+f if.end: 1 phi, idom while.body
+f while.end: 0 phi, idom while.cond</code></pre><figcaption>Real build and run. The output confirms lessons 3 and 4: phis only in while.cond (s and i) and if.end (s), and the same immediate dominators. On Linux, drop -undefined dynamic_lookup and name the output .so.</figcaption></figure>
+<figure><p><strong>Animation: How opt runs the pipeline mem2reg,count-phis</strong></p><ol><li>opt loads the plugin, which registers the pipeline name count-phis through a callback.</li><li>mem2reg runs first. It needs the dominator tree too (to place phis), so the analysis manager computes and caches it.</li><li>mem2reg rewrites instructions but leaves the CFG alone, and declares that it preserves the CFG analyses, so the cached tree stays valid.</li><li>CountPhis asks for the dominator tree and gets the cached copy. It returns PreservedAnalyses::all(): nothing needs recomputing.</li></ol></figure>
+<p>The <code>PreservedAnalyses</code> contract is where real passes go wrong. If your pass deletes a block or redirects a branch and still returns <code>all()</code>, the manager keeps the stale dominator tree, and the next pass that asks for it gets wrong answers, typically surfacing much later as a crash or a miscompile far from your code. A pass that changes the IR returns <code>PreservedAnalyses::none()</code>, or a set listing only what it kept intact (for example, everything that depends only on the CFG, when it touched instructions but no edges).</p>
+<p>Useful next steps from here: <code>F.getEntryBlock()</code>, <code>DT.dominates(A, B)</code> for dominance queries, <code>I.users()</code> to walk SSA def-use chains (the sparse edges SCCP follows), and <code>opt -passes='print&lt;domtree&gt;'</code> to compare against your own output. The LLVM guide <em>Writing an LLVM Pass</em> builds the same kind of pass inside the LLVM tree, and its FAQ section covers registering it as a plugin.</p>
+<aside><strong>Warn:</strong> <p>Misconception: &quot;my pass can keep pointers to analysis results across runs.&quot; Analysis results belong to the manager and are invalidated whenever a pass reports it did not preserve them. Ask for the result inside run each time; the cache makes that cheap.</p></aside>
+<aside><strong>Key:</strong> <p>A new-pass-manager function pass is a run(Function&amp;, FunctionAnalysisManager&amp;) method. Analyses come from the manager on demand and are cached; your return value tells the manager which cached results are still true.</p></aside>
+<section><p><strong>Quiz:</strong> Your pass merges two basic blocks (removing one CFG edge) and returns <code>PreservedAnalyses::all()</code>. What is the most likely consequence?</p><ol type="A"><li>Nothing; the manager recomputes analyses after every pass anyway</li><li>Later passes receive a stale cached dominator tree that still contains the deleted block, leading to wrong results or crashes</li><li>opt refuses to run the pass</li><li>The verifier fixes the dominator tree automatically</li></ol><details><summary>Answer</summary><p><strong>Later passes receive a stale cached dominator tree that still contains the deleted block, leading to wrong results or crashes</strong>. Caching is the point of the analysis manager: it trusts your PreservedAnalyses. Returning all() after editing the CFG leaves a dominator tree describing a CFG that no longer exists.</p></details></section>
+<p><a href="/courses/compiler-backend-ssa-regalloc/7">← Constant propagation on SSA: lattices and optimistic SCCP</a>  ·  <a href="/courses/compiler-backend-ssa-regalloc/9">Leaving SSA: phi copies, critical edges, lost copies and swaps →</a></p>
+</main></div>
+  </body>
+</html>

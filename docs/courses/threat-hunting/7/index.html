@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Hunting in EDR data II: LSASS, WMI and sensors that go quiet (Threat hunting, lesson 7) | DevDump</title>
+    <meta name="description" content="Lesson 6 hunted what processes start. This lesson hunts three other questions endpoint data can answer: who is reading credentials from memory, what is being run remotely through WMI, and which machines have stopped reporting at all. Tiny example of the third: 500 laptops send events every few…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/threat-hunting/7" />
+    <meta property="og:title" content="Hunting in EDR data II: LSASS, WMI and sensors that go quiet (Threat hunting, lesson 7)" />
+    <meta property="og:description" content="Lesson 6 hunted what processes start. This lesson hunts three other questions endpoint data can answer: who is reading credentials from memory, what is being run remotely through WMI, and which machines have stopped reporting at all. Tiny example of the third: 500 laptops send events every few…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/threat-hunting/7" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/threat-hunting.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Hunting in EDR data II: LSASS, WMI and sensors that go quiet","url":"https://devdump.katkode.com/courses/threat-hunting/7","isPartOf":{"@type":"Course","name":"Threat hunting","url":"https://devdump.katkode.com/courses/threat-hunting"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/threat-hunting.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/threat-hunting">Threat hunting</a> · lesson 7 of 12</p><h1>Hunting in EDR data II: LSASS, WMI and sensors that go quiet</h1>
+<p>Lesson 6 hunted what processes start. This lesson hunts three other questions endpoint data can answer: who is reading credentials from memory, what is being run remotely through WMI, and which machines have stopped reporting at all.</p>
+<p>Tiny example of the third: 500 laptops send events every few minutes. One has sent nothing for 31 hours. It may be switched off in a drawer, or someone may have disabled its sensor. Absence is data, but only if you look for it.</p>
+<p><strong>Who opens LSASS?</strong> LSASS (Local Security Authority Subsystem Service, <code>lsass.exe</code>) is the Windows process that handles logons and holds credential material in memory, which is why reading its memory is ATT&amp;CK T1003.001, OS Credential Dumping: LSASS Memory. Defender records process access to it in <code>DeviceEvents</code> with <code>ActionType == &quot;OpenProcessApiCall&quot;</code> and <code>FileName</code> set to <code>lsass.exe</code>; a community hunting query in Microsoft's Azure Sentinel repository (by Jouni Mikkola) uses exactly that, joined to a file created by the same process within a minute, to catch a dump being written.</p>
+<p>Many legitimate programs open LSASS (security agents, backup and management tools), so a list of every access is noise. Stacking by the accessing program and its folder turns it into a short list.</p>
+<figure><pre><code>// Which programs, from which folders, open LSASS, and on how many devices?
+DeviceEvents
+| where Timestamp &gt; ago(30d)
+| where ActionType == &quot;OpenProcessApiCall&quot; and FileName =~ &quot;lsass.exe&quot;
+| summarize Devices = dcount(DeviceId), Calls = count(),
+            Example = take_any(InitiatingProcessCommandLine)
+    by InitiatingProcessFileName, InitiatingProcessFolderPath
+| order by Devices asc</code></pre><figcaption>KQL; it needs a Defender tenant to run. The Python below runs the same aggregation on toy rows.</figcaption></figure>
+<figure><pre><code>from collections import defaultdict
+# Toy DeviceEvents rows: OpenProcessApiCall on lsass.exe
+calls = ([(&quot;avagent.exe&quot;, r&quot;C:\Program Files\ExampleAV&quot;, f&quot;WS{i:03d}&quot;) for i in range(180)]
+       + [(&quot;bkpagent.exe&quot;, r&quot;C:\Program Files\ExampleBackup&quot;, f&quot;WS{i:03d}&quot;) for i in range(0, 180, 3)]
+       + [(&quot;taskmgr.exe&quot;, r&quot;C:\Windows\System32&quot;, &quot;WS044&quot;)]
+       + [(&quot;rundll32.exe&quot;, r&quot;C:\Windows\System32&quot;, &quot;WS131&quot;)]
+       + [(&quot;dbgsvc.exe&quot;, r&quot;C:\Users\Public&quot;, &quot;WS131&quot;)])
+
+devices = defaultdict(set)
+for proc, folder, dev in calls:
+    devices[(proc, folder)].add(dev)
+for (proc, folder), devs in sorted(devices.items(), key=lambda kv: len(kv[1])):
+    print(f&quot;{len(devs):&gt;4} device(s)  {proc:&lt;13} {folder}&quot;)
+
+# Output:
+#    1 device(s)  taskmgr.exe   C:\Windows\System32
+#    1 device(s)  rundll32.exe  C:\Windows\System32
+#    1 device(s)  dbgsvc.exe    C:\Users\Public
+#   60 device(s)  bkpagent.exe  C:\Program Files\ExampleBackup
+#  180 device(s)  avagent.exe   C:\Program Files\ExampleAV</code></pre><figcaption>Toy data: who opened LSASS on 180 workstations over 30 days, stacked by program and folder.</figcaption></figure>
+<figure><p><strong>Animation: Devices per program that opened LSASS (toy data)</strong></p><ol><li>Two agents open LSASS on dozens or all machines: deployed software, explained once and recorded.</li><li>Three programs on one device each. Task Manager can write a memory dump of any process, so an admin may have done this, and ATT&amp;CK also lists attackers dumping LSASS with Task Manager.</li><li>rundll32.exe opening LSASS matches a procedure ATT&amp;CK lists (the comsvcs.dll minidump). An unknown program in a world-writable folder is worse. Both on WS131: escalate.</li></ol></figure>
+<p><strong>What WMI runs.</strong> WMI (Windows Management Instrumentation) is Windows' management interface, and it can start processes on remote machines (ATT&amp;CK T1047). Volt Typhoon used <code>wmic process call create</code> to run <code>ntdsutil</code> on domain controllers, according to the 2023 advisory AA23-144A, and the advisory names Impacket's <code>wmiexec</code> (from Impacket, an open-source Python toolkit for Windows network protocols) among the group's regular tools. Processes started through WMI have <code>WmiPrvSE.exe</code> (the WMI provider host) as their parent, so stacking the children of <code>WmiPrvSE.exe</code> across devices is a classic hunt. SigmaHQ's rule for it, by Roberto Rodriguez (author of the Threat Hunter Playbook, lesson 12), warns that false positives are expected where WinRM (Windows Remote Management, Microsoft's remote administration protocol) is used legitimately, so exclude what your management tools do and look at the rest.</p>
+<pre><code>DeviceProcessEvents
+| where Timestamp &gt; ago(30d) and InitiatingProcessFileName =~ &quot;wmiprvse.exe&quot;
+| summarize Devices = dcount(DeviceId) by FileName
+| order by Devices asc</code></pre>
+<p><strong>Sensors that go quiet.</strong> An attacker who disables or removes the EDR agent leaves a gap, not an alert. Two hunts catch it:</p>
+<ol><li>Devices whose last event is older than expected: <code>summarize LastEvent = max(Timestamp) by DeviceId, DeviceName</code> over a week of events, keeping those quiet for more than a day.</li><li>Devices that are onboarded but sent <strong>nothing at all</strong> in the window. Query 1 cannot find them, because a device with no rows produces no group. Start from the inventory (<code>DeviceInfo</code>, which also has <code>SensorHealthState</code> and <code>OnboardingStatus</code>) and keep devices with no matching events, a <strong>left anti join</strong>: rows from the left table that have no match on the right.</li></ol>
+<pre><code>DeviceInfo
+| summarize arg_max(Timestamp, *) by DeviceId
+| where OnboardingStatus == &quot;Onboarded&quot;
+| join kind=leftanti (DeviceProcessEvents | where Timestamp &gt; ago(7d)
+                      | distinct DeviceId) on DeviceId</code></pre>
+<figure><pre><code>from collections import defaultdict
+from datetime import datetime, timedelta
+
+now = datetime(2026, 11, 13, 12, 0)
+# Inventory: every onboarded device (like DeviceInfo)
+inventory = [&quot;WS001&quot;, &quot;WS002&quot;, &quot;WS003&quot;, &quot;SRV-FS1&quot;, &quot;SRV-DC1&quot;]
+# Last process event seen from each device in the past 7 days (like
+# DeviceProcessEvents | summarize max(Timestamp) by DeviceName)
+last_event = {&quot;WS001&quot;: now - timedelta(minutes=4),
+              &quot;WS002&quot;: now - timedelta(hours=31),     # went quiet yesterday
+              &quot;SRV-FS1&quot;: now - timedelta(minutes=1),
+              &quot;SRV-DC1&quot;: now - timedelta(minutes=2)}  # WS003: nothing all week
+
+quiet = {d: t for d, t in last_event.items() if now - t &gt; timedelta(hours=24)}
+never = [d for d in inventory if d not in last_event]  # the &quot;left anti join&quot;
+
+for d, t in quiet.items():
+    print(f&quot;{d}: silent for {(now - t) / timedelta(hours=1):.0f} h&quot;)
+for d in never:
+    print(f&quot;{d}: onboarded but no events in 7 days&quot;)
+
+# Output:
+# WS002: silent for 31 h
+# WS003: onboarded but no events in 7 days</code></pre><figcaption>The two silence hunts on toy data. WS003 never appears in the event data, so only the inventory comparison finds it.</figcaption></figure>
+<p><strong>Case: HSE Ireland, 2021.</strong> Ireland's Health Service Executive (HSE), its national health service, was hit by Conti ransomware on 14 May 2021. The independent review by PwC (a professional services firm) sets out the timeline. On 18 March a staff member opened a malicious Excel attachment on what the report calls the Patient Zero Workstation. On 31 March the HSE's antivirus detected Cobalt Strike (a commercial attack-simulation tool widely abused by criminals) and Mimikatz (a credential theft tool) there, but it &quot;was set to monitor mode so it did not block the malicious commands&quot;. From 7 May the attacker spread and used highly privileged accounts; antivirus identified Cobalt Strike on six servers that day, but the alerts &quot;were not appropriately actioned&quot;. On 13 May the HSE's security provider wrote that there were &quot;unhandled threat events since 7 May 2021 on at least 16 systems&quot;.</p>
+<p>The review found &quot;several missed opportunities to detect malicious activity, prior to the detonation phase of the ransomware&quot;.</p>
+<figure><p><strong>Animation: HSE 2021: 57 days in which the evidence existed</strong></p><ol><li>Day 0 (18 March): a phishing Excel file infects the Patient Zero Workstation. Day 5: the attacker adds persistence so access survives a reboot.</li><li>Day 13 (31 March): antivirus detects Cobalt Strike and Mimikatz, in monitor mode, so nothing is blocked. A weekly hunt over 30 days of detections would list this machine.</li><li>Days 14 to 49: the incident responders later found no significant attacker activity. The detection is still sitting in the logs.</li><li>Day 50 (7 May): new malware, Active Directory reconnaissance, privileged accounts, Cobalt Strike detected on six servers. Alerts are not actioned.</li><li>Days 55 and 56: the security provider emails about two servers, then about unhandled threats on at least 16 systems. The response is scans and server restarts.</li><li>Day 57 (14 May): Conti ransomware runs across the HSE and several hospitals. Every earlier step was recorded by some tool.</li></ol></figure>
+<aside><strong>Warn:</strong> <p>&quot;Detected&quot; and &quot;remediated&quot; are not the end. At Hospital C, a voluntary hospital, the security provider advised that because antivirus had remediated the Cobalt Strike alerts the risk was low, and no investigation was started. A recurring hunt over your own security-control detections (which tool names fired, on which hosts, in monitor mode or not) is cheap and would have listed the Patient Zero Workstation six weeks early.</p></aside>
+<section><p><strong>Quiz:</strong> Your silence hunt computes the last event time per device from DeviceProcessEvents over 7 days and flags devices quiet for more than 24 hours. Which compromised machine can it never flag?</p><ol type="A"><li>One whose sensor was disabled 8 days ago and has sent nothing since</li><li>One whose last process event was 3 days ago</li><li>One whose clock is wrong</li><li>One whose sensor stopped 30 hours ago</li></ol><details><summary>Answer</summary><p><strong>One whose sensor was disabled 8 days ago and has sent nothing since</strong>. A device with no events in the window produces no group, so it cannot appear in the output at all. You need to start from the inventory (DeviceInfo or your asset list) and find devices with no matching events: a left anti join. The 30-hour case is exactly what the query does catch.</p></details></section>
+<section><p><strong>Quiz:</strong> In the HSE timeline, antivirus detected Cobalt Strike and Mimikatz on 31 March in monitor mode. Which recurring hunt would most directly have surfaced it?</p><ol type="A"><li>Stacking the DNS names every workstation resolves</li><li>A weekly review of all security-control detections, grouped by threat name and device, including ones not blocked</li><li>Baselining VPN logins</li><li>Searching for the ransomware's file hash</li></ol><details><summary>Answer</summary><p><strong>A weekly review of all security-control detections, grouped by threat name and device, including ones not blocked</strong>. The evidence was a detection already recorded by a security control. Grouping all such detections by tool name and device, and treating 'not blocked' or 'remediated' as still needing a look, puts two well-known attack tools on one workstation at the top of the list. The ransomware hash did not exist on that machine until 14 May.</p></details></section>
+<p><a href="/courses/threat-hunting/6">← Hunting in EDR data I: process trees in KQL</a>  ·  <a href="/courses/threat-hunting/8">An intelligence-driven hunt: living off the land and Volt Typhoon →</a></p>
+</main></div>
+  </body>
+</html>

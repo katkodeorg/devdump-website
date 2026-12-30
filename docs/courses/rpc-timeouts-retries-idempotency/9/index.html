@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>gRPC's retry policy: attempts, backoff and pushback (RPC in practice: deadlines, retries, hedging and idempotency keys, lesson 9) | DevDump</title>
+    <meta name="description" content="A retry policy is part of the service config, a JSON document that the service owner publishes (A6 describes delivery through DNS resolution) or that the client passes when it creates the channel. Policies apply per method, per service or per server name; a method may have a retry policy or a…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/rpc-timeouts-retries-idempotency/9" />
+    <meta property="og:title" content="gRPC's retry policy: attempts, backoff and pushback (RPC in practice: deadlines, retries, hedging and idempotency keys, lesson 9)" />
+    <meta property="og:description" content="A retry policy is part of the service config, a JSON document that the service owner publishes (A6 describes delivery through DNS resolution) or that the client passes when it creates the channel. Policies apply per method, per service or per server name; a method may have a retry policy or a…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/rpc-timeouts-retries-idempotency/9" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/rpc-timeouts-retries-idempotency.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"gRPC's retry policy: attempts, backoff and pushback","url":"https://devdump.katkode.com/courses/rpc-timeouts-retries-idempotency/9","isPartOf":{"@type":"Course","name":"RPC in practice: deadlines, retries, hedging and idempotency keys","url":"https://devdump.katkode.com/courses/rpc-timeouts-retries-idempotency"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/rpc-timeouts-retries-idempotency.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/rpc-timeouts-retries-idempotency">RPC in practice: deadlines, retries, hedging and idempotency keys</a> · lesson 9 of 15</p><h1>gRPC's retry policy: attempts, backoff and pushback</h1>
+<p>A retry policy is part of the <strong>service config</strong>, a JSON document that the service owner publishes (A6 describes delivery through DNS resolution) or that the client passes when it creates the channel. Policies apply per method, per service or per server name; a method may have a retry policy or a hedging policy, never both. Retries are enabled by default in gRPC, but there is <strong>no default retry policy</strong>, so without one only transparent retries happen.</p>
+<figure><pre><code>{&quot;methodConfig&quot;: [{
+  &quot;name&quot;: [{&quot;service&quot;: &quot;pay.Payments&quot;, &quot;method&quot;: &quot;GetCharge&quot;}],
+  &quot;timeout&quot;: &quot;2s&quot;,
+  &quot;retryPolicy&quot;: {
+    &quot;maxAttempts&quot;: 4,
+    &quot;initialBackoff&quot;: &quot;0.1s&quot;,
+    &quot;maxBackoff&quot;: &quot;1s&quot;,
+    &quot;backoffMultiplier&quot;: 2,
+    &quot;retryableStatusCodes&quot;: [&quot;UNAVAILABLE&quot;]
+  }
+}]}</code></pre><figcaption>A6's example policy, applied to a read-only method</figcaption></figure>
+<p>The fields, as A6 defines them:</p>
+<ul><li><code>maxAttempts</code>: the most attempts <strong>including the original</strong>, so 4 means 1 try plus 3 retries. It must be above 1; values above 5 are treated as 5, the default client-side maximum, which A6 keeps low because a service config may arrive through DNS.</li><li><code>initialBackoff</code>, <code>maxBackoff</code>, <code>backoffMultiplier</code>: an exponential schedule, randomized by plus or minus 20 percent.</li><li><code>retryableStatusCodes</code>: the codes that trigger a retry. Anything else is returned to the application at once.</li></ul>
+<p>The call's deadline covers all attempts. A retry policy reacts to statuses, not to silence: a request lost into a hung backend ends in DEADLINE_EXCEEDED, which is never retried, so recovering from a lost request takes a per-attempt timeout (like Envoy's per-try timeout below) or hedging (lesson 12). Each retry goes through the load-balancing pick again, so it can land on a different backend. Each retry attempt also carries the metadata <code>grpc-previous-rpc-attempts</code> (absent on the first attempt, then 1, 2 ...) so servers can see and count retries.</p>
+<figure><pre><code class="language-latex">\text{delay}_n = \min\!\left(\text{initialBackoff} \times \text{backoffMultiplier}^{\,n-1},\; \text{maxBackoff}\right) \times U(0.8,\, 1.2)</code></pre><figcaption>The wait before retry n (n = 1, 2, ...). U(0.8, 1.2) is a uniform random factor, so a wait can be slightly below initialBackoff or above maxBackoff.</figcaption></figure>
+<figure><p><strong>Animation: Backoff before each retry: gRPC example policy vs Envoy default</strong></p><ol><li>gRPC with initialBackoff 0.1 s and multiplier 2: the shortest possible waits are 80, 160 and 320 ms.</li><li>The longest possible waits are 120, 240 and 480 ms. Plus or minus 20 percent spreads clients out while keeping the exponential shape.</li><li>Envoy's default is full jitter: retry N waits a random time in [0, (2^N minus 1) x 25 ms), so up to 25, 75 and 175 ms, capped at 250 ms.</li></ol></figure>
+<p>The script below configures that policy on a real channel and a server that fails its first N attempts. It reads <code>grpc-previous-rpc-attempts</code> on the server.</p>
+<figure><pre><code>import json, grpc
+from concurrent import futures
+
+CONFIG = json.dumps({&quot;methodConfig&quot;: [{
+    &quot;name&quot;: [{&quot;service&quot;: &quot;demo.Pay&quot;}],
+    &quot;retryPolicy&quot;: {&quot;maxAttempts&quot;: 4, &quot;initialBackoff&quot;: &quot;0.1s&quot;,
+                    &quot;maxBackoff&quot;: &quot;1s&quot;, &quot;backoffMultiplier&quot;: 2,
+                    &quot;retryableStatusCodes&quot;: [&quot;UNAVAILABLE&quot;]}}]})
+
+state = {&quot;attempts&quot;: 0, &quot;fail_first&quot;: 0, &quot;code&quot;: None}
+
+def charge(req, ctx):
+    state[&quot;attempts&quot;] += 1
+    md = dict(ctx.invocation_metadata())
+    print(&quot;  server: attempt&quot;, state[&quot;attempts&quot;],
+          &quot;previous =&quot;, md.get(&quot;grpc-previous-rpc-attempts&quot;))
+    if state[&quot;attempts&quot;] &lt;= state[&quot;fail_first&quot;]:
+        ctx.abort(state[&quot;code&quot;], &quot;try again&quot;)
+    return b&quot;ok&quot;
+
+server = grpc.server(futures.ThreadPoolExecutor(2))
+server.add_generic_rpc_handlers([grpc.method_handlers_generic_handler(
+    &quot;demo.Pay&quot;, {&quot;Charge&quot;: grpc.unary_unary_rpc_method_handler(charge)})])
+port = server.add_insecure_port(&quot;127.0.0.1:0&quot;); server.start()
+ch = grpc.insecure_channel(f&quot;127.0.0.1:{port}&quot;,
+                           options=[(&quot;grpc.service_config&quot;, CONFIG)])
+call = ch.unary_unary(&quot;/demo.Pay/Charge&quot;)
+
+for fail_first, code in [(2, grpc.StatusCode.UNAVAILABLE),
+                         (9, grpc.StatusCode.UNAVAILABLE),
+                         (9, grpc.StatusCode.INTERNAL)]:
+    state.update(attempts=0, fail_first=fail_first, code=code)
+    print(f&quot;fail first {fail_first} with {code.name}:&quot;)
+    try:
+        call(b&quot;&quot;, timeout=5); print(&quot;  client: OK&quot;)
+    except grpc.RpcError as e:
+        print(&quot;  client:&quot;, e.code().name)</code></pre><figcaption>retry.py, grpcio 1.86</figcaption></figure>
+<figure><pre><code>fail first 2 with UNAVAILABLE:
+  server: attempt 1 previous = None
+  server: attempt 2 previous = 1
+  server: attempt 3 previous = 2
+  client: OK
+fail first 9 with UNAVAILABLE:
+  server: attempt 1 previous = None
+  server: attempt 2 previous = 1
+  server: attempt 3 previous = 2
+  server: attempt 4 previous = 3
+  client: UNAVAILABLE
+fail first 9 with INTERNAL:
+  server: attempt 1 previous = None
+  client: INTERNAL</code></pre><figcaption>Output</figcaption></figure>
+<p>Three runs, three behaviors. Two UNAVAILABLE failures were retried and the third attempt succeeded, so the application saw only OK. With every attempt failing, gRPC stopped at <code>maxAttempts</code> = 4 and returned the last status. INTERNAL is not in the retryable list, so one attempt and done. The server saw the attempt counter increase on each retry.</p>
+<p>A server can also steer retries with <strong>pushback</strong>: the response metadata <code>grpc-retry-pushback-ms</code>. A non-negative value tells the client to retry after exactly that many milliseconds (later retries go back to <code>initialBackoff</code>); a negative or unparseable value means <strong>do not retry</strong>. That second form is how a server says it is overloaded, and lesson 10 shows why that matters. HTTP has a looser analog: RFC 9110's <code>Retry-After</code> header on a 503 response says how long the client ought to wait.</p>
+<p>Proxies retry too. In Envoy, the router retries only when a retry policy is configured or the request carries an <code>x-envoy-retry-on</code> header, and then once by default unless <code>x-envoy-max-retries</code> or the policy says otherwise. Its <code>5xx</code> and <code>gateway-error</code> policies retry server errors and resets; <code>reset-before-request</code> retries only requests whose headers were never sent upstream. Envoy will not retry a request that exceeded the route timeout, which includes all retries; a separate per-try timeout bounds each attempt.</p>
+<p>Why jitter at all, and why full jitter spreads a herd better than a fixed delay, is shown by simulation in <em>Calling LLM APIs at scale</em> (its backoff lesson). The lessons here concentrate on what is special about service-to-service calls: layers and budgets.</p>
+<aside><strong>Warn:</strong> <p>Configure retries in one place. A6 lets an application disable gRPC's retries entirely so that a wrapper library with its own retry loop does not stack on top. A gRPC retry policy plus an application loop plus a proxy retry is three layers, and lesson 10 shows what layers do under overload.</p></aside>
+<section><p><strong>Quiz:</strong> A service config sets <code>maxAttempts: 7</code>. How many attempts can a default gRPC client make for one call?</p><ol type="A"><li>7</li><li>8</li><li>5</li><li>6</li></ol><details><summary>Answer</summary><p><strong>5</strong>. A6 treats values above 5 as 5 without a validation error, because a service config can arrive through DNS and clients cap what it can ask for. maxAttempts counts the original attempt, so that is 1 try plus 4 retries.</p></details></section>
+<section><p><strong>Quiz:</strong> A call has a 300 ms deadline. Its first attempt fails with UNAVAILABLE at 250 ms, and the policy's first backoff is 80 to 120 ms. What does the application see?</p><ol type="A"><li>OK after a retry at about 350 ms</li><li>UNAVAILABLE immediately, because there is no time left</li><li>DEADLINE_EXCEEDED at 300 ms, with no second attempt reaching the server</li><li>A second attempt with a fresh 300 ms deadline</li></ol><details><summary>Answer</summary><p><strong>DEADLINE_EXCEEDED at 300 ms, with no second attempt reaching the server</strong>. The deadline applies across all attempts. The backoff would end at 330 to 370 ms, past the deadline, so the call fails with DEADLINE_EXCEEDED when the deadline passes. A retry never gets a fresh budget.</p></details></section>
+<p><a href="/courses/rpc-timeouts-retries-idempotency/8">← Which failures are safe to retry</a>  ·  <a href="/courses/rpc-timeouts-retries-idempotency/10">Retry storms: how retries multiply across layers →</a></p>
+</main></div>
+  </body>
+</html>

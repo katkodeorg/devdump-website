@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Shipping a kernel: autograd, torch.compile and custom ops (Triton kernels: block-level GPU programming, lesson 9) | DevDump</title>
+    <meta name="description" content="A kernel launched from a Python function works in eager PyTorch. A model needs more: gradients, torch.compile (which captures a model's graph and compiles it), maybe a CPU fallback or PyTorch's FLOP counter. PyTorch's recipe on user-defined Triton kernels starts small, with a sine kernel turned…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/triton-kernels/9" />
+    <meta property="og:title" content="Shipping a kernel: autograd, torch.compile and custom ops (Triton kernels: block-level GPU programming, lesson 9)" />
+    <meta property="og:description" content="A kernel launched from a Python function works in eager PyTorch. A model needs more: gradients, torch.compile (which captures a model's graph and compiles it), maybe a CPU fallback or PyTorch's FLOP counter. PyTorch's recipe on user-defined Triton kernels starts small, with a sine kernel turned…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/triton-kernels/9" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/triton-kernels.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Shipping a kernel: autograd, torch.compile and custom ops","url":"https://devdump.katkode.com/courses/triton-kernels/9","isPartOf":{"@type":"Course","name":"Triton kernels: block-level GPU programming","url":"https://devdump.katkode.com/courses/triton-kernels"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/triton-kernels.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/triton-kernels">Triton kernels: block-level GPU programming</a> · lesson 9 of 9</p><h1>Shipping a kernel: autograd, torch.compile and custom ops</h1>
+<p>A kernel launched from a Python function works in eager PyTorch. A model needs more: gradients, <code>torch.compile</code> (which captures a model's graph and compiles it), maybe a CPU fallback or PyTorch's FLOP counter. PyTorch's recipe on user-defined Triton kernels starts small, with a sine kernel turned into an operator <code>mylib::mysin</code>, and we will do the same with lesson 4's layer norm.</p>
+<p>The recipe compares three ways to integrate a kernel. A <strong>plain call</strong> inside a compiled function works: torch.compile traces into it. <strong><code>torch.library.custom_op</code></strong> makes an operator that torch.compile treats as opaque: it does not trace into it, and it does not support AOTInductor (ahead-of-time compilation of a whole model). <strong><code>torch.library.triton_op</code></strong> (added in PyTorch 2.6) defines an operator backed by Triton kernels that torch.compile does trace into, and that also works with subsystems such as FlopCounterMode, CPU fallbacks and tensor subclasses. For a kernel you ship, triton_op is the recipe's answer.</p>
+<figure><p><strong>Animation: One custom op, three consumers</strong></p><ol><li>triton_op registers ln_fwd as a PyTorch operator (also reachable as torch.ops.mylib.ln_fwd). Inside it, each kernel launch is wrapped with wrap_triton.</li><li>register_autograd attaches the backward. The backward may only use PyTorch ops or other triton_ops, so the two backward kernels live in their own op, ln_bwd.</li><li>Unlike torch.library.custom_op, which torch.compile treats as an opaque call, a triton_op is traced into, so the compiler sees the Triton kernels; the op also works with AOTInductor.</li></ol></figure>
+<figure><pre><code>import torch, triton
+from torch.library import triton_op, wrap_triton
+
+@triton_op(&quot;mylib::ln_fwd&quot;, mutates_args={})
+def ln_fwd(x: torch.Tensor, w: torch.Tensor, b: torch.Tensor,
+           eps: float) -&gt; tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    M, N = x.shape
+    y = torch.empty_like(x)
+    mean = torch.empty(M, dtype=torch.float32, device=x.device)
+    rstd = torch.empty(M, dtype=torch.float32, device=x.device)
+    BLOCK = triton.next_power_of_2(N)
+    wrap_triton(_layer_norm_fwd_fused)[(M,)](x, y, w, b, mean, rstd,
+                                              x.stride(0), N, eps, BLOCK_SIZE=BLOCK)
+    return y, mean, rstd
+
+@triton_op(&quot;mylib::ln_bwd&quot;, mutates_args={})
+def ln_bwd(dy: torch.Tensor, x: torch.Tensor, w: torch.Tensor, mean: torch.Tensor,
+           rstd: torch.Tensor) -&gt; tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    ...  # allocate locks and partial buffers, then
+    ...  # wrap_triton(_layer_norm_bwd_dx_fused)[(M,)](...) and wrap_triton(_layer_norm_bwd_dwdb)[grid](...)
+    return dx, dw, db
+
+def setup_context(ctx, inputs, output):
+    x, w, b, eps = inputs
+    y, mean, rstd = output
+    ctx.save_for_backward(x, w, mean, rstd)
+
+def backward(ctx, dy, dmean, drstd):
+    x, w, mean, rstd = ctx.saved_tensors
+    dx, dw, db = ln_bwd(dy, x, w, mean, rstd)   # a triton_op, not a raw kernel
+    return dx, dw, db, None                     # one gradient per input
+
+ln_fwd.register_autograd(backward, setup_context=setup_context)
+layer_norm = lambda x, w, b, eps=1e-5: ln_fwd(x, w, b, eps)[0]</code></pre><figcaption>Lesson 4's kernels as custom ops. Each op wraps its kernel launches with wrap_triton; the backward calls another triton_op.</figcaption></figure>
+<p>Three rules from the recipe. Wrap every kernel launch inside a triton_op with <code>wrap_triton</code>. Attach gradients with <code>register_autograd(backward, setup_context=...)</code>, which the recipe prefers to <code>torch.autograd.Function</code> because the latter has composability footguns with torch.compile. And keep the backward to PyTorch ops or other triton_ops: a raw Triton launch there is not allowed. For autotuned kernels, torch.compile honors only <code>configs</code>, <code>key</code>, <code>restore_value</code> and <code>reset_to_zero</code>, and <code>triton.heuristics</code> (a decorator that computes meta-parameters from the arguments instead of tuning them) must be applied before <code>triton.autotune</code>: write it below the <code>triton.autotune</code> decorator, directly above <code>triton.jit</code>.</p>
+<figure><pre><code>x = (-2.3 + 0.5 * torch.randn(1151, 8192, device=&quot;cuda&quot;, dtype=torch.float16)).requires_grad_()
+w = torch.rand(8192, device=&quot;cuda&quot;, dtype=torch.float16, requires_grad=True)
+b = torch.rand(8192, device=&quot;cuda&quot;, dtype=torch.float16, requires_grad=True)
+dy = 0.1 * torch.randn_like(x)
+
+y_tri = layer_norm(x, w, b)
+y_ref = torch.nn.functional.layer_norm(x, (8192,), w, b, 1e-5)
+g_tri = torch.autograd.grad(y_tri, (x, w, b), dy)
+g_ref = torch.autograd.grad(y_ref, (x, w, b), dy)
+torch.testing.assert_close(y_tri, y_ref, atol=1e-2, rtol=0)
+for a, r in zip(g_tri, g_ref):
+    torch.testing.assert_close(a, r, atol=1e-2, rtol=0)
+
+y_c = torch.compile(layer_norm, fullgraph=True)(x, w, b)   # traced, not a graph break
+ms = triton.testing.do_bench(lambda: layer_norm(x, w, b))
+print(&quot;forward GB/s:&quot;, 2 * x.numel() * x.element_size() * 1e-9 / (ms * 1e-3))</code></pre><figcaption>Correctness first, then speed. The shapes, input distribution and atol=1e-2 follow the layer-norm tutorial's own test.</figcaption></figure>
+<aside><strong>Warn:</strong> <p><a href="https://docs.pytorch.org/docs/stable/generated/torch.autograd.gradcheck.gradcheck.html">gradcheck</a> compares against finite differences, and its docs say the defaults are designed for double precision and will likely fail for lower precision. The tutorial's kernels compute in fp32, so compare the kernel's gradients with the reference op's autograd instead, as above, and gradcheck a float64 model of the math. A NumPy float64 model of the backward matches finite differences to 8.9e-10.</p></aside>
+<p>Then report bandwidth, not just a speedup. The layer-norm tutorial converts do_bench times to GB/s with $2 \times$ numel $\times$ element size for forward (read x, write y) and $3 \times$ for backward (read x and dy, write dx), ignoring the small w, b, mean and rstd. Compare that number with the GPU's bandwidth roof as in lesson 7: a kernel already near the roof will not get much faster, and one far below it has room.</p>
+<figure><p><strong>Animation: Layer norm backward, M = 4096, fp16: published GB/s</strong></p><ol><li>Short rows: the tutorial's Triton backward reaches 105.9 GB/s at N = 1024 against PyTorch's 372.4. Hand-written does not mean faster. From one build of the tutorial page; its GPU is not named.</li><li>Long rows: Triton pulls ahead between N = 5120 and 5632 and reaches 759.1 vs 560.1 GB/s at 8192 and 904.8 vs 588.8 at 15872. GB/s here counts reading x and dy and writing dx.</li></ol></figure>
+<p><strong>When not to write one.</strong> The tutorial's own table shows its backward losing to PyTorch at short rows, so measure on your shapes before switching. And if <code>torch.compile</code> already fuses your chain into one kernel (the kernel fusion course shows how to check with <code>TORCH_LOGS</code>), keep the compiler's kernel: it is maintained for you. Write a Triton op when you need something the compiler does not produce, such as lesson 4's two-stage gradient reduction or lesson 5's seed-only dropout. For searching configs beyond a short list, see kernel-autotuning.</p>
+<aside><strong>Key:</strong> <p>Ship a Triton kernel as a <code>torch.library.triton_op</code> with <code>register_autograd</code>, test its outputs and gradients against PyTorch's reference at its own precision, and report effective GB/s against the bandwidth roof.</p></aside>
+<section><p><strong>Quiz:</strong> You want torch.compile to see the Triton kernels inside your op, so it can optimize around them, and you need AOTInductor support. Which wrapper fits?</p><ol type="A"><li>torch.library.triton_op, because torch.compile traces into it and it supports AOTInductor</li><li>torch.library.custom_op, because it is supported in all fullgraph cases</li><li>torch.autograd.Function with the kernel launched in forward</li><li>No wrapper: torch.compile cannot handle user-written Triton kernels</li></ol><details><summary>Answer</summary><p><strong>torch.library.triton_op, because torch.compile traces into it and it supports AOTInductor</strong>. The PyTorch recipe's comparison table: custom_op is opaque to torch.compile and lacks AOTInductor support; triton_op is traced into and supports AOTInductor and subsystems like FlopCounterMode. A raw call also works with torch.compile but not with those subsystems.</p></details></section>
+<section><p><strong>Quiz:</strong> A teammate's register_autograd backward launches <code>_layer_norm_bwd_dx_fused[grid](...)</code> directly. What does the recipe say to change?</p><ol type="A"><li>Nothing, any Python code is allowed in backward</li><li>Replace register_autograd with torch.autograd.Function</li><li>Wrap the backward kernels in their own triton_op (with wrap_triton) and call that op from backward</li><li>Move the backward kernel into the forward op</li></ol><details><summary>Answer</summary><p><strong>Wrap the backward kernels in their own triton_op (with wrap_triton) and call that op from backward</strong>. The recipe states the backward must be a composition of PyTorch-understood operators, and that a backward calling Triton kernels needs those kernels wrapped in a triton_op too. That is why the example has a separate mylib::ln_bwd.</p></details></section>
+<p><a href="/courses/triton-kernels/8">← Debugging: the interpreter, device_print and the compiled IR</a>  </p>
+</main></div>
+  </body>
+</html>

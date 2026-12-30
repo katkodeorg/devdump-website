@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Load-balanced scheduling, plan and run, and CUDA graphs (FlashInfer: an attention engine for LLM serving, lesson 4) | DevDump</title>
+    <meta name="description" content="A decode batch rarely has equal lengths. A CTA (cooperative thread array) is CUDA's formal name for a thread block. If each request (or each query tile of a request) becomes one unit of work for one CTA, the longest request decides when the kernel ends while most SMs sit idle. Flash-Decoding's fix…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/flashinfer/4" />
+    <meta property="og:title" content="Load-balanced scheduling, plan and run, and CUDA graphs (FlashInfer: an attention engine for LLM serving, lesson 4)" />
+    <meta property="og:description" content="A decode batch rarely has equal lengths. A CTA (cooperative thread array) is CUDA's formal name for a thread block. If each request (or each query tile of a request) becomes one unit of work for one CTA, the longest request decides when the kernel ends while most SMs sit idle. Flash-Decoding's fix…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/flashinfer/4" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/flashinfer.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Load-balanced scheduling, plan and run, and CUDA graphs","url":"https://devdump.katkode.com/courses/flashinfer/4","isPartOf":{"@type":"Course","name":"FlashInfer: an attention engine for LLM serving","url":"https://devdump.katkode.com/courses/flashinfer"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/flashinfer.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/flashinfer">FlashInfer: an attention engine for LLM serving</a> · lesson 4 of 8</p><h1>Load-balanced scheduling, plan and run, and CUDA graphs</h1>
+<p>A decode batch rarely has equal lengths. A CTA (cooperative thread array) is CUDA's formal name for a thread block. If each request (or each query tile of a request) becomes one unit of work for one CTA, the longest request decides when the kernel ends while most SMs sit idle. Flash-Decoding's fix is to split long KV sequences into chunks processed in parallel and merged afterwards; that merge is exactly the merge operator from lesson 3.</p>
+<p>FlashInfer's scheduler (Algorithm 1 in the paper) is inspired by Stream-K, a matrix-multiply scheme that launches a fixed number of long-lived thread blocks and gives each an equal share of the total inner-loop work, even when that splits one output tile between two blocks whose partial sums are combined afterwards. FlashInfer applies the same even split to KV length: it decides the chunk size and the assignment of chunks to CTAs from this step's lengths.</p>
+<p>The algorithm, with query tile size $T_q$ and a fixed number of CTAs:</p>
+<ol><li>Give each work tile a cost $\alpha\, l_q + \beta\, l_{kv}$, where $l_q$ and $l_{kv}$ are its query and KV lengths and the weights $\alpha$, $\beta$ say how expensive one query token and one KV token are. In the shipping scheduler source the cost function is <code>2 * qo_len + kv_len</code>.</li><li>Compute a maximum KV chunk size $L_{kv}$: the total KV work (each request's number of query tiles times its KV length, summed) divided by the number of CTAs and rounded up, the share each CTA would get if work split perfectly. Cut every query tile's KV into chunks of at most $L_{kv}$.</li><li>Sort chunks by length, longest first.</li><li>Repeatedly give the next chunk to the CTA with the least accumulated cost (a min-heap).</li></ol>
+<figure><pre><code class="language-latex">L_{kv} = \left\lceil \frac{\sum_i \lceil l_{qo}(i)/T_q\rceil \cdot l_{kv}(i)}{\#\text{CTA}} \right\rceil</code></pre><figcaption>Total KV work divided evenly over the CTAs. Toy decode batch: lengths 3000, 200, 400, 150, 1200, 250, so the sum is 5200; with 4 CTAs and $T_q = 1$, $L_{kv} = 1300$. This is Algorithm 1 as in the paper; the shipping persistent scheduler also rounds the limit up (to a multiple of 256).</figcaption></figure>
+<p>Where does the number of CTAs come from? The planner sizes the grid from the GPU it runs on, using <code>cudaDeviceGetAttribute</code> for the SM count. In the current source (scheduler.cuh at commit <code>e2d163f</code>), the decode planner multiplies the SM count by how many CTAs of that kernel fit on one SM, a number it asks from CUDA's occupancy calculator (<code>cudaOccupancyMaxActiveBlocksPerMultiprocessor</code>). The prefill planner and the persistent planner use 2 CTAs per SM (the persistent one uses 1 for head dimension 256 or more). On a 108-SM A100 that is 216 CTAs. $L_{kv}$ is then computed against that number, so the same batch is cut into longer chunks on a smaller GPU.</p>
+<figure><p><strong>Animation: 4 CTAs, skewed decode batch (cost = 2 + kv_len)</strong></p><ol><li>Naive: one work item per request, handed to whichever CTA frees up first. Request 0 (3000 tokens) keeps CTA 0 busy until 3002 while the others finish by 1354. Utilization is only 43%.</li><li>FlashInfer plan: request 0 is cut into chunks of 1300, 1300 and 400. Sorted longest first and given to the least-loaded CTA, everything finishes at 1354: 2.2x faster, 96% utilization (simplified cost model).</li><li>Request 0's three chunks produced three partial states (O, LSE) in the workspace. A contraction step merges them with the merge operator; requests that were not split write straight to the output. The merge duration is not to scale.</li></ol></figure>
+<p>Two details make this production-safe. First, <strong>determinism</strong>: Stream-K style kernels often combine partial results with atomic adds, whose order varies run to run; floating-point addition is not associative, so the sum can differ in its last bits. FlashInfer deliberately uses no atomics; the plan fixes which partials merge in which order, so the same batch gives identical outputs run after run. Second, the <strong>writethrough</strong> optimization (Appendix D.2): only requests longer than total KV divided by #CTA get split, and the rest skip the workspace entirely.</p>
+<section><p><strong>Predict:</strong> Every request in the batch has the same KV length, and the batch has exactly as many requests as CTAs. What speedup does the balanced scheduler give over one-CTA-per-request?</p><details><summary>Answer</summary><p>Essentially none. $L_{kv}$ equals each request's length, nothing is split, and each CTA gets one equal item: the same schedule as the naive one. This matches the paper's kernel benchmarks, where FlashInfer's advantage over FlashAttention showed up mainly for <strong>uniform and skewed</strong> length distributions rather than constant ones.</p></details></section>
+<p>Now the API. Every attention wrapper splits its work into two calls, an <strong>inspector-executor</strong> pattern the paper borrows from irregular parallel computing: an inspector examines the irregular structure (here the lengths and page indices) once to build a schedule, and an executor runs the computation from that schedule.</p>
+<ul><li><code>plan(...)</code> runs on the CPU once per generation step. It takes the page-table arrays and head configuration, runs the scheduler, writes the plan into a pinned host buffer (page-locked CPU memory that the GPU can copy from directly, without waiting on the CPU), and issues one <code>cudaMemcpyAsync</code>, an asynchronous CPU-to-GPU copy, into the GPU workspace.</li><li><code>run(q, kv_cache)</code> launches the kernels. Because every layer with the same attention configuration sees the same lengths, one plan serves all of them (models that interleave sliding-window and full-attention layers need one plan per layer type).</li></ul>
+<p>Engines run each decode step as a <strong>CUDA graph</strong>. A decode step launches dozens to hundreds of short kernels, and launching each one from the CPU costs a few microseconds. A CUDA graph records the whole sequence of launches once (capture) and then replays it with a single CPU call. The catch: capture freezes every kernel's arguments, pointers and grid size (the number of thread blocks launched).</p>
+<figure><p><strong>Animation: One decode step with plan, run and a captured CUDA graph</strong></p><ol><li>The engine updates its page table (new tokens, maybe new pages) and calls plan with kv_indptr, kv_indices and kv_last_page_len.</li><li>The work lists and the partial-to-final reduction map are copied asynchronously into fixed regions of the workspace. Their addresses never change between steps.</li><li>The engine replays a CUDA graph that contains run() for all layers. The graph was captured once; the kernels have a fixed grid and fixed pointers, and simply read the new plan from the workspace.</li><li>Next step: lengths change, so plan runs again on the CPU. Nothing is recaptured; plan itself is never inside the graph.</li></ol></figure>
+<p>Why does this fit CUDA graphs, which freeze kernel arguments and grid sizes at capture? The paper's answer: both the attention and the contraction stage are <strong>persistent kernels</strong> (a fixed set of long-lived thread blocks that loop over a work list) whose grid size is fixed (by default a small multiple of the SM count), and each workspace section sits at a fixed offset sized for the worst case. Appendix D.3 bounds the partial-output section: at most $2 \cdot \#\text{CTA}$ partial tiles ever need merging, whatever the lengths.</p>
+<p>Why at most twice the CTA count, step by step, with the toy batch ($L_{kv} = 1300$, 4 CTAs, total KV 5200):</p>
+<ol><li>Only work longer than $L_{kv}$ is split. In the toy, only request 0 (3000 tokens) qualifies.</li><li>A piece of length $l$ is cut into $\lceil l/L_{kv} \rceil \le l/L_{kv} + 1$ chunks. Request 0: $3000/1300 = 2.31$, so 3 chunks.</li><li>Summed over all split pieces, the $l/L_{kv}$ parts are at most total KV divided by $L_{kv}$, which is at most #CTA because $L_{kv}$ was chosen as total over #CTA, rounded up. Toy: $3000/1300 = 2.31 \le 4$.</li><li>Every split piece is longer than $L_{kv}$, so fewer than #CTA pieces can exist, and the &quot;+1&quot; terms add fewer than #CTA more. Toy: one piece, so +1.</li><li>Total partial tiles: below #CTA + #CTA. Toy: 3, well under 8.</li></ol>
+<p>Each partial tile holds $T_q$ query rows for each of $H_{qo}$ query heads, and each row stores a $D$-element output ($D$ is the head dimension) plus its LSE:</p>
+<figure><pre><code class="language-latex">\text{partials} \le 2\cdot\#\text{CTA}\cdot T_q \cdot H_{qo}\cdot (D+1)</code></pre><figcaption>$D+1$ holds the output vector plus its LSE. Example: 128 CTAs, $T_q = 16$, 32 heads, $D = 128$ gives $2 \cdot 128 \cdot 16 \cdot 32 \cdot 129 = 16{,}908{,}288$ values.</figcaption></figure>
+<figure><pre><code>workspace = torch.zeros(128 * 1024 * 1024, dtype=torch.uint8, device=&quot;cuda:0&quot;)
+decode = flashinfer.BatchDecodeWithPagedKVCacheWrapper(workspace, &quot;NHD&quot;)
+
+# once per generation step (CPU side)
+decode.plan(kv_page_indptr, kv_page_indices, kv_last_page_len,
+            num_qo_heads, num_kv_heads, head_dim, page_size,
+            pos_encoding_mode=&quot;NONE&quot;, data_type=torch.float16)
+
+# once per layer, reusing the same plan
+for i in range(num_layers):
+    o = decode.run(q[i], kv_cache_at_layer[i])   # [batch, num_qo_heads, head_dim]</code></pre><figcaption>Adapted from the BatchDecodeWithPagedKVCacheWrapper example in the FlashInfer docs (128 MB is the recommended workspace size). BatchPrefillWithPagedKVCacheWrapper adds qo_indptr and a causal flag.</figcaption></figure>
+<p><strong>Build it yourself.</strong> The pieces so far fit in 40 lines of NumPy, which runs on any CPU. The script below fills a 16-page pool for the 3 requests from lesson 2 (lengths 10, 3, 7, page size 4) on randomly chosen pages, builds <code>kv_indptr</code>, <code>kv_indices</code> and <code>kv_last_page_len</code>, and checks that attention computed through the page table matches attention over the original contiguous K and V. Then it does what the scheduler does to a long request: it splits request 0 into pages 0 to 1 (tokens 0 to 7) and page 2 (tokens 8 and 9), computes each part's attention state, and merges them with the stable formula from lesson 3.</p>
+<figure><pre><code>import numpy as np
+rng = np.random.default_rng(0)
+P, H, D, lens = 4, 2, 8, [10, 3, 7]  # page size, heads, dim
+kv = [rng.standard_normal((2, n, H, D)) for n in lens]  # truth
+free = list(rng.permutation(16))
+pages = [[int(free.pop()) for _ in range(-(-n // P))] for n in lens]
+indptr = np.cumsum([0] + [len(p) for p in pages])
+indices = np.concatenate(pages)
+last = [(n - 1) % P + 1 for n in lens]
+pool = np.zeros((16, 2, P, H, D))  # page, K/V, slot, head, dim
+for r, n in enumerate(lens):
+    for t in range(n):
+        pool[indices[indptr[r] + t // P], :, t % P] = kv[r][:, t]
+print(indptr, indices, last)
+
+def gather(r, a=0, b=None):  # request r, pages a..b
+    ids = indices[indptr[r]:indptr[r + 1]][a:b]
+    n = (len(ids) - 1) * P + (last[r] if b is None else P)
+    x = pool[ids].transpose(1, 0, 2, 3, 4).reshape(2, -1, H, D)
+    return x[0, :n], x[1, :n]
+
+def attend(q, K, V):  # gives (O, LSE)
+    s = np.einsum(&quot;hd,nhd-&gt;hn&quot;, q, K) / np.sqrt(D)
+    m = s.max(1)
+    lse = m + np.log(np.exp(s - m[:, None]).sum(1))
+    return np.einsum(&quot;hn,nhd-&gt;hd&quot;, np.exp(s - lse[:, None]), V), lse
+
+def merge(oa, sa, ob, sb):  # stable
+    m = np.maximum(sa, sb)
+    wa, wb = np.exp(sa - m)[:, None], np.exp(sb - m)[:, None]
+    return (wa * oa + wb * ob) / (wa + wb), m + np.log(wa + wb)[:, 0]
+
+q = rng.standard_normal((3, H, D))
+for r in range(3):
+    print(r, np.allclose(attend(q[r], *gather(r))[0], attend(q[r], *kv[r])[0]))
+o_m, s_m = merge(*attend(q[0], *gather(0, 0, 2)), *attend(q[0], *gather(0, 2)))
+o, s = attend(q[0], *kv[0])
+print(&quot;merged == full:&quot;, np.allclose(o_m, o), np.allclose(s_m, s))</code></pre><figcaption>Runs on CPU (NumPy, one thread). Real output: [0 3 4 6] [ 9 12  7  0  4 11] [2, 3, 3], then 0 True, 1 True, 2 True, then merged == full: True True. The pages differ from lesson 2's because these were drawn at random.</figcaption></figure>
+<figure><pre><code># Same check on a GPU with real FlashInfer calls (needs an NVIDIA GPU).
+import torch, flashinfer
+P, H, D, dev = 4, 2, 128, &quot;cuda&quot;
+i32 = dict(dtype=torch.int32, device=dev)
+cache = torch.randn(16, 2, P, H, D, dtype=torch.float16, device=dev)  # NHD
+q = torch.randn(3, H, D, dtype=torch.float16, device=dev)
+pages = torch.tensor([9, 12, 7, 0, 4, 11], **i32)
+ws = [torch.empty(128 &lt;&lt; 20, dtype=torch.uint8, device=dev) for _ in range(2)]
+w = flashinfer.BatchDecodeWithPagedKVCacheWrapper(ws[0], &quot;NHD&quot;)
+w.plan(torch.tensor([0, 3, 4, 6], **i32), pages, torch.tensor([2, 3, 3], **i32),
+       H, H, D, P, q_data_type=torch.float16)
+o, lse = w.run(q, cache, return_lse=True)
+kv = cache[pages[:3].long()].transpose(0, 1).reshape(2, -1, H, D)[:, :10].float()
+s = torch.einsum(&quot;hd,nhd-&gt;hn&quot;, q[0].float(), kv[0]) / D ** 0.5
+ref = torch.einsum(&quot;hn,nhd-&gt;hd&quot;, s.softmax(-1), kv[1])
+print(torch.allclose(o[0].float(), ref, atol=2e-3))
+# request 0 as two pieces: pages [9, 12] (full) and [7] (2 tokens)
+w2 = flashinfer.BatchDecodeWithPagedKVCacheWrapper(ws[1], &quot;NHD&quot;)
+w2.plan(torch.tensor([0, 2, 3], **i32), pages[:3], torch.tensor([4, 2], **i32),
+        H, H, D, P, q_data_type=torch.float16)
+o2, lse2 = w2.run(q[[0, 0]], cache, return_lse=True)
+om, _ = flashinfer.merge_state(o2[:1], lse2[:1], o2[1:], lse2[1:])
+print(torch.allclose(om[0], o[0], atol=2e-3))</code></pre><figcaption>It needs an NVIDIA GPU, so no output is shown. Calls follow the FlashInfer docs: plan(indptr, indices, last_page_len, num_qo_heads, num_kv_heads, head_dim, page_size), run(..., return_lse=True), merge_state(v_a, s_a, v_b, s_b). Both LSEs come from FlashInfer, so their bases match.</figcaption></figure>
+<aside><strong>Warn:</strong> <p>The docs state that <code>plan()</code> cannot be used inside a CUDA graph or <code>torch.compile</code> (PyTorch's model compiler). With <code>use_cuda_graph=True</code> the wrapper uses caller-provided index buffers and the batch size must stay fixed for its lifetime, so engines capture one graph per batch-size bucket (a fixed menu of sizes, smaller batches padded up). For decode output that is bit-for-bit the same whatever else is in the batch, the docs point to <code>fixed_split_size</code> or <code>disable_split_kv</code>.</p></aside>
+<section><p><strong>Quiz:</strong> An engine calls plan() before every layer's run() in a 32-layer model. What is wrong?</p><ol type="A"><li>Nothing, plan must precede every run</li><li>plan() must be called only once at startup</li><li>run() will use the wrong KV pages</li><li>It repeats identical CPU scheduling 32 times per step, since all layers share the same lengths</li></ol><details><summary>Answer</summary><p><strong>It repeats identical CPU scheduling 32 times per step, since all layers share the same lengths</strong>. The plan depends only on the sequence lengths and page arrays, which are the same for every layer in a step. The docs and paper design plan for reuse across all layers; calling it per layer adds CPU overhead to every step. Calling it only at startup is also wrong, because lengths change every step.</p></details></section>
+<section><p><strong>Quiz:</strong> Why does FlashInfer's split-KV reduction avoid atomic adds, unlike some Stream-K implementations?</p><ol type="A"><li>Atomics are not available on Hopper</li><li>Atomic accumulation order varies between runs, so outputs would not be deterministic</li><li>Atomics would use too much workspace</li><li>LSE values cannot be added</li></ol><details><summary>Answer</summary><p><strong>Atomic accumulation order varies between runs, so outputs would not be deterministic</strong>. The paper says LLM serving requires deterministic outputs, so it dropped Stream-K's atomic aggregation. The plan fixes a reduction map, and the contraction kernel merges partial states in the same order every time the same lengths appear.</p></details></section>
+<p><a href="/courses/flashinfer/3">← Attention states, cascade attention and composable formats</a>  ·  <a href="/courses/flashinfer/5">Prefill and decode in one launch: POD and persistent batches →</a></p>
+</main></div>
+  </body>
+</html>

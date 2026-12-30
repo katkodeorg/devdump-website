@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Concurrency inside a task: join!, select! and cancellation safety (Async runtimes (Tokio) and coroutines, lesson 8) | DevDump</title>
+    <meta name="description" content="There are two ways to run futures at the same time. tokio::spawn makes separate tasks: the scheduler runs them independently, possibly in parallel on different workers. tokio::join!(a, b) and tokio::select! keep one task that polls several child futures itself. The select! docs spell out the…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/async-runtimes-coroutines/8" />
+    <meta property="og:title" content="Concurrency inside a task: join!, select! and cancellation safety (Async runtimes (Tokio) and coroutines, lesson 8)" />
+    <meta property="og:description" content="There are two ways to run futures at the same time. tokio::spawn makes separate tasks: the scheduler runs them independently, possibly in parallel on different workers. tokio::join!(a, b) and tokio::select! keep one task that polls several child futures itself. The select! docs spell out the…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/async-runtimes-coroutines/8" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/async-runtimes-coroutines.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Concurrency inside a task: join!, select! and cancellation safety","url":"https://devdump.katkode.com/courses/async-runtimes-coroutines/8","isPartOf":{"@type":"Course","name":"Async runtimes (Tokio) and coroutines","url":"https://devdump.katkode.com/courses/async-runtimes-coroutines"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/async-runtimes-coroutines.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/async-runtimes-coroutines">Async runtimes (Tokio) and coroutines</a> · lesson 8 of 9</p><h1>Concurrency inside a task: join!, select! and cancellation safety</h1>
+<p>There are two ways to run futures at the same time. <code>tokio::spawn</code> makes separate tasks: the scheduler runs them independently, possibly in parallel on different workers. <code>tokio::join!(a, b)</code> and <code>tokio::select!</code> keep <strong>one task</strong> that polls several child futures itself. The <a href="https://docs.rs/tokio/latest/tokio/macro.select.html">select! docs</a> spell out the consequence: the branches run concurrently but not in parallel, on the same thread, so if one branch blocks the thread, none of the others can continue. For parallelism, spawn each future and join or select on the JoinHandles. The difference is easy to see by logging every poll.</p>
+<figure><pre><code>// logged(name, t, f) wraps f and prints every poll: time, thread, result.
+tokio::join!(logged(&quot;a&quot;, t, work(10)), logged(&quot;b&quot;, t, work(30)));
+let ha = tokio::spawn(logged(&quot;a&quot;, t, work(10)));   // work(ms) = sleep(ms)
+let hb = tokio::spawn(logged(&quot;b&quot;, t, work(30)));
+
+join!: a sleeps 10 ms, b sleeps 30 ms
+  0.1 ms  a poll 1 on ThreadId(1) -&gt; Pending
+  0.1 ms  b poll 1 on ThreadId(1) -&gt; Pending
+ 12.5 ms  b poll 2 on ThreadId(1) -&gt; Pending
+ 12.5 ms  a poll 2 on ThreadId(1) -&gt; Ready
+ 33.5 ms  b poll 3 on ThreadId(1) -&gt; Ready
+spawn: same two futures as separate tasks
+  0.0 ms  a poll 1 on ThreadId(3) -&gt; Pending
+  0.1 ms  b poll 1 on ThreadId(4) -&gt; Pending
+ 13.0 ms  a poll 2 on ThreadId(2) -&gt; Ready
+ 32.9 ms  b poll 2 on ThreadId(2) -&gt; Ready</code></pre><figcaption>Measured with Tokio 1.54.1, multi-thread runtime with 4 workers. Timers fire a few ms late in this run.</figcaption></figure>
+<figure><p><strong>Animation: join! versus spawn: who polls what, on which thread</strong></p><ol><li>From the measured run. Under join! one task polls both children, all on thread 1 (the main thread, where #[tokio::main] runs its top-level future). Both start and return Pending.</li><li>a's timer fires and wakes the one task. join! polls both children again: a is Ready, and b gets a poll at 12.5 ms that only returns Pending, a spurious poll from b's point of view.</li><li>Spawned, each future is its own task: first polled on threads 3 and 4, then resumed on thread 2. Each is polled only when its own timer fires, and the task moved between threads.</li></ol></figure>
+<p>Two lessons from that log. Under join!, a's wake woke the whole task, and join! polled <strong>both</strong> children: b got a poll it did not need, which lesson 3 said every future must tolerate. And the spawned futures really did move between threads (a went from thread 3 to thread 2), which is why lesson 6 insisted on Send.</p>
+<p><code>select!</code> waits on several branches and returns when the <strong>first</strong> one completes; the docs say it then cancels the remaining branches, which means their futures are dropped. By default it picks a random branch to poll first, for fairness when several are always ready; <code>biased;</code> polls them top to bottom instead.</p>
+<p>What does cancellation do to a future? Dropping it, or calling <code>abort</code> on a task's <code>JoinHandle</code> (the handle <code>tokio::spawn</code> returns), stops it at the <code>.await</code> where it is suspended and runs the destructors of its live locals; it never resumes. That is cheap and clean, but code after that await simply does not run, so a step like &quot;write the record, then update the index&quot; split across two awaits can be cut in half, and Rust has no async destructor that could finish it, so make such steps idempotent or move them into their own spawned task. A <code>spawn_blocking</code> closure that has started cannot be aborted at all, because it has no await points. In a select! loop this dropping happens to every losing branch, on every iteration.</p>
+<p>Hence <strong>cancellation safety</strong>, defined in the select! docs: if a future has not completed, it must be a no-op to drop it and create it again. The docs list, among others:</p>
+<ul><li><strong>safe</strong>: <code>mpsc::Receiver::recv</code>, <code>broadcast::Receiver::recv</code>, <code>TcpListener::accept</code>, <code>AsyncReadExt::read</code> and <code>read_buf</code>, <code>AsyncWriteExt::write</code>, <code>StreamExt::next</code>;</li><li><strong>not safe, can lose data</strong>: <code>read_exact</code>, <code>read_to_end</code>, <code>read_to_string</code>, <code>write_all</code>;</li><li><strong>not safe, lose their place in a fair queue</strong>: <code>Mutex::lock</code>, <code>RwLock::read</code> and <code>write</code>, <code>Semaphore::acquire</code>, <code>Notify::notified</code>.</li></ul>
+<p>The rule of thumb from the same docs: cancellation always happens at an <code>.await</code>, so check whether your function is still correct if it is restarted while waiting at any of them.</p>
+<figure><pre><code>let mut tick = interval(Duration::from_millis(20));
+let mut buf = [0u8; 8];
+loop {
+    tokio::select! {
+        r = rx.read_exact(&amp;mut buf) =&gt; { r?; records.push(buf); }
+        _ = tick.tick() =&gt; { /* send a heartbeat, check a flag ... */ }
+    }
+}
+// The writer sends AAAA, waits 30 ms, sends BBBB and CCCC together,
+// waits 30 ms, sends DDDD (current-thread runtime).</code></pre><figcaption>A record reader with a periodic tick in the same loop. Each iteration creates a fresh read_exact future.</figcaption></figure>
+<section><p><strong>Predict:</strong> The tick fires every 20 ms, the halves arrive 30 ms apart, so the tick often wins while read_exact holds half a record. What does the reader end up with?</p><details><summary>Answer</summary><p>We ran it 5 times and got the same result each time: <strong>one record, <code>BBBBCCCC</code>, then an <code>early eof</code> error.</strong> Each time the tick won, the read_exact future was dropped together with the 4 bytes it had already taken from the stream. AAAA was lost; the next read started mid-record and glued BBBB to CCCC; the last read got DDDD and then hit the end of the stream. Nothing reported the loss until the stream ended, and on a long-lived connection it would simply be misframed data.</p></details></section>
+<figure><pre><code>loop {
+    let read = rx.read_exact(&amp;mut buf);
+    tokio::pin!(read);                    // one future per record
+    loop {
+        tokio::select! {
+            r = &amp;mut read =&gt; { r?; break; } // poll it, never drop it early
+            _ = tick.tick() =&gt; { /* heartbeat */ }
+        }
+    }
+    records.push(buf);
+}
+
+// Output in 5 of 5 runs: records = [&quot;AAAABBBB&quot;, &quot;CCCCDDDD&quot;]</code></pre><figcaption>The fix: create the read once per record, pin it, and poll it through &amp;mut inside the loop, so a lost race no longer drops it.</figcaption></figure>
+<p>The other fix is to move the reading into its own task that sends complete records over an mpsc channel, whose <code>recv</code> is cancellation safe. <a href="https://docs.rs/tokio/latest/tokio/time/fn.timeout.html">timeout</a> is the same race in disguise: a select between your future and a <code>Sleep</code>. On expiry it returns an error and the future is cancelled, so <code>timeout(d, sock.read_exact(&amp;mut buf))</code> can lose a partial record. Cancelling something unsafe is not always wrong: the docs point out that at shutdown you probably do not care about half-read data.</p>
+<p>Spawned tasks need managing too. A <a href="https://docs.rs/tokio/latest/tokio/task/struct.JoinHandle.html">JoinHandle</a> <strong>detaches</strong> its task when dropped: the task keeps running and its output is thrown away. <code>abort()</code> cancels it, and a panic inside the task is caught by Tokio and comes back as a <code>JoinError</code> when you await the handle. A <a href="https://docs.rs/tokio/latest/tokio/task/struct.JoinSet.html">JoinSet</a> holds a group of tasks and returns their results in completion order through <code>join_next</code>. Dropping the set aborts every task still in it, which ties the group's lifetime to one scope.</p>
+<figure><pre><code>let mut set = JoinSet::new();
+for ms in [30u64, 10, 20] {
+    set.spawn(async move { sleep(Duration::from_millis(ms)).await; ms });
+}
+set.spawn(async { panic!(&quot;boom&quot;) });
+let slow = set.spawn(async { sleep(Duration::from_secs(60)).await; 60 });
+slow.abort();                                     // an AbortHandle
+while let Some(res) = set.join_next().await {
+    match res {
+        Ok(ms) =&gt; println!(&quot;finished: {ms} ms task&quot;),
+        Err(e) if e.is_panic() =&gt; println!(&quot;JoinError: task panicked&quot;),
+        Err(e) if e.is_cancelled() =&gt; println!(&quot;JoinError: task was aborted&quot;),
+        Err(e) =&gt; println!(&quot;other: {e}&quot;),
+    }
+}
+
+JoinError: task was aborted
+JoinError: task panicked
+finished: 10 ms task
+finished: 20 ms task
+finished: 30 ms task</code></pre><figcaption>Real output (the panic message Tokio prints to stderr is left out). Results arrive in completion order, not spawn order; the aborted and the panicking task come back as JoinErrors.</figcaption></figure>
+<p>Shutting down a whole service gracefully has three parts in the Tokio guide on <a href="https://tokio.rs/tokio/topics/shutdown">graceful shutdown</a>: decide when (for example on <code>tokio::signal::ctrl_c</code>), tell every task, and wait for them. To tell, use tokio-util's <code>CancellationToken</code>: clones share one state, <code>cancel()</code> resolves every <code>cancelled()</code> future, and a child token is cancelled with its parent but not the other way round. To wait, use a <code>TaskTracker</code>: after <code>close()</code>, <code>wait()</code> resolves once every tracked task has exited.</p>
+<figure><pre><code>let token = CancellationToken::new();          // tokio-util
+let tracker = TaskTracker::new();
+for id in 0..3u64 {
+    let token = token.clone();
+    tracker.spawn(async move {
+        let mut done = 0;
+        loop {
+            tokio::select! {
+                _ = token.cancelled() =&gt; break,
+                _ = sleep(Duration::from_millis(10 * (id + 1))) =&gt; done += 1,
+            }
+        }
+        sleep(Duration::from_millis(5)).await;    // finish in-flight work
+        println!(&quot;worker {id} stopped after {done} jobs&quot;);
+    });
+}
+sleep(Duration::from_millis(65)).await;          // stands in for ctrl_c()
+token.cancel();
+tracker.close();
+match timeout(Duration::from_secs(1), tracker.wait()).await {
+    Ok(()) =&gt; println!(&quot;all workers drained&quot;),
+    Err(_) =&gt; println!(&quot;deadline hit, exiting anyway&quot;),
+}
+
+worker 1 stopped after 3 jobs
+worker 2 stopped after 2 jobs
+worker 0 stopped after 5 jobs
+all workers drained</code></pre><figcaption>Real output (Tokio 1.54.1, tokio-util 0.7). Worker 0 did 5 jobs rather than 65 / 10 = 6 because its 10 ms sleeps overshoot slightly.</figcaption></figure>
+<figure><p><strong>Animation: Graceful shutdown: decide, tell, wait</strong></p><ol><li>main spawns the workers through the tracker, and each worker gets a clone of the token. All clones share one cancellation state.</li><li>Decide, then tell: a signal arrives (ctrl_c in a real service) and main calls cancel(), which resolves every cancelled() future at once.</li><li>React: in each worker's select! loop the cancelled branch wins, so the job branch is dropped. Workers finish in-flight work and return.</li><li>Wait: close() then wait() resolves once every tracked task has exited. Wrapping it in timeout means one stuck task cannot keep the process alive forever.</li></ol></figure>
+<section><p><strong>Quiz:</strong> Which select! loop can silently lose data when the other branch wins?</p><ol type="A"><li><code>msg = rx.recv() =&gt; handle(msg), _ = token.cancelled() =&gt; break</code></li><li><code>n = sock.read(&amp;mut buf) =&gt; use_bytes(n), _ = tick.tick() =&gt; beat()</code></li><li><code>r = sock.read_exact(&amp;mut hdr) =&gt; parse(hdr), _ = tick.tick() =&gt; beat()</code></li><li>None of them: select! lets a started branch finish before cancelling it</li></ol><details><summary>Answer</summary><p><strong><code>r = sock.read_exact(&amp;mut hdr) =&gt; parse(hdr), _ = tick.tick() =&gt; beat()</code></strong>. mpsc recv and AsyncReadExt::read are listed as cancellation safe: if dropped, recv loses no message and read has either copied bytes into buf (and completed) or taken nothing. read_exact may have consumed part of the header when the tick wins, and those bytes vanish with the dropped future. select! never waits for losing branches; it drops them.</p></details></section>
+<section><p><strong>Quiz:</strong> A request handler spawns a task to write an audit log entry and immediately drops the JoinHandle. What happens to the task?</p><ol type="A"><li>It keeps running to completion; only its output is discarded</li><li>It is aborted at its next await</li><li>It panics with a JoinError</li><li>It pauses until someone awaits a clone of the handle</li></ol><details><summary>Answer</summary><p><strong>It keeps running to completion; only its output is discarded</strong>. The JoinHandle docs: a JoinHandle detaches the associated task when it is dropped, so the task continues running in the background. A JoinSet, by contrast, aborts its tasks when it is dropped. If the audit write must finish before shutdown, track it, for example with a TaskTracker.</p></details></section>
+<aside><strong>Warn:</strong> <p>Every select! loop is a cancellation point for every branch that loses. Before putting a future in one, ask: if this is dropped at its await and created again, is anything lost? If yes, pin it outside the loop or move it into its own task.</p></aside>
+<p><a href="/courses/async-runtimes-coroutines/7">← Cooperative scheduling: blocking, budgets and finding the blocker</a>  ·  <a href="/courses/async-runtimes-coroutines/9">Other answers: goroutines, virtual threads and completion-based I/O →</a></p>
+</main></div>
+  </body>
+</html>

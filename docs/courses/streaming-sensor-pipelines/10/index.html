@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>End-to-end exactly-once: transactional sinks and deduplication (Streaming sensor pipelines: event time, watermarks, online filters, lesson 10) | DevDump</title>
+    <meta name="description" content="Lesson 2 showed MQTT QoS 1 delivering a reading twice, lesson 4 showed a window firing twice, and lesson 9's rollups assume each reading is counted once. This lesson recalls what Kafka and Flink promise, then focuses on what they cannot fix: duplicates created before the pipeline's guarantees…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/streaming-sensor-pipelines/10" />
+    <meta property="og:title" content="End-to-end exactly-once: transactional sinks and deduplication (Streaming sensor pipelines: event time, watermarks, online filters, lesson 10)" />
+    <meta property="og:description" content="Lesson 2 showed MQTT QoS 1 delivering a reading twice, lesson 4 showed a window firing twice, and lesson 9's rollups assume each reading is counted once. This lesson recalls what Kafka and Flink promise, then focuses on what they cannot fix: duplicates created before the pipeline's guarantees…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/streaming-sensor-pipelines/10" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/streaming-sensor-pipelines.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"End-to-end exactly-once: transactional sinks and deduplication","url":"https://devdump.katkode.com/courses/streaming-sensor-pipelines/10","isPartOf":{"@type":"Course","name":"Streaming sensor pipelines: event time, watermarks, online filters","url":"https://devdump.katkode.com/courses/streaming-sensor-pipelines"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/streaming-sensor-pipelines.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/streaming-sensor-pipelines">Streaming sensor pipelines: event time, watermarks, online filters</a> · lesson 10 of 11</p><h1>End-to-end exactly-once: transactional sinks and deduplication</h1>
+<p>Lesson 2 showed MQTT QoS 1 delivering a reading twice, lesson 4 showed a window firing twice, and lesson 9's rollups assume each reading is counted once. This lesson recalls what Kafka and Flink promise, then focuses on what they cannot fix: duplicates created before the pipeline's guarantees begin, and which guarantee each hop of a sensor pipeline has.</p>
+<p>The vocabulary, from Kafka's design docs: <strong>at most once</strong> (commit the read position, then process: may lose), <strong>at least once</strong> (process, then commit: may redeliver; Kafka's default) and <strong>exactly once</strong>, meaning each record's <em>effect</em> happens once. Inside Kafka that comes from the <strong>idempotent producer</strong> (the broker drops a producer's own retried duplicates) and <strong>transactions</strong>, which make output records and the consumer's new offsets visible together; readers must set <code>isolation.level=read_committed</code>. Inside Flink it comes from <strong>checkpoints</strong>: snapshots of all operator state plus source offsets, restored with a rewind after a failure, so state reflects each reading once. The <em>Stream processing: logs, Kafka, Flink and exactly-once</em> course explains this machinery step by step.</p>
+<p>Effects <em>outside</em> Flink, such as rows in a database, are another matter. The operator that writes results out is the <strong>sink</strong>. An <strong>upsert</strong> (update or insert) writes a row by key, replacing any existing row with the same key.</p>
+<figure><p><strong>Animation: Crash and replay: at-least-once vs exactly-once output</strong></p><ol><li>The job reads sensor records from offset 40 and checkpoints its state together with the source offset.</li><li>It reads 50-59, fires window [10,20) and writes count 4, mean 22.45 to the sink. Then it crashes before the next checkpoint completes.</li><li>Recovery restores the last checkpoint (offset 50) and rewinds the source. Records 50-59 are processed again and the window fires again.</li><li>With a plain append (INSERT) the sink now has two rows for the same window: at-least-once. An upsert keyed by (sensor, window) or a transactional sink that commits only with the checkpoint makes the effect happen once.</li></ol></figure>
+<p>A <strong>transactional sink</strong> commits together with the checkpoint. Flink's <code>KafkaSink</code> with <code>DeliveryGuarantee.EXACTLY_ONCE</code> pre-commits a Kafka transaction when the checkpoint reaches the sink and commits it once the checkpoint completes, a two-phase commit. The price is visibility: Flink's Kafka connector docs say it &quot;delays record visibility effectively until a checkpoint is written&quot;. With a 60 s checkpoint interval, a rollup produced just after a checkpoint waits up to about 60 s, plus the checkpoint's own duration, before a read_committed reader sees it, and <code>transaction.timeout.ms</code> must stay well above the longest checkpoint plus restart time, or Kafka may expire the transaction and lose the data.</p>
+<p>The alternative is an <strong>idempotent sink</strong>: upsert each result by a deterministic key such as (sensor, window). A replay recomputes the same result for the same key and overwrites it, so an at-least-once pipeline still converges to exactly one row per window, and results are visible immediately. It needs deterministic results: a value that depends on processing time or arrival order changes on replay.</p>
+<section><p><strong>Predict:</strong> MQTT QoS 1 delivered e7 (21.2 C) twice into window [10,20), and the job does not deduplicate. Using the final accepted set e5, e7, e8, e10, what mean does the window report?</p><details><summary>Answer</summary><p>Count 5 instead of 4, mean (26.5 + 21.2 + 21.2 + 21.0 + 21.1) / 5 = <strong>22.2</strong> instead of 22.45. Checkpoints cannot fix this: the duplicate entered <em>before</em> the pipeline's exactly-once boundary, so to the job it is a distinct record. Only deduplication on a reading id (device id plus a per-device sequence number) removes it.</p></details></section>
+<p>Duplicates created upstream need <strong>deduplication by id</strong>: give every reading a per-device sequence number at the source, and drop a (device id, sequence number) already seen. In Flink that is keyed state per device holding recent ids, with a TTL (lesson 5) that exceeds the longest redelivery delay, for example the longest time a device can stay offline holding unacknowledged QoS 1 messages. A TTL too short lets late redeliveries through; one too long only costs memory.</p>
+<figure><pre><code># Window [10,20) of the toy as delivered by MQTT QoS 1: e7 arrives twice
+arrivals = [  # (device, seq, event time s, value C, arrival s)
+    (&quot;A&quot;, 5, 13, 26.5, 13.4), (&quot;A&quot;, 7, 16, 21.2, 16.3),
+    (&quot;A&quot;, 7, 16, 21.2, 16.9),                    # redelivery, DUP=1
+    (&quot;A&quot;, 8, 11, 21.0, 17.0), (&quot;A&quot;, 10, 19, 21.1, 23.5)]
+
+def dedupe(records, ttl=60.0):
+    seen = {}                                    # (device, seq) -&gt; expiry
+    for dev, seq, t, v, now in records:
+        for k in [k for k, exp in seen.items() if exp &lt;= now]:
+            del seen[k]                          # TTL: forget old ids
+        if (dev, seq) in seen:
+            continue                             # duplicate: drop it
+        seen[(dev, seq)] = now + ttl
+        yield dev, seq, t, v
+
+def mean(xs):
+    return round(sum(xs) / len(xs), 3)
+
+raw = [r[3] for r in arrivals]
+clean = [r[3] for r in dedupe(arrivals)]
+print(&quot;without dedupe:&quot;, len(raw), &quot;readings, mean&quot;, mean(raw))
+print(&quot;with dedupe:   &quot;, len(clean), &quot;readings, mean&quot;, mean(clean))</code></pre><figcaption>Plain Python version of the dedupe step, run on the e7 duplicate from the predict above. Output:
+without dedupe: 5 readings, mean 22.2
+with dedupe:    4 readings, mean 22.45</figcaption></figure>
+<aside><strong>Key:</strong> <p>Checkpoints, transactions and upserts make the pipeline exactly-once from Kafka onward. They cannot remove a duplicate that entered before that, such as an MQTT QoS 1 redelivery: to the job it is a distinct reading. Give every reading a per-device sequence number and drop (device id, sequence number) pairs already seen, with a TTL longer than the longest redelivery delay.</p></aside>
+<p>Which hop gives what, and what to add:</p>
+<ul><li><strong>Sensor to MQTT broker</strong>: QoS 0 can lose, QoS 1 can duplicate, QoS 2 is exactly once for that hop only. Add sequence numbers at the device.</li><li><strong>Broker to Kafka bridge</strong>: at-least-once only if it acknowledges each MQTT message after Kafka has acknowledged the record; acknowledging first makes it at-most-once, and MQTT 5 shared subscriptions (<code>$share/group/topic</code>) let several bridge instances split the load. Dedupe downstream: an idempotent producer only stops the bridge's own Kafka retries from adding copies, not MQTT redeliveries or a bridge restart.</li><li><strong>Kafka</strong>: idempotent producer and transactions give exactly once inside Kafka; readers need read_committed.</li><li><strong>Flink state</strong>: exactly once through checkpoints and replay.</li><li><strong>Sink</strong>: transactional (two-phase commit, delayed visibility) or idempotent upsert (immediate, needs a deterministic key). A plain append is at-least-once.</li></ul>
+<aside><strong>Warn:</strong> <p>Misconception: &quot;QoS 2 at the device makes the pipeline exactly-once&quot;. MQTT QoS covers one hop. The bridge, Kafka producer, stream job and sink each need their own guarantee, and a single at-least-once hop reintroduces duplicates.</p></aside>
+<section><p><strong>Quiz:</strong> Your sink appends one row per window firing. With allowed lateness 5 s, window [0,10) fires at count 4 and later at count 5. A dashboard sums all rows per window. What goes wrong and what fixes it?</p><ol type="A"><li>The window is counted as 4 + 5 = 9 readings; write with an upsert keyed by (sensor, window) since firings are accumulating</li><li>Nothing; the second firing contains only the late reading</li><li>Late firings are never sent to sinks</li><li>The fix is to set allowed lateness higher</li></ol><details><summary>Answer</summary><p><strong>The window is counted as 4 + 5 = 9 readings; write with an upsert keyed by (sensor, window) since firings are accumulating</strong>. In accumulating mode each firing is the full refined result, so appending both rows double counts. Overwrite by window key, or use discarding mode and have the consumer add deltas, or emit retractions.</p></details></section>
+<section><p><strong>Quiz:</strong> A bridge from MQTT to Kafka sends each device its PUBACK as soon as a reading arrives, then produces the reading to Kafka. It crashes with 200 readings acknowledged but not yet in Kafka. What does this hop guarantee?</p><ol type="A"><li>Exactly once</li><li>At least once</li><li>At most once: the devices discarded those readings after the PUBACK, so they are lost</li><li>Exactly once, if the devices publish at QoS 2</li></ol><details><summary>Answer</summary><p><strong>At most once: the devices discarded those readings after the PUBACK, so they are lost</strong>. Acknowledging before the next hop has the data is the at-most-once pattern: the sender forgets the message, the bridge loses it. Acknowledge only after Kafka has acknowledged the record (at least once) and dedupe downstream. QoS 2 protects the device-to-bridge hop only.</p></details></section>
+<section><p><strong>Quiz:</strong> A Flink job writes per-minute sensor rollups to Kafka with DeliveryGuarantee.EXACTLY_ONCE and a 5 minute checkpoint interval. A dashboard reading with read_committed shows each minute up to about 5 minutes late. What is happening, and what is a reasonable fix?</p><ol type="A"><li>Kafka transactions are slow; switch the dashboard to read_uncommitted to see aborted data too</li><li>Allowed lateness delays every window by 5 minutes</li><li>Results become visible only when the checkpoint commits the transaction; shorten the checkpoint interval, or feed the dashboard from an idempotent upsert keyed by (sensor, minute)</li><li>The watermark is 5 minutes behind</li></ol><details><summary>Answer</summary><p><strong>Results become visible only when the checkpoint commits the transaction; shorten the checkpoint interval, or feed the dashboard from an idempotent upsert keyed by (sensor, minute)</strong>. The exactly-once Kafka sink commits its transaction on each checkpoint, so visibility waits for the next checkpoint. Shorter intervals cut the delay at the cost of more checkpoint work. An upsert by a deterministic key gives correct, immediately visible values with at-least-once delivery. Reading uncommitted data brings back duplicates.</p></details></section>
+<p><a href="/courses/streaming-sensor-pipelines/9">← Downsampling, retention and compressing raw sensor data</a>  ·  <a href="/courses/streaming-sensor-pipelines/11">Build it: an event-time pipeline in about 150 lines of Python →</a></p>
+</main></div>
+  </body>
+</html>

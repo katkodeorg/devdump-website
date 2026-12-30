@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Counting requests: fixed windows, sliding logs, sliding counters (Rate limiting, backpressure and load shedding, lesson 2) | DevDump</title>
+    <meta name="description" content="A rate limit caps how many requests one caller may make per unit of time: &quot;5 requests per 10 seconds per API key&quot;. The key is what the limit counts by: a user id, an API key, an IP address, or a whole endpoint. An IP address is a weak key on its own: carrier-grade NAT and corporate proxies put…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/rate-limiting-load-shedding/2" />
+    <meta property="og:title" content="Counting requests: fixed windows, sliding logs, sliding counters (Rate limiting, backpressure and load shedding, lesson 2)" />
+    <meta property="og:description" content="A rate limit caps how many requests one caller may make per unit of time: &quot;5 requests per 10 seconds per API key&quot;. The key is what the limit counts by: a user id, an API key, an IP address, or a whole endpoint. An IP address is a weak key on its own: carrier-grade NAT and corporate proxies put…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/rate-limiting-load-shedding/2" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/rate-limiting-load-shedding.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Counting requests: fixed windows, sliding logs, sliding counters","url":"https://devdump.katkode.com/courses/rate-limiting-load-shedding/2","isPartOf":{"@type":"Course","name":"Rate limiting, backpressure and load shedding","url":"https://devdump.katkode.com/courses/rate-limiting-load-shedding"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/rate-limiting-load-shedding.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/rate-limiting-load-shedding">Rate limiting, backpressure and load shedding</a> · lesson 2 of 12</p><h1>Counting requests: fixed windows, sliding logs, sliding counters</h1>
+<p>A <strong>rate limit</strong> caps how many requests one caller may make per unit of time: &quot;5 requests per 10 seconds per API key&quot;. The <strong>key</strong> is what the limit counts by: a user id, an API key, an IP address, or a whole endpoint. An IP address is a weak key on its own: carrier-grade NAT and corporate proxies put many users behind one IPv4 address, while one IPv6 client usually controls a whole block of addresses, so login limits are usually keyed by account as well. The limiter must decide, for each request, whether this key is over its limit right now. There are four classic ways to count. This lesson covers the three that count requests in a window; lesson 3 covers the bucket family.</p>
+<p>The simplest is the <strong>fixed window</strong>: cut time into windows of 10 s (0 to 10, 10 to 20, ...), keep one counter per key per window, and refuse once the counter reaches the limit. It needs one number per key and is trivial to implement with an atomic increment.</p>
+<p>Its flaw is the boundary. A caller can send 5 requests at 9.0 to 9.8 s and 5 more at 10.0 to 10.8 s. Each window sees only 5, so all 10 pass, in under 2 seconds. In the worst case a fixed window admits twice the limit inside one window-length span.</p>
+<p>The <strong>sliding log</strong> fixes that exactly: store the timestamp of every admitted request, and on each new request drop timestamps older than 10 s and count the rest. It never admits more than 5 in any 10 s span. The cost is memory and work proportional to the limit: a limit of 10,000 per hour means storing up to 10,000 timestamps per key.</p>
+<p>The <strong>sliding window counter</strong> approximates the log with two numbers. It keeps the fixed-window counts for the current and previous window and assumes the previous window's requests were spread evenly:</p>
+<figure><pre><code class="language-latex">\text{estimate} = \text{prev} \times \frac{W - \text{elapsed}}{W} + \text{curr}</code></pre><figcaption>W is the window length and elapsed is the time since the current window began. A request is admitted if estimate + 1 is at most the limit.</figcaption></figure>
+<p>Cloudflare described this method in <a href="https://blog.cloudflare.com/counting-things-a-lot-of-different-things/">How we built rate limiting capable of scaling to millions of domains</a>. Their example: limit 50 per minute, 42 requests in the previous minute, 18 so far in a minute that began 15 s ago. The estimate is $42 \times 45/60 + 18 = 49.5$. By the rule above, estimate plus 1 is 50.5, over the limit, so the next request is refused; about 0.7 s later the previous minute weighs less and requests get through again. They chose it because it needs only an increment and a read per request on their memcached store.</p>
+<p>Now run all three on the same 14 requests with a limit of 5 per 10 s. Rejected requests do not count toward the limit.</p>
+<figure><p><strong>Animation: Three counters, limit 5 per 10 s</strong></p><ol><li>Green means the same decision an exact count over the last 10 s would make; red means a different one. Five requests just before the 10 s boundary: every method admits them.</li><li>Five more right after the boundary. The fixed window starts a fresh count and admits all of them: 10 requests in 1.8 s. The log and the sliding counter (estimate 5.0 to 4.6) refuse.</li><li>Later requests. The log admits again at 19.5 s, once 9.0 to 9.4 s age out; the fixed window still refuses. The sliding counter admits at 12, 14 and 16 s: it assumed the earlier 5 were spread out, not bunched at the end.</li></ol></figure>
+<p>So each method errs differently. The fixed window lets bursts through at boundaries. The sliding counter is right on average but can over-admit or under-admit when traffic within a window is uneven. Cloudflare measured its error on 400 million requests from 270,000 sources: 0.003% of requests were wrongly allowed or limited, and the estimate differed from the true rate by 6% on average. No source below the threshold was limited; the 3 sources allowed through by mistake were less than 15% over it.</p>
+<figure><pre><code>import time
+
+class SlidingWindowCounter:
+    def __init__(self, limit, window):
+        self.limit, self.window = limit, window
+        self.counts = {}  # maps (key, window index) to a count
+
+    def allow(self, key, now=None):
+        now = time.time() if now is None else now
+        w = int(now // self.window)
+        prev = self.counts.get((key, w - 1), 0)
+        curr = self.counts.get((key, w), 0)
+        elapsed = now - w * self.window
+        est = prev * (self.window - elapsed) / self.window + curr
+        if est + 1 &gt; self.limit:
+            return False
+        self.counts[(key, w)] = curr + 1  # old windows should expire (TTL)
+        return True</code></pre><figcaption>A sliding window counter for one process. In a shared store each count is one key with an expiry, incremented atomically (lesson 5).</figcaption></figure>
+<aside><strong>Key:</strong> <p>Fixed window: cheapest, but up to 2x the limit across a boundary. Sliding log: exact, memory grows with the limit. Sliding counter: two numbers per key, small average error. Pick by how much a boundary burst would hurt and how much state you can afford per key.</p></aside>
+<section><p><strong>Quiz:</strong> A login endpoint allows 10 attempts per minute per IP using a fixed window. What is the most attempts an attacker can make within any 60-second span?</p><ol type="A"><li>20</li><li>10</li><li>11</li><li>Unlimited</li></ol><details><summary>Answer</summary><p><strong>20</strong>. Ten at the end of one window and ten at the start of the next both pass, so 20 attempts fit inside a span shorter than a minute. A sliding log or sliding counter, or a token bucket with small capacity, closes that gap. For logins, key by account too.</p></details></section>
+<section><p><strong>Quiz:</strong> Your limit is 1,000 requests per hour per key and you have 5 million active keys. Why might you avoid a sliding log?</p><ol type="A"><li>It is less accurate than a fixed window</li><li>It cannot be implemented in Redis</li><li>It may store up to 1,000 timestamps per key, billions in total</li><li>It admits bursts at window boundaries</li></ol><details><summary>Answer</summary><p><strong>It may store up to 1,000 timestamps per key, billions in total</strong>. The log is exact but stores one timestamp per admitted request in the window. At 1,000 per key across 5 million keys that is up to 5 billion entries. The sliding counter keeps two integers per key instead.</p></details></section>
+<p><a href="/courses/rate-limiting-load-shedding/1">← Why an overloaded server serves almost nothing</a>  ·  <a href="/courses/rate-limiting-load-shedding/3">Buckets on the server: token bucket, leaky bucket and GCRA →</a></p>
+</main></div>
+  </body>
+</html>

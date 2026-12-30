@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Lab: train a tiny seq2point and break it with an unseen appliance (Energy disaggregation (NILM): from Hart's edges to seq2point, lesson 10) | DevDump</title>
+    <meta name="description" content="Same houses, now a neural model. We train a scaled-down seq2point network (lesson 8) for the kettle on the four training houses and test on house 5. Then we change the test house in two ways the model never saw: add a new appliance, and swap in a much bigger kettle. The setup follows Zhang and…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/energy-disaggregation/10" />
+    <meta property="og:title" content="Lab: train a tiny seq2point and break it with an unseen appliance (Energy disaggregation (NILM): from Hart's edges to seq2point, lesson 10)" />
+    <meta property="og:description" content="Same houses, now a neural model. We train a scaled-down seq2point network (lesson 8) for the kettle on the four training houses and test on house 5. Then we change the test house in two ways the model never saw: add a new appliance, and swap in a much bigger kettle. The setup follows Zhang and…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/energy-disaggregation/10" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/energy-disaggregation.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Lab: train a tiny seq2point and break it with an unseen appliance","url":"https://devdump.katkode.com/courses/energy-disaggregation/10","isPartOf":{"@type":"Course","name":"Energy disaggregation (NILM): from Hart's edges to seq2point","url":"https://devdump.katkode.com/courses/energy-disaggregation"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/energy-disaggregation.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/energy-disaggregation">Energy disaggregation (NILM): from Hart's edges to seq2point</a> · lesson 10 of 11</p><h1>Lab: train a tiny seq2point and break it with an unseen appliance</h1>
+<p>Same houses, now a neural model. We train a scaled-down seq2point network (lesson 8) for the kettle on the four training houses and test on house 5. Then we change the test house in two ways the model never saw: add a new appliance, and swap in a much bigger kettle.</p>
+<p>The setup follows Zhang and colleagues' recipe: a window of mains in, the kettle's power at the window's midpoint out, inputs and targets standardised, squared-error loss. Window length here is 59 minutes, so the midpoint has 29 minutes of context on each side.</p>
+<figure><pre><code>import numpy as np, torch, torch.nn as nn
+torch.set_num_threads(2)
+W, H = 59, 29                        # 59-minute window, midpoint target
+mu_x, sd_x = mains_tr.mean(), mains_tr.std()   # training houses only
+mu_y, sd_y = kettle_tr.mean(), kettle_tr.std()
+
+def windows(m):                      # pad H zeros each end: one window per sample
+    x = (np.concatenate([np.zeros(H), m, np.zeros(H)]) - mu_x) / sd_x
+    v = np.lib.stride_tricks.sliding_window_view(x, W)
+    return torch.tensor(v.copy(), dtype=torch.float32)
+
+net = nn.Sequential(                 # seq2point, scaled down
+    nn.Conv1d(1, 16, 9, padding=4), nn.ReLU(),
+    nn.Conv1d(16, 16, 7, padding=3), nn.ReLU(),
+    nn.Conv1d(16, 24, 5, padding=2), nn.ReLU(),
+    nn.Conv1d(24, 32, 5, padding=2), nn.ReLU(),
+    nn.Flatten(), nn.Linear(32 * W, 128), nn.ReLU(), nn.Linear(128, 1))
+opt = torch.optim.Adam(net.parameters(), lr=1e-3)
+for step in range(2276):             # what fit in 90 s on 2 threads
+    i = torch.randint(0, len(X), (256,))
+    loss = nn.functional.mse_loss(net(X[i, None]).squeeze(1), Y[i])
+    opt.zero_grad(); loss.backward(); opt.step()
+
+with torch.no_grad():                # predict, undo scaling, clip at 0 W
+    pred = net(windows(test_mains)[:, None]).squeeze(1).numpy()
+pred = np.clip(pred * sd_y + mu_y, 0, None)</code></pre><figcaption>The core of the run. The real script used a 90-second time budget instead of a fixed step count; that budget gave 2276 Adam steps of 256 windows. X and Y (standardised training windows and midpoint targets) and the mains and kettle arrays come from the generator in lesson 9.</figcaption></figure>
+<p>The numbers of the run, on a laptop CPU with PyTorch limited to 2 threads:</p>
+<ul><li>345,600 training pairs (4 houses x 60 days x 1440 minutes), one per minute;</li><li>standardisation from training houses only: mains mean 157.5 W, standard deviation 202.8 W; kettle mean 10.8 W, standard deviation 143.7 W;</li><li>249,705 parameters (the paper's network has 30 to 50 filters per layer and a 1024-unit dense layer; ours has 16 to 32 and 128);</li><li>90 s of training saw 582,656 sampled windows, about 1.7 passes over the data; the whole script took 108 s including test predictions.</li></ul>
+<p>This is one run. A 90 s budget is not a fixed step count, so a rerun with the same budget fitted 2479 steps and gave MAE 1.36 W, F1 0.502 at 10 W and 1.000 at 1 kW, hob SAE 0.697 and 3000 W kettle SAE 0.091. The pattern held; the decimals moved. Every number below is from the first run.</p>
+<figure><p><strong>Animation: One kettle boil in the unseen house (watts)</strong></p><ol><li>A 2-minute boil at 2070 W starting at minute 491. This house's kettle differs from all four training kettles (1825 to 2129 W), yet both predicted on-minutes are within 60 W.</li><li>Around the boil the output leaks: 73, 16 and 24 W on minutes when the kettle is off. Small in watts, but each is above NILMTK's 10 W on/off threshold, so each counts as a false positive.</li><li>The 2 W outputs are below 10 W and count as off. Whether a minute is a false positive depends entirely on where the threshold sits.</li></ol></figure>
+<p>On the normal test house this run has the lowest MAE of any method so far, 1.47 W (1.36 W in the rerun), and SAE 0.104. Its F1 at NILMTK's 10 W threshold, though, is only 0.566, worse than Hart's 0.750: 392 off-minutes get small leaked outputs of 10 W or more. The 99th percentile of its output during off-minutes is 9.3 W, so those leaks are rare among the 42,944 off-minutes but numerous next to the 256 true on-minutes. Raise the threshold and the same predictions score very differently.</p>
+<figure><p><strong>Animation: The same predictions, F1 at different on/off thresholds</strong></p><ol><li>F1 rises from 0.566 at 10 W to 0.881 at 50 W and 0.961 at 100 W. Nothing about the model changed, only the rule that turns watts into on or off.</li><li>At 1000 W F1 is 1.000: every true kettle minute is found and no false one survives. Seq2point's own paper lists a 2000 W on-power threshold for the kettle; NILMTK's f1score uses 10 W for every appliance.</li></ol></figure>
+<section><p><strong>Predict:</strong> Now give test house 5 an electric hob, an appliance no training house has: on most evenings, 15 to 30 minutes of 1900 W pulses lasting 1 to 3 minutes each, 300 hob-minutes in total. The kettle is unchanged. Predict what the kettle model does.</p><details><summary>Answer</summary><p>It reports kettle on most of those minutes: output of 10 W or more on 290 of the 300 hob-minutes, and 1000 W or more on 147. Averaged over all 300 hob-minutes, the output is 1036 W. Predicted kettle energy rises to 14.97 kWh against a true 8.83 kWh, so SAE jumps from 0.104 to 0.695, and F1 at 1000 W falls from 1.000 to 0.784.</p>
+<p>The classical methods are fooled too: CO labels 161 hob-minutes as kettle, the FHMM 296, with FHMM SAE 1.140.</p></details></section>
+<figure><p><strong>Animation: The unseen hob at 19:24 on day 1 (watts)</strong></p><ol><li>Twenty minutes of a hob session. Every 1900 W pulse is a sharp ON step, a level near kettle power and a 1 to 3 minute duration: the three cues the network learned for 'kettle'.</li><li>The kettle is off throughout, yet the network outputs 1000 to 1470 W on several pulses. It is not confused at random: it is confidently applying what it learned to an appliance it has never seen.</li><li>Some pulses get low or zero output (minute 1178, one minute long, gets 0). Partial confusion like this is hard to spot from aggregate metrics alone.</li></ol></figure>
+<p>Why the hob fools it: D'Incecco, Squartini and Zhong looked inside trained seq2point networks and found the learned features are mainly ON-OFF changes, power levels and activity duration. The hob matches the kettle on all three, and no training house ever showed a negative example.</p>
+<p>The other change, a 3000 W kettle (the four training kettles drew 1825 to 2129 W), did much less harm in this run: MAE 2.37 W, SAE 0.126, F1 at 1000 W 0.998, mean output 3239 W while it was on. Here a new <em>size</em> of a familiar appliance extrapolated tolerably, while a new <em>kind</em> of appliance did not. That is one run, not a law.</p>
+<figure><p><strong>Animation: One seq2point run on three versions of house 5</strong></p><ol><li>SAE: 0.104, 0.695 and 0.126. Over 30 days the hob raises predicted kettle energy from 9.75 to 14.97 kWh, about 5 kWh of phantom energy.</li><li>F1 at a 1000 W threshold: 1.000, 0.784 and 0.998. False kettle minutes during hob pulses cut precision; recall is untouched.</li><li>MAE in watts: 1.47, 8.81 and 2.37. The hob house's MAE is now worse than the FHMM's 5.65 on the normal house.</li></ol></figure>
+<aside><strong>Key:</strong> <p>A disaggregator is only as good as the appliance mix it was trained on. Report the threshold with every F1, read SAE together with a timing metric, and test on held-out houses whose appliance inventory you know, including appliances the model has never seen.</p></aside>
+<p>On real data, NILMTK's experiment API runs this whole loop: you describe datasets, buildings, date ranges, sample rate, appliances, methods and metrics in one dictionary, and it trains every method on the same split and scores each on the same test data. The dictionary below follows the shape of the nilmtk-contrib sample notebook.</p>
+<figure><pre><code># A template: needs NILMTK, nilmtk-contrib and a REDD HDF5 file
+# converted with NILMTK's converter. Dict shape as in the
+# nilmtk-contrib sample notebook.
+from nilmtk.api import API
+from nilmtk.disaggregate import Mean
+from nilmtk_contrib.torch import Seq2PointTorch
+
+experiment = {
+    'power': {'mains': ['apparent', 'active'],
+              'appliance': ['apparent', 'active']},
+    'sample_rate': 60,
+    'appliances': ['fridge'],
+    'methods': {'Seq2Point': Seq2PointTorch({'n_epochs': 50,
+                                             'batch_size': 32}),
+                'Mean': Mean({})},
+    'train': {'datasets': {'REDD': {'path': 'redd.h5',
+        'buildings': {2: {'start_time': '2011-04-17',
+                          'end_time': '2011-04-27'}}}}},
+    'test': {'datasets': {'REDD': {'path': 'redd.h5',
+        'buildings': {1: {'start_time': '2011-04-18',
+                          'end_time': '2011-04-28'}}}},
+             'metrics': ['mae', 'f1score', 'nep']},
+}
+results = API(experiment)      # trains each method, then scores it
+print(results.errors)</code></pre><figcaption>This one is a template: point it at a converted REDD file to run it. Training is on house 2 and testing on house 1, an unseen house. The dates are placeholders to set from the converted file.</figcaption></figure>
+<section><p><strong>Quiz:</strong> Your kettle model's F1 at 10 W is 0.57 but its MAE is excellent. Most false positives are 10 to 100 W outputs next to real boils. What is the honest fix?</p><ol type="A"><li>Report F1 only for the training houses</li><li>Switch the metric to MAE and stop reporting F1</li><li>Retrain with a much larger network</li><li>State the threshold, report F1 at a threshold suited to the appliance (or post-process small outputs to zero), and say which you did</li></ol><details><summary>Answer</summary><p><strong>State the threshold, report F1 at a threshold suited to the appliance (or post-process small outputs to zero), and say which you did</strong>. The predictions are fine in watts; the 10 W rule turns small leaks into false positives. A kettle-appropriate threshold or clipping small outputs is legitimate if stated, since the same predictions score 0.566 to 1.000 depending on the rule. Hiding F1 or reporting training houses would mislead.</p></details></section>
+<section><p><strong>Quiz:</strong> Which test would have caught the hob problem before deployment?</p><ol type="A"><li>Evaluating on a held-out house whose appliances include ones absent from training, and inspecting false positives by time of day</li><li>A larger validation split from the same four training houses</li><li>Checking that the training loss went below 0.001</li><li>Computing SAE on the training houses</li></ol><details><summary>Answer</summary><p><strong>Evaluating on a held-out house whose appliances include ones absent from training, and inspecting false positives by time of day</strong>. The failure appears only when the test house contains an appliance the training houses lack, so only such a house can reveal it. More data from the same houses, lower training loss or training-set SAE all measure fit to the appliances the model already knows.</p></details></section>
+<p><a href="/courses/energy-disaggregation/9">← Lab: a synthetic house, and Hart, CO and an FHMM on it</a>  ·  <a href="/courses/energy-disaggregation/11">Beyond seq2point: benchmarks, transfer learning and open problems →</a></p>
+</main></div>
+  </body>
+</html>

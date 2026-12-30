@@ -1,0 +1,1134 @@
+# Phishing, social engineering and email security
+
+Why people are the most attacked surface: persuasion levers, phishing types, how SMTP mail moves, SPF, DKIM and DMARC, header triage, lookalike domains, AiTM, passkeys and BEC.
+
+Security · Foundation · 14 lessons · about 160 minutes · https://devdump.katkode.com/courses/phishing-email-security
+
+Why it matters: People are the most attacked surface: phishing mechanics, SPF, DKIM, DMARC and business email compromise.
+
+Prerequisites: [How networks work, seen by an attacker and a defender](https://devdump.katkode.com/courses/networking-for-security.md)
+
+## What you will learn
+
+- Explain which persuasion levers a lure pulls and which process rules neutralise them
+- Trace an email through SMTP and MX records and tell envelope-from, header From and display name apart
+- Read SPF, DKIM and DMARC records and predict the DMARC verdict for a message
+- Triage a reported message from its raw headers, trusting only your own server's results
+- Recognise lookalike and homoglyph domains, malicious links and attachment tricks
+- Explain why AiTM phishing beats codes and push prompts but not passkeys
+- Describe how BEC and invoice fraud work and the controls and SOC workflow that stop them
+
+## Lesson 1: Why people are the most attacked surface
+
+Picture a company with patched servers, a firewall and encrypted disks. An attacker who wants its money does not need a software bug. They send one email to the person who pays invoices: "Our bank details changed, please use the new account for this month." If that person believes it, the money leaves through the company's own, fully working payment process.
+
+That is **social engineering**: getting a person to do something that helps the attacker (reveal a password, open a file, approve a login, send money) by manipulating what they believe, rather than by breaking a machine.
+
+**Phishing** is social engineering delivered by a message: an email, text or call that pretends to come from someone trusted so that the target hands over something valuable. The name started as "fishing" for passwords on America Online (AOL) in the mid-1990s. Koceilah Rekouche, who wrote the AOL hacking tool AOHell, recalls in a 2011 paper that the group called the trick "fishing" and that they changed the spelling to "phishing" in AOHell, which began automating it in January 1995.
+
+Why aim at people? A server bug gets patched once and is fixed for every user. A person's willingness to help a colleague, obey a boss or hurry before a deadline cannot be patched, and every employee with an inbox is a door.
+
+**Animation: One email, five steps to a loss**
+1. The attacker only needs to reach an inbox. Email is open by design: anyone on the Internet can send a message to any address.
+2. The person acts: clicks a link and types a password, opens an attachment, or simply replies. This is the step social engineering targets.
+3. The action converts to access: a stolen password, malware running on the laptop, or a conversation the attacker controls.
+4. Access converts to the goal: money wired, data stolen, or ransomware. Defences can break the chain at any arrow, not only at the person.
+5. Where defenders cut the chain: filtering stops delivery, phishing-resistant logins make stolen passwords useless, payment checks stop the wire. Later lessons cover each.
+
+How big is it? The FBI's **IC3** (Internet Crime Complaint Center, the FBI unit that collects cybercrime reports from victims) publishes yearly totals. In its 2025 report, "phishing/spoofing" was among the most reported crime types with 191,561 complaints, while **BEC** (business email compromise: tricking a business into paying the wrong party by email, covered in lesson 13) had 24,768 complaints but USD 3,046,598,558 in reported losses.
+
+**Animation: IC3 2025: many phishing reports, few but costly BEC losses**
+1. Complaints in thousands. Phishing is reported about eight times as often as BEC, because almost everyone receives it.
+2. Reported losses in millions of USD. BEC losses (about 3,047) dwarf the losses filed under phishing itself (about 216).
+3. Loss per complaint in thousands of USD: about 1.1 for phishing and 123.0 for BEC, roughly 109 times more. Phishing is usually the door; the loss lands later.
+
+The numbers need care. IC3 counts only what victims report, and one incident can sit in several categories: a phish that steals a mailbox password and ends in a fake invoice is often filed as BEC. Read them as a lower bound and as a picture of where money goes, not as a precise census.
+
+Throughout this course you will read real messages as data. Below is the raw text of a tiny email, as defined by **RFC 5322** (an RFC, Request for Comments, is a numbered document in the Internet's official technical series, which includes its standards; many are published by the IETF, the Internet Engineering Task Force; 5322 is the one that defines the email message format). Lines before the blank line are **header fields**; the rest is the **body**.
+
+```
+From: "Accounts Payable" <ap@supplier.example>
+To: pat@corp.example
+Subject: Updated bank details for invoice 4471
+Date: Tue, 10 Mar 2026 09:02:11 +0000
+Message-ID: <77f1@supplier.example>
+
+Hi Pat, our bank changed. Please pay invoice 4471
+to the new account in the attached letter today.
+```
+*Five header fields, a blank line, then the body. Nothing in this format proves who wrote it: every header is plain text the sender typed.*
+
+> **key:** The one thing to remember: phishing attacks a decision, not a machine. Defences therefore come in three kinds: stop the message arriving, make the action harmless if taken (for example passkeys, logins that only work on the real site; lesson 12), and make the final step need a second check (for example calling the supplier on a known number).
+
+> **warn:** Common misconception: "only careless people fall for phishing". The UK NCSC (National Cyber Security Centre) notes that people click for many reasons, including situational ones such as being busy and stressed, and that blaming them does not work. Blame also stops people reporting mistakes, which is the signal defenders need most.
+
+**Quiz:** A company patches every server within a day of each release. Why does that not reduce its phishing risk much?
+A. Phishing only works against unpatched browsers
+B. Patching makes email filters less accurate
+C. Phishing manipulates a person into using legitimate access, so no software flaw needs to exist
+D. Phishing only targets home users, not companies
+
+*Answer:* C. Phishing manipulates a person into using legitimate access, so no software flaw needs to exist. A phish succeeds when a person types a password, approves a prompt or sends money through a normal process. Every step uses working software as designed, so patch speed barely matters. Malicious attachments can add a software exploit, but many phish need none.
+
+**Quiz:** IC3 2025 shows about 191,561 phishing complaints and 24,768 BEC complaints, but BEC losses are about 14 times larger. What best explains this?
+A. Phishing is often the entry step, while BEC is where large wire transfers are lost
+B. BEC victims exaggerate their losses
+C. Phishing has stopped causing any losses
+D. BEC complaints are counted in a different currency
+
+*Answer:* A. Phishing is often the entry step, while BEC is where large wire transfers are lost. Phishing is the common first step: it steals passwords or opens conversations. BEC is the monetising step, where a single fraudulent wire can be millions. The categories overlap, so the totals are a rough picture, not exact accounting.
+
+## Lesson 2: The persuasion levers every lure pulls
+
+Try this message: "This is Dana (CEO). I need gift cards for a client before my 3 pm meeting, keep it quiet, I will pay you back." It uses no technology at all. It works, when it works, because it presses on shortcuts every person uses to decide quickly.
+
+Robert Cialdini, a social psychologist who has studied compliance for decades, groups these shortcuts into principles of persuasion. Cialdini's site lists seven: **reciprocity** (we repay what we were given), **scarcity** (we want what is running out), **authority** (we follow credible experts and bosses), **consistency** (we act in line with what we already said or did), **liking** (we say yes to people we like or who resemble us), **social proof** (we copy what others like us do) and **unity** (we favour people we see as part of our group).
+
+Frank Stajano, a security researcher at the University of Cambridge, and Paul Wilson, a performer on the BBC programme *The Real Hustle* who recreated street scams on camera, studied those scams in a 2009 Cambridge technical report and drew seven principles from the victims' side. Three map straight onto phishing:
+
+- **Social compliance**: "society trains people not to question authority", so a fake police officer, IT technician or CEO is obeyed.
+- **Time**: under time pressure people switch to a decision strategy with less reasoning. Phishing's "urgency" is this principle.
+- **Distraction**: while attention is on the prize or the threat, the details that would expose the trick go unchecked.
+
+Their point for engineers: these are not individual failings but stable behaviour, so systems must be designed around them.
+
+**Animation: Which levers do common lures pull?**
+1. Rows are real lure styles, columns are levers. A 1 means the lure leans on that lever. Most lures combine two or three.
+2. Authority: the CEO wire request and the fake IT help desk call both borrow a boss or expert's standing. In the Twitter 2020 case (next lesson), callers claimed to be internal IT.
+3. Urgency (Stajano and Wilson's time principle): deadlines like 'expires in 2 hours' push people into fast, shallow decisions.
+4. Scarcity and reciprocity: 'only 3 seats left' and 'here is a free gift card, just fill the survey' create a feeling of loss or debt.
+5. Social proof: 'your colleagues have already signed' makes compliance feel normal. The shared-document lure uses it with liking.
+
+```
+From: "IT Service Desk" <servicedesk@corp-it.example>   # authority: IT
+Subject: [Action required] Password expires in 2 hours   # urgency
+
+Hi Pat,                                                  # liking: uses your name
+Your password expires at 11:00 today. 1,204 colleagues   # social proof
+have already moved to the new sign-in page.
+Re-validate now to keep access to payroll:               # loss of something you value
+  https://corp-it.example/sso/renew
+Thanks for helping us keep Corp secure!
+```
+*A typical credential lure, annotated (the # comments are ours). Every line presses a lever; none of it needs a technical exploit.*
+
+**Defender view.** You cannot remove these shortcuts from people, so remove their power over the process:
+
+- **Pre-commit to rules that ignore the lever.** "Bank detail changes are always confirmed by phone on the number in our vendor file, even if the CEO asks." Authority and urgency then have nothing to push on.
+- **Make the safe path the fast path.** A one-click report button costs less effort than investigating.
+- **Say it out loud.** If leadership says "I will never ask you to buy gift cards or skip a payment check", an email that does so contradicts authority instead of borrowing it.
+
+Detection signals that map to levers: urgency words in subject lines, a display name with a title ("CEO") on an external address, and requests for secrecy.
+
+> **warn:** Misconception: "spotting bad grammar catches phishing". Spelling mistakes were never the core of a lure, and well-written messages are now easy to produce: the FBI's 2025 IC3 report notes businesses reported over USD 30 million in losses to BEC scams involving AI. Train on the levers and the process rules, not on typos.
+
+**Predict:** A finance clerk gets a call from someone claiming to be the CFO, who is travelling and needs an urgent payment approved within 30 minutes. Which two levers are being pulled, and what single process rule defeats both?
+
+*Answer:* Authority (the CFO) and urgency (30 minutes). A rule such as "every new payment or bank change is verified by calling back a number from our own records, and no deadline overrides this" defeats both: the clerk does not have to judge whether the caller is real, only follow the rule. The FBI's BEC guidance gives the same advice: use secondary channels to verify requests for changes in account information.
+
+**Quiz:** Which pair best matches Stajano and Wilson's 'time' principle and Cialdini's 'authority' principle in a phishing email?
+A. 'Your mailbox is 98 percent full' and 'Click to view your photo'
+B. 'Thanks for your order' and 'Your colleagues liked this post'
+C. 'Unsubscribe here' and 'Sent from my iPhone'
+D. 'Reply within 1 hour or your account is closed' and 'Message from the Head of Security'
+
+*Answer:* D. 'Reply within 1 hour or your account is closed' and 'Message from the Head of Security'. The deadline is time pressure, which pushes fast and shallow decisions. A sender styled as a head of security borrows authority. The other pairs mix weaker cues (curiosity, reciprocity, social proof) or none.
+
+**Quiz:** Why does a written rule like 'all bank detail changes are confirmed by phone on a number we already hold' work better than training people to judge each request?
+A. It makes emails load faster
+B. It removes the need for the person to resist authority or urgency in the moment, because the rule decides
+C. It stops attackers from sending email
+D. It guarantees that the CEO never travels
+
+*Answer:* B. It removes the need for the person to resist authority or urgency in the moment, because the rule decides. Levers work on in-the-moment judgement. A pre-committed rule takes the decision out of that moment, and using a number you already hold means the attacker cannot supply the callback number themselves.
+
+## Lesson 3: From mass phishing to help-desk calls
+
+Phishing varies along two dials: **how targeted** the message is, and **which channel** carries it.
+
+On the targeting dial:
+
+- **Mass phishing**: one generic lure ("Your parcel is held, pay the fee") sent to huge lists. It needs only a tiny success rate.
+- **Spear phishing**: a lure built for one person or a small group, using research (role, colleagues, current projects). The UK NCSC uses this name for targeted campaigns that use information about employees or the company to be more persuasive.
+- **Whaling**: spear phishing aimed at a "big phish", in the NCSC's words, such as a board member with access to valuable assets.
+
+On the channel dial:
+
+- **Smishing**: SMS phishing. SMS is Short Message Service, the text-message system of mobile networks; smishing = SMS + phishing.
+- **Vishing**: voice phishing, by phone call; vishing = voice + phishing.
+- **QR-code phishing** (sometimes "quishing"): a QR code (Quick Response code, a square barcode a phone camera reads) that leads to a malicious site. The FBI [warned in 2022](https://www.ic3.gov/PSA/2022/PSA220118) that criminals tamper with both digital and physical QR codes, for example a sticker placed on top of a real code.
+- **Help-desk social engineering**: the attacker calls the company's IT help desk pretending to be an employee, and asks for a password reset or a new MFA device. **MFA** (multi-factor authentication) means a login needs a second factor such as a phone prompt or code, in addition to the password.
+
+Channels outside email matter because email has filters and authentication checks (lessons 6 to 8). A phone call has neither.
+
+**Case: Twitter, July 2020.** The New York State Department of Financial Services (NYDFS, the state's financial regulator) investigated how a 17-year-old and accomplices took over celebrity accounts. On 14 July the attackers phoned several Twitter employees, claiming to be from the IT help desk about a VPN problem (a VPN, virtual private network, is the encrypted tunnel remote staff use to reach the internal network). VPN problems were common after the move to remote work, which made the story believable. Employees were directed to a phishing site that looked identical to Twitter's VPN login, on a similarly named domain.
+
+**Animation: Twitter 2020: a phone call plus a relayed login**
+1. The call: an 'IT help desk' voice about a real, familiar problem. Authority plus a pretext: an invented but believable reason for the call.
+2. The employee is sent to a lookalike VPN login page that the attackers control.
+3. The employee types their username and password into the fake page.
+4. In real time, the attackers type the same credentials into Twitter's real login.
+5. The real site sends the MFA prompt to the employee's phone. The employee, expecting a login, approves it.
+6. The session belongs to the attackers. They used it to learn the intranet, then targeted staff with access to account tools.
+
+Per the NYDFS report, the first compromised employee lacked access to the account tools, so the attackers studied the intranet and on 15 July targeted staff who had it. In all, 130 accounts were compromised, 45 were used to send tweets, many of them a "double your bitcoin" scam, and the attackers took more than USD 118,000 in bitcoin. Some employees did report the calls; at least one believed them.
+
+The report's main technical lesson: Twitter used app-based MFA, which the attackers beat by getting employees to approve the prompt. It said a hardware security key "would have stopped the Hackers", and Twitter moved to them. Lesson 12 explains why.
+
+**Case: MGM Resorts, September 2023.** MGM, a casino and hotel operator on the Las Vegas Strip, shut down large parts of its network after a breach; slot machines and thousands of hotel key cards stopped working. Researchers attributed it to the group called **Scattered Spider**, which, the Financial Times [reported](https://arstechnica.com/security/2023/09/a-phone-call-to-helpdesk-was-likely-all-it-took-to-hack-mgm/), uses fraudulent phone calls to employees and help desks, and a call to the help desk was reported as the likely way in.
+
+The US cybersecurity agency **CISA** (Cybersecurity and Infrastructure Security Agency) and the FBI describe the pattern in advisory AA23-320A: calls first learn how password resets work, then gather details about a target employee, then convince help-desk staff to reset passwords or move MFA to an attacker's device.
+
+```
+# Help-desk reset policy (illustrative)
+reset_password_or_mfa:
+  require:
+    - caller_authenticates_with: existing_passkey   # proves they hold the old factor
+    - or:
+        - video_call_with_photo_id: true
+        - manager_approval_via: ticket_system       # second person, separate channel
+  never_accept:
+    - employee_id_or_date_of_birth_alone            # easy to find or buy
+    - callback_number_given_by_caller
+  after_reset:
+    - notify_user_on: [old_phone, manager]
+    - alert_soc_if: new_mfa_device_and_new_location
+```
+*A help desk policy as YAML (a plain-text configuration format). Mandiant's (Google's incident response firm) hardening guidance for this group recommends positive identity checks such as on-camera or in-person verification, and strong authentication before changing MFA methods.*
+
+**Defender view for voice and help-desk attacks.** Prevention: phishing-resistant MFA (security keys or passkeys) so a relayed password and approved prompt are not enough; reset procedures that need a factor the attacker lacks, as in [Mandiant's hardening guidance](https://cloud.google.com/blog/topics/threat-intelligence/unc3944-proactive-hardening-recommendations/) for this group. Detection: identity logs showing a password reset or new MFA device followed by a login from an unfamiliar location or device; calls that employees report. Response: revoke the account's sessions, undo the MFA change, and check what the session touched.
+
+**Quiz:** An attacker texts 300 employees 'Your parcel could not be delivered, pay 1.99 to rebook' with a link. Which term fits best?
+A. Whaling
+B. Mass smishing
+C. Spear phishing by voice
+D. Help-desk social engineering
+
+*Answer:* B. Mass smishing. It is generic (mass) and arrives by SMS (smishing). Whaling targets a senior individual; spear phishing is tailored; help-desk attacks target IT staff by phone.
+
+**Quiz:** Twitter staff had MFA in July 2020. Why did it not stop the attack?
+A. MFA was switched off during remote work
+B. The attackers guessed the six-digit codes
+C. The attackers relayed the password to the real site at once, and employees approved the resulting MFA prompt
+D. MFA only protects email, not VPNs
+
+*Answer:* C. The attackers relayed the password to the real site at once, and employees approved the resulting MFA prompt. The MFA prompt was real; the person approving it believed they were logging in. App-based approval cannot tell which site the person is actually looking at. A security key checks the site's domain itself, so it would not have signed in for the lookalike page.
+
+## Lesson 4: How an email actually moves: SMTP and MX records
+
+To judge whether an email is forged you must know how a real one travels. Say Ana at `supplier.example` writes to Pat at `corp.example`. Four kinds of program touch the message:
+
+- An **MUA** (mail user agent: the app a person reads and writes mail in, such as Outlook or a webmail page) where Ana writes it.
+- Ana's provider's **MTA** (mail transfer agent: a server that relays mail toward its destination), which accepts it from Ana's app.
+- Pat's provider's MTA, the server listed for `corp.example` in DNS, which receives it.
+- Pat's MUA, which shows it from the mailbox.
+
+Servers talk to each other with **SMTP** (Simple Mail Transfer Protocol), first defined in RFC 821 in 1982; today's version is RFC 5321. Servers listen for it on TCP port 25.
+
+How does Ana's server know where `corp.example` receives mail? It asks DNS (you met DNS in the networking course: the Internet's name lookup system) for the domain's **MX records** (mail exchanger records: the hosts that accept mail for a domain). Each MX has a preference number; RFC 5321 says lower numbers are more preferred, and a sender tries them in that order. Here is a real lookup for gmail.com:
+
+```
+dig +short MX gmail.com
+5 gmail-smtp-in.l.google.com.
+10 alt1.gmail-smtp-in.l.google.com.
+20 alt2.gmail-smtp-in.l.google.com.
+30 alt3.gmail-smtp-in.l.google.com.
+40 alt4.gmail-smtp-in.l.google.com.
+```
+*Queried November 2026 (sorted by preference). A sender tries the preference-5 host first and falls back to the others if it is unreachable.*
+
+**Animation: The path of one message**
+1. Ana writes the message in a mail app (MUA) and submits it to the provider's server, after logging in to it.
+2. Ana's server asks DNS: who receives mail for corp.example? The MX answer names mx.corp.example.
+3. Ana's server opens a TCP connection to mx.corp.example on port 25 and hands over the message with SMTP. No password is involved: any server may deliver to an MX.
+4. Each receiving server adds a Received header at the top recording who connected and from which IP. Then the message is stored in Pat's mailbox.
+5. Pat's app fetches the message from the mailbox. Pat sees only what the headers claim, unless the receiving server checked them (lessons 6 to 8).
+
+The SMTP conversation itself is plain text: the client sends commands, the server answers with three-digit reply codes (2xx means success, 3xx means "go on", 4xx and 5xx are temporary and permanent errors). The commands that matter for security are `MAIL FROM`, which names the **envelope sender** (where bounces go), and `RCPT TO`, which names each recipient. After `DATA` comes the message itself, headers and body, ended by a line with a single dot. By default the session is not encrypted; servers upgrade it with the STARTTLS command when both support it, and a domain can demand that upgrade with MTA-STS (RFC 8461).
+
+**Animation: One SMTP session, command by command**
+1. The server greets with code 220. The client introduces itself with EHLO (extended hello) and a hostname of its choice.
+2. MAIL FROM sets the envelope sender. The server records it but, in plain SMTP, does not verify it.
+3. RCPT TO names a recipient. The server checks only that it accepts mail for that address.
+4. DATA, a 354 'go ahead', then the full message (From:, To:, Subject:, body) ending with a lone dot.
+5. The server takes responsibility for delivery (250) and the client says goodbye (221). Nothing in this exchange proved who Ana is.
+
+On arrival, RFC 5321 requires every SMTP server to **prepend** a `Received` header (add it at the top) and never change or remove earlier ones. Its `from` clause should contain both the name the client gave in EHLO and the IP address seen on the actual TCP connection. The name is a claim; the IP is what the receiving server observed. The final server also adds `Return-Path` to record the envelope sender. So a delivered message's headers read like a stack, newest on top:
+
+```
+Return-Path: <ana@supplier.example>
+Received: from smtp.supplier.example (smtp.supplier.example [192.0.2.25])
+        by mx.corp.example with ESMTPS id 7F3A; Tue, 10 Mar 2026 09:02:13 +0000
+Received: from [10.1.4.20] (unknown [198.51.100.40])
+        by smtp.supplier.example with ESMTPSA id c9e1; Tue, 10 Mar 2026 09:02:12 +0000
+From: "Ana Lima" <ana@supplier.example>
+To: pat@corp.example
+Subject: Invoice 4471
+```
+*Read Received headers bottom to top to follow the path: Ana's laptop submitted to smtp.supplier.example, which relayed to mx.corp.example. Only the top one was written by Pat's own server. ESMTPS: SMTP with extensions over TLS; ESMTPSA: the same, client logged in (RFC 3848).*
+
+> **key:** Only Received headers added by servers you control are trustworthy. Anything below your own border server's Received line was written before the message reached you, possibly by the attacker.
+
+**Quiz:** A message has three Received headers. Which one was written by your own receiving server, and what in it can you trust most?
+A. The top one; the IP address your server saw on the TCP connection
+B. The bottom one; the EHLO name
+C. The middle one; the date
+D. Any of them; all Received headers are verified by DNS
+
+*Answer:* A. The top one; the IP address your server saw on the TCP connection. Servers prepend, so your server's header is on top. Its IP address came from the actual connection, while the EHLO name is whatever the client chose to say. Lower headers could have been written by anyone, including the sender.
+
+**Quiz:** In the SMTP session, which command sets the address that bounces are sent to?
+A. RCPT TO
+B. EHLO
+C. MAIL FROM
+D. The From: header inside DATA
+
+*Answer:* C. MAIL FROM. MAIL FROM sets the envelope sender, also called the reverse-path; bounce messages go there, and the final server records it as Return-Path. The From: header inside DATA is what people see, and it can differ, which is the subject of the next lesson.
+
+## Lesson 5: Envelope, header and display name: why spoofing works
+
+A paper letter has two senders: the return address on the **envelope**, which the post office uses if delivery fails, and the letterhead **inside**, which the reader sees. The post office never checks that they match. Email copies this design, and the SMTP standard itself calls the MAIL FROM and RCPT TO part the "envelope".
+
+So every email carries at least three "from" identities:
+
+1. **Envelope-from** (written RFC5321.MailFrom after the SMTP standard): the address in `MAIL FROM`. Used for bounces; recorded as `Return-Path`. Most people never see it.
+2. **Header-from** (RFC5322.From after the message-format standard): the `From:` header inside the message. This is the address mail apps display.
+3. **Display name**: the free-text label before the address in the From header, as in `"Dana Ruiz" <dana@corp.example>`. Many apps, especially on phones, show only this.
+
+Plus `Reply-To:`, which tells the app where replies should go, and may point anywhere.
+
+Plain SMTP verifies none of these. The receiving server accepts whatever text the client sends after `MAIL FROM`, and the From header is just a line inside the DATA. **Spoofing** is putting someone else's identity in these fields. The rest of this course is largely about adding checks that SMTP lacks.
+
+There are legitimate reasons for the identities to differ, which is why servers cannot simply demand they match. A newsletter sent through a mailing service often has an envelope-from at the service (so the service gets the bounces) and a header-from at the brand.
+
+**Animation: Four fields, three audiences**
+1. The SMTP envelope: MAIL FROM is read by servers and used for bounces. In this newsletter it belongs to the mailing service.
+2. The header From is inside the message. Mail apps show it, so this is the identity a person trusts.
+3. The display name is free text. A phone app may show only 'Dana Ruiz' and hide the address entirely.
+4. Reply-To decides where an answer goes. In fraud it often points to the attacker's mailbox while From looks right.
+5. Plain SMTP checks none of the four. SPF (lesson 6) checks the envelope, DKIM (lesson 7) signs headers, DMARC (lesson 8) ties them to the header From.
+
+```
+EHLO mail.cheap-host.example
+MAIL FROM:<x7@cheap-host.example>      [envelope: attacker's own domain]
+RCPT TO:<ap-team@corp.example>
+DATA
+From: "Dana Ruiz, CEO" <dana.ruiz@corp.example>   [header: forged]
+Reply-To: dana.ruiz.ceo@freemail.example          [replies go to attacker]
+Subject: Urgent wire before 11:00
+
+Can you process a payment today? I am in meetings, email only.
+.
+```
+*A spoofed CEO message as raw SMTP (the bracketed notes are ours). Without a DMARC check, the receiving server would accept and display it as from dana.ruiz@corp.example. SPF alone would pass, for the attacker's own cheap-host.example (lesson 6).*
+
+Attackers use four main forms, and each needs a different defence:
+
+- **Exact-domain spoofing**: header From uses the real domain (`dana.ruiz@corp.example`). DMARC with an enforcing policy stops this, as lesson 8 shows.
+- **Display-name spoofing**: a real free-mail account with display name "Dana Ruiz, CEO". It passes every authentication check, because the attacker really owns that address. Only showing the address, or an "external sender" banner, helps.
+- **Lookalike domains**: `corp-example.com` or a domain with look-alike Unicode letters (lesson 10). Also passes authentication, for the attacker's own domain.
+- **Compromised real accounts**: the attacker logged into a genuine mailbox. Every check passes; only behaviour gives it away (lesson 13).
+
+**Case: John Podesta, March 2016.** The 2018 US indictment of twelve officers of the GRU (Russia's military intelligence agency) describes how, on or about 19 March 2016, they sent a spearphishing email to the chairman of Hillary Clinton's presidential campaign (the indictment does not give the name; the chairman was John Podesta). They altered the appearance of the sender address so the email looked like a **security notification from Google** (the indictment's own example of "spoofing"), told the recipient to change the password via an embedded link, and hid the real destination behind a URL-shortening service. The instructions were followed, and on about 21 March the conspirators stole the account's contents: over 50,000 emails.
+
+Note the levers: authority (Google security) and fear of loss (someone has your account), plus a link whose real target was hidden.
+
+> **key:** Authentication checks answer "was this domain's use authorised?", never "is this message honest?". A display-name spoof or lookalike domain passes them cleanly. Defences need both: DMARC against exact-domain spoofing, and human-facing cues plus process rules for the rest.
+
+> **tip:** Defender view: external-sender banners ("This message came from outside the organisation") mark display-name spoofs of internal staff. Many gateways also flag inbound mail whose display name matches an executive's name but whose address is external. Detection signal in mail logs: header From domain or display name differs from envelope-from or Reply-To domain.
+
+**Quiz:** An email shows 'From: PayPal Security' on a phone. The underlying address is security@paypal-help.example and DMARC for paypal-help.example passes. What kind of spoof is this?
+A. A display-name spoof combined with a lookalike domain the attacker owns
+B. Exact-domain spoofing that DMARC failed to stop
+C. A legitimate message, because DMARC passed
+D. Envelope-from forgery only
+
+*Answer:* A. A display-name spoof combined with a lookalike domain the attacker owns. The attacker owns paypal-help.example, so authentication for that domain passes. The display name carries the deception. DMARC protects paypal.com's exact domain, not names that merely resemble it.
+
+**Quiz:** Why can receiving servers not simply reject every message whose envelope-from differs from its header From?
+A. Because SMTP forbids comparing them
+B. Because the header From is encrypted
+C. Because envelope-from is always empty
+D. Because mailing services legitimately use their own bounce address while sending as a brand's From address
+
+*Answer:* D. Because mailing services legitimately use their own bounce address while sending as a brand's From address. Bulk senders, ticketing systems and forwarders routinely use a different envelope-from to collect bounces. DMARC solves this with alignment rules that allow related domains instead of demanding an exact match everywhere.
+
+## Lesson 6: SPF: which servers may send for a domain
+
+The simplest fix for a forged envelope: let each domain publish the list of servers allowed to send its mail, and let receivers check the connecting IP against that list. That is **SPF** (Sender Policy Framework, RFC 7208): the sending domain publishes a policy listing the hosts allowed to send its mail, and receivers check it.
+
+The list lives in DNS as a TXT record (a DNS record type that holds free text) at the domain itself. Tiny example: `corp.example` sends from its own network 192.0.2.0/24 and through a mailing service.
+
+```
+corp.example.          TXT "v=spf1 ip4:192.0.2.0/24 include:_spf.mailer.example -all"
+_spf.mailer.example.   TXT "v=spf1 ip4:198.51.100.0/24 -all"
+
+; real records, queried November 2026
+google.com.            TXT "v=spf1 include:_spf.google.com ~all"
+_spf.google.com.       TXT "v=spf1 ip4:74.125.0.0/16 ip4:209.85.128.0/17 ip6:2001:4860:4864::/56 ... ~all"
+```
+*Zone-file style (lines after ; are comments). The real _spf.google.com record lists more ranges than shown here.*
+
+Read a record left to right. `v=spf1` marks it as SPF. Then come **mechanisms**, each a test that matches or not:
+
+- `ip4:` / `ip6:` match if the client IP is in the range.
+- `include:` runs the whole check against another domain's record and matches if that returns pass. It is how you authorise a provider.
+- `a` and `mx` match the domain's own address or MX hosts.
+- `all` always matches, so it goes last as the default.
+
+Each mechanism may carry a **qualifier** that sets the result if it matches: `+` pass (the default), `-` fail, `~` softfail (a weak statement that the host is probably not authorised), `?` neutral (no assertion). If nothing matches, the result is neutral; if there is no SPF record, none.
+
+**Animation: Evaluating SPF for three client IPs**
+1. The receiver has the client IP from the TCP connection and the domain from MAIL FROM. It fetches corp.example's record and walks its terms.
+2. First term ip4:192.0.2.0/24. 203.0.113.9 is not in that range, so no match; move on.
+3. include: costs one DNS lookup (the limit is 10) and evaluates _spf.mailer.example with the same IP.
+4. Inside the include, 203.0.113.9 is not in 198.51.100.0/24 and -all returns fail. A fail inside an include just means 'no match' outside.
+5. The last term -all matches everything with qualifier '-', so the result is fail: this IP may not send as corp.example.
+6. Running all three IPs: the company's own server passes, the mailing service passes through the include, the stranger fails.
+
+The code is simplified (real SPF also handles `a`, `mx`, `redirect`, macros and errors), but the logic matches RFC 7208's `check_host()`. Two rules from the RFC matter in practice:
+
+- **The 10-lookup limit.** Terms that cause DNS queries (`include`, `a`, `mx`, `ptr`, `exists`, `redirect`) may total at most 10; exceeding it gives **permerror** (permanent error). That is not a pass, so mail from any server the check only reaches after the tenth lookup gets no SPF credit (evaluation runs left to right, so servers matched earlier still pass). Companies that keep adding `include:` lines for every service break their own SPF this way.
+- **Errors are distinct results.** Temperror (temporary DNS failure) and permerror (broken record) are not the same as fail.
+
+**Predict:** An attacker registers cheap-host.example, publishes 'v=spf1 ip4:203.0.113.9 -all', and sends mail from 203.0.113.9 with MAIL FROM x7@cheap-host.example and header From: dana.ruiz@corp.example. What is the SPF result, and does it protect corp.example?
+
+*Answer:* SPF **passes**: the check runs on the envelope domain cheap-host.example, which the attacker owns and authorised. SPF never looks at the header From, so the forged `dana.ruiz@corp.example` that the reader sees is untouched. This is the gap DMARC closes in lesson 8 by requiring the SPF-checked domain to align with the header From domain.
+
+SPF has a second weakness: **forwarding**. If Pat forwards mail from `corp.example` to a personal account, the forwarding server connects with its own IP, which is not in corp.example's record, so SPF fails at the final destination although nothing malicious happened. RFC 7208 discusses this. It is why SPF alone cannot be the basis for rejecting mail, and why DKIM, which survives forwarding, was needed.
+
+**Defender view.** Publish an SPF record for every domain, including ones that never send mail (`v=spf1 -all` says "nobody sends as me"). Keep within 10 lookups. Receivers record the outcome in the `Authentication-Results` header as `spf=pass smtp.mailfrom=...`, which is what analysts read in lesson 9.
+
+> **warn:** Misconception: "SPF pass means the sender is who they claim". SPF pass means only that the connecting IP is allowed to send for the **envelope** domain. That domain may be the attacker's own.
+
+**Quiz:** corp.example's record is 'v=spf1 include:a.example include:b.example ... -all' with 11 include terms, each listing only ip4 ranges. Mail arrives from a server listed only in the 11th include. What happens?
+A. SPF passes for everyone
+B. Evaluation exceeds the DNS lookup limit and returns permerror
+C. Only the first 10 includes are used
+D. Receivers merge the extra include into the next record
+
+*Answer:* B. Evaluation exceeds the DNS lookup limit and returns permerror. RFC 7208 caps DNS-querying terms at 10 during one evaluation. Reaching the 11th include exceeds the cap, so the result must be permerror, which is not a pass: this legitimate server gets no SPF credit. Servers matched earlier still pass.
+
+**Quiz:** Which is the strongest reason SPF alone is not enough to stop a forged CEO email?
+A. SPF uses too much bandwidth
+B. SPF checks the envelope domain, not the header From the reader sees
+C. SPF only works over IPv6
+D. SPF requires the recipient to install a plug-in
+
+*Answer:* B. SPF checks the envelope domain, not the header From the reader sees. The deception lives in the header From. SPF authenticates only the MAIL FROM (and HELO) domain, which the attacker can set to a domain they control.
+
+## Lesson 7: DKIM: a signature over headers and body
+
+SPF ties mail to a server's IP, which breaks when mail is forwarded. A sturdier idea: let the sending domain **sign** the message itself, so the proof travels inside the message whatever path it takes.
+
+That is **DKIM** (DomainKeys Identified Mail, RFC 6376). It grew from DomainKeys, a design Mark Delany of Yahoo published as RFC 4870; the first DKIM standard (RFC 4871, 2007) had authors from Yahoo, Cisco, Sendmail and PGP Corporation. The name says what it does: a domain uses keys published in DNS to identify itself as taking responsibility for a message. As RFC 6376 puts it, a person, role or organisation that owns the signing domain can "claim some responsibility for a message".
+
+The mechanism uses a **digital signature** (a value made with a private key that anyone with the matching public key can check, and that no one without the private key can forge):
+
+1. The sending server computes a **hash** (a short fixed-size fingerprint; any change to the input changes it completely) of the body, called `bh=`.
+2. It hashes a chosen list of headers, named in `h=` (From must always be included), plus the DKIM-Signature header itself with `bh=` filled in.
+3. It signs that with the domain's private key and puts the result in `b=`.
+4. The receiver fetches the public key from DNS at `<selector>._domainkey.<domain>`, where the domain is `d=` and the **selector** `s=` names which key (so a domain can have several and rotate them).
+
+```
+DKIM-Signature: v=1; a=rsa-sha256; c=relaxed/relaxed;
+    d=corp.example; s=sel2026;
+    h=From:To:Subject:Date:Message-ID;
+    bh=VNyDarC8YkEJy+BngMFk6o6Pz+FZqizy22SDHwG92S4=;
+    b=Jx3k...base64 signature...Q==
+
+; the public key the receiver fetches
+sel2026._domainkey.corp.example. TXT "v=DKIM1; k=rsa; p=MIIBIjANBgkqh...IDAQAB"
+```
+*a = algorithm, c = canonicalization for headers/body, d = signing domain, s = selector, h = signed headers, bh = body hash, b = signature. Keys and signature are shortened. bh, b and p are Base64: binary bytes written with letters, digits, + and /.*
+
+**Animation: Signing on the way out, verifying on the way in**
+1. The sending server hashes the body and the listed headers, signs with corp.example's private key, and adds the DKIM-Signature header.
+2. The message travels, perhaps through a forwarder. Unlike SPF, nothing about the path matters.
+3. The receiver reads d=corp.example and s=sel2026 and asks DNS for the public key.
+4. It recomputes the body hash and checks the signature over the headers. Both match: dkim=pass with header.d=corp.example.
+
+Why does tampering fail? Run the body-hash step yourself. **Canonicalization** (converting text to one standard form before hashing, so harmless changes do not break the signature) is "simple" here: trailing empty lines are reduced to one line ending. "relaxed" also tolerates changes in whitespace and header-name case.
+
+```
+import base64
+import hashlib
+
+body = "Invoice attached.\r\n\r\n\r\n"
+
+# "simple" body canonicalization (RFC 6376, 3.4.3):
+# drop all empty lines at the end, keep one final CRLF
+canon = body.rstrip("\r\n") + "\r\n"
+digest = hashlib.sha256(canon.encode()).digest()
+print("bh=" + base64.b64encode(digest).decode())
+
+# change one character and hash again
+tampered = canon.replace("Invoice", "invoice")
+digest2 = hashlib.sha256(tampered.encode()).digest()
+print("bh=" + base64.b64encode(digest2).decode())
+
+# Output:
+# bh=VNyDarC8YkEJy+BngMFk6o6Pz+FZqizy22SDHwG92S4=
+# bh=dfWa9VT/KvXVdMOPhbdgzIDlrChI2L4rmfrhpGKpfIE=
+```
+*Python standard library only. For this body, relaxed body canonicalization gives the same bytes, so this is also the bh= in the c=relaxed/relaxed header above. Changing one capital letter produces an unrelated hash, so the stored bh= no longer matches and verification fails.*
+
+**Animation: One changed letter, a completely different body hash**
+1. The first 24 characters of the body hash for 'Invoice attached.' as the signer computed it.
+2. Hash of 'invoice attached.': not one chunk matches. A verifier compares this with bh= in the signature and returns dkim=fail (body hash did not verify).
+
+What DKIM proves and what it does not:
+
+- **Proves**: the domain in `d=` signed these headers and this body, and they were not changed in transit.
+- **Does not prove**: that `d=` has anything to do with the From address. An attacker can sign with `d=attacker.example` and get dkim=pass. DMARC (next lesson) adds that link.
+- **Breaks** when an intermediary edits the signed parts, for example a mailing list that adds "[list]" to the Subject or a footer to the body.
+
+RFC 6376 also warns about the optional `l=` tag (sign only the first N bytes of the body): it lets someone append content after the signed part, which "might allow display of fraudulent content". RFC 6376 tells signers to be "extremely wary" of using it.
+
+> **tip:** Defender view: sign all outbound mail with a key for your own domain (also when a provider sends for you), rotate keys by publishing a new selector, and remove old selectors' keys. In incident triage, `dkim=pass header.d=` tells you which domain vouched for a message; a pass for a domain you have never heard of is not reassurance.
+
+**Quiz:** A forwarded message arrives with SPF fail but DKIM pass for d=corp.example, and the From is corp.example. What is the most likely explanation?
+A. The message was forged
+B. DKIM always passes after forwarding
+C. The forwarder's IP is not in corp.example's SPF record, but the signature survived because the content was unchanged
+D. SPF and DKIM check the same thing, so one of them is broken
+
+*Answer:* C. The forwarder's IP is not in corp.example's SPF record, but the signature survived because the content was unchanged. Forwarding changes the connecting IP, which breaks SPF, but leaves the signed headers and body intact, so DKIM still verifies. This is exactly why DKIM was needed alongside SPF.
+
+**Quiz:** An attacker sends 'From: ceo@corp.example' signed with d=attacker.example using a valid key. What does the receiver's DKIM check report?
+A. dkim=pass for attacker.example, which says nothing about corp.example
+B. dkim=fail, because the domains differ
+C. dkim=none, because the From is not signed
+D. dkim=pass for corp.example
+
+*Answer:* A. dkim=pass for attacker.example, which says nothing about corp.example. DKIM verifies the signature for the d= domain only. Linking that domain to the From address is DMARC's job, through alignment.
+
+**Quiz:** A mailing list adds '[team]' to every Subject. The original signature listed Subject in h=. What happens to the original DKIM signature?
+A. Nothing, Subject is never signed
+B. It still verifies because relaxed canonicalization ignores added words
+C. It fails, because a signed header changed
+D. It is automatically re-signed by the original domain
+
+*Answer:* C. It fails, because a signed header changed. Relaxed canonicalization tolerates whitespace and header-name case, not new words. A changed signed header means the signature no longer verifies.
+
+## Lesson 8: DMARC: alignment, policy and reports
+
+SPF authenticates the envelope domain. DKIM authenticates the signing domain. Neither looks at the header From, the one address people read. **DMARC** (Domain-based Message Authentication, Reporting, and Conformance) closes that gap. It was first published as RFC 7489 in 2015; the IETF standard that replaced it is RFC 9989 (May 2026), with reports defined in RFC 9990 and RFC 9991.
+
+DMARC's core rule fits in one line: a message **passes DMARC** if SPF or DKIM passes **and** the domain that passed is **aligned** with the header From domain (DMARC calls it the Author Domain).
+
+**Alignment** has two modes, chosen by the domain owner:
+
+- **Relaxed** (the default): the two domains share the same **Organizational Domain**, roughly the registered domain such as `corp.example`, so `mail.corp.example` aligns with `news.corp.example`. RFC 9989 finds the Organizational Domain with a DNS "tree walk" up the name; earlier DMARC used a public list of domain suffixes.
+- **Strict**: the two domains must be identical.
+
+RFC 9989 explains why alignment is required: any domain owner, "even a bad actor", can publish SPF for its own domain and get an SPF pass, and a message "can bear a valid signature from any domain". Only a pass tied to the From domain says the domain's use was authorised.
+
+```
+def org(domain):
+    # Simplified: last two labels. RFC 9989 finds the real
+    # Organizational Domain with a DNS tree walk.
+    return ".".join(domain.lower().split(".")[-2:])
+
+
+def aligned(auth_domain, from_domain, mode="r"):
+    if mode == "s":
+        return auth_domain.lower() == from_domain.lower()
+    return org(auth_domain) == org(from_domain)
+
+
+def dmarc(from_dom, spf_res, spf_dom, dkim_res, dkim_dom):
+    spf_ok = spf_res == "pass" and aligned(spf_dom, from_dom)
+    dkim_ok = dkim_res == "pass" and aligned(dkim_dom, from_dom)
+    return "pass" if (spf_ok or dkim_ok) else "fail"
+
+
+cases = [
+    ("corp.example", "pass", "corp.example", "pass", "corp.example"),
+    ("corp.example", "pass", "bounce.mailer.example", "pass", "corp.example"),
+    ("corp.example", "pass", "attacker.example", "pass", "attacker.example"),
+    ("corp.example", "fail", "corp.example", "none", ""),
+    ("news.corp.example", "pass", "mail.corp.example", "fail", "corp.example"),
+]
+for c in cases:
+    print(c[0], "|", c[1], c[2], "|", c[3], c[4] or "-", "| DMARC", dmarc(*c))
+
+# Output:
+# corp.example | pass corp.example | pass corp.example | DMARC pass
+# corp.example | pass bounce.mailer.example | pass corp.example | DMARC pass
+# corp.example | pass attacker.example | pass attacker.example | DMARC fail
+# corp.example | fail corp.example | none - | DMARC fail
+# news.corp.example | pass mail.corp.example | fail corp.example | DMARC pass
+```
+*A simplified DMARC verdict in Python. Each case: header From domain | SPF result and domain | DKIM result and domain.*
+
+**Animation: Five messages through the DMARC rule**
+1. Rows are the five cases from the script; 1 means yes. DMARC needs one row where a pass and its alignment are both 1.
+2. Newsletter via a mailing service: SPF passes for bounce.mailer.example, which does not align. DKIM passes for corp.example, which does. One aligned pass is enough.
+3. Attacker: SPF and DKIM both pass, for attacker.example. Neither aligns with corp.example, so DMARC fails. This is the case SPF and DKIM alone missed.
+4. Plain forgery from a stranger's server: SPF fails for corp.example and there is no signature. DMARC fails.
+5. Subdomain: news.corp.example with SPF passing for mail.corp.example. Same Organizational Domain, so relaxed alignment passes even though DKIM failed.
+
+The domain owner publishes its **policy** as a TXT record at `_dmarc.<domain>`. The main tags (RFC 9989):
+
+- `v=DMARC1` (required, first). `p=` the policy for mail that fails: `none` (no preference; just monitor), `quarantine` (treat as suspicious, usually the spam folder) or `reject` (refuse it during SMTP).
+- `sp=` policy for existing subdomains, `np=` for subdomains that do not exist in DNS (an attacker's favourite: `payroll.corp.example`).
+- `adkim=` / `aspf=` alignment mode, `r` (relaxed, default) or `s` (strict).
+- `rua=` where to send **aggregate reports**, `ruf=` where to send **failure reports**, with `fo=` choosing when failure reports are made.
+- `t=y` test mode: apply one level softer than stated. It replaces the old `pct=` tag, which RFC 9989 removed because receivers applied percentages inconsistently.
+
+```
+_dmarc.corp.example.  TXT "v=DMARC1; p=reject; rua=mailto:dmarc-reports@corp.example"
+
+; real records, queried November 2026
+_dmarc.google.com.  TXT "v=DMARC1; p=reject; rua=mailto:mailauth-reports@google.com"
+_dmarc.gmail.com.   TXT "v=DMARC1; p=none; sp=quarantine; rua=mailto:mailauth-reports@google.com"
+_dmarc.gov.uk.      TXT "v=DMARC1;p=reject;sp=none;np=reject;adkim=s;aspf=s;fo=1;rua=mailto:dmarc-rua@dmarc.service.gov.uk"
+```
+*gov.uk rejects failing mail, uses strict alignment and rejects mail from non-existent subdomains. Real records change; query them yourself with dig.*
+
+**Animation: What a receiver does with a DMARC fail**
+1. The receiver checks SPF and DKIM, then alignment with the header From. A pass simply joins normal filtering; DMARC pass is not a statement that the mail is safe.
+2. On a fail, the receiver fetches _dmarc.corp.example and reads the policy.
+3. p=none: deliver as usual but count it in the aggregate report. This is monitoring mode, the safe first step.
+4. p=quarantine sends failing mail to spam; p=reject refuses it during the SMTP session, so it never reaches the mailbox.
+5. For every message, pass or fail, the receiver can send daily (or more frequent) XML (Extensible Markup Language, a tagged text format) aggregate reports to the rua= address: which IPs sent as your domain, and how they fared.
+
+Two caveats from the standard. First, the policy is a request: RFC 9989 says receivers "can choose to honor" it "but it is not required", and DMARC is usually one input to filtering. The UK NCSC tells receivers to do as requested for quarantine and reject. Second, a pass "does not guarantee" that delivery would be "safe or desirable"; it says only that the domain's use was authorised. Forwarders and mailing lists that edit messages break SPF and DKIM; ARC (Authenticated Received Chain, RFC 8617, still experimental) lets them record the results they saw so a receiver can choose to trust them.
+
+**Rollout path.** Start with `p=none` and `rua=`; read the aggregate reports to find every legitimate service sending as you; fix their SPF and DKIM alignment; then move to `quarantine` and `reject` (optionally using `t=y` for a test period). [Gmail has required](https://support.google.com/a/answer/81126) SPF, DKIM and a DMARC record (even at `p=none`) from senders of more than 5,000 messages a day to Gmail accounts since February 2024.
+
+```
+<record>
+  <row>
+    <source_ip>192.0.2.123</source_ip>
+    <count>123</count>
+    <policy_evaluated>
+      <disposition>pass</disposition>
+      <dkim>pass</dkim>
+      <spf>fail</spf>
+    </policy_evaluated>
+  </row>
+  <identifiers>
+    <envelope_from>example.com</envelope_from>
+    <header_from>example.com</header_from>
+  </identifiers>
+</record>
+```
+*One record of an aggregate report, from RFC 9990's example: 123 messages from 192.0.2.123 that failed SPF but passed DMARC through aligned DKIM. A source IP you do not recognise sending as your domain is either a forgotten vendor or a spoofer.*
+
+> **warn:** Misconception: "we have DMARC, so we are protected from phishing". DMARC at p=reject stops exact-domain spoofing of **your** domain. It does nothing against lookalike domains, display-name spoofs or a compromised real mailbox, and p=none stops nothing at all; it only reports.
+
+**Quiz:** corp.example publishes p=reject. A message arrives with From: billing@corp.example, SPF pass for mailer.example (not aligned), and a DKIM signature from corp.example that fails because a gateway edited the body. What is the DMARC result?
+A. Fail, because no passing mechanism is aligned
+B. Pass, because SPF passed
+C. Pass, because the DKIM domain aligns
+D. None, because the signature was edited
+
+*Answer:* A. Fail, because no passing mechanism is aligned. DMARC needs a pass that is also aligned. SPF passed but for an unaligned domain; DKIM is aligned but failed. Neither qualifies, so DMARC fails and p=reject applies. Edits in transit are a known source of legitimate DMARC failures.
+
+**Quiz:** An attacker sends from payroll.corp.example, a subdomain that does not exist in DNS. corp.example's record is 'v=DMARC1; p=reject; sp=none'. Without an np= tag, which policy applies?
+A. reject, from p=
+B. quarantine by default
+C. No policy; non-existent domains are skipped
+D. none, from sp=
+
+*Answer:* D. none, from sp=. RFC 9989: if np= is absent, the sp= policy (if present) applies to non-existent subdomains, otherwise p=. Here that is none, so the spoof is delivered. Adding np=reject closes this gap, as gov.uk does.
+
+## Lesson 9: Reading headers to triage a suspicious message
+
+An employee reports: "Dana (our CEO) wants an urgent wire, it feels odd." As an analyst you open the **raw headers** (in most mail apps: "show original" or "view message source"). Everything you learned so far is there, if you know which lines to believe.
+
+Receiving servers write their verdicts in one header, **Authentication-Results** (RFC 8601). It starts with the **authserv-id**, the name of the server that did the checks, then one `method=result` entry per check, with properties saying what was checked: `smtp.mailfrom` for SPF's envelope domain, `header.d` for DKIM's signing domain, `header.from` for DMARC's Author Domain.
+
+```
+Authentication-Results: mx.corp.example;
+ spf=fail smtp.mailfrom=corp.example;
+ dkim=none;
+ dmarc=fail (p=none) header.from=corp.example
+Received: from mail.cheap-host.example (mail.cheap-host.example [203.0.113.9])
+ by mx.corp.example with ESMTPS; Tue, 10 Mar 2026 09:14:02 +0000
+Authentication-Results: mx.corp.example; spf=pass; dkim=pass; dmarc=pass
+Received: from laptop (unknown [198.51.100.77])
+ by mail.cheap-host.example with ESMTPSA; Tue, 10 Mar 2026 09:13:58 +0000
+From: "Dana Ruiz, CEO" <dana.ruiz@corp.example>
+Reply-To: dana.ruiz.ceo@freemail.example
+To: ap-team@corp.example
+Subject: Urgent wire before 11:00
+Date: Tue, 10 Mar 2026 09:13:55 +0000
+Message-ID: <a1b2c3@cheap-host.example>
+
+Can you process a payment today? I am in meetings, email only.
+```
+*The reported message, raw. Two Authentication-Results headers both claim to come from mx.corp.example. Only one can be real.*
+
+Work top down, using what lessons 4 to 8 taught:
+
+1. **Which Authentication-Results is yours?** Your border server prepends its header above its own Received line. The top one says `spf=fail`, `dkim=none`, `dmarc=fail`. The second one sits **below** your server's Received line, so it was already in the message when it arrived: the sender wrote it.
+2. **Who connected?** Your server's Received line (the top one) saw `203.0.113.9`, calling itself `mail.cheap-host.example`. The lower Received line, naming a laptop at 198.51.100.77, was also written before your server got the message, so it is a claim.
+3. **Do the identities agree?** From is `corp.example`, Reply-To is `freemail.example`, and the Message-ID was made at `cheap-host.example`.
+4. **What does it ask for?** Urgency, secrecy, money: the BEC pattern of lesson 13.
+
+> **key:** RFC 8601 says a border server MUST delete any Authentication-Results header that claims its own authserv-id but did not come from a trusted server, and that mail apps should ignore these headers unless the hostname is on an explicit trusted list. Trust exactly one: the topmost from your own authserv-id.
+
+**Predict:** A junior analyst's script searches the whole message for the text 'dmarc=pass' and marks a message safe if found. What does it say about this message?
+
+*Answer:* It says **safe**. The attacker added `Authentication-Results: mx.corp.example; spf=pass; dkim=pass; dmarc=pass` lower in the headers, so the text is present. A compliant border server would have deleted it, but scripts must not rely on that. Parse only the topmost Authentication-Results carrying your own authserv-id, as the script below does.
+
+**Animation: A header triage script, run on the reported message**
+1. Parse the raw text with Python's standard email library. policy.default gives structured access to address headers.
+2. get_all returns Authentication-Results headers top first. The first one whose authserv-id is ours is the real verdict; the loop returns before reaching the forged one.
+3. Every check that is not 'pass' becomes a flag.
+4. Reply-To points to a different domain than From: a classic sign that replies are being diverted.
+5. The connecting IP comes from the top Received header, written by our own MX. Lower Received lines are claims made before the message reached us.
+6. The verdict. The script does not decide alone: it gives the analyst facts that are hard to fake.
+
+Run it as `python3 triage.py suspect.eml`. The output above is the real output on the message shown. Why did this spoof reach an inbox at all? Look at the top header: `dmarc=fail (p=none)`. corp.example is still in DMARC monitoring mode, so its record expressed no preference and the receiver delivered the failure as normal. This is the cost of stopping at p=none. (In real systems, internal relays often add Received lines above the border server's; pick your border MTA's line by its name, not by position.)
+
+**Defender view.** Prevention: move your domain to p=reject; tag external mail; flag display names that match executives on external addresses. Detection: alert on inbound mail where header From is your own domain and DMARC fails (nobody legitimate should do that once your senders are fixed). Response: search all mailboxes for the same sending IP, Message-ID domain and Reply-To address to find other recipients, then purge them (lesson 14).
+
+> **warn:** Do not open links or attachments from a reported message on your own workstation while triaging. Read headers as text, and send URLs and files to a sandbox (lesson 11).
+
+**Quiz:** A message has two Authentication-Results headers: the top from mx.corp.example (dmarc=fail) and a lower one from mx.corp.example (dmarc=pass). Which do you trust?
+A. The lower one, because it is older and closer to the sender
+B. The top one, because it was added by your border server on arrival
+C. Neither; Authentication-Results are always forged
+D. Both; take the more favourable
+
+*Answer:* B. The top one, because it was added by your border server on arrival. Your border server prepends its result on arrival, so the top one carrying your own authserv-id is yours. Anything lower was written before your server got the message. RFC 8601 says such forged copies should be deleted by the border server.
+
+**Quiz:** Which header detail is the hardest for an external sender to fake?
+A. The display name in From
+B. The IP address in the Received header written by your own border server
+C. The bottom Received header's IP address
+D. The Message-ID
+
+*Answer:* B. The IP address in the Received header written by your own border server. Your own server wrote that line using the address of the TCP connection it actually accepted. All the other fields, including lower Received lines, are text the sender (or a relay) controlled. Behind proxies or relays, it is the last hop rather than the true origin, but it is a fact, not a claim.
+
+## Lesson 10: Lookalike domains and homoglyphs
+
+Once a company publishes DMARC at p=reject, forging its exact domain stops working. So attackers register a domain that **looks like** it. They own that domain, so they can publish valid SPF, DKIM and DMARC for it, and every check passes.
+
+Common shapes, using `corp.example` as the target:
+
+- **Typo or character swap**: `c0rp.example`, `corp.exarnple` ("rn" reads as "m"). Brian Krebs, an investigative security journalist, describes BEC crews registering domains "one or two letters off", such as `examp1e.com` with the digit 1 for the letter l.
+- **Added words**: `corp-example-billing.com`, `corpexample-support.com`.
+- **Different top-level domain**: `corp.example.co`, or the same name under another suffix.
+- **Subdomain tricks**: `corp.example.login-verify.net`, where the registered domain is really `login-verify.net`. Read domains right to left.
+
+The hardest kind uses **homoglyphs**: characters from other alphabets that are drawn the same as Latin letters. Unicode, the standard that assigns a number (code point, written U+ and hex) to every character of every script, calls these **confusables** and publishes lists of them in Unicode Technical Standard 39 (UTS 39, "Unicode Security Mechanisms").
+
+Domain names can contain non-Latin letters through **IDN** (internationalized domain names). Because host names in DNS are limited to ASCII letters, digits and hyphens (ASCII is the basic 128-character Latin set), each such label is converted to ASCII with **Punycode** (RFC 3492, "a simple and efficient transfer encoding syntax" for IDNA, Internationalizing Domain Names in Applications) and given the prefix `xn--`. So a domain that displays as "apple" can be a completely different name in DNS.
+
+**Animation: Two words that look identical**
+1. Top: the Latin word 'apple'. Bottom: five Cyrillic letters. In most fonts the two rows render the same.
+2. Their code points differ in every position. To DNS these are unrelated names: apple.com versus xn--80ak6aa92e.com.
+3. The 'l' is U+04CF, Cyrillic small letter palochka, and the 'e' is U+0435, Cyrillic small letter ie. UTS 39 lists them as confusable with l and e.
+
+```
+import unicodedata
+
+def check(domain):
+    label = domain.split(".")[0]
+    ace = domain.encode("idna").decode()
+    scripts = {unicodedata.name(ch).split()[0] for ch in label}
+    flag = "MIXED" if len(scripts) > 1 else ""
+    print(f"{ace:20} {sorted(scripts)} {flag}")
+
+check("apple.com")
+check("аpple.com")                     # Cyrillic a + Latin pple
+check("аррӏе.com")   # every letter Cyrillic
+
+# Output:
+# apple.com            ['LATIN'] 
+# xn--pple-43d.com     ['CYRILLIC', 'LATIN'] MIXED
+# xn--80ak6aa92e.com   ['CYRILLIC']
+```
+*Python 3 standard library. The idna codec produces the xn-- form. The script guess is crude: it takes the first word of each character's Unicode name, so a digit or hyphen counts as a script; real tools use the Unicode Script property. Note the last line: all-Cyrillic passes a mixed-script check.*
+
+The script shows why one simple rule is not enough. A **mixed-script** check (flag labels that combine Latin and Cyrillic letters) catches `xn--pple-43d` but not the all-Cyrillic `xn--80ak6aa92e`, which UTS 39 calls a **whole-script confusable**. UTS 39's stronger tool is the **skeleton**: map every character to a representative look-alike, then two strings are confusable exactly when their skeletons are equal. Compute the skeleton of every domain in incoming mail and links and compare it with the skeletons of your own and your partners' domains.
+
+**Case: Ubiquiti, 2015.** Ubiquiti Networks, a network-equipment maker, disclosed to the US SEC (Securities and Exchange Commission) that it lost USD 46.7 million through employee impersonation and fraudulent requests from an outside entity targeting its finance department; it recovered USD 8.1 million. The company did not say exactly how it was fooled. Krebs's report on it explains the usual method: the attacker phishes an executive's mailbox, or emails staff from a lookalike domain, with Reply-To on the attacker's domain so every answer goes to them.
+
+**Defender view.** Prevention: register the obvious variants of your own domain; keep a list of partner domains and flag mail from close relatives of them. Detection: skeleton and edit-distance matching (counting the single-character edits between two names) on sender domains and links; alerts on mail from domains registered in the last few days. Response: block the domain at the mail gateway and web proxy, search for other recipients, report it to the registrar.
+
+> **warn:** Misconception: "hover over the link and check the domain" solves this. A homoglyph domain can look correct even when you hover (Chrome shows many as xn--, but other browsers, mail apps and link text often do not), and on phones you often cannot hover. Machine checks (skeletons, domain age) and phishing-resistant logins (lesson 12) carry the load; human checks are a backup.
+
+**Quiz:** Which domain is actually controlled by whoever registered 'login-verify.net'?
+A. login-verify.corp.example
+B. corp.example
+C. corp.example.login-verify.net
+D. verify.corp.example
+
+*Answer:* C. corp.example.login-verify.net. Read right to left: corp.example.login-verify.net is a subdomain of login-verify.net, so its owner controls it. The other three are under corp.example.
+
+**Quiz:** A filter flags only domains that mix Latin and Cyrillic letters in one label. Which lookalike of 'apple.com' slips through?
+A. xn--80ak6aa92e.com (all five letters Cyrillic)
+B. xn--pple-43d.com (Cyrillic a + Latin pple)
+C. apple.com
+D. None; mixed-script checks catch every homoglyph
+
+*Answer:* A. xn--80ak6aa92e.com (all five letters Cyrillic). All-Cyrillic labels are single-script, so a mixed-script rule passes them. UTS 39 calls this a whole-script confusable; skeleton comparison catches it.
+
+## Lesson 11: Malicious links, attachments and HTML smuggling
+
+A lure has to make the person do something. Almost always it is one of two things: **follow a link** or **open a file**.
+
+Start with links. In HTML email, what you see and where it goes are separate: the visible text of `<a href="X">Y</a>` is Y, the destination is X. Y can even look like a URL. A **credential-harvest page** (a copy of a real login page whose form sends what you type to the attacker) sits at X. Its domain is a lookalike (lesson 10), a hacked legitimate site, or hidden behind a **URL shortener** (a service that turns a long address into a short one that redirects), as in the Podesta email of lesson 5.
+
+```
+from html.parser import HTMLParser
+from urllib.parse import urlsplit
+
+
+class Links(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.href, self.found = None, []
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "a":
+            self.href = dict(attrs).get("href", "")
+
+    def handle_data(self, text):
+        if self.href is not None:
+            self.found.append((text.strip(), self.href))
+            self.href = None
+
+
+html = ('<p>Review the invoice at '
+        '<a href="https://login.corp-example.test/s/9f2">'
+        'https://portal.corp.example/invoices</a></p>')
+p = Links()
+p.feed(html)
+for text, href in p.found:
+    shown = urlsplit(text).hostname if "://" in text else None
+    real = urlsplit(href).hostname
+    print("shown:", shown, "| real:", real,
+          "| MISMATCH" if shown and shown != real else "")
+
+# Output:
+# shown: portal.corp.example | real: login.corp-example.test | MISMATCH
+```
+*Python standard library: find links whose visible text names one host while the href goes to another. Real filters also follow redirects and expand shorteners.*
+
+Now files. **Macros** are small programs embedded in Office documents, written in **VBA** (Visual Basic for Applications, the scripting language built into Microsoft Office). An "enable content" click lets a document's macro run with the user's rights, which made macro documents a staple of malware delivery. Microsoft's documentation calls VBA macros "a common way for malicious actors to gain access to deploy malware and ransomware", and Office now blocks macros by default in files from the internet.
+
+How does Office know a file came from the internet? Windows attaches the **Mark of the Web** (MOTW), a marker recording that a file came from an untrusted location such as a browser download or an email attachment. Microsoft notes that MOTW only applies to files saved on NTFS (the standard Windows disk file system), which is one reason defenders also block attachment types they do not need, such as disk images, at the gateway.
+
+**Case: RSA, March 2011.** Uri Rivner of RSA, the security company that made SecurID login tokens, described the intrusion in a blog post, "Anatomy of an Attack". Two phishing emails were sent over two days to two small groups of employees who were not especially high-profile. The subject was "2011 Recruitment Plan". One employee retrieved the message **from the Junk folder** and opened the attached spreadsheet, "2011 Recruitment plan.xls". It contained a **zero-day** (a flaw attackers exploit before the vendor has released a fix) in Adobe Flash, CVE-2011-0609 (a CVE, Common Vulnerabilities and Exposures, number is the public catalogue ID for one known flaw), which installed a variant of the Poison Ivy **RAT** (remote administration tool, Rivner's term; also called a remote access tool: software that lets an attacker control the machine), connecting outward to its controller. [Wired's 2021 account](https://www.wired.com/story/the-full-story-of-the-stunning-rsa-hack-can-finally-be-told/) reports that the intruders' final target was the secret "seed" values behind SecurID tokens.
+
+**Animation: RSA 2011: from a spreadsheet to stolen seeds**
+1. A targeted email with a plausible HR subject reaches a few staff. The filter did its job: the message landed in Junk.
+2. An employee pulls it out of Junk and opens the spreadsheet. The embedded Flash object exploits CVE-2011-0609.
+3. A Poison Ivy backdoor is installed. It calls out to the attacker's server, which is harder to spot than an inbound connection.
+4. The attackers move to more privileged accounts and servers, stage data internally, and send password-protected archives out over FTP, per Rivner.
+5. Wired's 2021 account: the target was the 'seed' values behind SecurID tokens. Defender cuts: block legacy active content, keep Junk quarantined, alert on new outbound beacons.
+
+**HTML smuggling** is a newer delivery trick, listed by MITRE ATT&CK (Adversarial Tactics, Techniques, and Common Knowledge: a public catalogue of attacker techniques run by the non-profit MITRE Corporation, whose name is not an acronym) as technique T1027.006. Concept only: the email carries an HTML file or links to a page whose JavaScript **builds the malicious file inside the browser** from data embedded in the page, using a Blob (a JavaScript object holding raw bytes) or a data URL (a link that carries the file's bytes inside the address itself), and then triggers a download. The mail gateway and web proxy see only ordinary text/html, so content filters looking for a dangerous file never see one.
+
+Because the file is assembled on the endpoint, defence shifts there: block or neutralise HTML attachments from outside, rely on browser and endpoint scanning of the downloaded file (which still carries MOTW), and watch for archives or scripts created by the browser right after a user opened an HTML attachment.
+
+> **tip:** Defender view for links and files: **URL rewriting** (the gateway replaces each link with one through its own scanner, so it can block a site that turns malicious after delivery), **sandboxing** (opening attachments and links in an isolated virtual machine and watching what they do before release), blocking macro-enabled and container file types from outside, and endpoint alerts when an Office app or browser spawns a script interpreter.
+
+**Quiz:** Why did RSA's spam filter not prevent the 2011 compromise?
+A. The filter was disabled
+B. The email came from an internal address
+C. The email did land in Junk, but an employee retrieved it and opened the attachment
+D. Flash files cannot be scanned
+
+*Answer:* C. The email did land in Junk, but an employee retrieved it and opened the attachment. Rivner wrote that the email was crafted well enough to trick an employee into retrieving it from Junk. A filter that moves mail to a folder users can browse is a soft control; quarantines users cannot release on their own are stronger.
+
+**Quiz:** A gateway inspects every attachment's file type and blocks executables. Why does HTML smuggling get past it?
+A. The executable is created by JavaScript in the recipient's browser, so it never crosses the gateway as a file
+B. The gateway cannot read HTML
+C. HTML attachments are encrypted by SMTP
+D. Executables inside HTML are always signed
+
+*Answer:* A. The executable is created by JavaScript in the recipient's browser, so it never crosses the gateway as a file. The gateway sees only an HTML document. The payload exists as encoded data and becomes a file only on the endpoint, which is why endpoint and browser controls matter here.
+
+## Lesson 12: Adversary-in-the-middle phishing and why passkeys resist it
+
+Many companies answered credential phishing with MFA: a password plus a six-digit code or a phone prompt. Attackers answered with **adversary-in-the-middle (AiTM) phishing**: instead of a static fake page, they run a **reverse proxy**, a server that sits between the victim and the real site and passes every request and response through.
+
+One background idea first. After you log in, a website gives your browser a **session cookie**: a small random value the browser sends with every later request so the site knows it is still you. Whoever holds that cookie is logged in, without needing the password or MFA again. MITRE ATT&CK lists stealing it as technique [T1539](https://attack.mitre.org/techniques/T1539/) and notes that open-source frameworks such as Evilginx2 and Muraena gather session cookies through a malicious proxy in phishing campaigns.
+
+**Animation: An AiTM proxy relays a full login, MFA included**
+1. The victim follows a phishing link to the proxy's lookalike domain. The proxy fetches the real login page and shows it, so everything looks genuine.
+2. The victim types their password. The proxy forwards it to the real site.
+3. The real site asks for the MFA code; the proxy relays the question, and the victim's answer, both ways.
+4. Login succeeds. The real site issues a session cookie; the proxy keeps a copy and can now use the account from anywhere, with no further MFA.
+
+Codes and push prompts fail here for the same reason they failed at Twitter (lesson 3): they are **not bound to the site**. A six-digit code works on whichever page the human types it into, and an "Approve sign-in?" prompt cannot know which page the person is looking at. An attacker who already has the password can also send prompt after prompt until a tired user taps Approve, which is called MFA fatigue (MITRE ATT&CK T1621). The human is the relay.
+
+**Passkeys** fix exactly that. A passkey is a **WebAuthn** credential (Web Authentication, the W3C browser standard; W3C is the World Wide Web Consortium, the web's standards body): a public/private key pair created for one site. The site stores the public key; the private key stays in the device (or in a password manager that syncs it, end-to-end encrypted, between your own devices) and is never sent to the site. CISA calls FIDO (Fast IDentity Online)/WebAuthn "the only widely available phishing-resistant authentication"; the FIDO Alliance is the industry group that created the protocol.
+
+Three bindings in the WebAuthn standard defeat the proxy:
+
+1. Each credential belongs to an **RP ID** (relying party ID: the site's domain, such as `corp.example`). The browser only allows a page to use an RP ID that is its own domain or a registrable parent of it, so a page on `login.corp-example.test` cannot ask for a `corp.example` credential at all (the only exception is an origin that corp.example itself publishes as related, which the attacker cannot do).
+2. The browser, not the page, writes the real **origin** (scheme plus host) into `clientDataJSON`, and the authenticator signs a hash of it together with a hash of the RP ID. A proxy cannot edit either without breaking the signature.
+3. The server must check that origin and RP ID hash before accepting, as below.
+
+**Animation: Server-side check: the proxy's origin gives it away**
+1. The server knows its own RP ID and origin. These are fixed, not taken from the request.
+2. Decode the clientDataJSON the browser produced. Its fields were filled in by the browser and are covered by the signature.
+3. Type and challenge match: the challenge is a fresh random value from this login attempt, which stops replay of old responses.
+4. The origin is the proxy's domain, not ours. The server rejects. (In practice the browser would already have refused to use a corp.example passkey there.)
+5. When the user is really on login.corp.example, origin and RP ID hash match, and the server goes on to verify the signature with the stored public key.
+
+Run with `node verify.mjs` (Node.js 18 or later). It is a sketch of the checks the WebAuthn spec lists for verifying an assertion (type is `webauthn.get`, challenge matches, origin is expected, RP ID hash matches, then the signature); use a maintained WebAuthn library in production rather than writing this yourself.
+
+**What passkeys do not fix.** Payment fraud needs no login at all (lesson 13). Malware already on the laptop can steal a session cookie after a legitimate login. Consent phishing sidesteps them too: the lure asks the user to approve a malicious app's request to read their mail (through OAuth, the standard for delegated app access), and the app's token needs no further login (MITRE ATT&CK T1528). Admins can require admin consent for new apps. And account **recovery** becomes the weak point: if the help desk will reset a passkey account to a password on a phone call, the MGM-style attack of lesson 3 still works. NYDFS concluded hardware security keys would have stopped the Twitter attackers; that holds only if recovery is equally strict. Passkeys also protect only an account that no longer accepts a password and code at sign-in: if that fallback is still offered, the proxy simply hides the passkey option and asks for the password, so phishing-resistant sign-in has to be required, not just offered.
+
+> **tip:** Defender view: detect AiTM by its traces. A session cookie used from a new IP address or country minutes after sign-in, sign-ins from hosting providers, and new inbox rules that hide or forward mail (MITRE T1564.008, a frequent next step toward BEC). Respond by revoking all sessions and refresh tokens (long-lived tokens an app uses to get new sessions without a new login), not only resetting the password: the stolen cookie, not the password, is the attacker's access.
+
+**Quiz:** A user on an AiTM phishing page enters their password and a correct six-digit TOTP code (time-based one-time password, the code an authenticator app shows). What does the attacker end up with?
+A. Nothing, because the code expires in 30 seconds
+B. Only the password, because MFA stops the login
+C. The user's private key
+D. A valid session cookie for the real site, obtained by relaying the code in time
+
+*Answer:* D. A valid session cookie for the real site, obtained by relaying the code in time. The proxy forwards the code immediately, while it is still valid. The real site completes the login and issues a session cookie, which the proxy keeps.
+
+**Quiz:** Why can't an AiTM proxy simply forward a passkey login the same way?
+A. Passkeys are too long to forward
+B. The browser binds the credential to the site's domain and signs the real origin, so the proxy's domain gets no usable credential or a signature the server rejects
+C. Passkeys only work offline
+D. The proxy cannot read HTTPS traffic
+
+*Answer:* B. The browser binds the credential to the site's domain and signs the real origin, so the proxy's domain gets no usable credential or a signature the server rejects. The proxy terminates HTTPS itself, so it can read traffic. What it cannot do is make the browser use a corp.example credential on its own domain, or change the signed origin. That is origin binding.
+
+**Quiz:** After an AiTM incident, the help desk resets the victim's password. Why is that not enough?
+A. Passwords cannot be reset remotely
+B. The attacker's stolen session cookie may stay valid until sessions are revoked
+C. The attacker also needs the new password to keep reading mail
+D. Password resets delete the mailbox
+
+*Answer:* B. The attacker's stolen session cookie may stay valid until sessions are revoked. The attacker never needed the password after login; the cookie is the access. Revoke sessions and tokens, remove attacker-added MFA methods and inbox rules, then reset.
+
+## Lesson 13: Business email compromise and invoice fraud
+
+Some of the costliest phishing never steals a password or installs anything. It just asks for money in the right voice at the right moment.
+
+The FBI's IC3 defines **business email compromise** (BEC) as a scam that targets businesses and individuals who perform legitimate transfer-of-funds requests, often carried out by compromising real business or personal email accounts through social engineering or computer intrusion to make unauthorised transfers. Its 2024 public service announcement counted 305,033 domestic and international incidents with USD 55.5 billion in exposed losses between October 2013 and December 2023; the 2025 annual report alone lists USD 3.05 billion.
+
+The main variants:
+
+- **CEO fraud**: a message as an executive to someone who can pay ("urgent wire, keep it quiet"). Uses display-name spoofs, lookalike domains, or exact-domain spoofs where DMARC is not enforced.
+- **Vendor or invoice fraud**: the attacker poses as a supplier and sends a bill or a "new bank details" letter. The amounts look normal because they are copies of normal ones.
+- **Account compromise**: the attacker has logged into a real mailbox (often by AiTM phishing, lesson 12), reads ongoing threads, and replies inside them at the moment an invoice is due. Every authentication check passes, because it is the real account.
+- **Voice cloning**: a call or voicemail in a cloned executive's voice backs up the request. The FBI's 2025 IC3 report says voice cloning can be used to request wire payments and counts over USD 30 million in business losses to BEC involving AI. The call-back rule still works, because you dial a number you already hold.
+
+**Case: Evaldas Rimasauskas, 2013 to 2015.** Rimasauskas, a Lithuanian national, posed as Quanta, a Taiwanese manufacturer that really did build servers and other hardware for Facebook and Google. CyberScoop reports that they created domains spoofing Quanta and sent fraudulent invoices directing the companies' employees to wire money, netting about USD 99 million from Facebook and USD 23 million from Google. Rimasauskas pleaded guilty and was sentenced in December 2019 in Manhattan federal court to five years in prison; a Lithuanian court order identified the two victims.
+
+The lesson: even companies with large security teams paid, because the request came through the normal accounts-payable process, matched a real supplier relationship, and needed no technical exploit.
+
+**Animation: Anatomy of a mailbox-compromise invoice fraud (illustrative)**
+1. Day 0: a supplier's accounts clerk enters their password on an AiTM page. The attacker now has a session in the supplier's real mailbox.
+2. Day 1: the attacker adds an inbox rule that moves mail containing 'invoice' or 'bank' to an obscure folder, so the real clerk misses replies.
+3. Days 1 to 12: the attacker silently reads threads with customers and waits for a large invoice to come due.
+4. Day 12: inside the real thread, from the real address, a reply: 'Our bank changed, please use this account.' The customer's accounts payable (AP) team updates the details and pays on day 14.
+5. Day 29: the real supplier asks why the invoice is unpaid. Two weeks have passed; recovery is now much harder. The IC3 stresses that time is of the essence after a fraudulent transfer.
+6. The defended version: a call-back on the supplier's known number on day 13 exposes the fraud before any money moves.
+
+**Detecting a compromised mailbox.** Attackers hide their work with mailbox rules; MITRE ATT&CK lists email hiding rules (T1564.008: moving or deleting mail to less noticeable folders, often by keyword) and email forwarding rules (T1114.003, which it notes can keep access to a victim's mail even after the password is reset). Auditing rules is cheap. The script below runs over an exported list of rules (the export format is invented for the example).
+
+```
+import json
+
+OUR_DOMAINS = {"corp.example"}
+WATCH = {"invoice", "payment", "wire", "bank", "remittance"}
+
+rules = json.loads("""[
+ {"mailbox": "pat@corp.example", "name": "Newsletters",
+  "if_words": ["digest"], "move_to": "Reading", "forward_to": null},
+ {"mailbox": "pat@corp.example", "name": ".",
+  "if_words": ["invoice", "bank"], "move_to": "RSS Feeds", "forward_to": null},
+ {"mailbox": "lee@corp.example", "name": "sync",
+  "if_words": [], "move_to": null, "forward_to": "lee.backup@freemail.example"}
+]""")
+
+
+def risky(rule):
+    why = []
+    hits = WATCH & {w.lower() for w in rule["if_words"]}
+    if hits and rule["move_to"] in {"RSS Feeds", "Archive", "Deleted Items"}:
+        why.append("hides " + "/".join(sorted(hits)) + " mail")
+    fwd = rule["forward_to"]
+    if fwd and fwd.split("@")[-1] not in OUR_DOMAINS:
+        why.append("forwards to external " + fwd)
+    if len(rule["name"].strip(" .")) == 0:
+        why.append("blank-looking name")
+    return why
+
+
+for r in rules:
+    if why := risky(r):
+        print(r["mailbox"], "|", r["name"], "|", "; ".join(why))
+
+# Output:
+# pat@corp.example | . | hides bank/invoice mail; blank-looking name
+# lee@corp.example | sync | forwards to external lee.backup@freemail.example
+```
+*Python 3.8 or later (uses :=). Flags rules that bury payment-related mail in quiet folders, forward outside the company, or have names chosen to look empty.*
+
+**Defender view.** Prevention is mostly process, which is why it works even against a perfect fake:
+
+- **Out-of-band verification**: any new payee or changed bank details are confirmed by phone using a number already on file, never one in the email. The IC3's first prevention tip is to use secondary channels to verify requests for changes in account information.
+- **Two-person approval** for new payees and payments above a threshold.
+- **Banners and DMARC** to remove the cheap spoofs, and **phishing-resistant MFA** to make mailbox takeover harder.
+
+Detection: inbox rules and external forwarding as above; sign-ins from unusual places; a payee's bank details changing shortly before a large payment. Response: call your bank immediately to request a recall and file a complaint at ic3.gov; the IC3 says it may be able to help banks and law enforcement freeze funds, which only works when the report is fast.
+
+> **key:** BEC defeats technical email security by design: the best version comes from a real, authenticated account. The control that stops it is a payment process that does not trust email for changes to where money goes.
+
+**Predict:** In the Ubiquiti case (lesson 10), money went from a Hong Kong subsidiary to overseas accounts, and USD 8.1 million of USD 46.7 million was recovered. What single factor most affects how much can be recovered?
+
+*Answer:* **Speed of reporting.** Banks can sometimes recall or freeze a wire while funds are still in the receiving account. Once the money has moved on through further accounts and countries, recovery gets much harder. That is why the IC3 tells victims to contact their bank immediately and file a complaint as soon as possible, and why detecting the fraud on the day matters more than detecting it a month later.
+
+**Quiz:** A real supplier's mailbox was compromised. The fraudulent 'new bank details' email passes SPF, DKIM and DMARC for the supplier's domain. What control would most reliably have stopped the payment?
+A. Moving your own domain to p=reject
+B. Scanning the email's attachments in a sandbox
+C. A rule that bank detail changes are confirmed by calling the supplier on a number already on file
+D. Blocking all emails that mention 'bank'
+
+*Answer:* C. A rule that bank detail changes are confirmed by calling the supplier on a number already on file. The email is authentic in every technical sense, so authentication and filtering cannot help. Your own DMARC protects your domain, not the supplier's. A call-back on a known number reaches the real supplier, who did not send the request.
+
+**Quiz:** Which mailbox artefact most strongly suggests an account takeover aimed at invoice fraud?
+A. A rule named '.' that moves mail containing 'invoice' to RSS Feeds
+B. A rule moving newsletters to a 'Reading' folder
+C. An out-of-office auto-reply
+D. A signature block with a phone number
+
+*Answer:* A. A rule named '.' that moves mail containing 'invoice' to RSS Feeds. Burying payment-related mail in a folder nobody reads, such as Outlook's Really Simple Syndication (RSS) Feeds folder, under a name chosen to look blank, keeps the real account owner from seeing replies about the fraud. MITRE lists such hiding rules as T1564.008.
+
+## Lesson 14: Layered defences and the analyst workflow for a reported phish
+
+No single control stops phishing, so the UK NCSC's guidance organises defences in four layers, and asks organisations to cover at least some of each:
+
+1. **Make it difficult for attackers to reach your users**: DMARC, SPF and DKIM on your domains; honouring other domains' quarantine and reject policies; filtering and blocking inbound phishing and malware; reducing what your website and social media give away for spear phishing.
+2. **Help users identify and report suspected phishing**: training, plus an easy way to report.
+3. **Protect your organisation from the effects of undetected phishing**: limit what a click can do (blocked macros, patched devices, phishing-resistant MFA, least privilege).
+4. **Respond quickly to incidents**: a plan and people who practise it.
+
+The technical controls you met in this course map onto those layers:
+
+- **Filtering** at the gateway (reputation, content, authentication results) and **external-sender banners** (layer 1 and 2).
+- **URL rewriting** with time-of-click checks and **sandboxing** of attachments and links (layer 1 and 3).
+- A **report button** in the mail client that sends the full original message, headers included, to the security team (layer 2 and 4).
+- **Phishing-resistant MFA** (passkeys, security keys), required rather than offered next to a password, and strict account recovery (layer 3).
+- **Payment process controls** such as call-backs and two-person approval (layer 3).
+
+**Training that works and training that does not.** Two large field studies are worth knowing:
+
+- Daniele Lain, Kari Kostiainen and Srdjan Capkun ran a 15-month experiment with more than 14,000 employees of one company. Warnings on emails worked well. **Embedded training** (a lesson shown right after someone clicks a simulated phish) did not make employees more resilient and "can have unexpected side effects" making them more susceptible. Employees reporting suspicious mail worked as a fast, practical, collective detector.
+- A UC San Diego team (Grant Ho, Ariana Mirian, Stefan Savage, Geoffrey Voelker and colleagues) studied over 19,500 healthcare employees for 8 months. They found no significant relationship between recently completing annual awareness training and failing a simulation, and an "extremely low" difference from embedded training; most users spent minimal time on the training pages.
+
+**Animation: One campaign against the four NCSC layers**
+1. A phishing campaign of many messages arrives. Layer 1 (authentication, filtering, a small digital footprint) stops most of it before any person sees it.
+2. Some messages reach inboxes. Layer 2: banners and warnings help people pause, and the report button turns the first person who notices into a sensor.
+3. Someone still clicks. Layer 3 limits the damage: blocked macros, sandboxed downloads, passkeys that will not sign in on a fake domain, payment call-backs.
+4. Layer 4: the early report reaches the security team, which purges the rest of the campaign and revokes any stolen sessions before harm is done.
+5. Harm happens only if every layer misses. That is why the NCSC asks for some measures in each layer rather than perfection in one, especially not in user training alone.
+
+> **warn:** The NCSC also warns that punishing people for clicking simulated phish erodes trust and stops them reporting real mistakes; it starts to resemble entrapment. Teach the levers and process rules (lesson 2), make reporting effortless, and celebrate reports.
+
+**The analyst workflow for a reported phish.** A report is an alert with a human attached. A **SOC** (security operations centre, the team that monitors and responds to security alerts) typically handles it like this:
+
+1. **Acknowledge** the reporter quickly.
+2. **Triage** from the raw message: Authentication-Results from your own server, the identities, Received chain (lesson 9), lookalike checks (lesson 10).
+3. **Analyse** links and attachments in a sandbox, never on your own workstation (lesson 11).
+4. **Scope**: search all mailboxes for the same sender, subject, URLs or file hash, and check proxy and sign-in logs for who clicked or logged in.
+5. **Contain**: purge the message everywhere, block indicators, and for anyone who entered credentials revoke sessions and inspect inbox rules (lessons 12 and 13).
+6. **Close the loop**: tell the reporter the outcome and tune filters with what you learned.
+
+**Animation: From one report to a contained campaign**
+1. An employee clicks Report. The full original message, headers included, lands in the SOC's queue.
+2. Triage reads headers and authentication results. Benign? Release it and explain why to the reporter.
+3. Suspicious: detonate URLs and files in a sandbox and pull out indicators: domains, IPs, file hashes, subject lines.
+4. Scope: who else got it, who clicked, who logged in. One report often reveals dozens of recipients.
+5. Contain: purge, block, revoke sessions for anyone who entered credentials. Then thank the reporter and tune the filters.
+
+```
+def respond(verdict, recipients, clicked, entered_creds, opened_file):
+    steps = ["thank the reporter and tell them the outcome"]
+    if verdict == "benign":
+        return steps + ["release the message; note why it was benign"]
+    steps += [f"purge the message from all {len(recipients)} mailboxes",
+              "block sender domain, URLs and file hashes at gateway and proxy"]
+    for user in entered_creds:
+        steps += [f"{user}: revoke sessions, reset password, review MFA methods",
+                  f"{user}: check inbox rules, forwarding and recent sign-ins"]
+    for user in opened_file:
+        steps.append(f"{user}: isolate the device and collect endpoint evidence")
+    for user in sorted(set(clicked) - set(entered_creds) - set(opened_file)):
+        steps.append(f"{user}: check proxy logs for what the browser loaded")
+    return steps
+
+
+for s in respond("malicious", ["pat", "lee", "kim", "ana"],
+                 clicked=["lee", "kim"], entered_creds=["kim"], opened_file=[]):
+    print("-", s)
+
+# Output:
+# - thank the reporter and tell them the outcome
+# - purge the message from all 4 mailboxes
+# - block sender domain, URLs and file hashes at gateway and proxy
+# - kim: revoke sessions, reset password, review MFA methods
+# - kim: check inbox rules, forwarding and recent sign-ins
+# - lee: check proxy logs for what the browser loaded
+```
+*The containment step as code: the actions depend on what each recipient actually did. Real SOCs encode this in their ticketing or automation platform.*
+
+**Practise legally.** Analyse only messages you own or are given for training, and never test phishing on people without written authorisation from the organisation. Good starting points: query your own domain's records with `dig TXT _dmarc.yourdomain` and `dig TXT yourdomain`; open "show original" on a newsletter in your own mailbox and run the triage script on it; and try the free challenges on [Blue Team Labs Online](https://blueteamlabs.online/), whose downloadable cases include phishing emails to investigate safely.
+
+**Quiz:** Your company's simulated phishing click rate dropped from 12 percent to 6 percent, but reports of real phish also dropped by half. What does the NCSC's guidance suggest?
+A. Celebrate; clicks halved
+B. Make the simulations harder until clicks reach zero
+C. Investigate: falling reports may mean people fear blame, and reporting is the early-warning signal you need
+D. Stop all reporting to reduce noise
+
+*Answer:* C. Investigate: falling reports may mean people fear blame, and reporting is the early-warning signal you need. The NCSC warns that metrics valuing the absence of problems incentivise silence, and recommends measuring how many people report. Fewer reports means slower detection of the phish that do get through.
+
+**Quiz:** During scoping you find that 40 people received the phish, 5 clicked, and 1 entered a password. Which action is most urgent for that one user?
+A. Revoke their sessions and check for attacker-added MFA methods, inbox rules and forwarding
+B. Send them extra training
+C. Delete their mailbox
+D. Wait for the password to expire
+
+*Answer:* A. Revoke their sessions and check for attacker-added MFA methods, inbox rules and forwarding. Entering credentials (especially on an AiTM page) can hand over a live session. Revoking sessions and removing persistence such as rules and new MFA devices comes first; training can wait.
+
+**Quiz:** Lain et al. found one human-centred measure clearly effective at company scale. Which?
+A. Embedded training pages after a simulated click
+B. Monthly mandatory quizzes
+C. Punishing repeat clickers
+D. Employees collectively reporting suspicious emails via a report button
+
+*Answer:* D. Employees collectively reporting suspicious emails via a report button. Crowd-sourced reporting detected new campaigns fast with acceptable operational load, and employees stayed active over long periods. Embedded training did not help and could backfire.
+
+## Sources
+
+- [RFC 5321: Simple Mail Transfer Protocol](https://www.rfc-editor.org/rfc/rfc5321)
+- [RFC 7208: Sender Policy Framework (SPF)](https://www.rfc-editor.org/rfc/rfc7208)
+- [RFC 6376: DomainKeys Identified Mail (DKIM) Signatures](https://www.rfc-editor.org/rfc/rfc6376)
+- [RFC 9989: Domain-Based Message Authentication, Reporting, and Conformance (DMARC)](https://www.rfc-editor.org/rfc/rfc9989)
+- [RFC 8601: Message Header Field for Indicating Message Authentication Status](https://www.rfc-editor.org/rfc/rfc8601)
+- [Unicode Technical Standard 39: Unicode Security Mechanisms](https://www.unicode.org/reports/tr39/)
+- [W3C: Web Authentication Level 3](https://www.w3.org/TR/webauthn-3/)
+- [CISA: Implementing Phishing-Resistant MFA (fact sheet)](https://www.cisa.gov/sites/default/files/publications/fact-sheet-implementing-phishing-resistant-mfa-508c.pdf)
+- [CISA and FBI advisory AA23-320A: Scattered Spider](https://www.cisa.gov/news-events/cybersecurity-advisories/aa23-320a)
+- [NYDFS: Twitter Investigation Report (2020)](https://www.dfs.ny.gov/system/files/documents/2026/07/Twitter-Investigation-Report.pdf)
+- [US v. Netyksho et al. indictment (2018), National Security Archive copy](https://nsarchive.gwu.edu/sites/default/files/documents/4599181/Indictment.pdf)
+- [Uri Rivner, Anatomy of an Attack (RSA blog, 2011, archived)](https://web.archive.org/web/2011/http://blogs.rsa.com/rivner/anatomy-of-an-attack/)
+- [Krebs on Security: Tech Firm Ubiquiti Suffers 46M Cyberheist (2015)](https://krebsonsecurity.com/2015/08/tech-firm-ubiquiti-suffers-46m-cyberheist/)
+- [CyberScoop: Man sentenced for Facebook and Google invoice scam (2019)](https://cyberscoop.com/facebook-google-scam-man-sentenced/)
+- [FBI IC3: 2025 Internet Crime Report](https://www.ic3.gov/AnnualReport/Reports/2025_IC3Report.pdf)
+- [FBI IC3 PSA I-091124: Business Email Compromise, The 55 Billion Scam](https://www.ic3.gov/PSA/2024/PSA240911)
+- [UK NCSC: Phishing attacks, defending your organisation](https://www.ncsc.gov.uk/guidance/phishing)
+- [Lain, Kostiainen, Capkun: Phishing in Organizations, Findings from a Large-Scale and Long-Term Study](https://arxiv.org/abs/2112.07498)
+- [Ho, Mirian et al.: Understanding the Efficacy of Phishing Training in Practice (IEEE S&P 2025)](https://sysnet.ucsd.edu/~voelker/pubs/phishtrain-oakland25.pdf)
+- [Stajano and Wilson: Understanding scam victims, seven principles for systems security](https://www.cl.cam.ac.uk/techreports/UCAM-CL-TR-754.pdf)
+- [Cialdini: The principles of persuasion (Influence at Work)](https://www.influenceatwork.com/7-principles-of-persuasion/)
+- [Rekouche: Early Phishing](https://arxiv.org/abs/1106.4692)
+- [MITRE ATT&CK T1027.006: HTML Smuggling](https://attack.mitre.org/techniques/T1027/006/)
+- [Microsoft: Macros from the internet are blocked by default in Office](https://learn.microsoft.com/en-us/microsoft-365-apps/security/internet-macros-blocked)

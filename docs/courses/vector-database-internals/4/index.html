@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Graph traversal: memory layout, cache misses and prefetching (Vector database internals: SIMD kernels, segments and disk, lesson 4) | DevDump</title>
+    <meta name="description" content="A brute-force scan reads vectors in order, so the CPU's hardware prefetchers can stream them. A hardware prefetcher is a circuit in the core that notices a run of sequential cache-line accesses and fetches the next lines before the code asks for them. A graph search is different: the neighbors of…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/vector-database-internals/4" />
+    <meta property="og:title" content="Graph traversal: memory layout, cache misses and prefetching (Vector database internals: SIMD kernels, segments and disk, lesson 4)" />
+    <meta property="og:description" content="A brute-force scan reads vectors in order, so the CPU's hardware prefetchers can stream them. A hardware prefetcher is a circuit in the core that notices a run of sequential cache-line accesses and fetches the next lines before the code asks for them. A graph search is different: the neighbors of…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/vector-database-internals/4" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/vector-database-internals.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Graph traversal: memory layout, cache misses and prefetching","url":"https://devdump.katkode.com/courses/vector-database-internals/4","isPartOf":{"@type":"Course","name":"Vector database internals: SIMD kernels, segments and disk","url":"https://devdump.katkode.com/courses/vector-database-internals"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/vector-database-internals.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/vector-database-internals">Vector database internals: SIMD kernels, segments and disk</a> · lesson 4 of 9</p><h1>Graph traversal: memory layout, cache misses and prefetching</h1>
+<p>A brute-force scan reads vectors in order, so the CPU's hardware prefetchers can stream them. A hardware prefetcher is a circuit in the core that notices a run of sequential cache-line accesses and fetches the next lines before the code asks for them. A graph search is different: the neighbors of a node are arbitrary ids, so each new neighbor is at an unpredictable address in a large array. When the index is much bigger than the caches, almost every neighbor visit starts with a <strong>cache miss</strong>: the core stalls until the first line arrives from DRAM, often after a TLB miss as well (the TLB caches address translations, and huge pages let each entry cover more memory).</p>
+<p>Because of that, the layout of a node in memory matters. <strong>hnswlib</strong> stores layer 0 (the bottom layer, which holds every vector) as one flat array of fixed-size blocks, one block per element, so element $i$ starts at $i$ times the block size. No pointers to chase: an id is enough to compute an address.</p>
+<figure><p><strong>Animation: One hnswlib layer-0 block for M = 16, d = 768 fp32</strong></p><ol><li>A 4-byte header: the neighbor count in its first 2 bytes, and a delete flag in byte 2 (set by markDelete, hnswlib's delete call).</li><li>Up to maxM0 = 2M = 32 neighbor ids at 4 bytes each: 128 bytes. Header plus links is size_links_level0_ = 132 bytes.</li><li>The raw vector starts at offsetData_ = 132: 768 x 4 = 3,072 bytes, which is 48 cache lines if aligned.</li><li>An 8-byte external label (the id the user gave the vector) ends the block: 3,212 bytes in total. Since neither 132 nor 3,212 is a multiple of 64, the vector straddles 49 cache lines in 15 of every 16 blocks.</li></ol></figure>
+<p>Where does 15 of every 16 come from? Assume the array starts on a cache-line boundary. A block is 3,212 bytes, which is 50 lines of 64 bytes plus 12 bytes, so each block starts 12 bytes further into a line than the one before. The vector sits 132 bytes in, which is 2 lines plus 4 bytes. So the vector of element $i$ starts at byte $(4 + 12i) \bmod 64$ of a line. That pattern repeats every 16 blocks and hits 0 only once per cycle (at $i = 5$, since 4 + 60 = 64), so 1 vector in 16 is aligned and fits in exactly 48 lines, and the other 15 spill into a 49th.</p>
+<p>Two kinds of random access happen per neighbor: the <strong>visited</strong> check (hnswlib keeps an array of 16-bit tags, one per element, reused across queries by bumping the tag: each query takes a new tag value, and an element counts as visited only if its entry equals the current tag, so the array is wiped only when the 16-bit tag wraps around to 0, once every 65,535 queries) and the neighbor's <strong>vector</strong>. hnswlib hides some of that latency with <code>_mm_prefetch</code>, a hint that asks the CPU to start loading a cache line now, before the code needs it. Its search loop prefetches the next neighbor's visited entry and vector while computing the current one. Prefetching is on by default and can be turned off by defining <code>HNSWLIB_USE_PREFETCH</code> as 0.</p>
+<figure><pre><code>// Simplified from hnswlib searchBaseLayerST (USE_SSE build)
+int *data = get_linklist0(cur);              // neighbors of the popped node
+size_t size = getListCount(data);            // count lives in the header
+_mm_prefetch(visited + data[1], _MM_HINT_T0);
+_mm_prefetch(vector_of(data[1]), _MM_HINT_T0);
+for (size_t j = 1; j &lt;= size; j++) {
+    int cand = data[j];
+    _mm_prefetch(visited + data[j + 1], _MM_HINT_T0);   // one ahead
+    _mm_prefetch(vector_of(data[j + 1]), _MM_HINT_T0);
+    if (visited[cand] != tag) {
+        visited[cand] = tag;
+        float dist = fstdistfunc(query, vector_of(cand), dim);
+        if (top.size() &lt; ef || dist &lt; lowerBound) {
+            candidates.push(-dist, cand);
+            if (!isMarkedDeleted(cand)) top.push(dist, cand);
+            if (top.size() &gt; ef) top.pop();
+            lowerBound = top.top().first;
+        }
+    }
+}</code></pre><figcaption>The layer-0 search loop, simplified. Deleted nodes are still traversed but never enter the result set.</figcaption></figure>
+<section><p><strong>Predict:</strong> Toy model: a cache miss costs 100 ns and a distance 50 ns, so visiting 4 neighbors strictly one after another takes 4 x 150 = 600 ns. If the loop requests the next neighbor as it starts work on the current one, how long do the 4 neighbors take?</p><details><summary>Answer</summary><p>About 350 ns, not 600. The loads now overlap the distances, but a miss (100 ns) lasts longer than the distance hiding it (50 ns), so the core still waits between neighbors.</p></details></section>
+<figure><p><strong>Animation: Visiting 4 neighbors with and without a one-ahead prefetch</strong></p><ol><li>Toy model: a miss costs 100 ns, a distance 50 ns. Without prefetch each neighbor is load then compute, strictly in turn: 4 x 150 = 600 ns.</li><li>With hnswlib-style prefetch, neighbor j+1 is requested when work on neighbor j starts. Loads now overlap distances, and 4 neighbors finish at 350 ns.</li><li>Look-ahead of one is limited when a miss (100 ns) is longer than a distance (50 ns): in this model the CPU still idles 50 ns between pairs. Simplified: real CPUs keep many misses in flight and also prefetch sequential lines on their own.</li></ol></figure>
+<p>Note what one <code>_mm_prefetch</code> covers: a single 64-byte line, the first of the roughly 48 lines in a 768-d fp32 vector. The rest of the vector is a sequential stream, which the hardware prefetchers are built to follow once the first lines are touched. This is another reason compressed vectors help graph search: fewer lines per hop means less exposed latency.</p>
+<p>Other engines split the data differently. Lucene's HNSW format keeps the graph in a <code>.vex</code> file (per node, a count and its neighbors' ordinals, which are node position numbers inside the segment, sorted and delta-encoded: each written as the difference from the previous one, so the numbers stay small) and the raw vectors in a separate flat <code>.vec</code> file. Its flat format aligns each field's vector data to 4,096 bytes, so a 1,024-d fp32 vector (exactly 4,096 bytes) never straddles a page, and notes that vectors whose size is not a multiple of 64 bytes end up unaligned for most entries, which can be slower on Arm Neoverse machines (Arm's server CPU cores).</p>
+<aside><strong>Key:</strong> <p>In graph search the expensive part per hop is often the first touch of a random vector, not the arithmetic. Contiguous fixed-size blocks, aligned vectors, prefetching, node orderings that keep graph neighbors close in memory, and smaller (compressed) vectors all attack that same miss.</p></aside>
+<aside><strong>Warn:</strong> <p>Deleting from hnswlib with <code>markDelete</code> only sets a flag. The node keeps its edges and is still used for routing; it is just filtered out of results. Lots of deletions therefore still cost traversal time until the index is rebuilt or their slots are reused.</p></aside>
+<section><p><strong>Quiz:</strong> hnswlib prefetches <code>vector_of(data[j + 1])</code>. For a 768-d fp32 vector, what does that one instruction bring toward the cache?</p><ol type="A"><li>All 3,212 bytes of the next neighbor's block</li><li>One 64-byte cache line at the start of the next neighbor's vector</li><li>The whole neighbor list of the next neighbor</li><li>Nothing on ARM builds without SSE, and everything on x86</li></ol><details><summary>Answer</summary><p><strong>One 64-byte cache line at the start of the next neighbor's vector</strong>. A prefetch hint covers the cache line containing the address. Here that is the first line of the vector. The remaining lines rely on the hardware stream prefetcher once the distance loop starts reading.</p></details></section>
+<section><p><strong>Quiz:</strong> In the toy timeline, miss latency is 100 ns and a distance is 50 ns. Which change helps most?</p><ol type="A"><li>Prefetching two or more neighbors ahead instead of one</li><li>Using AVX-512 to halve the 50 ns distance</li><li>Removing the visited-array check</li><li>Making the neighbor list longer</li></ol><details><summary>Answer</summary><p><strong>Prefetching two or more neighbors ahead instead of one</strong>. The CPU waits because each load is issued only one distance (50 ns) before it is needed, but takes 100 ns. Issuing loads earlier overlaps more of the latency. Halving the compute time would make the stall share even larger.</p></details></section>
+<p><a href="/courses/vector-database-internals/3">← Quantized distance kernels: int8 dot products, bits and lookups</a>  ·  <a href="/courses/vector-database-internals/5">Batching queries: from memory-bound scans to matrix multiply →</a></p>
+</main></div>
+  </body>
+</html>

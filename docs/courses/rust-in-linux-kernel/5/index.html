@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Objects the C side owns: ARef, AlwaysRefCounted and RCU (Rust in the Linux kernel: safe abstractions over unsafe C, lesson 5) | DevDump</title>
+    <meta name="description" content="A tiny example: your driver's open() wants to remember which device the file belongs to, and use it again when the file is read hours later. The device is a C struct device. C allocated it, C frees it, and it already carries its own reference count. C code follows a get and put rule: getdevice()…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/rust-in-linux-kernel/5" />
+    <meta property="og:title" content="Objects the C side owns: ARef, AlwaysRefCounted and RCU (Rust in the Linux kernel: safe abstractions over unsafe C, lesson 5)" />
+    <meta property="og:description" content="A tiny example: your driver's open() wants to remember which device the file belongs to, and use it again when the file is read hours later. The device is a C struct device. C allocated it, C frees it, and it already carries its own reference count. C code follows a get and put rule: getdevice()…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/rust-in-linux-kernel/5" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/rust-in-linux-kernel.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Objects the C side owns: ARef, AlwaysRefCounted and RCU","url":"https://devdump.katkode.com/courses/rust-in-linux-kernel/5","isPartOf":{"@type":"Course","name":"Rust in the Linux kernel: safe abstractions over unsafe C","url":"https://devdump.katkode.com/courses/rust-in-linux-kernel"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/rust-in-linux-kernel.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/rust-in-linux-kernel">Rust in the Linux kernel: safe abstractions over unsafe C</a> · lesson 5 of 10</p><h1>Objects the C side owns: ARef, AlwaysRefCounted and RCU</h1>
+<p>A tiny example: your driver's <code>open()</code> wants to remember <em>which device</em> the file belongs to, and use it again when the file is read hours later. The device is a C <code>struct device</code>. C allocated it, C frees it, and it already carries its own reference count. C code follows a get and put rule: <code>get_device()</code> adds a reference before you keep a pointer, and <code>put_device()</code> drops it when you are done; forget the put and the object leaks, call it twice and it is freed while still in use.</p>
+<p><code>Arc&lt;T&gt;</code> from lesson 4 cannot help: <code>Arc::new</code> allocates a new object with its <em>own</em> count in front of it. You need a handle that uses the count the C object already has. Most of what drivers touch works like this: tasks, files, devices, namespaces.</p>
+<p>The kernel crate splits this into a trait and a pointer, in <code>rust/kernel/sync/aref.rs</code>:</p>
+<ul><li><code>unsafe trait AlwaysRefCounted</code> has <code>inc_ref(&amp;self)</code> and <code>unsafe fn dec_ref(obj: NonNull&lt;Self&gt;)</code>. Implementing it is a promise (hence <code>unsafe trait</code>): an increment keeps the object alive until the matching decrement, and <em>every</em> instance of the type is refcounted.</li><li><code>ARef&lt;T&gt;</code> is an owned handle that holds exactly one increment. <code>ARef::from(&amp;T)</code> and <code>clone()</code> call <code>inc_ref</code>; dropping calls <code>dec_ref</code>. It dereferences to <code>&amp;T</code>.</li></ul>
+<p>The Rust type for the C object is a thin wrapper: <code>Task</code> is <code>#[repr(transparent)]</code> (same layout as its one field) over <code>Opaque&lt;bindings::task_struct&gt;</code>, so a <code>&amp;Task</code> is just a pointer to the C <code>task_struct</code>, the kernel's per-thread descriptor.</p>
+<figure><pre><code>// rust/kernel/task.rs
+unsafe impl AlwaysRefCounted for Task {
+    fn inc_ref(&amp;self) {
+        // SAFETY: a shared reference means the refcount is nonzero.
+        unsafe { bindings::get_task_struct(self.as_ptr()) };
+    }
+    unsafe fn dec_ref(obj: NonNull&lt;Self&gt;) {
+        // SAFETY: the caller owns an increment.
+        unsafe { bindings::put_task_struct(obj.cast().as_ptr()) }
+    }
+}
+
+// rust/kernel/device.rs: same shape over get_device/put_device
+unsafe impl AlwaysRefCounted for Device { /* ... */ }
+
+// rust/kernel/sync/aref.rs
+impl&lt;T: AlwaysRefCounted&gt; From&lt;&amp;T&gt; for ARef&lt;T&gt; {
+    fn from(b: &amp;T) -&gt; Self {
+        b.inc_ref();
+        // SAFETY: we just incremented the refcount above.
+        unsafe { Self::from_raw(NonNull::from(b)) }
+    }
+}
+impl&lt;T: AlwaysRefCounted&gt; Drop for ARef&lt;T&gt; {
+    fn drop(&amp;mut self) {
+        // SAFETY: the ARef owns the reference we decrement.
+        unsafe { T::dec_ref(self.ptr) };
+    }
+}</code></pre><figcaption>Excerpts, comments shortened. Each C get and put pair is written once, in an unsafe impl reviewers check; every user then gets the protocol from the types.</figcaption></figure>
+<figure><p><strong>Animation: Keeping a task past the call that lent it to you</strong></p><ol><li>The State struct is the example from the Task docs. current!() gives a borrowed &amp;CurrentTask for the running thread. Borrowing costs nothing: the task's usage count is unchanged (call it n).</li><li>ARef::from calls inc_ref, which calls get_task_struct. The ARef now owns one increment, so the task_struct cannot be freed while State exists, even after the thread exits.</li><li>The borrowed &amp;CurrentTask could not be stored in State: its lifetime ends with this scope, and the compiler rejects a field that outlives it. The ARef has no lifetime parameter, so it can.</li><li>Later, possibly on another thread, the ARef derefs to &amp;Task. ARef&lt;Task&gt; is Send because Task is Send and Sync, so it may cross threads.</li><li>When the State is dropped, ARef::drop calls dec_ref, that is put_task_struct. Exactly one put for the one get, on every path.</li></ol></figure>
+<p>The same dance in a userspace model, run with rustc 1.90. A <code>Cell&lt;u32&gt;</code> stands in for the task's usage count and the two functions just print instead of calling C:</p>
+<pre><code>fn remember(t: &amp;Task) -&gt; State {        // borrowed for this call only
+    State { creator: ARef::from(t) }    // keep it past the call
+}
+// main: usage starts at 1 (the C side's own reference)</code></pre>
+<p>Output:</p>
+<pre><code>get_task_struct  usage=2
+stored creator pid=42
+put_task_struct  usage=1
+final usage=1</code></pre>
+<p>The real sample in lesson 8 does exactly this: its <code>open()</code> stores <code>dev: ARef&lt;Device&gt;</code> built with <code>ARef::from(misc.device())</code>, so each open file keeps the device alive.</p>
+<section><p><strong>Quiz:</strong> A callback receives <code>t: &amp;Task</code>. You want a work item to log that task's pid a few seconds later. What do you store in the work item?</p><ol type="A"><li><code>ARef::from(t)</code>: it takes a reference with get_task_struct and drops it with put_task_struct when the work item is dropped</li><li><code>t</code> itself, as a <code>&amp;'static Task</code> obtained with <code>core::mem::transmute</code></li><li><code>Arc::new(t)</code>, which shares the task between the callback and the work item</li><li>A bitwise copy of the C <code>task_struct</code></li></ol><details><summary>Answer</summary><p><strong><code>ARef::from(t)</code>: it takes a reference with get_task_struct and drops it with put_task_struct when the work item is dropped</strong>. Only the ARef owns an increment of the task's real count. The transmuted reference compiles but nothing keeps the task alive: a use-after-free waiting to happen. <code>Arc::new(t)</code> would allocate a new object holding a borrowed <code>&amp;Task</code> whose lifetime still ends with the callback, so it does not extend anything. Copying a task_struct copies pointers it does not own.</p></details></section>
+<p>Some kernel data is not refcounted on every access, because touching a shared counter from every CPU on every read is too slow. <strong>RCU</strong> (read-copy-update) splits an update into two phases. <em>Removal</em>: the writer replaces the pointer to the old version with a pointer to a new one; readers see either the old or the new version, never a mix. <em>Reclamation</em>: the writer frees the old version only after a <strong>grace period</strong>, the time until every reader that might still hold the old pointer has finished.</p>
+<p>Readers mark their region with <code>rcu_read_lock()</code> and <code>rcu_read_unlock()</code>, which are very cheap, and must not block in between. Readers that start after the removal can only find the new version, so only readers already inside need to be waited for.</p>
+<figure><p><strong>Animation: One RCU update: remove, wait for old readers, reclaim</strong></p><ol><li>Reader 1 enters a read-side critical section at step 0 and follows the global pointer to the old version.</li><li>At step 2 the writer publishes a pointer to a new version (rcu_assign_pointer in C). That is the removal phase: from now on the old version is unreachable for newcomers.</li><li>Reader 2 starts at step 4, after the publish, so it can only find the new version. The writer does not need to wait for it.</li><li>synchronize_rcu() blocks the writer for a grace period: until every reader that was inside at step 3, here Reader 1, has left. Reader 1 leaves at step 6.</li><li>Reclamation: now no reader can hold the old pointer, so the writer frees it at step 6, while Reader 2 is still happily reading the new version.</li></ol></figure>
+<p>The C rule &quot;do not use an RCU-protected pointer after <code>rcu_read_unlock()</code>&quot; is exactly the kind of rule lifetimes can carry. In <code>rust/kernel/sync/rcu.rs</code>, <code>rcu::read_lock()</code> returns a <code>Guard</code> whose constructor calls <code>rcu_read_lock()</code> and whose <code>Drop</code> calls <code>rcu_read_unlock()</code>. Like the lock guard, it holds a <code>NotThreadSafe</code> marker, because being inside a read-side section is a property of the current thread and CPU.</p>
+<p>APIs that hand out RCU-protected data then <em>borrow the guard</em>. <code>Revocable</code> (used for device resources in lesson 9) has</p>
+<p><code>fn try_access_with_guard&lt;'a&gt;(&amp;'a self, _guard: &amp;'a rcu::Guard) -&gt; Option&lt;&amp;'a T&gt;</code></p>
+<p>The returned <code>&amp;'a T</code> lives no longer than the borrow of the guard, so the reference cannot outlive the critical section.</p>
+<figure><pre><code>fn add_two(v: &amp;Revocable&lt;Example&gt;) -&gt; Option&lt;u32&gt; {
+    let guard = rcu::read_lock();
+    let e = v.try_access_with_guard(&amp;guard)?;
+    Some(e.a + e.b)
+}   // guard dropped here: rcu_read_unlock()
+
+fn leak(v: &amp;Revocable&lt;Example&gt;) -&gt; u32 {
+    let guard = rcu::read_lock();
+    let e = v.try_access_with_guard(&amp;guard).unwrap();
+    drop(guard);            // leave the read-side critical section
+    e.a                     // ...then use the reference
+}
+
+// rustc 1.90 on a userspace mock with the same signatures:
+// error[E0505]: cannot move out of `guard` because it is borrowed
+//   |     let e = v.try_access_with_guard(&amp;guard).unwrap();
+//   |                                     ------ borrow of `guard` occurs here
+//   |     drop(guard);
+//   |          ^^^^^ move out of `guard` occurs here
+//   |     e.a
+//   |     --- borrow later used here</code></pre><figcaption>add_two is the doc example from rust/kernel/revocable.rs. leak is the bug C would accept; the error is real compiler output from a userspace mock with the same function signatures (trimmed to the key lines).</figcaption></figure>
+<aside><strong>Key:</strong> <p>Two ways to use an object you did not allocate: hold an <code>ARef&lt;T&gt;</code> when you need it to stay alive <em>across time</em> (stored in a struct, sent to another thread), or borrow it under an <code>rcu::Guard</code> when you only need it <em>briefly</em> and the data is RCU-protected. The first costs a refcount increment; the second costs almost nothing but forbids sleeping until the guard is dropped.</p></aside>
+<section><p><strong>Quiz:</strong> Inside the scope of an <code>rcu::Guard</code>, code calls <code>m.lock()</code> on a <code>Mutex</code>. What does the Rust compiler do?</p><ol type="A"><li>Accepts it. Sleeping inside an RCU read-side section is illegal, but nothing in the types tracks it; that rule needs review or a tool like klint (lesson 10)</li><li>Rejects it, because the guard borrows the mutex</li><li>Rejects it, because <code>Guard</code> is not <code>Send</code></li><li>Accepts it, and the RCU guard is released automatically before the mutex sleeps</li></ol><details><summary>Answer</summary><p><strong>Accepts it. Sleeping inside an RCU read-side section is illegal, but nothing in the types tracks it; that rule needs review or a tool like klint (lesson 10)</strong>. The guard makes sure the RCU-protected <em>reference</em> does not outlive the section, but neither guard type knows about sleeping. Being <code>!Send</code> only stops the guard from moving to another thread. The kernel docs say it is illegal to block inside an RCU read-side critical section, and checking that is the job of runtime debugging or klint's atomic-context lint.</p></details></section>
+<p><a href="/courses/rust-in-linux-kernel/4">← Locks and refcounts as types: Guard, Opaque and Arc</a>  ·  <a href="/courses/rust-in-linux-kernel/6">Pinning: building kernel objects where they will live →</a></p>
+</main></div>
+  </body>
+</html>

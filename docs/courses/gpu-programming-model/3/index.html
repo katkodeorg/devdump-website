@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>A complete CUDA program: allocate, copy, launch, check, run (CUDA and Metal programming model: threads, blocks, warps, lesson 3) | DevDump</title>
+    <meta name="description" content="Lesson 2's vecAdd takes three pointers, and lesson 1's host code skipped where they come from. The GPU has its own DRAM, separate from the host's: a pointer returned by malloc points into host memory, and on most systems a kernel cannot use it. A complete program therefore does five things in…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/gpu-programming-model/3" />
+    <meta property="og:title" content="A complete CUDA program: allocate, copy, launch, check, run (CUDA and Metal programming model: threads, blocks, warps, lesson 3)" />
+    <meta property="og:description" content="Lesson 2's vecAdd takes three pointers, and lesson 1's host code skipped where they come from. The GPU has its own DRAM, separate from the host's: a pointer returned by malloc points into host memory, and on most systems a kernel cannot use it. A complete program therefore does five things in…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/gpu-programming-model/3" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/gpu-programming-model.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"A complete CUDA program: allocate, copy, launch, check, run","url":"https://devdump.katkode.com/courses/gpu-programming-model/3","isPartOf":{"@type":"Course","name":"CUDA and Metal programming model: threads, blocks, warps","url":"https://devdump.katkode.com/courses/gpu-programming-model"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/gpu-programming-model.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/gpu-programming-model">CUDA and Metal programming model: threads, blocks, warps</a> · lesson 3 of 9</p><h1>A complete CUDA program: allocate, copy, launch, check, run</h1>
+<p>Lesson 2's <code>vecAdd</code> takes three pointers, and lesson 1's host code skipped where they come from. The GPU has its own DRAM, separate from the host's: a pointer returned by <code>malloc</code> points into host memory, and on most systems a kernel cannot use it. A complete program therefore does five things in order:</p>
+<ol><li>allocate device memory with <code>cudaMalloc</code>, the GPU's <code>malloc</code>, which returns a <strong>device pointer</strong>;</li><li>copy the inputs across with <code>cudaMemcpy(dst, src, bytes, cudaMemcpyHostToDevice)</code>;</li><li>launch the kernel on the device pointers;</li><li>copy the result back with <code>cudaMemcpyDeviceToHost</code>;</li><li>release the device memory with <code>cudaFree</code>.</li></ol>
+<p>The guide's other option is <strong>unified memory</strong>, the kind lesson 1's last quiz used: <code>cudaMallocManaged</code> returns one pointer that host and device code can both dereference, and the NVIDIA driver moves the data to whichever side touches it. It is shorter; explicit copies give you control over when data moves and where it lives. This lesson uses explicit copies because every step is visible.</p>
+<p><code>cudaMemcpy</code> is <strong>synchronous</strong>: it does not return until the copy has completed. Overlapping copies with kernels needs pinned host memory, streams and asynchronous copies, which the <em>CPU and GPU co-scheduling</em> course covers.</p>
+<figure><p><strong>Animation: The five steps of a CUDA host program</strong></p><ol><li>Step 1: cudaMalloc reserves three buffers in device DRAM and hands back device pointers. Host code must not dereference them; they are handles for copies and kernels.</li><li>Step 2: cudaMemcpy with cudaMemcpyHostToDevice copies A and B into dA and dB. When the call returns, the host buffer can be reused, and later work on the device sees the copied data.</li><li>Step 3: the launch returns at once. Threads read dA and dB and write dC in device memory. cudaGetLastError right after the launch catches a bad launch configuration.</li><li>Steps 4 and 5: cudaDeviceSynchronize waits for the kernel (and reports faults inside it), cudaMemcpy with cudaMemcpyDeviceToHost brings C back, and cudaFree releases the buffers.</li></ol></figure>
+<figure><pre><code>#include &lt;cstdio&gt;
+#include &lt;cstdlib&gt;
+#define CUDA_CHECK(call) do { cudaError_t e = (call); if (e != cudaSuccess) { \
+    fprintf(stderr, &quot;%s:%d: %s\n&quot;, __FILE__, __LINE__, cudaGetErrorString(e)); exit(1); } } while (0)
+
+__global__ void vecAdd(const float* A, const float* B, float* C, int n)
+{
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i &lt; n) C[i] = A[i] + B[i];
+}
+
+int main()
+{
+    const int n = 1000000;
+    size_t bytes = n * sizeof(float);
+    float *A = (float*)malloc(bytes), *B = (float*)malloc(bytes), *C = (float*)malloc(bytes);
+    for (int i = 0; i &lt; n; ++i) { A[i] = i % 97; B[i] = 0.5f * (i % 13); }
+
+    float *dA, *dB, *dC;                                  // device (GPU DRAM) pointers
+    CUDA_CHECK(cudaMalloc(&amp;dA, bytes));
+    CUDA_CHECK(cudaMalloc(&amp;dB, bytes));
+    CUDA_CHECK(cudaMalloc(&amp;dC, bytes));
+    CUDA_CHECK(cudaMemcpy(dA, A, bytes, cudaMemcpyHostToDevice));
+    CUDA_CHECK(cudaMemcpy(dB, B, bytes, cudaMemcpyHostToDevice));
+
+    int threads = 256, blocks = (n + threads - 1) / threads;
+    vecAdd&lt;&lt;&lt;blocks, threads&gt;&gt;&gt;(dA, dB, dC, n);
+    CUDA_CHECK(cudaGetLastError());       // bad launch configuration shows up here
+    CUDA_CHECK(cudaDeviceSynchronize());  // faults inside the kernel show up here
+
+    CUDA_CHECK(cudaMemcpy(C, dC, bytes, cudaMemcpyDeviceToHost));
+    int bad = 0;
+    for (int i = 0; i &lt; n; ++i) bad += (C[i] != A[i] + B[i]);
+    printf(&quot;mismatches: %d\n&quot;, bad);
+    cudaFree(dA); cudaFree(dB); cudaFree(dC); free(A); free(B); free(C);
+}</code></pre><figcaption>A complete program in the shape of the guide's explicit-memory vecAdd, with its CUDA_CHECK macro (here it also exits on error). Syntax-checked with clang against a stub header; not run on an NVIDIA GPU.</figcaption></figure>
+<p><strong>Two kinds of error, two places to look.</strong> Every CUDA runtime call returns a <code>cudaError_t</code>, but a <code>&lt;&lt;&lt;...&gt;&gt;&gt;</code> launch returns nothing. The guide's rule:</p>
+<ul><li>Right after the launch, <code>cudaGetLastError()</code> reports problems with the launch itself, such as an execution configuration no GPU can run (the guide's example asks for 4096 threads per block). Success there only means the launch was accepted, not that the kernel ran, or even started.</li><li>A fault <em>inside</em> the kernel, such as an invalid memory access, happens later and asynchronously. It is reported by the next call that returns the error state, typically <code>cudaDeviceSynchronize()</code>.</li></ul>
+<p>The runtime keeps one error state per host thread; <code>cudaGetLastError</code> returns it and resets it. A fault inside a kernel, such as an illegal memory access, is worse: it is <em>sticky</em>. The runtime API reference says it leaves the process in an inconsistent state and every further CUDA call returns the same error, so the program can only report it and exit. The call that reports an error is often not the one that caused it.</p>
+<section><p><strong>Quiz:</strong> A kernel writes out of bounds and faults. The host calls <code>CUDA_CHECK(cudaGetLastError())</code> right after the launch, then <code>CUDA_CHECK(cudaMemcpy(..., cudaMemcpyDeviceToHost))</code> with no explicit synchronize. Which check fires?</p><ol type="A"><li>The cudaGetLastError right after the launch, because the launch failed</li><li>Neither: errors inside kernels are never reported to the host</li><li>cudaFree at the end, because device errors surface when memory is released</li><li>The cudaMemcpy: the launch was accepted, and the fault is reported by the next call that returns the error state</li></ol><details><summary>Answer</summary><p><strong>The cudaMemcpy: the launch was accepted, and the fault is reported by the next call that returns the error state</strong>. At launch time the configuration was fine and the kernel had not run yet, so cudaGetLastError returns success. The fault is recorded asynchronously and the next runtime call that returns an error, here the copy back, reports it. That is why the guide checks right after the launch and again at the synchronize: the two checks catch different errors.</p></details></section>
+<p><strong>Compiling.</strong> <code>nvcc vecadd.cu -o vecadd -arch=sm_90</code> builds the program. nvcc splits the file: host code goes to the host C++ compiler, and device code is compiled to <strong>PTX</strong> (Parallel Thread Execution), NVIDIA's virtual instruction set (here <code>compute_90</code>), which the <code>ptxas</code> tool then turns into <strong>cubin</strong>, machine code for one real GPU architecture (<code>sm_90</code>, compute capability 9.0; compute capability is NVIDIA's version number for a GPU's hardware features, explained in lesson 4). <code>-arch=sm_XY</code> generates PTX and cubin for that architecture; <code>-arch=native</code> detects the GPU in the machine; with no flag, nvcc targets the oldest architecture the toolkit supports. Several PTX and cubin targets can be packed into one fat binary, so one executable runs on several GPU generations.</p>
+<p><strong>Finding the bugs this course warns about.</strong> <strong>Compute Sanitizer</strong> is the correctness checker in the CUDA Toolkit; it runs your unmodified program and watches its accesses. Two of its tools matter here:</p>
+<ul><li><code>compute-sanitizer --tool memcheck ./vecadd</code> (memcheck is the default tool) detects out-of-bounds and misaligned accesses to global, local (per-thread memory that lives in device DRAM) and shared memory and reports hardware exceptions.</li><li><code>compute-sanitizer --tool racecheck ./app</code> detects shared memory hazards, two threads touching the same shared address with nothing ordering them: write after write (WAW), write after read (WAR) or read after write (RAW).</li></ul>
+<p>Build with <code>nvcc -lineinfo</code> so reports can name source lines without changing optimization; for timing rather than correctness, Nsight Systems draws a timeline of the host's calls, the copies and the kernels.</p>
+<section><p><strong>Predict:</strong> Run lesson 2's quiz kernel under memcheck: 4,000 blocks of 256 threads, no bounds check, arrays of 1,000,000 floats. Which thread makes the lowest out-of-range access, and what does a memcheck record contain?</p><details><summary>Answer</summary><p>Index 1,000,000 is the first past the end, and $1{,}000{,}000 = 3906 \times 256 + 64$, so it is thread 64 of block 3906; every thread up to index 1,023,999 is also out of range. Each record, per the Compute Sanitizer docs, names the memory segment, read or write and size (<code>Invalid __global__ read of size 4 bytes</code>), then the kernel and source line, then the thread and block (<code>by thread (64,0,0) in block (3906,0,0)</code>), then the address and whether it is out of bounds or misaligned. The <code>--padding</code> option adds a guard region after each allocation, where any access counts as invalid, to catch more overruns. Not run here.</p></details></section>
+<p>Lesson 5 builds <code>blockSum</code>, where every thread of a block stores one value into a shared array <code>s[]</code> and thread 0 then sums it, with a block-wide barrier, <code>__syncthreads()</code>, in between. Lesson 5 also shows what goes wrong when that barrier is missing; racecheck is the tool that catches it. It reports each hazard with a severity (ERROR for likely races), its type, the shared memory offset and the block, then the two conflicting threads and source lines in the order they happened, in the format of the docs' sample <code>ERROR: Potential WAW hazard detected at __shared__ 0x0 in block (0,0,0)</code>. Its suggested fix is to order the accesses with a barrier: <code>__syncthreads()</code> for the block, or <code>__syncwarp()</code> (lesson 4) inside one warp. Racecheck does no bounds checking, so the docs say to run memcheck first.</p>
+<aside><strong>Key:</strong> <p>Check twice: once right after the launch for launch errors, once at the synchronize for faults inside the kernel. A clean check after the launch says nothing about whether the kernel worked.</p></aside>
+<p><strong>Grid-stride loops.</strong> One thread per element ties the grid size to $N$. The alternative from NVIDIA's <em>CUDA Pro Tip: Write Flexible Kernels with Grid-Stride Loops</em> is a <strong>grid-stride loop</strong>: each thread starts at its global index and jumps by the total number of threads in the grid, <code>blockDim.x * gridDim.x</code>, until it passes $N$. Any grid size now covers any $N$, so you can size the grid to the GPU (the post launches 32 blocks per SM) and reuse each thread for several elements. In every pass neighboring threads still touch neighboring elements, so memory access stays as efficient as in the one-pass kernel, and a launch of one block of one thread runs the whole loop serially, which helps debugging.</p>
+<figure><pre><code>__global__ void vecAddGS(const float* A, const float* B, float* C, int n)
+{
+    int stride = blockDim.x * gridDim.x;          // total threads in the grid
+    for (int i = blockIdx.x * blockDim.x + threadIdx.x; i &lt; n; i += stride)
+        C[i] = A[i] + B[i];
+}
+
+// host: size the grid to the GPU, not to n
+// int numSMs;
+// cudaDeviceGetAttribute(&amp;numSMs, cudaDevAttrMultiProcessorCount, 0);
+// vecAddGS&lt;&lt;&lt;32 * numSMs, 256&gt;&gt;&gt;(dA, dB, dC, n);</code></pre><figcaption>Grid-stride vector add after the CUDA Pro Tip post. Syntax-checked with clang against a stub header; not run on an NVIDIA GPU.</figcaption></figure>
+<figure><p><strong>Animation: Grid-stride loop: N = 10, 2 blocks of 4 threads</strong></p><ol><li>10 elements (indices on top), a grid of 2 blocks of 4 threads. The stride is blockDim.x x gridDim.x = 4 x 2 = 8 threads.</li><li>Pass 1: global thread g takes element g, so elements 0 to 7 are done by blocks 0 and 1. Elements 8 and 9 are still open.</li><li>Pass 2: every thread adds 8. Threads 0 and 1 of block 0 reach 8 and 9; the other six reach 10 to 15, fail i &lt; 10 and leave the loop.</li><li>Thread 1 of block 1 starts at 1 x 4 + 1 = 5, handles element 5, then jumps to 13, past the end: it does one element. Every element is covered exactly once.</li></ol></figure>
+<section><p><strong>Quiz:</strong> A grid-stride kernel is launched as <code>&lt;&lt;&lt;3, 4&gt;&gt;&gt;</code> with n = 20. Which elements does thread 2 of block 1 handle?</p><ol type="A"><li>6, 10, 14 and 18</li><li>6 and 18</li><li>6 only</li><li>2, 6 and 10</li></ol><details><summary>Answer</summary><p><strong>6 and 18</strong>. Its first index is 1 x 4 + 2 = 6 and the stride is the whole grid, 3 x 4 = 12 threads, so it handles 6, then 18, then stops at 30. Stepping by blockDim.x (4) instead of the grid size would make different blocks redo each other's elements.</p></details></section>
+<aside><strong>Tip:</strong> <p><strong>Lab.</strong> On any machine with an NVIDIA GPU and the CUDA Toolkit (a cloud GPU instance, or a hosted notebook with a GPU runtime), build vecadd.cu with nvcc and confirm <code>mismatches: 0</code>. Then remove the <code>if (i &lt; n)</code>, launch 4,000 blocks and watch memcheck flag it. On an Apple Silicon Mac, lesson 9 runs the same vector add in Metal.</p></aside>
+<p><a href="/courses/gpu-programming-model/2">← Computing a thread's global index: vector add end to end</a>  ·  <a href="/courses/gpu-programming-model/4">Warps and SIMT: 32 threads, one instruction, and divergence →</a></p>
+</main></div>
+  </body>
+</html>

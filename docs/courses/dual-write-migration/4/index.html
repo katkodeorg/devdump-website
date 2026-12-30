@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>CDC under the hood: slots, offsets and idempotent apply (Online data migration (dual-write and backfill), lesson 4) | DevDump</title>
+    <meta name="description" content="Lesson 3 ended with: derive the new store from the old store's commit log. That sentence hides three questions. Where exactly does the stream come from? What happens when the reader crashes? In what order do events arrive? A tiny example frames all three. A reader applies event 105 to the new…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/dual-write-migration/4" />
+    <meta property="og:title" content="CDC under the hood: slots, offsets and idempotent apply (Online data migration (dual-write and backfill), lesson 4)" />
+    <meta property="og:description" content="Lesson 3 ended with: derive the new store from the old store's commit log. That sentence hides three questions. Where exactly does the stream come from? What happens when the reader crashes? In what order do events arrive? A tiny example frames all three. A reader applies event 105 to the new…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/dual-write-migration/4" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/dual-write-migration.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"CDC under the hood: slots, offsets and idempotent apply","url":"https://devdump.katkode.com/courses/dual-write-migration/4","isPartOf":{"@type":"Course","name":"Online data migration (dual-write and backfill)","url":"https://devdump.katkode.com/courses/dual-write-migration"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/dual-write-migration.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/dual-write-migration">Online data migration (dual-write and backfill)</a> · lesson 4 of 10</p><h1>CDC under the hood: slots, offsets and idempotent apply</h1>
+<p>Lesson 3 ended with: derive the new store from the old store's commit log. That sentence hides three questions. Where exactly does the stream come from? What happens when the reader crashes? In what order do events arrive?</p>
+<p>A tiny example frames all three. A reader applies event 105 to the new store, then crashes before it records that it got that far. When it restarts, it is handed event 105 again. Is that a bug? Only if applying 105 twice gives a different result from applying it once.</p>
+<p>In PostgreSQL the stream comes from <strong>logical decoding</strong>: the docs define it as decoding the write-ahead log, which describes changes at the storage level, into an application-specific form such as a stream of rows. A consumer reads it through a <strong>replication slot</strong>, which the docs describe as a stream of changes that can be replayed in the order they were made on the origin server. Slots persist independently of the connection using them and are crash-safe.</p>
+<p>Here is what a consumer receives for three transactions, from a throwaway PostgreSQL 17 cluster using the built-in <code>test_decoding</code> output plugin:</p>
+<figure><pre><code>select slot_name from pg_create_logical_replication_slot('migrate', 'test_decoding');
+insert into subs values (1,'basic'), (2,'basic');
+update subs set plan='pro' where id=1;
+delete from subs where id=2;
+select lsn, xid, data from pg_logical_slot_peek_changes('migrate', NULL, NULL);
+
+    lsn    | xid |                            data
+-----------+-----+------------------------------------------------------------
+ 0/3B45DE8 | 762 | BEGIN 762
+ 0/3B45DE8 | 762 | table public.subs: INSERT: id[integer]:1 plan[text]:'basic'
+ 0/3B45ED0 | 762 | table public.subs: INSERT: id[integer]:2 plan[text]:'basic'
+ 0/3B45F88 | 762 | COMMIT 762
+ 0/3B45F88 | 763 | BEGIN 763
+ 0/3B45F88 | 763 | table public.subs: UPDATE: id[integer]:1 plan[text]:'pro'
+ 0/3B46020 | 763 | COMMIT 763
+ 0/3B46020 | 764 | BEGIN 764
+ 0/3B46020 | 764 | table public.subs: DELETE: id[integer]:2
+ 0/3B46090 | 764 | COMMIT 764</code></pre><figcaption>Run locally on a scratch cluster (wal_level = logical). LSN is the log sequence number, the byte position in the WAL; xid is the transaction id.</figcaption></figure>
+<p>Three things to notice. Each transaction arrives whole, between <code>BEGIN</code> and <code>COMMIT</code>, in commit order. The <code>UPDATE</code> carries the full new row, though large values that did not change can be left out (set <code>REPLICA IDENTITY FULL</code>, or merge with the stored row). The <code>DELETE</code> carries only the key <code>id</code>: with a table's default <strong>replica identity</strong> (the PostgreSQL setting that decides which old column values are logged for updates and deletes), only the primary key of the deleted row is known.</p>
+<p>The slot also keeps WAL until the consumer confirms it. On the same cluster, inserting 200,000 rows without reading the slot left it holding 26 MB of WAL, and <code>max_slot_wal_keep_size</code> was at its default of -1 (no limit). How that retention works and how to cap it is covered in the replication-quorums course, lesson 2, along with MySQL's equivalent positions (binlog file and offset, or GTID).</p>
+<p>Now the crash. The PostgreSQL docs are explicit: &quot;A logical slot will emit each change just once in normal operation. The current position of each slot is persisted only at checkpoint, so in the case of a crash the slot might return to an earlier LSN, which will then cause recent changes to be sent again when the server restarts.&quot; Avoiding ill effects is the client's job, for example by recording the last LSN it saw and skipping anything at or below it.</p>
+<p>The local run shows the same contract from the consumer's side. <code>pg_logical_slot_peek_changes</code> returned the 10 rows above, and a second peek returned the same 10. <code>pg_logical_slot_get_changes</code> consumed them; after it, a peek returned 0 rows and <code>confirmed_flush_lsn</code> had moved to 0/3B46090. A consumer that applies rows and dies before confirming is in the peek situation: it will see them again.</p>
+<p>Connectors add one more layer. Debezium's PostgreSQL connector uses the LSN in each event as its <strong>offset</strong> (its saved position), and Kafka Connect (the connector framework of Apache Kafka, a distributed log service) records the latest offset periodically in a separate Kafka topic (a named log, explained under Ordering below). If the process crashes, tasks stop without recording their most recent offsets, so replacement tasks may produce some of the same events again; the docs say the number of duplicates depends on the offset flush period and the volume of changes just before the crash, and that consumers should always anticipate some duplicate events.</p>
+<p>Kleppmann, Beresford and Svingen (CACM 2019) state the general rule: a log subscriber checkpoints the latest LSN it processed and resumes from there after a crash, so it may process some events twice but never skips one. That is <strong>at-least-once</strong> delivery, and it means state updates must be <strong>idempotent</strong>: applying an event again leaves the same result.</p>
+<figure><p><strong>Animation: A crash between applying event 105 and saving the offset</strong></p><ol><li>Events 101 to 104 are applied and offset 104 is saved. Both appliers agree with the source: likes = 8.</li><li>Event 105 (likes = 9) is applied by both. The process crashes before the next save_offset, so the saved position is still 104.</li><li>On restart the reader loads offset 104, so the stream resends event 105.</li><li>The delta applier adds 1 again and drifts to 10. The guarded applier sees 105 is not newer than its stored 105 and skips it.</li><li>Event 106 (likes = 10) arrives. The source ends at 10; the delta applier ends at 11, one replay too high. Computed with a short script.</li></ol></figure>
+<p>Idempotent appliers come in three shapes:</p>
+<ul><li><strong>Apply the full after-image</strong> (the whole row as it is after the change). Replaying a run of events in order ends at the same row; in the script above, a plain overwrite also ended at 10.</li><li><strong>Guard by version or LSN</strong>: write only if the event is newer than what is stored. You need this as soon as anything else writes the same rows, such as a backfill (lesson 5) or a second stream. A row copied by a plain <code>SELECT</code> has no LSN, so guarding against the backfill needs a version written by the source (or DBLog's windows).</li><li><strong>Record processed event ids</strong> in the same transaction as the effect, and skip ids already seen. This covers side effects that cannot be expressed as &quot;set the row to X&quot;.</li></ul>
+<p>Deltas (&quot;add 1&quot;), appends (&quot;insert a history row&quot;) and external actions (&quot;send an email&quot;) are not idempotent on their own.</p>
+<p><strong>Ordering.</strong> One log gives one order, but logs are partitioned to scale, and the CACM article notes there is no ordering guarantee across partitions. Debezium by default sends each table's events to its own Kafka topic, in the order they were generated, with a message key built from the table's primary key; per-key order holds when all of a key's events land in one partition. A transaction that touches two tables arrives as events on two topics, with no order between them, so an applier may see an order's line items before the order. (A Kafka topic is a named log split into partitions; order holds only within one partition, and a message key always maps to the same partition.)</p>
+<p><strong>Deletes</strong> arrive as a delete event followed by a <strong>tombstone</strong>: an event with the same key and a null value, which lets Kafka's log compaction drop every earlier event for that key. A change to a primary key becomes a delete and tombstone for the old key plus a create for the new one.</p>
+<p><strong>Schema changes</strong> need a plan of their own. PostgreSQL logical replication does not replicate DDL (the replication-quorums course, lesson 2). Debezium's docs warn that while a primary key definition changes there is a short period in which events can carry an inconsistent key, and recommend putting the database or application into read-only mode, letting Debezium process all remaining events, stopping it, changing the key, and restarting. Treat DDL on the source as an explicit step of the migration, not something the stream will carry for you.</p>
+<p>Lesson 3 introduced the <strong>transactional outbox</strong> in two sentences; here is the whole mechanism. The service writes its data change and an event row into an <code>outbox</code> table in <strong>one</strong> local transaction, so either both commit or neither does. Debezium's outbox event router expects columns <code>id</code> (a unique event id, emitted as a message header), <code>aggregatetype</code> (appended to the topic name, so <code>order</code> events go to <code>outbox.event.order</code>), <code>aggregateid</code> (used as the message key, which the docs call important for keeping order in Kafka partitions), <code>type</code> and <code>payload</code>.</p>
+<p>Debezium's outbox write-up even deletes the outbox row right away in the same transaction: log-based CDC reads the INSERT from the log, not the table, and the router filters out DELETE operations on the outbox table.</p>
+<figure><pre><code>-- in the service's own transaction (PostgreSQL)
+BEGIN;
+INSERT INTO orders (id, customer_id) VALUES (1, 123);
+INSERT INTO outbox (id, aggregatetype, aggregateid, type, payload)
+  VALUES ('4d47e190-0402-4048-bc2c-89dd54343cdc', 'order', '1', 'OrderCreated', '{&quot;id&quot;: 1}');
+DELETE FROM outbox WHERE id = '4d47e190-0402-4048-bc2c-89dd54343cdc'; -- optional: the log keeps the INSERT
+COMMIT;
+
+# Debezium connector settings (from the Debezium docs; not run here)
+transforms=outbox
+transforms.outbox.type=io.debezium.transforms.outbox.EventRouter
+tombstones.on.delete=false</code></pre><figcaption>Outbox write in PostgreSQL plus the connector settings from the Debezium outbox docs and blog (configuration not run here).</figcaption></figure>
+<figure><p><strong>Animation: Transactional outbox with consumer deduplication</strong></p><ol><li>One local transaction inserts the order and the outbox row (event id 4d47, aggregate id 1). Either both commit or neither does, so there is no partial failure to repair.</li><li>The connector reads the INSERT from the log and routes it to the topic outbox.event.order, keyed by aggregate id 1 so all events for order 1 stay in one partition, in order.</li><li>The consumer applies the event and records id 4d47 as processed in the same local transaction as its own change.</li><li>The connector crashed before its offset flush, so after restart it publishes the same event again: at-least-once delivery.</li><li>The consumer finds 4d47 in its processed-id table and ignores the copy. Delivery was at least once; the effect happened exactly once.</li></ol></figure>
+<p>The consumer side is the part that makes the pattern correct. In Debezium's example, the shipping service's handler first checks whether the event id was already processed, then applies it, then records the id, all inside one transaction; the post says this is to prevent duplicate processing caused by the at-least-once semantics of the pipeline, since the connector or the consumer can fail before acknowledging an event.</p>
+<aside><strong>Key:</strong> <p>CDC gives one commit order per source and no lost events. It does not give exactly once. Make every apply idempotent: full after-images, a version or LSN guard, or processed event ids committed together with the effect.</p></aside>
+<aside><strong>Warn:</strong> <p>Drop the slot when the migration ends. The PostgreSQL docs warn that a slot prevents removal of WAL and catalog rows even with no consumer connected, and that in extreme cases this can force the database to shut down to prevent transaction ID wraparound.</p></aside>
+<section><p><strong>Quiz:</strong> A new-store applier must survive connector restarts and a backfill writing the same table. Which design is safe?</p><ol type="A"><li>Run <code>UPDATE counters SET n = n + 1</code> for each increment event</li><li>Commit the offset first, then apply the event, so nothing is applied twice</li><li>Upsert the event's full row only if the event's LSN or version is newer than the stored one</li><li>Insert each event's row with a plain INSERT and stop on duplicate-key errors</li></ol><details><summary>Answer</summary><p><strong>Upsert the event's full row only if the event's LSN or version is newer than the stored one</strong>. A guarded upsert gives the same result however often an event is replayed, and refuses older data from the backfill. Increments double-apply on replay. Saving the offset before applying turns at-least-once into at-most-once: a crash in between loses the event. A plain INSERT halts the stream on the first replay.</p></details></section>
+<section><p><strong>Quiz:</strong> Orders and their line items are written in one source transaction. Debezium sends them to two topics, <code>orders</code> and <code>order_lines</code>, and the new-store applier consumes both. What must the applier tolerate?</p><ol type="A"><li>Nothing: one source transaction is delivered as one unit across topics</li><li>Line items arriving before their order, because there is no ordering between topics</li><li>Events for the same order arriving out of order within the orders topic</li><li>Line items being dropped if the order event is late</li></ol><details><summary>Answer</summary><p><strong>Line items arriving before their order, because there is no ordering between topics</strong>. Order holds within a partition, and by key when a key always maps to one partition. Two topics are independent logs with no ordering between them, so the applier must accept a line item whose order has not arrived yet (or buffer it) instead of failing a foreign-key check.</p></details></section>
+<p><a href="/courses/dual-write-migration/3">← How dual writes silently diverge, and how to contain it</a>  ·  <a href="/courses/dual-write-migration/5">Backfilling history without overwriting newer writes →</a></p>
+</main></div>
+  </body>
+</html>

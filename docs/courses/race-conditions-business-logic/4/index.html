@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Workflows as state machines: skipping, repeating and reordering steps (Race conditions and business logic flaws, lesson 4) | DevDump</title>
+    <meta name="description" content="A checkout has steps: fill the cart, pay, confirm, ship. The browser walks the user through them in order. The server, though, receives separate HTTP requests and can be sent any of them at any time, in any order, as many times as the sender likes. PortSwigger's &quot;Insufficient workflow validation&quot;…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/race-conditions-business-logic/4" />
+    <meta property="og:title" content="Workflows as state machines: skipping, repeating and reordering steps (Race conditions and business logic flaws, lesson 4)" />
+    <meta property="og:description" content="A checkout has steps: fill the cart, pay, confirm, ship. The browser walks the user through them in order. The server, though, receives separate HTTP requests and can be sent any of them at any time, in any order, as many times as the sender likes. PortSwigger's &quot;Insufficient workflow validation&quot;…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/race-conditions-business-logic/4" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/race-conditions-business-logic.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Workflows as state machines: skipping, repeating and reordering steps","url":"https://devdump.katkode.com/courses/race-conditions-business-logic/4","isPartOf":{"@type":"Course","name":"Race conditions and business logic flaws","url":"https://devdump.katkode.com/courses/race-conditions-business-logic"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/race-conditions-business-logic.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/race-conditions-business-logic">Race conditions and business logic flaws</a> · lesson 4 of 14</p><h1>Workflows as state machines: skipping, repeating and reordering steps</h1>
+<p>A checkout has steps: fill the cart, pay, confirm, ship. The browser walks the user through them in order. The server, though, receives separate HTTP requests and can be sent any of them at any time, in any order, as many times as the sender likes. PortSwigger's &quot;Insufficient workflow validation&quot; lab shows the cost: the shop's order-confirmation request completes whatever is in the cart without checking that this cart was paid for, so an item added after payment ships unpaid.</p>
+<p>MITRE names the weakness <strong>CWE-841 Improper Enforcement of Behavioral Workflow</strong>: the product &quot;does not properly ensure that the actor performs the behaviors in the required sequence or timeframe&quot;. The OWASP testing guide's test for it is <strong>WSTG-BUSL-06</strong>, Testing for the Circumvention of Work Flows.</p>
+<p>A <strong>workflow</strong> is a sequence of steps that only makes sense in order. A <strong>state machine</strong> is the tool for making that order enforceable: the object (an order, a login, a password reset) is always in exactly one named <strong>state</strong>, and a table lists which <strong>transitions</strong> (action from state to state) are allowed. Anything not in the table is refused.</p>
+<p>The idea comes from computing theory, but for a web app it is simple: store the current state on the server, and on every request check that the requested action is allowed from that state. The OWASP cheat sheet's minimal pattern: create a record with the initial state when the workflow starts; each step checks the current state, acts, and moves to the next state; a request that does not match the current state is rejected; terminal actions (submit order, transfer funds) run only from exactly the right state.</p>
+<figure><p><strong>Animation: An order as a state machine, and the requests that break it</strong></p><ol><li>The designed path: items are added in cart, payment moves the order to paid, confirmation moves it to confirmed, and only then does it ship.</li><li>Attack 1, skipping a step: send the confirm request while still in cart. A server that does not check the state ships an unpaid order.</li><li>Attack 2, changing data after a step: pay for socks, then add a jacket while the order is paid, then confirm. Payment covered the old cart, not the new one.</li><li>Attack 3, repeating a step: replay confirm, or a one-time step such as claiming a bonus. Completed steps must refuse to run twice.</li><li>The fix: one transition table on the server. cart to paid on pay, paid to confirmed on confirm; adding items only in cart; everything else gets 409 Conflict.</li></ol></figure>
+<figure><pre><code># One order, three endpoints: add item, pay, confirm (ship).
+# v1 trusts the UI to call them in order. v2 checks a transition table.
+NEXT = {(&quot;cart&quot;, &quot;pay&quot;): &quot;paid&quot;, (&quot;paid&quot;, &quot;confirm&quot;): &quot;confirmed&quot;}
+
+def v1(order, action, item=None):
+    if action == &quot;add&quot;:
+        order[&quot;items&quot;].append(item)
+    elif action == &quot;pay&quot;:
+        order[&quot;paid_for&quot;] = list(order[&quot;items&quot;])
+        order[&quot;state&quot;] = &quot;paid&quot;
+    elif action == &quot;confirm&quot;:
+        order[&quot;state&quot;] = &quot;confirmed&quot;
+        return &quot;ship &quot; + &quot;+&quot;.join(order[&quot;items&quot;])
+    return &quot;ok&quot;
+
+def v2(order, action, item=None):
+    if action == &quot;add&quot;:
+        if order[&quot;state&quot;] != &quot;cart&quot;:
+            return &quot;409 cart locked&quot;
+        order[&quot;items&quot;].append(item)
+        return &quot;ok&quot;
+    nxt = NEXT.get((order[&quot;state&quot;], action))
+    if nxt is None:
+        return f&quot;409 no {action} from {order['state']}&quot;
+    if action == &quot;pay&quot;:
+        order[&quot;paid_for&quot;] = list(order[&quot;items&quot;])
+    order[&quot;state&quot;] = nxt
+    if action == &quot;confirm&quot;:
+        return &quot;ship &quot; + &quot;+&quot;.join(order[&quot;paid_for&quot;])
+    return &quot;ok&quot;
+
+script = [(&quot;add&quot;, &quot;socks&quot;), (&quot;pay&quot;, None), (&quot;add&quot;, &quot;jacket&quot;), (&quot;confirm&quot;, None)]
+for handler in (v1, v2):
+    order = {&quot;state&quot;: &quot;cart&quot;, &quot;items&quot;: [], &quot;paid_for&quot;: []}
+    print(handler.__name__, [handler(order, a, i) for a, i in script])
+skip = {&quot;state&quot;: &quot;cart&quot;, &quot;items&quot;: [&quot;jacket&quot;], &quot;paid_for&quot;: []}
+print(&quot;v1 skip pay:&quot;, v1(dict(skip, items=[&quot;jacket&quot;]), &quot;confirm&quot;))
+print(&quot;v2 skip pay:&quot;, v2(skip, &quot;confirm&quot;))</code></pre><figcaption>The same four requests against v1 (trusts the order of calls) and v2 (checks a transition table), in Python.</figcaption></figure>
+<figure><pre><code>v1 ['ok', 'ok', 'ok', 'ship socks+jacket']
+v2 ['ok', 'ok', '409 cart locked', 'ship socks']
+v1 skip pay: ship jacket
+v2 skip pay: 409 no confirm from cart</code></pre><figcaption>Real output. v1 ships a jacket nobody paid for in both scenarios. v2 refuses the late add and the skipped payment, and ships only what was paid for.</figcaption></figure>
+<p>Why v2 works: the state lives in server storage the client cannot write, every action is checked against it, and v2 ships <code>paid_for</code> (the cart as it was when payment was taken), not whatever the cart holds later. The cheat sheet's other rules for workflows:</p>
+<ul><li><strong>Don't use hidden form fields as state</strong>. A hidden <code>step=3</code> or a readable cookie is input the client can set to anything.</li><li><strong>Reject replays of completed steps</strong>, especially one-time ones (applying a sign-up bonus, redeeming a voucher).</li><li><strong>Expire partial states</strong>. A half-finished verification or transfer left open for weeks is an inconsistency waiting to be found.</li></ul>
+<p><strong>The same bug in logins.</strong> Two-factor authentication (2FA) is a workflow: password, then code, then the account. PortSwigger's &quot;2FA simple bypass&quot; lab logs in with a known password and then simply requests the account page, skipping the code page; the server had already treated the session as logged in. The authentication course covered how multi-factor authentication (MFA) works; this is how it fails when the second step is enforced only by a redirect.</p>
+<p>James Kettle, Director of Research at PortSwigger, describes a worse case Kettle found by accident: after login, the application showed a role selection page. It <strong>initialised every session with administrator privileges</strong> and only overwrote them when the browser fetched the role page, so anyone who skipped that page kept super-admin rights. Kettle's lesson: the mistake had been to assume a GET request did not change state.</p>
+<aside><strong>Key:</strong> <p>Enforce workflows as explicit state machines on the server. For every request ask: is this action allowed from the state this object is in right now? If the only thing enforcing the order is the user interface, the order is not enforced.</p></aside>
+<p><strong>Defender view.</strong> <em>Prevent</em>: server-side state with a transition table; sessions that start with <strong>no</strong> privileges and gain them only after each step completes (fail safe, the access control course's deny by default); terminal actions that re-check everything they depend on. <em>Detect</em>: requests for step N with no step N-1 in the same session, confirmations without a matching payment event, 409 responses from the state check. <em>Respond</em>: find orders or accounts that reached a final state without the required events, and reverse them.</p>
+<section><p><strong>Quiz:</strong> A password reset has three steps: request, enter emailed code, set new password. The set-password endpoint only checks that a <code>reset_user</code> value exists in the session. What can go wrong?</p><ol type="A"><li>Nothing, because the session is server-side</li><li>The emailed code can be brute forced faster</li><li>The code step can be skipped: after step 1, a request straight to step 3 sets the password without the code</li><li>The new password might be too short</li></ol><details><summary>Answer</summary><p><strong>The code step can be skipped: after step 1, a request straight to step 3 sets the password without the code</strong>. Step 1 put reset_user in the session, so step 3 accepts the request even though step 2 (proving control of the email) never happened. Step 3 must check that the session's reset is in the code-verified state, not just that it exists.</p></details></section>
+<section><p><strong>Quiz:</strong> In Kettle's role-selection case, which design choice would have made the skipped page harmless?</p><ol type="A"><li>Hiding the application links until a role is chosen</li><li>Starting each session with no privileges and granting the chosen role only when the role request succeeds</li><li>Redirecting to /role with a 302 instead of a 301</li><li>Using POST instead of GET for the role page</li></ol><details><summary>Answer</summary><p><strong>Starting each session with no privileges and granting the chosen role only when the role request succeeds</strong>. The bug was a fail-open default: sessions began as admin and were downgraded later. Starting with nothing and adding privileges as each step completes means a skipped step leaves the user with less access, not more.</p></details></section>
+<p><a href="/courses/race-conditions-business-logic/3">← Discounts, refunds and rewards: value that can be claimed twice</a>  ·  <a href="/courses/race-conditions-business-logic/5">Race conditions from zero: concurrency, the race window and TOCTOU →</a></p>
+</main></div>
+  </body>
+</html>

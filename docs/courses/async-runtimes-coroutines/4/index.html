@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Build it: a tiny executor with real wakers (Async runtimes (Tokio) and coroutines, lesson 4) | DevDump</title>
+    <meta name="description" content="Lesson 3 showed an executor that spins: it polls, yields the CPU, and polls again, so it keeps asking while nothing has changed. This lesson builds the version a runtime actually uses, in about 100 lines of std-only Rust (no crates), so every arrow from the last two lessons becomes code you can…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/async-runtimes-coroutines/4" />
+    <meta property="og:title" content="Build it: a tiny executor with real wakers (Async runtimes (Tokio) and coroutines, lesson 4)" />
+    <meta property="og:description" content="Lesson 3 showed an executor that spins: it polls, yields the CPU, and polls again, so it keeps asking while nothing has changed. This lesson builds the version a runtime actually uses, in about 100 lines of std-only Rust (no crates), so every arrow from the last two lessons becomes code you can…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/async-runtimes-coroutines/4" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/async-runtimes-coroutines.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Build it: a tiny executor with real wakers","url":"https://devdump.katkode.com/courses/async-runtimes-coroutines/4","isPartOf":{"@type":"Course","name":"Async runtimes (Tokio) and coroutines","url":"https://devdump.katkode.com/courses/async-runtimes-coroutines"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/async-runtimes-coroutines.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/async-runtimes-coroutines">Async runtimes (Tokio) and coroutines</a> · lesson 4 of 9</p><h1>Build it: a tiny executor with real wakers</h1>
+<p>Lesson 3 showed an executor that spins: it polls, yields the CPU, and polls again, so it keeps asking while nothing has changed. This lesson builds the version a runtime actually uses, in about 100 lines of std-only Rust (no crates), so every arrow from the last two lessons becomes code you can run.</p>
+<p>The test is tiny: task A waits 20 ms and task B waits 10 ms, both on one thread. A correct executor polls each task once, sleeps, polls B when B's timer fires and A when A's fires: 4 polls in total, with the thread idle in between.</p>
+<p>Three pieces, following the &quot;mini Tokio&quot; in the Tokio tutorial's <a href="https://tokio.rs/tokio/tutorial/async">Async in depth</a> chapter (which uses a helper from the <code>futures</code> crate; std's <code>Wake</code> trait does the same job):</p>
+<ul><li>A <strong>ready queue</strong>: an <code>mpsc</code> channel (multi-producer, single-consumer: many senders, one receiver) of tasks to poll. <code>recv</code> puts the thread to sleep while the channel is empty.</li><li>A <strong>task</strong>: the boxed future plus a sender for the queue. The future sits in a <code>Mutex</code> (a lock that lets one thread at a time in) and the task in an <code>Arc</code> (an atomically reference-counted pointer, the thread-safe version of <code>Rc</code>), because the queue and every waker hold a reference.</li><li>A <strong>waker</strong> whose <code>wake</code> sends the task back into the queue.</li></ul>
+<figure><pre><code>use std::{future::Future, pin::Pin};
+use std::sync::mpsc::{channel, Sender};
+use std::sync::{atomic::{AtomicUsize, Ordering}, Arc, Mutex};
+use std::task::{Context, Poll, Wake, Waker};
+
+type BoxFut = Pin&lt;Box&lt;dyn Future&lt;Output = ()&gt; + Send&gt;&gt;;
+
+struct Task {
+    name: &amp;'static str,
+    future: Mutex&lt;Option&lt;BoxFut&gt;&gt;, // None once finished
+    queue: Sender&lt;Arc&lt;Task&gt;&gt;,
+    polls: AtomicUsize,
+}
+
+impl Wake for Task {
+    fn wake(self: Arc&lt;Self&gt;) {
+        // Waking = sending the task back to the ready queue.
+        let _ = self.queue.send(self.clone());
+    }
+}
+
+fn spawn(name: &amp;'static str, f: impl Future&lt;Output = ()&gt; + Send + 'static,
+         q: &amp;Sender&lt;Arc&lt;Task&gt;&gt;) {
+    let t = Arc::new(Task { name, future: Mutex::new(Some(Box::pin(f))),
+                            queue: q.clone(), polls: AtomicUsize::new(0) });
+    q.send(t).unwrap(); // a new task starts out ready
+}</code></pre><figcaption>The task and its waker. std's Wake trait docs: wrap a type that implements Wake in an Arc and call Waker::from on it to get a Waker.</figcaption></figure>
+<p>What does <code>Wake</code> hide? A <code>Waker</code> is 16 bytes on a 64-bit target (measured with <code>size_of</code>): a <strong>data pointer</strong> plus a pointer to a <a href="https://doc.rust-lang.org/std/task/struct.RawWakerVTable.html">RawWakerVTable</a>, a table of four functions. <code>clone</code> must keep alive everything the new copy needs; <code>wake</code> wakes the task and releases this copy; <code>wake_by_ref</code> wakes without consuming the copy; <code>drop</code> releases it.</p>
+<p>With <code>Waker::from(Arc&lt;Task&gt;)</code> the data pointer is the Arc, clone increments its reference count and drop decrements it. That is how a stored waker keeps its task alive: while a timer holds a waker, the <code>Task</code> cannot be freed. The std docs note that some executors, especially on embedded systems, cannot use <code>Arc</code>, which is why the raw form exists: they fill in the vtable by hand.</p>
+<figure><pre><code>struct Delay { when: Instant, waker: Option&lt;Arc&lt;Mutex&lt;Waker&gt;&gt;&gt; }
+
+impl Future for Delay {
+    type Output = ();
+    fn poll(mut self: Pin&lt;&amp;mut Self&gt;, cx: &amp;mut Context&lt;'_&gt;) -&gt; Poll&lt;()&gt; {
+        if Instant::now() &gt;= self.when { return Poll::Ready(()); }
+        if let Some(w) = &amp;self.waker {
+            // Polled again: keep the waker of the most recent poll.
+            let mut w = w.lock().unwrap();
+            if !w.will_wake(cx.waker()) { *w = cx.waker().clone(); }
+        } else {
+            // First poll: start a timer thread that wakes us later.
+            let when = self.when;
+            let w = Arc::new(Mutex::new(cx.waker().clone()));
+            self.waker = Some(w.clone());
+            thread::spawn(move || {
+                let now = Instant::now();
+                if now &lt; when { thread::sleep(when - now); }
+                w.lock().unwrap().wake_by_ref();
+            });
+        }
+        Poll::Pending
+    }
+}
+
+fn delay(ms: u64) -&gt; Delay {
+    Delay { when: Instant::now() + Duration::from_millis(ms), waker: None }
+}</code></pre><figcaption>A leaf future. Simplified: one OS thread per timer is wasteful; Tokio has one time driver with a timing wheel (lesson 3). The will_wake check is lesson 3's rule: wake the waker from the most recent poll.</figcaption></figure>
+<figure><pre><code>fn main() {
+    let (tx, rx) = channel::&lt;Arc&lt;Task&gt;&gt;();
+    spawn(&quot;A&quot;, async { delay(20).await; println!(&quot;A done&quot;); }, &amp;tx);
+    spawn(&quot;B&quot;, async { delay(10).await; println!(&quot;B done&quot;); }, &amp;tx);
+    spawn(&quot;two&quot;, async { YieldOnce(false).await; YieldOnce(false).await; }, &amp;tx);
+    let (start, mut live) = (Instant::now(), 3);
+    while live &gt; 0 {
+        let task = rx.recv().unwrap(); // sleeps while the queue is empty
+        let mut slot = task.future.lock().unwrap();
+        let Some(fut) = slot.as_mut() else { continue }; // stale wake
+        let n = task.polls.fetch_add(1, Ordering::Relaxed) + 1;
+        let waker = Waker::from(task.clone());
+        let r = fut.as_mut().poll(&amp;mut Context::from_waker(&amp;waker));
+        println!(&quot;{:&gt;5.1} ms  poll {} of {:&lt;3} -&gt; {}&quot;,
+                 start.elapsed().as_secs_f64() * 1e3, n, task.name,
+                 if r.is_ready() { &quot;Ready&quot; } else { &quot;Pending&quot; });
+        if r.is_ready() { *slot = None; live -= 1; }
+    }
+}
+// YieldOnce(false): on its first poll sets itself true, calls
+// cx.waker().wake_by_ref() and returns Pending; then Ready.</code></pre><figcaption>The executor loop. A task can be woken after it finished (a stale wake), so the loop skips tasks whose future slot is already None.</figcaption></figure>
+<figure><p><strong>Animation: Ready queue and timers while A and B run</strong></p><ol><li>spawn sends both new tasks into the channel. Nothing has run yet: futures are lazy (lesson 2). The main loop calls recv and gets A.</li><li>Poll 1 of A: Delay starts a timer thread for 20 ms holding a clone of A's waker, and returns Pending. Once the executor drops its handle, that waker is the only thing keeping A alive.</li><li>Poll 1 of B does the same with 10 ms. The queue is empty, so recv blocks and the thread sleeps. No polling happens while both tasks wait.</li><li>About 10 ms later B's timer thread calls wake_by_ref. Our Wake impl sends B back into the channel, which wakes the main thread from recv.</li><li>Poll 2 of B: the deadline has passed, Delay returns Ready, the async block prints and finishes. The executor sets the slot to None. The queue is empty again: back to sleep.</li><li>At about 20 ms A is woken and polled a second time: Ready. Four polls for two timers, as predicted. The real output below shows the same order.</li></ol></figure>
+<section><p><strong>Predict:</strong> <code>main</code> also spawns <code>two</code> from lesson 2's quiz: two <code>YieldOnce</code> awaits, where each YieldOnce calls <code>wake_by_ref</code> and returns Pending once. How many polls will the counter log for <code>two</code>, and will the thread ever sleep while running it?</p><details><summary>Answer</summary><p><strong>3 polls, and no sleep.</strong> Each Pending is preceded by <code>wake_by_ref</code>, which puts <code>two</code> straight back into the channel, so <code>recv</code> returns at once. Poll 1 stops at the first await, poll 2 at the second, poll 3 finishes: the count lesson 2's quiz predicted. In the real run below all three polls happen within 0.2 ms, before either timer fires.</p></details></section>
+<figure><pre><code>$ cargo run --release      (rustc 1.90, std only)
+  0.1 ms  poll 1 of A   -&gt; Pending
+  0.2 ms  poll 1 of B   -&gt; Pending
+  0.2 ms  poll 1 of two -&gt; Pending
+  0.2 ms  poll 2 of two -&gt; Pending
+  0.2 ms  poll 3 of two -&gt; Ready
+B done
+ 15.2 ms  poll 2 of B   -&gt; Ready
+A done
+ 30.0 ms  poll 2 of A   -&gt; Ready</code></pre><figcaption>Real output. B's 10 ms and A's 20 ms timers fired late: thread::sleep only promises at least that long, and 4 runs gave 11.6 to 15.2 ms for B and 22.0 to 30.0 ms for A.</figcaption></figure>
+<p>The same idea fixes the simplest executor of all, <code>block_on</code>, which runs one future on the calling thread. Give the future a waker that holds the thread's handle and calls <code>unpark</code>, and replace <code>yield_now</code> with <a href="https://doc.rust-lang.org/std/thread/fn.park.html">std::thread::park</a>, which blocks until another thread unparks this one.</p>
+<p>park works with a token: <code>unpark</code> makes the token available, and <code>park</code> consumes it or sleeps until it appears. An <code>unpark</code> that races ahead of the <code>park</code> therefore makes the next <code>park</code> return at once, so lesson 3's lost wakeup cannot happen here. park may also return spuriously, which the loop handles by simply polling again. This is the block_on example in the std <code>Wake</code> docs.</p>
+<figure><pre><code>use std::thread::{self, Thread};
+
+struct ThreadWaker(Thread);
+impl Wake for ThreadWaker {
+    fn wake(self: Arc&lt;Self&gt;) { self.0.unpark(); }
+}
+
+fn block_on&lt;F: Future&gt;(f: F) -&gt; F::Output {
+    let mut f = pin!(f);
+    let waker = Waker::from(Arc::new(ThreadWaker(thread::current())));
+    let mut cx = Context::from_waker(&amp;waker);
+    loop {
+        if let Poll::Ready(v) = f.as_mut().poll(&amp;mut cx) { return v; }
+        thread::park(); // sleep until wake() unparks us (or spuriously)
+    }
+}</code></pre><figcaption>A parking block_on. The std docs add that a production version must also cope with unrelated unpark calls and nested block_on calls. The pollster crate and the futures crate's <code>block_on</code> are ready-made versions.</figcaption></figure>
+<figure><p><strong>Animation: Polls needed to finish block_on(delay(50 ms))</strong></p><ol><li>Measured, 3 runs each. Lesson 3's spinning block_on polled the Delay 442,094 to 443,235 times in 50 ms: it never stopped asking.</li><li>The parking block_on polled exactly 2 times: once to start the timer, once after the wake. It took 55.9 to 60.0 ms because the timer thread's sleep overshoots, and the thread was idle meanwhile.</li></ol></figure>
+<p>Every piece has a Tokio counterpart, which the next lessons open up:</p>
+<ul><li>the channel: per-worker run queues plus a global queue (lesson 5);</li><li>a <code>Task</code> with a Mutex around its future: a heap cell with an atomic state word, so a wake during a poll needs no lock (lesson 5);</li><li>one thread per Delay: one time driver with a timing wheel (lesson 3);</li><li>sleeping in <code>recv</code> or <code>park</code>: the worker parks in the I/O driver, an <code>epoll_wait</code> whose timeout is the next timer (lesson 3).</li></ul>
+<aside><strong>Key:</strong> <p>A waker is &quot;a way to put this task back in the queue&quot; plus a reference that keeps the task alive. Everything an executor does while idle follows: if nobody calls wake, nothing is queued and the thread can sleep, at zero cost.</p></aside>
+<section><p><strong>Quiz:</strong> In our executor, <code>Wake::wake</code> is changed to do nothing (and <code>wake_by_ref</code> uses the default, which calls <code>wake</code>). What happens when the program runs?</p><ol type="A"><li>A and B still finish, just later, because recv polls them periodically</li><li>Only <code>two</code> finishes, because YieldOnce wakes itself</li><li>The executor notices the missing wake and falls back to busy polling</li><li>Each task is polled until its first Pending, then recv sleeps forever: nothing is ever sent back to the queue</li></ol><details><summary>Answer</summary><p><strong>Each task is polled until its first Pending, then recv sleeps forever: nothing is ever sent back to the queue</strong>. The channel is the only way back to poll. With a no-op wake, A and B return Pending once and are never re-sent, and <code>two</code>'s wake_by_ref also ends in the empty wake, so it stops after poll 1. recv blocks forever: the silent hang the waker contract warns about. YieldOnce does not wake itself in any special way; it only calls the waker it was given.</p></details></section>
+<section><p><strong>Quiz:</strong> Why does each <code>Task</code> live in an <code>Arc</code> rather than a <code>Box</code>?</p><ol type="A"><li>The queue and every stored waker each need to own a reference, and the task must stay alive until the last one is dropped</li><li>Box cannot hold a future</li><li>Arc makes the future run faster by avoiding the Mutex</li><li>Waker::from only accepts Box</li></ol><details><summary>Answer</summary><p><strong>The queue and every stored waker each need to own a reference, and the task must stay alive until the last one is dropped</strong>. A Box has one owner. Here the channel, the timer thread's waker and the executor's local variable all point to the same task at once, and any of them may be the last to let go. Arc's reference count frees the task exactly when the last waker or queue entry is dropped, which is also what Waker's clone and drop map to.</p></details></section>
+<p><a href="/courses/async-runtimes-coroutines/3">← Wakers: how a Pending task gets polled again</a>  ·  <a href="/courses/async-runtimes-coroutines/5">Inside Tokio's scheduler: queues, global-queue checks, the task cell →</a></p>
+</main></div>
+  </body>
+</html>

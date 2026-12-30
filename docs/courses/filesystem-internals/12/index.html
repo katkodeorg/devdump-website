@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Snapshots, clones and reflinks: who still needs this block? (File system internals: inodes, journaling and copy-on-write, lesson 12) | DevDump</title>
+    <meta name="description" content="In a copy-on-write tree a snapshot is almost free: keep the old root instead of discarding it. WAFL creates one by duplicating the root inode, and the paper notes that a new snapshot consumes no disk space except the snapshot inode itself. Compare that with copying all inodes: on a 10 GB file…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/filesystem-internals/12" />
+    <meta property="og:title" content="Snapshots, clones and reflinks: who still needs this block? (File system internals: inodes, journaling and copy-on-write, lesson 12)" />
+    <meta property="og:description" content="In a copy-on-write tree a snapshot is almost free: keep the old root instead of discarding it. WAFL creates one by duplicating the root inode, and the paper notes that a new snapshot consumes no disk space except the snapshot inode itself. Compare that with copying all inodes: on a 10 GB file…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/filesystem-internals/12" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/filesystem-internals.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Snapshots, clones and reflinks: who still needs this block?","url":"https://devdump.katkode.com/courses/filesystem-internals/12","isPartOf":{"@type":"Course","name":"File system internals: inodes, journaling and copy-on-write","url":"https://devdump.katkode.com/courses/filesystem-internals"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/filesystem-internals.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/filesystem-internals">File system internals: inodes, journaling and copy-on-write</a> · lesson 12 of 16</p><h1>Snapshots, clones and reflinks: who still needs this block?</h1>
+<p>In a copy-on-write tree a snapshot is almost free: keep the old root instead of discarding it. WAFL creates one by duplicating the root inode, and the paper notes that a new snapshot consumes no disk space except the snapshot inode itself. Compare that with copying all inodes: on a 10 GB file system with one inode per 4 KB, the paper computes 320 MB of I/O and space per snapshot. The hard part is not creating snapshots. It is deciding, when the live file system stops using a block, whether some snapshot still needs it.</p>
+<p><strong>WAFL: one bit per snapshot.</strong> Instead of a free bitmap, WAFL's block-map file has a 32-bit entry per 4 KB block: bit 0 means the active file system uses the block, bit 1 the first snapshot, and so on. A block is free only when every bit is clear. Creating a snapshot copies the active bit into that snapshot's bit for every block in use.</p>
+<figure><p><strong>Animation: One block-map entry over time (WAFL paper, Figure 5)</strong></p><ol><li>t1: all bits clear, the block is free.</li><li>t2: allocated for the active file system (bit 0).</li><li>t3 and t4: snapshots 1 and 2 are created; each copies the active bit into its own bit.</li><li>t5: the block is deleted or rewritten elsewhere by the active file system. Bit 0 clears, but snapshots still hold it, so it cannot be reused.</li><li>t6: snapshot 3 is created, but the active bit is already clear, so bit 3 stays 0. t7: snapshot 1 is deleted.</li><li>t8: snapshot 2 is deleted. Every bit is clear and the block is free again.</li></ol></figure>
+<p><strong>ZFS: birth times.</strong> Every block pointer records the txg in which the block was born. When the live file system releases a block, OpenZFS's <code>dsl_dataset_block_kill()</code> in <a href="https://github.com/openzfs/zfs/blob/master/module/zfs/dsl_dataset.c">dsl_dataset.c</a> compares that birth txg with the txg of the most recent snapshot. Born after the snapshot: no snapshot can reference it, so it is freed. Born at or before: the snapshot still needs it, so it goes on the dataset's <strong>dead list</strong>, to be examined when snapshots are destroyed. No per-block reference counts and no per-snapshot bits are needed for this decision.</p>
+<figure><pre><code># simplified birth-time rule from dsl_dataset_block_kill()
+blocks = {}            # block id: birth txg
+prev_snap_txg = 0
+free, deadlist = [], []
+
+def write(bid, txg): blocks[bid] = txg
+def snapshot(txg):
+    global prev_snap_txg; prev_snap_txg = txg
+def kill(bid):
+    birth = blocks.pop(bid)
+    (free if birth &gt; prev_snap_txg else deadlist).append((bid, birth))
+
+write('A', 1); write('B', 1); write('C', 2)
+snapshot(2)                      # snapshot at the end of txg 2
+write('D', 3)
+kill('B'); write('B2', 3)        # overwrite B (copy-on-write)
+kill('D')                        # D was born after the snapshot
+print('live     ', sorted(blocks.items()))
+print('freed    ', free)
+print('dead list', deadlist)
+
+# output:
+# live      [('A', 1), ('B2', 3), ('C', 2)]
+# freed     [('D', 3)]
+# dead list [('B', 1)]</code></pre><figcaption>A runnable model of the rule (real output). The real code also handles clones, gang and dedup blocks and space accounting.</figcaption></figure>
+<p><strong>btrfs and XFS: reference counts.</strong> btrfs keeps one extent tree that records byte ranges in use, a reference count per extent, and back references to each tree or file using it (<a href="https://btrfs.readthedocs.io/en/latest/dev/dev-btrees.html">btrfs trees</a>). A snapshot is just another subvolume, a file system tree whose root initially shares everything. XFS, which overwrites in place, added sharing without becoming copy-on-write everywhere: a per-allocation-group <strong>reference count B+tree</strong> lists only shared blocks with a count of 2 or more. A write to a shared block allocates a new block and remaps the file; unsharing decrements the count and frees the block at zero (from the <a href="https://mirrors.edge.kernel.org/pub/linux/utils/fs/xfs/docs/xfs_filesystem_structure.pdf">XFS on-disk format book</a>).</p>
+<p>Those counts enable <strong>reflinks</strong>: <code>cp --reflink=always a b</code> makes <code>b</code> share all of <code>a</code>'s extents, so even a huge VM image copies almost at once, since only metadata is written, and the two files diverge block by block as either is written. btrfs, XFS and (through block cloning) OpenZFS support it. Reflinks only work within one file system, since the sharing is in its metadata. The btrfs docs also warn that defragmenting can break reflinks and snapshot sharing, multiplying space use.</p>
+<aside><strong>Warn:</strong> <p>A snapshot is not a backup. The btrfs docs say it bluntly: a snapshot and its original share the same blocks, so a bad sector, a cosmic ray or a stray dd damages both. Snapshots protect against deleting or overwriting files, not against losing the disk.</p></aside>
+<section><p><strong>Quiz:</strong> Under ZFS's rule, the most recent snapshot was taken at the end of txg 500. A block born in txg 480 is overwritten in txg 530. What happens to the old block?</p><ol type="A"><li>It is freed immediately</li><li>It goes on the dead list because the snapshot still references it</li><li>Its reference count drops from 2 to 1</li><li>It is copied into the snapshot</li></ol><details><summary>Answer</summary><p><strong>It goes on the dead list because the snapshot still references it</strong>. Birth 480 is not later than the snapshot's txg 500, so the snapshot may still use it. ZFS records it on the dead list; only when snapshots that could reference it are destroyed is it freed.</p></details></section>
+<section><p><strong>Quiz:</strong> A WAFL block-map entry reads 0b0110 (snapshots 1 and 2 set, active clear). Snapshot 2 is deleted. Can the block be reused?</p><ol type="A"><li>Yes, the active bit is clear</li><li>Yes, once snapshot 3 is created</li><li>Only after a consistency point rewrites it</li><li>No, snapshot 1's bit is still set</li></ol><details><summary>Answer</summary><p><strong>No, snapshot 1's bit is still set</strong>. A block is free only when every bit in its entry is clear. After deleting snapshot 2 the entry is 0b0010: snapshot 1 still needs it.</p></details></section>
+<section><p><strong>Quiz:</strong> Why can't <code>cp --reflink</code> share blocks between two different file systems on the same machine?</p><ol type="A"><li>Sharing is recorded in one file system's metadata (extent references or a refcount tree); another file system has no way to reference those blocks</li><li>Reflinks need both files to be in the same directory</li><li>The kernel forbids copying between mounts</li><li>Each file system uses a different block size, so extents cannot line up</li></ol><details><summary>Answer</summary><p><strong>Sharing is recorded in one file system's metadata (extent references or a refcount tree); another file system has no way to reference those blocks</strong>. A reflink is two files' extents pointing at the same physical blocks, with the file system counting references. Blocks of one file system mean nothing to another, so a cross-file-system copy must move the bytes.</p></details></section>
+<p><a href="/courses/filesystem-internals/11">← Copy-on-write file systems: never overwrite, then flip the root</a>  ·  <a href="/courses/filesystem-internals/13">End-to-end checksums: catching what the disk does not report →</a></p>
+</main></div>
+  </body>
+</html>

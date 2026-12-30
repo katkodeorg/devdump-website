@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Lab: build a tiny game server and break it with latency and loss (Real-time multiplayer networking: WebSockets and state sync, lesson 11) | DevDump</title>
+    <meta name="description" content="Time to see the course's effects with your own eyes. You will build, with no libraries, a WebSocket server with a 20 Hz authoritative tick, plus two clients: a mover that presses &quot;right&quot; at random moments and an observer that draws the mover. Both clients sit behind a fake network layer with a…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/realtime-multiplayer-networking/11" />
+    <meta property="og:title" content="Lab: build a tiny game server and break it with latency and loss (Real-time multiplayer networking: WebSockets and state sync, lesson 11)" />
+    <meta property="og:description" content="Time to see the course's effects with your own eyes. You will build, with no libraries, a WebSocket server with a 20 Hz authoritative tick, plus two clients: a mover that presses &quot;right&quot; at random moments and an observer that draws the mover. Both clients sit behind a fake network layer with a…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/realtime-multiplayer-networking/11" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/realtime-multiplayer-networking.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Lab: build a tiny game server and break it with latency and loss","url":"https://devdump.katkode.com/courses/realtime-multiplayer-networking/11","isPartOf":{"@type":"Course","name":"Real-time multiplayer networking: WebSockets and state sync","url":"https://devdump.katkode.com/courses/realtime-multiplayer-networking"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/realtime-multiplayer-networking.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/realtime-multiplayer-networking">Real-time multiplayer networking: WebSockets and state sync</a> · lesson 11 of 11</p><h1>Lab: build a tiny game server and break it with latency and loss</h1>
+<p>Time to see the course's effects with your own eyes. You will build, with no libraries, a WebSocket server with a 20 Hz authoritative tick, plus two clients: a <strong>mover</strong> that presses &quot;right&quot; at random moments and an <strong>observer</strong> that draws the mover. Both clients sit behind a fake network layer with a configurable one-way delay D, jitter J and loss rate. Everything runs on 127.0.0.1 with Node.js 22, which has a built-in WebSocket client.</p>
+<p>All numbers below come from real 15-second runs. Your means will differ by a few milliseconds, and counts (backward moves, starved frames, bursts) by tens of percent from run to run, since press times, jitter and loss are random.</p>
+<figure><pre><code>// server.mjs: a minimal WebSocket game server (node:http upgrade, no libraries)
+import http from 'node:http';
+import crypto from 'node:crypto';
+const GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
+export const clients = new Map();
+let nextId = 0;
+export function send(c, obj) {            // server frames: FIN + text, unmasked
+  const p = Buffer.from(JSON.stringify(obj));
+  const h = p.length &lt; 126 ? [0x81, p.length] : [0x81, 126, p.length &gt;&gt; 8, p.length &amp; 255];
+  c.sock.write(Buffer.concat([Buffer.from(h), p]));
+  return p.length;
+}</code></pre><figcaption>server.mjs, part 1: the server's frame writer. Payloads under 126 bytes use the 2-byte header; longer ones add a 16-bit length (lesson 1).</figcaption></figure>
+<figure><pre><code>const srv = http.createServer().listen(8765, '127.0.0.1');
+srv.on('upgrade', (req, sock) =&gt; {
+  const accept = crypto.createHash('sha1')
+    .update(req.headers['sec-websocket-key'] + GUID).digest('base64');
+  sock.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n' +
+    'Connection: Upgrade\r\nSec-WebSocket-Accept: ' + accept + '\r\n\r\n');
+  sock.setNoDelay(true);
+  const id = nextId++, c = { sock, x: 0, ack: 0, q: [], buf: Buffer.alloc(0) };
+  clients.set(id, c);
+  send(c, { hello: id });
+  sock.on('data', d =&gt; {                  // client frames: small, always masked
+    c.buf = Buffer.concat([c.buf, d]);
+    while (c.buf.length &gt;= 6) {
+      const op = c.buf[0] &amp; 15, len = c.buf[1] &amp; 127;
+      if (c.buf.length &lt; 6 + len) break;
+      const key = c.buf.subarray(2, 6);
+      const p = Buffer.from(c.buf.subarray(6, 6 + len).map((b, i) =&gt; b ^ key[i % 4]));
+      c.buf = c.buf.subarray(6 + len);
+      if (op === 0x8) return sock.end();
+      if (op === 0x1) c.q.push(JSON.parse(p));  // queue the input, do not simulate
+    }
+  });
+  sock.on('close', () =&gt; clients.delete(id)).on('error', () =&gt; clients.delete(id));
+});
+export function close() { srv.close(); for (const c of clients.values()) c.sock.destroy(); }</code></pre><figcaption>server.mjs, part 2: the upgrade handshake with Sec-WebSocket-Accept, and a frame reader that unmasks client frames and queues inputs instead of simulating them (lesson 2). It assumes small, unfragmented client frames.</figcaption></figure>
+<figure><pre><code>// tick.mjs: fixed 20 Hz tick with a catch-up clamp, broadcasting full state
+import { clients, send, close } from './server.mjs';
+const TICK = 50, MAX_STEPS = 4;
+let tick = 0, next = performance.now(), patches = 0, bytes = 0;
+function loop() {
+  const now = performance.now();
+  let steps = 0;
+  while (now &gt;= next &amp;&amp; steps &lt; MAX_STEPS) {      // consume elapsed time in fixed steps
+    next += TICK; steps++; tick++;
+    for (const c of clients.values()) {
+      for (const i of c.q) { c.x += i.dx; c.ack = i.seq; }   // ack = last input applied
+      c.q.length = 0;
+    }
+    const st = { tick, p: [...clients].map(([id, c]) =&gt; ({ id, x: c.x, ack: c.ack })) };
+    for (const c of clients.values()) { bytes += send(c, st); patches++; }
+  }
+  if (steps === MAX_STEPS) next = now;            // fell far behind: drop the backlog
+  timer = setTimeout(loop, Math.max(0, next - performance.now()));
+}
+let timer = setTimeout(loop, 0);
+export function stop() {
+  clearTimeout(timer); close();
+  return { ticks: tick, avgPatchBytes: +(bytes / patches).toFixed(1) };
+}</code></pre><figcaption>tick.mjs: the authoritative loop. It consumes elapsed time in fixed 50 ms steps, caps catch-up at 4 steps (lesson 3), acks the last input applied, and broadcasts the full state as JSON.</figcaption></figure>
+<figure><pre><code>// net.mjs: a WebSocket client behind a fake network (one-way delay D, jitter J, loss)
+const D = +(process.env.D ?? 50), J = +(process.env.J ?? 0), LOSS = +(process.env.LOSS ?? 0);
+function orderedPipe() {                  // delivers in send order, like TCP
+  const q = []; let last = 0, armed = false;
+  const drain = () =&gt; {
+    while (q.length &amp;&amp; q[0].t &lt;= performance.now()) q.shift().fn();
+    armed = q.length &gt; 0;
+    if (armed) setTimeout(drain, q[0].t - performance.now());
+  };
+  return fn =&gt; {
+    let t = performance.now() + D + Math.random() * J;
+    if (Math.random() &lt; LOSS) t += 2 * D; // lost: resend arrives one RTT later (best case)
+    t = Math.max(t, last); last = t;      // later messages wait behind it
+    q.push({ t, fn });
+    if (!armed) { armed = true; setTimeout(drain, t - performance.now()); }
+  };
+}
+export function connect(onState) {
+  const ws = new WebSocket('ws://127.0.0.1:8765');
+  const up = orderedPipe(), down = orderedPipe();
+  const me = { id: -1, ws, send: o =&gt; up(() =&gt; ws.readyState === 1 &amp;&amp; ws.send(JSON.stringify(o))) };
+  ws.onmessage = ev =&gt; down(() =&gt; {
+    const m = JSON.parse(ev.data);
+    if ('hello' in m) me.id = m.hello; else onState(m);
+  });
+  return new Promise(r =&gt; ws.onopen = () =&gt; r(me));
+}</code></pre><figcaption>net.mjs: the fake network. Messages keep their order like TCP; a &quot;lost&quot; message is delivered one RTT late (a best-case retransmission, lesson 8) and everything behind it waits.</figcaption></figure>
+<figure><pre><code>// lab.mjs: one moving player and one observer, both behind the fake network
+import { stop } from './tick.mjs';
+import { connect } from './net.mjs';
+const RUN_MS = +(process.env.RUN ?? 15000), BUF = +(process.env.BUF ?? 100), TICK = 50;
+let seq = 0, predicted = 0, naive = 0, snapBacks = 0, reconBacks = 0;
+const pending = [], pressedAt = new Map(), delays = [];
+const mover = await connect(st =&gt; {
+  const s = st.p.find(p =&gt; p.id === mover.id); if (!s) return;
+  for (const [q, t] of pressedAt) if (q &lt;= s.ack) { delays.push(performance.now() - t); pressedAt.delete(q); }
+  if (s.x &lt; naive) snapBacks++;           // prediction without reconciliation: snap to server
+  naive = s.x;
+  while (pending.length &amp;&amp; pending[0].seq &lt;= s.ack) pending.shift();
+  const before = predicted;               // reconciliation: server x plus unacked replays
+  predicted = s.x + pending.reduce((a, i) =&gt; a + i.dx, 0);
+  if (predicted &lt; before) reconBacks++;
+});
+(function press() {                        // key presses at random gaps of 80 to 160 ms
+  const i = { seq: ++seq, dx: 1 };
+  pending.push(i); pressedAt.set(i.seq, performance.now());
+  predicted += 1; naive += 1; mover.send(i);
+  setTimeout(press, 80 + Math.random() * 80);
+})();</code></pre><figcaption>lab.mjs, part 1: the mover. It measures each press's delay until the server acks it, and runs two displays side by side: snap-to-server (prediction without reconciliation) and full reconciliation (lesson 4).</figcaption></figure>
+<figure><pre><code>// lab.mjs, part 2: the observer, drawing the mover raw and BUF ms in the past
+const snaps = [];                          // { t: tick x TICK, x } for the mover
+let offset = Infinity, lastAt = 0, maxGap = 0, bursts = 0;
+await connect(st =&gt; {
+  const now = performance.now(), s = st.p.find(p =&gt; p.id === mover.id); if (!s) return;
+  if (lastAt) {
+    const gap = now - lastAt;
+    if (gap &gt; maxGap) maxGap = gap;
+    if (gap &lt; 5) bursts++;                 // a patch landing right behind another one
+  }
+  lastAt = now;
+  offset = Math.min(offset, now - st.tick * TICK);   // fastest delivery sets the clock
+  snaps.push({ t: st.tick * TICK, x: s.x });
+});
+let frames = 0, rawMoves = 0, rawMax = 0, intMax = 0, starved = 0, lastRaw, lastInt;
+const render = setInterval(() =&gt; {         // 60 frames per second
+  if (snaps.length &lt; 2) return;
+  frames++;
+  const raw = snaps.at(-1).x;              // no interpolation: newest snapshot as is
+  if (lastRaw !== undefined &amp;&amp; raw !== lastRaw) { rawMoves++; rawMax = Math.max(rawMax, Math.abs(raw - lastRaw)); }
+  lastRaw = raw;
+  const rt = performance.now() - offset - BUF;       // render time, in server time
+  while (snaps.length &gt; 2 &amp;&amp; snaps[1].t &lt;= rt) snaps.shift();
+  const [a, b] = snaps;
+  if (snaps.at(-1).t &lt; rt) starved++;     // nothing newer to blend toward: freeze
+  const f = Math.min(1, Math.max(0, (rt - a.t) / (b.t - a.t)));
+  const x = a.x + (b.x - a.x) * f;
+  if (lastInt !== undefined) intMax = Math.max(intMax, Math.abs(x - lastInt));
+  lastInt = x;
+}, 1000 / 60);</code></pre><figcaption>lab.mjs, part 2: the observer. It stamps each patch with its tick time, draws the mover 60 times a second both raw and interpolated BUF milliseconds in the past, and counts raw moves, starved frames, the longest gap between patches and bursts (patches landing within 5 ms of the previous one).</figcaption></figure>
+<figure><pre><code>// lab.mjs, part 3: stop after RUN_MS and print the counters
+setTimeout(() =&gt; {
+  clearInterval(render); const srv = stop(); delays.sort((a, b) =&gt; a - b);
+  const mean = delays.reduce((a, b) =&gt; a + b, 0) / delays.length;
+  console.log(JSON.stringify({ presses: seq, meanDelay: +mean.toFixed(1), max: +delays.at(-1).toFixed(1),
+    snapBacks, reconBacks, frames, rawMoves, rawMax, intMax: +intMax.toFixed(2), starved,
+    maxGap: +maxGap.toFixed(1), bursts, ...srv }));
+  process.exit(0);
+}, RUN_MS);</code></pre><figcaption>lab.mjs, part 3: the end of the file. With it the four files run as shown; every number in this lesson comes from this JSON line.</figcaption></figure>
+<p><strong>Step 1: the dumb client's input delay.</strong> Lesson 2's model says the mean delay is $2d + T/2$. With a 50 ms tick, that predicts 125 ms at D = 50 and 225 ms at D = 100. One run measured 127.4 ms and 226.7 ms (three runs: 127 to 131 and 227 to 230). With J = 40 (each one-way delay uniform between 50 and 90 ms, mean 70) the model gives 2 x 70 + 25 = 165 ms; runs measured 166 to 171 ms. In-order delivery adds nothing here: inputs are at least 80 ms apart and patches 50 ms apart, more than the 40 ms jitter, so no message ever waits behind a slower one. In every configuration the mean sat 2 to 6 ms above the model: timer and event-loop scheduling.</p>
+<figure><p><strong>Animation: Mean own-input delay: model 2d + T/2 vs measured</strong></p><ol><li>Each pair is the formula from lesson 2 against a 15-second run with about 125 presses. The tick term T/2 = 25 ms is the same in all three.</li><li>Doubling the one-way delay from 50 to 100 ms added about 100 ms, the 2d term, exactly as the model says. A faster tick could only remove part of the 25 ms.</li></ol></figure>
+<p><strong>Step 2: prediction and reconciliation.</strong> In the same runs, the snap-to-server display moved the player <em>backwards</em> 57 times during 301 patches at D = 50 and 77 times at D = 100 (three runs: 57 to 67, and 75 to 82): rubber-banding, every time a patch arrived while inputs were in flight. The reconciled display moved backwards <strong>0</strong> times in every run, including the runs with jitter and loss.</p>
+<section><p><strong>Predict:</strong> Why did snapping to the server cause more backward jumps at D = 100 than at D = 50?</p><details><summary>Answer</summary><p>At D = 100 the round trip is 200 ms, so with a press every 80 to 160 ms there is usually at least one unacknowledged input when a patch lands, and the server's position is behind the predicted one. At D = 50 more patches arrive with nothing in flight and match the prediction. Reconciliation replays exactly the in-flight inputs, so it never moves backwards, whatever the delay.</p></details></section>
+<p><strong>Step 3: interpolation.</strong> Drawn raw, the remote player changed position in only about 14% of render frames (118 to 122 of about 854 across runs), each time jumping a whole unit. Interpolated with a 100 ms buffer it moved at most 0.37 units per frame: smooth motion, 100 ms late.</p>
+<p>Then jitter. With J = 40 and a 50 ms buffer, one patch interval, the observer had no newer snapshot to blend toward in about 40% of frames (343 to 361 of about 862 across runs), and froze on each. A 100 ms buffer brought that to 0, which is Fiedler's advice from lesson 6 in miniature: buffer more than one interval.</p>
+<figure><p><strong>Animation: Render frames with nothing newer to interpolate toward</strong></p><ol><li>Jitter 0 to 40 ms: a one-interval buffer starves in 344 of 862 frames; two intervals starve in none.</li><li>5% loss on an ordered channel: each loss holds patches back one extra RTT (100 ms). A 100 ms buffer starved 42 of 853 frames in this run (42 to 52 across runs); 200 ms starved none, at the price of 100 ms more delay for every remote entity.</li></ol></figure>
+<p><strong>Step 4: head-of-line blocking.</strong> With 5% of messages lost and delivered one RTT late, everything behind them waited too. The longest gap between patches at the observer grew from about 52 ms to 151 ms (the same in every run), followed by bursts of patches arriving together: 13 to 35 per 15-second run, a count that moved a lot between runs. The mover's mean input delay rose from about 128 ms to between 138 and 142 ms, and its worst case from about 153 ms to anywhere between 245 and 340 ms, depending on where the losses fell. This is the freeze-then-jump pattern from lesson 8, produced by ordering alone; real TCP recovers more slowly than this best case.</p>
+<p>On Linux you can inject real loss instead with netem, for example <code>tc qdisc add dev lo root netem delay 50ms 20ms loss 5%</code> as root; the runs above used only the fake network layer.</p>
+<p><strong>Step 5: bytes.</strong> The tick broadcasts the whole state as JSON: 65.9 bytes per patch for two players, plus the 2-byte frame header, about 1.4 KB/s per client at 20 patches per second. Lesson 7's quantized delta would spend 8 bytes per <em>changed</em> player, at most 16 bytes here. Swapping the JSON for a binary, delta-encoded patch is the natural next exercise, followed by lag compensation (keep a history of states in tick.mjs) and an unreliable UDP channel with acks (lesson 8) using <code>node:dgram</code>.</p>
+<aside><strong>Tip:</strong> <p>Change one knob at a time: D, J, LOSS and BUF are environment variables, for example <code>D=100 J=40 LOSS=0.05 BUF=150 node lab.mjs</code>. Predict the delay from $2d + T/2$ before each run, then compare.</p></aside>
+<aside><strong>Key:</strong> <p>Every symptom in this lab has a cause you can name: input delay is 2d + T/2, rubber-banding is missing reconciliation, teleporting remote players is missing interpolation, freezes under loss are an ordered transport, and buffer depth trades smoothness for delay.</p></aside>
+<section><p><strong>Quiz:</strong> In step 3's loss run, why did raising the interpolation buffer from 100 to 200 ms remove the starved frames?</p><ol type="A"><li>Loss went down with the bigger buffer</li><li>The server sent more patches</li><li>A held-back patch arrives up to one RTT (100 ms) late, and a 200 ms buffer still has a later snapshot to blend toward while waiting</li><li>Interpolation stops using the clock offset</li></ol><details><summary>Answer</summary><p><strong>A held-back patch arrives up to one RTT (100 ms) late, and a 200 ms buffer still has a later snapshot to blend toward while waiting</strong>. With D = 50 a lost message arrives 100 ms late and blocks those behind it. Rendering 200 ms in the past leaves enough buffered snapshots to cover that gap; 100 ms is not quite enough. The cost is that every remote entity is shown 100 ms later.</p></details></section>
+<section><p><strong>Quiz:</strong> You change TICK in tick.mjs from 50 ms to 1000/60 ms and rerun with D = 50. What mean input delay should the dumb client measure?</p><ol type="A"><li>About 117 ms</li><li>About 108 ms</li><li>About 25 ms</li><li>About 158 ms</li></ol><details><summary>Answer</summary><p><strong>About 108 ms</strong>. 2d + T/2 = 100 + 8.3 = 108.3 ms, plus the few ms of scheduling overhead every run showed (two 60 Hz runs measured about 112 ms). 117 ms forgets to halve the tick. Tick rate only shrinks the T/2 term; the 100 ms round trip remains, which is why prediction matters.</p></details></section>
+<p><a href="/courses/realtime-multiplayer-networking/10">← Running WebSocket servers in production</a>  </p>
+</main></div>
+  </body>
+</html>

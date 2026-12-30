@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Build it: a tiny S3-native log with conditional writes (Object storage-backed databases: S3-native and tiered storage, lesson 4) | DevDump</title>
+    <meta name="description" content="The last two lessons gave you the pieces: batch records into few large objects, PUT data under a fresh name, commit with a create-if-absent, fence a zombie with an epoch, and clean up orphans. Here you assemble them into one small working log, about 100 lines of Python, and watch each piece earn…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/object-storage-databases/4" />
+    <meta property="og:title" content="Build it: a tiny S3-native log with conditional writes (Object storage-backed databases: S3-native and tiered storage, lesson 4)" />
+    <meta property="og:description" content="The last two lessons gave you the pieces: batch records into few large objects, PUT data under a fresh name, commit with a create-if-absent, fence a zombie with an epoch, and clean up orphans. Here you assemble them into one small working log, about 100 lines of Python, and watch each piece earn…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/object-storage-databases/4" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/object-storage-databases.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Build it: a tiny S3-native log with conditional writes","url":"https://devdump.katkode.com/courses/object-storage-databases/4","isPartOf":{"@type":"Course","name":"Object storage-backed databases: S3-native and tiered storage","url":"https://devdump.katkode.com/courses/object-storage-databases"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/object-storage-databases.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/object-storage-databases">Object storage-backed databases: S3-native and tiered storage</a> · lesson 4 of 10</p><h1>Build it: a tiny S3-native log with conditional writes</h1>
+<p>The last two lessons gave you the pieces: batch records into few large objects, PUT data under a fresh name, commit with a create-if-absent, fence a zombie with an epoch, and clean up orphans. Here you assemble them into one small working log, about 100 lines of Python, and watch each piece earn its place.</p>
+<p>No cloud account is needed. <code>FakeS3</code> is a Python dict that behaves like a bucket for the four calls we use: a PUT that replaces the whole object, GET, LIST in key order, and DELETE. Its <code>put</code> takes <code>if_none_match=True</code>, which mimics S3's <code>If-None-Match: *</code> header: if the key already exists, it raises <code>PreconditionFailed</code>, the stand-in for S3's <code>412 Precondition Failed</code>. A clock field <code>now</code> lets us move time by hand, so every run is deterministic.</p>
+<figure><pre><code>import json, itertools
+
+class PreconditionFailed(Exception): pass          # S3 answers 412
+
+class FakeS3:
+    &quot;&quot;&quot;A dict standing in for a bucket: whole-object PUT, GET, LIST, DELETE.&quot;&quot;&quot;
+    def __init__(self): self.objs, self.now, self.puts = {}, 0.0, 0
+    def put(self, key, body, if_none_match=False):
+        self.puts += 1
+        if if_none_match and key in self.objs: raise PreconditionFailed(key)
+        self.objs[key] = (body, self.now)             # (bytes, time written)
+    def get(self, key): return self.objs[key][0]
+    def list(self, prefix): return sorted(k for k in self.objs if k.startswith(prefix))
+    def delete(self, key): self.objs.pop(key, None)
+    def age(self, key): return self.now - self.objs[key][1]</code></pre><figcaption>Part 1, the fake bucket (s3log.py). It also counts PUTs, since each one is billed, and records when each object was written so that a cleaner can ask how old it is.</figcaption></figure>
+<p>The log keeps its source of truth in numbered <strong>manifest slots</strong>: <code>manifest/00000000000000000000</code>, then <code>...0001</code>, and so on, each created with a conditional PUT. A manifest records the writer's epoch and the data objects it adds. Reading the log means replaying the slots in order.</p>
+<p>A writer starts by listing the slots, taking the latest epoch plus one, and writing a fencing manifest into the next free slot, much like SlateDB's fencing write in the last lesson. Then it buffers records and flushes when the oldest buffered record is 250 ms old or the buffer reaches a size limit (64 bytes here, so a toy run trips it; WarpStream's default is 4 MiB). Simplified: SlateDB keeps WAL SSTs and manifests as separate objects, while this toy uses one numbered sequence for both.</p>
+<figure><pre><code>class Writer:
+    def __init__(self, s3, name, max_ms=250, max_bytes=64):
+        self.s3, self.name, self.max_ms, self.max_bytes = s3, name, max_ms, max_bytes
+        self.buf, self.first, self.seq = [], None, itertools.count()
+        slots = s3.list(&quot;manifest/&quot;)
+        self.next = len(slots)                       # next manifest slot to try
+        self.epoch = 1 + (json.loads(s3.get(slots[-1]))[&quot;epoch&quot;] if slots else 0)
+        self.commit([])                              # fencing commit with the new epoch
+    def append(self, rec):
+        if self.first is None: self.first = self.s3.now
+        self.buf.append(rec); self.tick()
+    def tick(self):                                  # called on every record and by a timer
+        full = sum(len(r) for r in self.buf) &gt;= self.max_bytes
+        old = self.buf and (self.s3.now - self.first) * 1000 &gt;= self.max_ms
+        if full or old: self.flush()
+    def flush(self, commit=True):
+        key = f&quot;data/{self.name}-e{self.epoch}-{next(self.seq):03d}&quot;
+        self.s3.put(key, json.dumps(self.buf).encode())   # 1. data under a fresh name
+        self.buf, self.first = [], None
+        if commit: self.commit([key])                      # 2. commit, then ack
+        return key</code></pre><figcaption>Part 2, the writer (s3log.py). <code>flush</code> is the two-step write: PUT the data under a fresh name, then commit a reference to it. With <code>commit=False</code> it simulates a crash between the two steps.</figcaption></figure>
+<figure><pre><code>    def commit(self, keys):
+        while True:
+            slot = f&quot;manifest/{self.next:020d}&quot;
+            body = json.dumps({&quot;epoch&quot;: self.epoch, &quot;data&quot;: keys}).encode()
+            try:
+                self.s3.put(slot, body, if_none_match=True); self.next += 1; return slot
+            except PreconditionFailed:
+                winner = json.loads(self.s3.get(slot))[&quot;epoch&quot;]
+                if winner &gt; self.epoch: raise RuntimeError(f&quot;{self.name} fenced by epoch {winner} at {slot[-3:]}&quot;)
+                self.next += 1                       # an older epoch won: try the next slot
+
+def replay(s3):
+    out = []
+    for m in s3.list(&quot;manifest/&quot;):
+        for key in json.loads(s3.get(m))[&quot;data&quot;]:
+            out += json.loads(s3.get(key))           # KeyError if a cleaner deleted it
+    return out
+
+def clean(s3, grace_s):
+    live = {k for m in s3.list(&quot;manifest/&quot;) for k in json.loads(s3.get(m))[&quot;data&quot;]}
+    doomed = [k for k in s3.list(&quot;data/&quot;) if k not in live and s3.age(k) &gt; grace_s]
+    for k in doomed: s3.delete(k)
+    return doomed</code></pre><figcaption>Part 3, the commit loop, the reader and the cleaner (s3log.py). A 412 on a slot means someone else filled it: halt if their epoch is newer, otherwise try the next slot. The cleaner deletes data objects that no manifest references and that are older than a grace period.</figcaption></figure>
+<section><p><strong>Predict:</strong> In step 2 of the run below, writer A has paused. Writer B starts, gets epoch 2 and fences slot 3. Then A wakes up, buffers one more record, <code>late</code>, and flushes. Predict: does A's data PUT succeed? Does its commit? Is <code>late</code> ever acknowledged or visible?</p><details><summary>Answer</summary><p>A's data PUT <strong>succeeds</strong>: it is a fresh name, and nothing stops anyone writing an unreferenced object. Its commit tries slot 3, gets a 412, reads B's epoch 2, which is newer than A's epoch 1, and halts. So <code>late</code> is never acknowledged and never visible to readers; the object <code>data/A-e1-002</code> is left behind as an <strong>orphan</strong>. Fencing protects the history, not the bucket: a zombie can still create garbage, which is why a cleaner exists.</p></details></section>
+<figure><p><strong>Animation: Running the five scenarios (run.py, real output)</strong></p><ol><li>Step 1. A fences slot 0, then r1 to r4 flush together once the oldest is 260 ms old (time trigger), and the 70-byte record flushes alone (size trigger). Two data PUTs plus three manifest PUTs.</li><li>Step 2. B fences slot 3. Zombie A flushes <code>late</code>: its data PUT works, its commit on slot 3 gets 412, it sees epoch 2 and halts. B keeps writing at slot 4. Readers never see <code>late</code>.</li><li>Step 3. B writes <code>b2</code> as data and crashes before committing. The object is durable but no manifest points to it, so the reader cannot see it and no client was acked. Crashes leave garbage, never corruption.</li><li>Step 4. Writer C has PUT <code>c1</code> and is about to commit when a cleaner with no grace period runs. C's object is unreferenced too, so it is deleted with the real orphans. C's commit then succeeds and points at nothing.</li><li>Step 5. Same race with a 300 s grace period: at t = 3 nothing young is touched, C commits safely, and the true orphan Z is deleted once it is 398 s old. Slow writers are safe as long as the PUT-to-commit gap stays under the grace.</li></ol></figure>
+<p>What the run shows:</p>
+<ul><li><strong>Batching</strong> is what keeps the bill sane: four records cost one data PUT, not four. Each commit is also a PUT, so a real log commits once per flush, as lesson 2 priced.</li><li><strong>The conditional create on the commit slot</strong> is the whole safety argument. Remove <code>if_none_match=True</code> and zombie A would silently overwrite B's fencing manifest in step 2.</li><li><strong>Orphans are normal.</strong> Zombies and crashes both make them. They cost storage, not correctness.</li><li><strong>Cleaning is the dangerous part.</strong> In step 4 the cleaner could not tell an orphan from an object whose commit is still in flight, because both are unreferenced. Age is the only signal it has.</li></ul>
+<aside><strong>Warn:</strong> <p>Never delete an unreferenced object just because it is unreferenced. A writer may have PUT it and still be about to commit. Delete only objects that are unreferenced <em>and</em> older than a grace period longer than any writer's PUT-to-commit gap. SlateDB's collector deletes files older than <code>min_age</code> that no active manifest or checkpoint references; the default <code>min_age</code> for compacted SSTs is 300 seconds.</p></aside>
+<p>Moving to real S3. Each <code>FakeS3</code> call maps to one S3 API call: <code>put</code> with <code>if_none_match=True</code> becomes PutObject with the <code>If-None-Match: *</code> header, whose SDK parameter is <code>IfNoneMatch</code> in the <a href="https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutObject.html">PutObject API reference</a>, and a 412 arrives as a client error to catch. The S3 docs add one case the toy lacks: a <code>409 Conflict</code> if a DELETE of the same key succeeds while the conditional write is in flight, after which a PutObject may simply be retried. Two costs also change: every <code>replay</code> here LISTs all slots, which a real reader avoids by remembering the last slot it read, and every GET and LIST is billed.</p>
+<section><p><strong>Quiz:</strong> In step 4 the cleaner deleted <code>data/C-e3-000</code>, and C's commit still returned success. Why did the commit not fail?</p><ol type="A"><li>Because S3 is eventually consistent for DELETE</li><li>Because the commit only creates the next manifest slot; nothing checks that the data objects it references still exist</li><li>Because C had the highest epoch, which overrides the 412</li><li>Because the cleaner also deleted the manifest slot</li></ol><details><summary>Answer</summary><p><strong>Because the commit only creates the next manifest slot; nothing checks that the data objects it references still exist</strong>. The commit's only condition is that its manifest slot is empty, which it was. It writes a reference without re-checking the data. That is why the grace period must be enforced by the cleaner: by the time a writer commits, it is too late for the writer to notice the deletion, and the reader is the first to find the hole.</p></details></section>
+<section><p><strong>Quiz:</strong> A cleaner in this toy finds two unreferenced objects: <code>data/A-e1-002</code> (epoch 1) and <code>data/C-e3-000</code> (epoch 3). The newest manifest was written by epoch 3. Which may it delete right away, without waiting out the grace period?</p><ol type="A"><li>Both, since neither is referenced</li><li>Neither, since only age is a safe signal</li><li>Only <code>data/A-e1-002</code></li><li>Only <code>data/C-e3-000</code></li></ol><details><summary>Answer</summary><p><strong>Only <code>data/A-e1-002</code></strong>. Epoch 3 has a committed manifest, so every slot an epoch 1 writer could try is already filled: its commit must hit a 412 and halt, and its object can never become referenced. An epoch 3 object may belong to the live writer mid-commit, as in step 4, so it needs the grace period. SlateDB keeps one simpler rule, age plus references, which also covers compactor outputs.</p></details></section>
+<p><a href="/courses/object-storage-databases/3">← Committing to object storage: metadata, CAS and fencing</a>  ·  <a href="/courses/object-storage-databases/5">LSM trees on object storage: compaction, compactors and GC →</a></p>
+</main></div>
+  </body>
+</html>

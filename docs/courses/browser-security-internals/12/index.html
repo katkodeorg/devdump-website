@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Case: CVE-2023-4863, one image library inside everything (Browser security internals: architecture, sandboxes and patch gaps, lesson 12) | DevDump</title>
+    <meta name="description" content="Plain idea: the code that decodes an image format is usually one open-source library, and every browser, chat app and operating system that shows that format carries its own copy. A single bug in it is therefore a bug in thousands of products, each of which has to ship its own fix. WebP is…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/browser-security-internals/12" />
+    <meta property="og:title" content="Case: CVE-2023-4863, one image library inside everything (Browser security internals: architecture, sandboxes and patch gaps, lesson 12)" />
+    <meta property="og:description" content="Plain idea: the code that decodes an image format is usually one open-source library, and every browser, chat app and operating system that shows that format carries its own copy. A single bug in it is therefore a bug in thousands of products, each of which has to ship its own fix. WebP is…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/browser-security-internals/12" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/browser-security-internals.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Case: CVE-2023-4863, one image library inside everything","url":"https://devdump.katkode.com/courses/browser-security-internals/12","isPartOf":{"@type":"Course","name":"Browser security internals: architecture, sandboxes and patch gaps","url":"https://devdump.katkode.com/courses/browser-security-internals"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/browser-security-internals.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/browser-security-internals">Browser security internals: architecture, sandboxes and patch gaps</a> · lesson 12 of 15</p><h1>Case: CVE-2023-4863, one image library inside everything</h1>
+<p>Plain idea: the code that decodes an image format is usually one open-source library, and every browser, chat app and operating system that shows that format carries its own copy. A single bug in it is therefore a bug in thousands of products, each of which has to ship its own fix.</p>
+<p><strong>WebP</strong> is Google's <a href="https://developers.google.com/speed/webp">image format for the web</a>, with lossy and lossless modes; <strong>libwebp</strong> is its reference library. Lossless WebP compresses pixels with <strong>Huffman coding</strong>: frequent symbols get short bit strings, rare ones long strings, and no code is a prefix of another (a <em>prefix code</em>), so a decoder can read bits until it recognises a symbol. For speed, decoders expand the code into a <strong>lookup table</strong> indexed by the next few input bits.</p>
+<p>The arithmetic that matters: in a table indexed by $n$ bits, a symbol whose code has length $L \le n$ fills $2^{n-L}$ slots. A <strong>complete</strong> prefix code fills the table exactly: $\sum_s 2^{-L_s} = 1$ (the Kraft equality). If the lengths are <em>over-subscribed</em> ($\sum_s 2^{-L_s} &gt; 1$), they are not a valid code at all, and filling the table writes more than $2^n$ slots.</p>
+<p>libwebp sized its Huffman tables in advance: the <a href="https://chromium.googlesource.com/webm/libwebp/+/refs/heads/main/src/dec/vp8l_dec.c">source comment</a> explains that the fixed sizes were computed as the worst case for valid codes with the <code>enough</code> tool by Mark Adler (co-author of the zlib compression library). The overflow class follows directly: if invalid input can reach the table-building step before it is rejected, it can write past a buffer sized only for valid input. The <a href="https://chromium.googlesource.com/webm/libwebp/+/902bc9190331343b2017211debcec8d2ab87e17a">fix</a> by Vincent Rabaud (7 September 2023), &quot;Fix OOB write in BuildHuffmanTable&quot;, builds in two steps: first check that the code data is valid, and only if it is (and the table is too small) allocate more memory and build.</p>
+<figure><pre><code>/* Toy prefix-code lookup table, sized for the worst VALID input. */
+#include &lt;stdio.h&gt;
+#include &lt;stdlib.h&gt;
+#define ROOT_BITS 3
+#define TABLE_SIZE (1 &lt;&lt; ROOT_BITS)
+
+/* A symbol with code length L fills 2^(ROOT_BITS-L) table slots. */
+static int build_vulnerable(const int *len, int n, unsigned char *t) {
+  int pos = 0;
+  for (int s = 0; s &lt; n; s++)
+    for (int k = 0; k &lt; 1 &lt;&lt; (ROOT_BITS - len[s]); k++)
+      t[pos++] = (unsigned char)s;   /* writes before validating */
+  return pos == TABLE_SIZE;          /* checked only at the end */
+}
+
+static int slots_needed(const int *len, int n) {
+  int total = 0;
+  for (int s = 0; s &lt; n; s++) total += 1 &lt;&lt; (ROOT_BITS - len[s]);
+  return total;
+}
+
+static int build_fixed(const int *len, int n, unsigned char *t) {
+  if (slots_needed(len, n) != TABLE_SIZE) return 0;  /* pass 1 */
+  return build_vulnerable(len, n, t);                /* pass 2 */
+}
+
+int main(int argc, char **argv) {
+  int valid[] = {1, 2, 3, 3};   /* 4 + 2 + 1 + 1 = 8 slots */
+  int bad[]   = {1, 1, 2, 2};   /* 4 + 4 + 2 + 2 = 12 slots */
+  unsigned char *t = malloc(TABLE_SIZE);
+  printf(&quot;fixed, valid lengths: %d\n&quot;, build_fixed(valid, 4, t));
+  printf(&quot;fixed, bad lengths:   %d\n&quot;, build_fixed(bad, 4, t));
+  if (argc &gt; 1)
+    printf(&quot;vulnerable, bad:      %d\n&quot;, build_vulnerable(bad, 4, t));
+  free(t);
+  return 0;
+}</code></pre><figcaption>A toy in C with the same shape: a table sized for the worst valid code, filled before validation; the fix validates in a first pass.</figcaption></figure>
+<figure><pre><code>$ clang -g -O0 -fsanitize=address -o l12_table l12_table.c
+$ ./l12_table
+fixed, valid lengths: 1
+fixed, bad lengths:   0
+$ ./l12_table vulnerable 2&gt;&amp;1 | grep -E 'ERROR|WRITE|located|SUMMARY'
+==92513==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x6020000000d8 at pc 0x000104750cb0 ...
+WRITE of size 1 at 0x6020000000d8 thread T0
+0x6020000000d8 is located 0 bytes after 8-byte region [0x6020000000d0,0x6020000000d8)
+allocated by thread T0 here:
+SUMMARY: AddressSanitizer: heap-buffer-overflow l12_table.c:12 in build_vulnerable</code></pre><figcaption>Real output on macOS. AddressSanitizer (a compiler tool that puts poisoned guard bytes around allocations) catches the first write past the 8-byte table.</figcaption></figure>
+<figure><p><strong>Animation: Filling an 8-slot table with valid and over-subscribed lengths</strong></p><ol><li>The table has 8 slots (3 index bits) and the heap allocation right after it belongs to something else.</li><li>Valid lengths 1, 2, 3, 3: symbol 0 fills 4 slots, symbol 1 two, symbols 2 and 3 one each. Exactly 8: the Kraft sum is 1.</li><li>Over-subscribed lengths 1, 1, 2, 2 need 4 + 4 + 2 + 2 = 12 slots. The vulnerable builder fills slots 0 to 7 with the first two symbols...</li><li>...then keeps writing: symbols 2 and 3 land in the neighbouring allocation. Validity is only checked after the loop, too late.</li><li>The fixed builder counts first (12 is not 8), rejects the input, and never writes. Valid input still decodes exactly as before.</li></ol></figure>
+<p><strong>What happened.</strong> Apple's Security Engineering and Architecture team (SEAR) and Citizen Lab reported the bug to Chrome on 6 September 2023. On 7 September Citizen Lab <a href="https://citizenlab.ca/2023/09/blastpass-nso-group-iphone-zero-click-zero-day-exploit-captured-in-the-wild/">published BLASTPASS</a>: a zero-click chain (no tap needed) delivering NSO Group's Pegasus spyware to an up-to-date iPhone (iOS 16.6) of someone at a Washington DC civil society organisation, through PassKit (Apple Wallet pass) attachments containing malicious images sent over iMessage. Apple's <a href="https://support.apple.com/en-us/106361">iOS 16.6.1</a> the same day fixed CVE-2023-41064, a buffer overflow in its image framework ImageIO, and Citizen Lab said Lockdown Mode (Apple's optional hardened mode for people at high risk) blocked the attack. Apple's advisory does not mention libwebp; the shared reporters and timing led many to link the two CVEs, but Apple has not confirmed it.</p>
+<p><a href="https://chromereleases.googleblog.com/2023/09/stable-channel-update-for-desktop_11.html">Chrome 116.0.5845.187</a> followed on 11 September, rating CVE-2023-4863 Critical with an exploit in the wild. Mozilla fixed Firefox and Thunderbird on 12 September (<a href="https://www.mozilla.org/en-US/security/advisories/mfsa2023-40/">MFSA 2023-40</a>), noting the bug had also been tracked as CVE-2023-5129.</p>
+<aside><strong>Key:</strong> <p>A bug in a shared parsing library is a supply-chain event. Inventory where the library is linked (browsers, Electron apps, image tools, mobile apps), not just which browser version users run. CISA's catalog entry for this CVE says it &quot;can affect applications that use the WebP Codec&quot;.</p></aside>
+<section><p><strong>Quiz:</strong> In the toy and in libwebp's fix, why validate the whole code before building the table instead of adding a bounds check on each write?</p><ol type="A"><li>Bounds checks are not allowed in C</li><li>The table size is unknown</li><li>It rejects invalid codes before any write, and once a code is known valid the table can be sized for it, so valid streams still decode with the build loop unchanged</li><li>Validation makes the image smaller</li></ol><details><summary>Answer</summary><p><strong>It rejects invalid codes before any write, and once a code is known valid the table can be sized for it, so valid streams still decode with the build loop unchanged</strong>. A per-write bounds check would also be memory-safe. The libwebp fix runs the builder first to check validity and, if a valid code needs a bigger table, allocates more memory before filling it, so valid (even unbalanced) streams still decode. The key error in the vulnerable code was writing before knowing the input was valid.</p></details></section>
+<section><p><strong>Quiz:</strong> A decoder with a 3-bit (8-slot) table receives code lengths 1, 2, 2, 3. How many slots would building the table need, and what does that say about the input?</p><ol type="A"><li>9: over-subscribed, so the input is invalid and an unchecked builder writes one slot past the table</li><li>8: a complete, valid code</li><li>7: incomplete but harmless</li><li>12: twice the table</li></ol><details><summary>Answer</summary><p><strong>9: over-subscribed, so the input is invalid and an unchecked builder writes one slot past the table</strong>. Length 1 fills 4 slots, each length 2 fills 2, length 3 fills 1: 4 + 2 + 2 + 1 = 9. The Kraft sum is 1/2 + 1/4 + 1/4 + 1/8 = 9/8, more than 1, so no valid prefix code has these lengths. A builder that writes before validating overflows by one slot.</p></details></section>
+<p><a href="/courses/browser-security-internals/11">← Memory safety strategy: the Rule of 2, MiraclePtr, Rust and RLBox</a>  ·  <a href="/courses/browser-security-internals/13">The patch gap: from upstream fix to every Chromium in every app →</a></p>
+</main></div>
+  </body>
+</html>

@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Batch APIs end to end: submit, poll, sort results, resubmit (Calling LLM APIs at scale: concurrency, rate limits, retries, caching, lesson 8) | DevDump</title>
+    <meta name="description" content="Many LLM workloads do not need an answer within seconds: nightly labeling, evaluations, backfilling embeddings or summaries (computing them for every record already stored; an embedding is a vector of numbers that represents a text's meaning for search). For those, both providers offer an…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/async-batching-caching/8" />
+    <meta property="og:title" content="Batch APIs end to end: submit, poll, sort results, resubmit (Calling LLM APIs at scale: concurrency, rate limits, retries, caching, lesson 8)" />
+    <meta property="og:description" content="Many LLM workloads do not need an answer within seconds: nightly labeling, evaluations, backfilling embeddings or summaries (computing them for every record already stored; an embedding is a vector of numbers that represents a text's meaning for search). For those, both providers offer an…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/async-batching-caching/8" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/async-batching-caching.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Batch APIs end to end: submit, poll, sort results, resubmit","url":"https://devdump.katkode.com/courses/async-batching-caching/8","isPartOf":{"@type":"Course","name":"Calling LLM APIs at scale: concurrency, rate limits, retries, caching","url":"https://devdump.katkode.com/courses/async-batching-caching"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/async-batching-caching.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/async-batching-caching">Calling LLM APIs at scale: concurrency, rate limits, retries, caching</a> · lesson 8 of 10</p><h1>Batch APIs end to end: submit, poll, sort results, resubmit</h1>
+<p>Many LLM workloads do not need an answer within seconds: nightly labeling, evaluations, backfilling embeddings or summaries (computing them for every record already stored; an embedding is a vector of numbers that represents a text's meaning for search). For those, both providers offer an <strong>asynchronous batch</strong> interface: Anthropic's <strong>Message Batches API</strong> and OpenAI's <strong>Batch API</strong>. You submit many requests at once, the provider processes them on its own schedule, and you collect results later.</p>
+<p>The trade is latency for cost and throughput. Both providers price batch requests well below real-time calls (see their current pricing pages) and give batches their own rate-limit pool, so a big backfill does not starve your interactive traffic.</p>
+<p>A different, client-side kind of batching packs several items into one call (label 20 tickets, return 20 labels by id). It divides the request count and shares the instructions, so it helps when RPM binds, but one malformed reply now fails all 20, so validate that every id came back.</p>
+<p>The shape is the same on both. Every request carries a <strong>custom_id</strong> you choose. Anthropic says most batches finish in less than an hour and results become available when all requests are done or after 24 hours, whichever comes first; requests not processed in that window <strong>expire</strong> and are not billed. OpenAI uses a JSONL (JSON Lines) input file, one JSON request per line, and a 24-hour completion window. Both warn that <strong>results can come back in any order</strong>, so you must match them by custom_id.</p>
+<p>The limits and prices, read on 2026-11-29:</p>
+<ul><li><strong>Anthropic Message Batches</strong>: at most 100,000 requests or 256 MB per batch, whichever comes first, so split bigger jobs into chunks. <code>custom_id</code> is 1 to 64 letters, digits, hyphens or underscores. Results stay downloadable for 29 days. All usage is charged at 50 percent of standard prices, and errored, canceled and expired requests are not billed. Batches have their own rate limits (on the Start tier 1,000 requests per minute and 200,000 batch requests waiting in the queue) and are not subject to ramp limits. Request parameters are validated asynchronously, so a malformed request only shows up when the batch ends: test the shape with one normal call first.</li><li><strong>OpenAI Batch API</strong>: 50 percent discount, up to 50,000 requests and a 200 MB input file per batch, a completion window of <code>24h</code>, and up to 2,000 batch creations per hour. Batch jobs do not count toward the standard per-model limits; they draw on a separate queued-token limit.</li></ul>
+<p>The result types decide what happens next. Anthropic returns one of four per request: <strong>succeeded</strong> (store it), <strong>errored</strong>, <strong>canceled</strong> or <strong>expired</strong>. Its docs split errored in two: an <code>invalid_request_error</code> means the body must be fixed before sending again, while other errors such as server errors can be retried as they are. Expired requests were never run and can go into a new batch.</p>
+<p>OpenAI writes successes to an output file and failures to a separate error file; requests still unfinished when the window closes are written to the error file with code <code>batch_expired</code>, while completed requests are delivered and charged.</p>
+<figure><pre><code>import time
+import anthropic
+from anthropic.types.message_create_params import MessageCreateParamsNonStreaming
+from anthropic.types.messages.batch_create_params import Request
+
+client = anthropic.Anthropic()
+batch = client.messages.batches.create(requests=[
+    Request(custom_id=t.id, params=MessageCreateParamsNonStreaming(
+        model=&quot;claude-opus-5-5&quot;, max_tokens=16,
+        messages=[{&quot;role&quot;: &quot;user&quot;, &quot;content&quot;: t.text}]))
+    for t in chunk])                          # chunk: &lt;= 100,000 requests and 256 MB
+save_batch_id(batch.id)                       # before anything else
+
+while client.messages.batches.retrieve(batch.id).processing_status != &quot;ended&quot;:
+    time.sleep(60)
+
+for result in client.messages.batches.results(batch.id):   # streamed
+    r = result.result
+    if r.type == &quot;succeeded&quot;:
+        upsert(result.custom_id, r.message)
+    elif r.type == &quot;errored&quot; and r.error.error.type == &quot;invalid_request_error&quot;:
+        fix_queue.append(result.custom_id)    # would fail again
+    else:                                     # other errors, expired
+        resubmit.append(result.custom_id)</code></pre><figcaption>A sketch, not run in the lab (it needs real API calls). Adapted from Anthropic's batch processing docs: create, poll every 60 s until ended, stream results and branch on the type. save_batch_id, upsert and the queues are your code.</figcaption></figure>
+<figure><pre><code># batchinput.jsonl, one request per line:
+# {&quot;custom_id&quot;: &quot;tkt-00017&quot;, &quot;method&quot;: &quot;POST&quot;, &quot;url&quot;: &quot;/v1/responses&quot;,
+#  &quot;body&quot;: {&quot;model&quot;: &quot;...&quot;, &quot;input&quot;: &quot;...&quot;, &quot;max_output_tokens&quot;: 16}}
+from openai import OpenAI
+
+client = OpenAI()
+f = client.files.create(file=open(&quot;batchinput.jsonl&quot;, &quot;rb&quot;), purpose=&quot;batch&quot;)
+batch = client.batches.create(input_file_id=f.id, endpoint=&quot;/v1/responses&quot;,
+                              completion_window=&quot;24h&quot;)
+save_batch_id(batch.id)
+# poll client.batches.retrieve(batch.id).status until &quot;completed&quot; or &quot;expired&quot;,
+# then read output_file_id (successes) and error_file_id (failures,
+# including batch_expired), joining every line on custom_id</code></pre><figcaption>A sketch, not run in the lab. Adapted from OpenAI's Batch API guide. Statuses include validating, failed, in_progress, finalizing, completed, expired, cancelling and cancelled.</figcaption></figure>
+<figure><p><strong>Animation: An asynchronous batch job, with the resubmit loop</strong></p><ol><li>Build one request per item, each with a unique custom_id (here the ticket id). Submit them together in one call.</li><li>The API returns a batch id immediately with status in_progress. Save the id before doing anything else, so a crash cannot make you submit the same batch twice.</li><li>Poll at a relaxed interval. Most batches finish well within the maximum window, but no individual result is guaranteed sooner.</li><li>Stream the results. They can arrive in any order, so join on custom_id, never on position. Each result is succeeded, errored, canceled or expired.</li><li>Upsert each succeeded result keyed by custom_id (update the row if that key exists, insert it otherwise). Re-running the whole job writes the same rows again instead of duplicating them.</li><li>Sort the failures: invalid requests go to a fix queue because they would fail again; transient errors and expired requests go into a new, smaller batch.</li><li>Batch 2 ends with all 24 succeeded. Reconcile: 2,482 stored plus 18 to fix is 2,500, every custom_id accounted for exactly once.</li></ol></figure>
+<p>The lab runs this loop against the mock server's batch endpoint. 2,500 tickets go in one batch (well under the 100,000 cap; the chunking code still runs). The mock is told to fail 30 requests, 18 with <code>invalid_request_error</code> and 12 with a server error, and to expire 12. Results come back shuffled: every one of the 2,500 lines was out of its input position, so a join by line number would have mislabeled the whole job.</p>
+<p>Sorting gives 2,458 succeeded, 18 to the fix queue and 24 (12 transient plus 12 expired) to a second batch, which all succeed. The final reconciliation checks that the 2,482 stored labels plus the 18 to fix cover all 2,500 custom_ids, each exactly once.</p>
+<figure><p><strong>Animation: Measured in the lab: one batch of 2,500, then a resubmit of 24</strong></p><ol><li>Batch 1: 2,458 succeeded, 18 invalid requests, 12 server errors, 12 expired. Only the last two groups are worth sending again.</li><li>After batch 2 (24 requests, all succeeded): 2,482 stored, 18 waiting for a human or a fixed prompt, nothing lost and nothing double-counted.</li></ol></figure>
+<p>What does the discount buy? Take Claude Haiku 4.5 at its list price read on 2026-11-29, USD 1 per million input tokens and USD 5 per million output tokens, and USD 0.50 and USD 2.50 in a batch. With 300 input and 12 output tokens per ticket, the 2,482 billed successes cost about USD 0.89 as real-time calls and about USD 0.45 as batches (errored and expired attempts are not billed). Prompt caching stacks with the discount (see the tip below).</p>
+<aside><strong>Tip:</strong> <p>Prompt caching and batches combine, but Anthropic notes that batch requests are processed concurrently and in any order, so cache hits are best effort, and suggests the longer cache lifetime because a batch can take longer than the default lifetime.</p></aside>
+<section><p><strong>Quiz:</strong> Your script reads the batch results file and assigns the i-th result line to the i-th ticket you submitted. Tests on 10 requests passed. In production, labels look shuffled. Why?</p><ol type="A"><li>The provider dropped some results, shifting all later lines</li><li>Both providers state results can come back in any order; only custom_id links a result to its request</li><li>The results file is sorted alphabetically by label</li><li>Results are reversed for batches over 1,000 requests</li></ol><details><summary>Answer</summary><p><strong>Both providers state results can come back in any order; only custom_id links a result to its request</strong>. Anthropic and OpenAI both document that output order may not match input order. Small tests can happen to come back in order, which hides the bug. In the lab all 2,500 results were out of position. Join on custom_id, and check that every custom_id appears exactly once.</p></details></section>
+<section><p><strong>Quiz:</strong> You must classify 2 million archived documents by next week, and your interactive product shares the same API account. Which plan fits best?</p><ol type="A"><li>A batch job with a custom_id per document, results upserted by custom_id</li><li>Real-time calls with a semaphore of 500 and aggressive retries</li><li>Real-time calls one at a time to stay under the limits</li><li>Real-time calls with temperature 0 so the response cache absorbs most of the load</li></ol><details><summary>Answer</summary><p><strong>A batch job with a custom_id per document, results upserted by custom_id</strong>. Nothing here needs an answer in seconds. Batches cost less, run on a separate rate-limit pool so the product keeps its real-time capacity, and custom_id plus upserts make partial failures and re-runs safe. A huge semaphore competes with your own product for the shared limit, and distinct documents give the response cache nothing to reuse.</p></details></section>
+<section><p><strong>Quiz:</strong> A batch ends with these failures: 40 <code>invalid_request_error</code>, 25 <code>api_error</code>, 60 expired. Which should go into the next batch unchanged?</p><ol type="A"><li>All 125, since every request in a batch can be retried</li><li>Only the 60 expired; errored requests are final</li><li>The 25 api_error and the 60 expired; the 40 invalid requests need their bodies fixed first</li><li>None; resubmitting risks double billing</li></ol><details><summary>Answer</summary><p><strong>The 25 api_error and the 60 expired; the 40 invalid requests need their bodies fixed first</strong>. Anthropic's docs separate invalid requests, which must be fixed before resending, from other errors that can be retried directly, and expired requests were never processed. None of these were billed, and a new batch with only the 85 retryable custom_ids cannot duplicate the 2,000-odd successes you already stored.</p></details></section>
+<p><a href="/courses/async-batching-caching/7">← Caching: skip repeated calls, and reuse repeated prefixes</a>  ·  <a href="/courses/async-batching-caching/9">Idempotent pipelines, in-flight dedupe and the whole client →</a></p>
+</main></div>
+  </body>
+</html>

@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Intrusive lists, work items and condition variables (Rust in the Linux kernel: safe abstractions over unsafe C, lesson 7) | DevDump</title>
+    <meta name="description" content="A tiny scenario: a process hands your driver a buffer through an ioctl. Your driver should process it later on a kernel worker thread, and the calling thread should sleep until the result is ready. That needs three kernel tools: a list to queue pending items, a workqueue to run a function later on…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/rust-in-linux-kernel/7" />
+    <meta property="og:title" content="Intrusive lists, work items and condition variables (Rust in the Linux kernel: safe abstractions over unsafe C, lesson 7)" />
+    <meta property="og:description" content="A tiny scenario: a process hands your driver a buffer through an ioctl. Your driver should process it later on a kernel worker thread, and the calling thread should sleep until the result is ready. That needs three kernel tools: a list to queue pending items, a workqueue to run a function later on…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/rust-in-linux-kernel/7" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/rust-in-linux-kernel.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Intrusive lists, work items and condition variables","url":"https://devdump.katkode.com/courses/rust-in-linux-kernel/7","isPartOf":{"@type":"Course","name":"Rust in the Linux kernel: safe abstractions over unsafe C","url":"https://devdump.katkode.com/courses/rust-in-linux-kernel"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/rust-in-linux-kernel.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/rust-in-linux-kernel">Rust in the Linux kernel: safe abstractions over unsafe C</a> · lesson 7 of 10</p><h1>Intrusive lists, work items and condition variables</h1>
+<p>A tiny scenario: a process hands your driver a buffer through an ioctl. Your driver should process it later on a kernel worker thread, and the calling thread should sleep until the result is ready. That needs three kernel tools: a <strong>list</strong> to queue pending items, a <strong>workqueue</strong> to run a function later on a worker thread, and a <strong>wait queue</strong> (a condition variable) to sleep until something happens.</p>
+<p>All three are built from C structs that point into themselves or are pointed to from outside: <code>list_head</code>, <code>work_struct</code> and <code>wait_queue_head</code> (which contains a <code>list_head</code>). So all three are pinned and constructed with <code>&lt;-</code> (lesson 6).</p>
+<p>The kernel's lists are <strong>intrusive</strong>: the prev and next pointers live in a field <em>inside</em> each element instead of in separately allocated list nodes. That saves an allocation per insertion and lets one object sit in several lists through several link fields. It also creates the danger: if two lists ever think they own the same link field, both rewrite its pointers.</p>
+<p>Rust's <code>kernel::list::List&lt;T&gt;</code> closes that hole with ownership. The element type has a <code>ListLinks</code> field, and the list stores <strong><code>ListArc&lt;T&gt;</code></strong> handles. A <code>ListArc</code> is an <code>Arc</code> with one extra invariant: for each link field (each list ID) at most one <code>ListArc</code> exists. Owning it means owning the right to touch that prev and next. <code>push_back</code> takes the <code>ListArc</code> by value, and <code>pop_front</code> gives it back.</p>
+<figure><pre><code>use kernel::list::*;
+
+#[pin_data]
+struct BasicItem {
+    value: i32,
+    #[pin]
+    links: ListLinks,
+}
+
+impl BasicItem {
+    fn new(value: i32) -&gt; Result&lt;ListArc&lt;Self&gt;&gt; {
+        ListArc::pin_init(try_pin_init!(Self {
+            value,
+            links &lt;- ListLinks::new(),
+        }), GFP_KERNEL)
+    }
+}
+
+impl_list_arc_safe! {
+    impl ListArcSafe&lt;0&gt; for BasicItem { untracked; }
+}
+impl_list_item! {
+    impl ListItem&lt;0&gt; for BasicItem { using ListLinks { self.links }; }
+}
+
+let mut list = List::new();
+list.push_back(BasicItem::new(15)?);
+list.push_back(BasicItem::new(10)?);
+list.push_back(BasicItem::new(30)?);
+assert_eq!(list.pop_front().ok_or(EINVAL)?.value, 15);</code></pre><figcaption>Adapted from the doc example in rust/kernel/list.rs (last line added). impl_list_item! names the ListLinks field list ID 0 uses. untracked means the type keeps no runtime flag: a ListArc can then only be made when no other Arc exists, here straight from the allocation.</figcaption></figure>
+<figure><p><strong>Animation: Who owns each item's links</strong></p><ol><li>BasicItem::new returns the single ListArc of each new item. Your code holds all three; no list touches their links yet.</li><li>push_back moves each ListArc into list A. Your code may still hold ordinary Arc clones to read the values, but no handle that allows touching prev and next.</li><li>To put item 10 into list B, push_back needs its ListArc, and list A owns it. There is no safe way to get a second one, so the double insertion does not compile.</li><li>pop_front hands item 15's ListArc back. Now it is in no list, and you hold the only permission to link it.</li><li>push_back into list B. Moving between lists is always pop, then push; at no moment are an item's links claimed by two lists.</li><li>The exception: List::remove(&amp;mut self, item: &amp;T) takes a plain reference, so the list cannot check where the item really is. It is unsafe, and its contract is that the item is not in a different list. Lesson 10's CVE broke exactly that.</li></ol></figure>
+<p><strong>Work items.</strong> A workqueue runs queued functions later on kernel worker threads. In Rust, a struct gets a <code>Work&lt;Self&gt;</code> field (wrapping the C <code>work_struct</code>) and implements <code>WorkItem</code>, whose <code>run</code> receives the pointer type you chose, usually <code>Arc&lt;Self&gt;</code>. <code>workqueue::system_dfl()</code> is the system's default queue, not bound to any CPU.</p>
+<p>Ownership crosses into C as a raw pointer: <code>enqueue</code> turns your <code>Arc</code> into a raw pointer with <code>Arc::into_raw</code> and gives it to <code>queue_work_on()</code>. From then on <strong>the queue owns that reference</strong>, so the object cannot be freed while it waits. When the worker runs it, the C callback rebuilds the <code>Arc</code> with <code>Arc::from_raw</code> and passes it to your <code>run</code>, which drops it at the end. If the item was already queued, <code>enqueue</code> returns <code>Err(arc)</code>, handing your reference back instead of leaking it.</p>
+<figure><pre><code>use kernel::sync::Arc;
+use kernel::workqueue::{self, impl_has_work, new_work, Work, WorkItem};
+
+#[pin_data]
+struct MyStruct {
+    value: i32,
+    #[pin]
+    work: Work&lt;MyStruct&gt;,
+}
+
+impl_has_work! {
+    impl HasWork&lt;Self&gt; for MyStruct { self.work }
+}
+
+impl MyStruct {
+    fn new(value: i32) -&gt; Result&lt;Arc&lt;Self&gt;&gt; {
+        Arc::pin_init(pin_init!(MyStruct {
+            value,
+            work &lt;- new_work!(&quot;MyStruct::work&quot;),
+        }), GFP_KERNEL)
+    }
+}
+
+impl WorkItem for MyStruct {
+    type Pointer = Arc&lt;MyStruct&gt;;
+
+    fn run(this: Arc&lt;MyStruct&gt;) {
+        pr_info!(&quot;The value is: {}\n&quot;, this.value);
+    }   // the queue's reference is dropped here
+}
+
+fn print_later(val: Arc&lt;MyStruct&gt;) {
+    let _ = workqueue::system_dfl().enqueue(val);
+}</code></pre><figcaption>The doc example from rust/kernel/workqueue.rs (one comment added). impl_has_work! tells the queue where the Work field sits in MyStruct, so the C callback can get from the work_struct back to MyStruct. <code>let _ =</code> discards the Err(arc) that enqueue returns when the item is already queued.</figcaption></figure>
+<p><strong>Waiting.</strong> <code>CondVar</code> wraps the C <code>wait_queue_head</code>. <code>wait(&amp;mut guard)</code> takes the guard of the lock that protects your condition: it puts the thread on the wait queue, <em>then</em> releases the lock and sleeps, and re-takes the lock before returning. Because the thread is queued before the lock is released, a <code>notify_all()</code> that happens right after cannot be missed. The doc warns that a wait may also end spuriously (with nothing having changed), so always wait in a loop that re-checks the condition.</p>
+<p><code>wait_interruptible</code> lets a signal (such as Ctrl-C on the waiting process) end the sleep and returns whether a signal is pending. It is marked <code>#[must_use]</code>, so ignoring that answer is a compiler warning; the caller normally stops waiting and returns an error.</p>
+<figure><p><strong>Animation: Worked example: queue a job, sleep, wake when done</strong></p><ol><li>The ioctl thread copies the user buffer into a pinned Job (in an Arc), then enqueues a clone of the Arc. The queue now owns one reference.</li><li>It locks job.result, sees no result yet, and calls wait_interruptible(&amp;mut guard): queued on the wait queue, lock released, asleep.</li><li>A worker thread runs Job::run(arc). It processes the buffer without the lock, then takes the lock just long enough to store the result.</li><li>notify_all wakes the sleeper. run returns, which drops the queue's Arc. The Job lives on, because the ioctl thread still holds its own Arc.</li><li>The ioctl thread wakes with the lock re-taken, re-checks the condition in its loop, finds the result and returns it. Its guard and its Arc drop on the way out.</li></ol></figure>
+<figure><pre><code>#[pin_data]
+struct Job {
+    buf: KVec&lt;u8&gt;,
+    #[pin]
+    result: Mutex&lt;Option&lt;u32&gt;&gt;,
+    #[pin]
+    done: CondVar,
+    #[pin]
+    work: Work&lt;Job&gt;,
+}
+// impl_has_work! as in the doc example above
+
+impl WorkItem for Job {
+    type Pointer = Arc&lt;Job&gt;;
+    fn run(this: Arc&lt;Job&gt;) {
+        let sum = this.buf.iter().map(|&amp;b| u32::from(b)).sum();
+        *this.result.lock() = Some(sum);
+        this.done.notify_all();
+    }
+}
+
+fn submit_and_wait(job: Arc&lt;Job&gt;) -&gt; Result&lt;u32&gt; {
+    workqueue::system_dfl().enqueue(job.clone()).map_err(|_| EBUSY)?;
+    let mut g = job.result.lock();
+    while g.is_none() {
+        if job.done.wait_interruptible(&amp;mut g) {
+            return Err(EINTR);           // a signal is pending
+        }
+    }
+    Ok(g.unwrap_or(0))
+}</code></pre><figcaption>Illustrative: assembled from the Work and CondVar doc examples in workqueue.rs and condvar.rs. The Job would be created with Arc::pin_init and new_mutex!, new_condvar! and new_work! for the pinned fields.</figcaption></figure>
+<aside><strong>Warn:</strong> <p>Misconception: &quot;<code>wait</code> returns only after <code>notify</code>, so an <code>if</code> is enough.&quot; The CondVar docs say a wait may also wake spuriously, and with <code>notify_all</code> another waiter may have consumed the result first. Re-check the condition in a <code>while</code> loop every time <code>wait</code> returns.</p></aside>
+<section><p><strong>Quiz:</strong> Why is <code>List::remove(&amp;mut self, item: &amp;T)</code> unsafe while <code>List::pop_front()</code> is safe?</p><ol type="A"><li>Because <code>remove</code> may sleep while walking the list</li><li>Because <code>remove</code> frees the item, and freeing is always unsafe</li><li>Because <code>remove</code> returns an <code>Option</code> that callers might ignore</li><li>Because <code>remove</code> gets only a plain <code>&amp;T</code>, so the list cannot know whether the item is in this list, another list or none; <code>pop_front</code> only touches an item this list owns</li></ol><details><summary>Answer</summary><p><strong>Because <code>remove</code> gets only a plain <code>&amp;T</code>, so the list cannot know whether the item is in this list, another list or none; <code>pop_front</code> only touches an item this list owns</strong>. Removing an item edits its prev and next and its neighbours'. If the item is actually in another list with the same ID, that edits a list you do not hold the lock for, which is how the Rust Binder CVE corrupted memory. pop_front starts from the list's own head, so the ownership invariant is enough.</p></details></section>
+<section><p><strong>Quiz:</strong> <code>workqueue::system_dfl().enqueue(arc)</code> returns <code>Err(arc)</code>. What happened, and what should the driver do with the returned value?</p><ol type="A"><li>The work item was already queued; the Arc that comes back is the reference the queue did not take, and dropping it is correct</li><li>The queue is full; retry in a loop until it returns Ok</li><li>The work item ran and failed; the returned Arc holds its error</li><li>Memory allocation failed inside the queue; the driver must free the Arc's memory by hand</li></ol><details><summary>Answer</summary><p><strong>The work item was already queued; the Arc that comes back is the reference the queue did not take, and dropping it is correct</strong>. <code>queue_work_on</code> returns false when the work_struct is already pending, and the Rust wrapper then rebuilds the Arc from its raw pointer and returns it, so the reference count stays balanced. Enqueueing allocates nothing, and nothing has run yet.</p></details></section>
+<p><a href="/courses/rust-in-linux-kernel/6">← Pinning: building kernel objects where they will live</a>  ·  <a href="/courses/rust-in-linux-kernel/8">C calls Rust: a misc device from open() to ioctl() →</a></p>
+</main></div>
+  </body>
+</html>

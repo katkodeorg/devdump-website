@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>The futex: sleep on an address, wake by address (Mutexes, spinlocks and futexes: how locks really wait, lesson 4) | DevDump</title>
+    <meta name="description" content="To sleep instead of spin, a waiter needs the kernel's help, and the unlocker needs a way to say &quot;wake whoever is waiting for this lock&quot;. Older interfaces made every lock operation a system call (System V semaphores, the old Unix interprocess semaphores, and fcntl file locks). The goal of a fast…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/mutex-spinlock-futex/4" />
+    <meta property="og:title" content="The futex: sleep on an address, wake by address (Mutexes, spinlocks and futexes: how locks really wait, lesson 4)" />
+    <meta property="og:description" content="To sleep instead of spin, a waiter needs the kernel's help, and the unlocker needs a way to say &quot;wake whoever is waiting for this lock&quot;. Older interfaces made every lock operation a system call (System V semaphores, the old Unix interprocess semaphores, and fcntl file locks). The goal of a fast…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/mutex-spinlock-futex/4" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/mutex-spinlock-futex.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"The futex: sleep on an address, wake by address","url":"https://devdump.katkode.com/courses/mutex-spinlock-futex/4","isPartOf":{"@type":"Course","name":"Mutexes, spinlocks and futexes: how locks really wait","url":"https://devdump.katkode.com/courses/mutex-spinlock-futex"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/mutex-spinlock-futex.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/mutex-spinlock-futex">Mutexes, spinlocks and futexes: how locks really wait</a> · lesson 4 of 8</p><h1>The futex: sleep on an address, wake by address</h1>
+<p>To sleep instead of spin, a waiter needs the kernel's help, and the unlocker needs a way to say &quot;wake whoever is waiting for this lock&quot;. Older interfaces made <em>every</em> lock operation a system call (System V semaphores, the old Unix interprocess semaphores, and <code>fcntl</code> file locks). The goal of a fast user-space lock is the opposite: lock and unlock with plain atomics in user space, and enter the kernel only when there is contention.</p>
+<p>The hard part is the hand-off between the two worlds. A waiter checks the lock, sees it taken, and then asks to sleep. Those are two steps again.</p>
+<section><p><strong>Predict:</strong> Suppose the kernel offered just <code>sleep()</code> and <code>wake_one()</code>, unrelated to the lock's memory. A waiter checks the lock, sees it held, and calls sleep(). What can go wrong between the check and the sleep?</p><details><summary>Answer</summary><p>The holder can unlock and call <code>wake_one()</code> in that gap. No one is queued yet, so the wake-up is lost. Then the waiter sleeps on a lock that is already free and nobody will wake it. The check and the decision to sleep must be atomic with respect to wake-ups.</p></details></section>
+<figure><p><strong>Animation: A lost wake-up with check-then-sleep</strong></p><ol><li>T2 checks the lock word and sees 1 (locked). It decides to go to sleep, but it has not asked the kernel yet.</li><li>In that gap T1 unlocks: it stores 0 and asks the kernel to wake a waiter. The kernel's queue is empty, so the wake-up goes to nobody.</li><li>Now T2's sleep request arrives. The lock is free, but T2 sleeps anyway, and nobody will ever wake it. This is a lost wake-up.</li></ol></figure>
+<p>A <strong>futex</strong> (fast user-space mutex) solves exactly this. The futex is a 32-bit integer in your memory, called the <strong>futex word</strong>, which must be 4-byte aligned. The <code>futex()</code> system call takes its address and an operation. The two core operations:</p>
+<ul><li><code>FUTEX_WAIT(uaddr, val)</code>: if the word at <code>uaddr</code> still equals <code>val</code>, sleep until woken. Otherwise fail immediately with <code>EAGAIN</code>.</li><li><code>FUTEX_WAKE(uaddr, n)</code>: wake at most <code>n</code> waiters sleeping on <code>uaddr</code> (usually 1 or <code>INT_MAX</code>), and return how many were woken.</li></ul>
+<p>Here <code>uaddr</code> is the user-space address of the futex word and <code>val</code> is the value the caller expects to find there. <code>EAGAIN</code> is the standard error code meaning &quot;try again&quot;, and <code>INT_MAX</code>, the largest int, means wake every waiter.</p>
+<p>The man page's key sentence: the loading of the futex word's value, the comparison with the expected value, and the actual blocking &quot;will happen atomically and will be totally ordered with respect to concurrent operations performed by other threads on the same futex word&quot;. It calls this an atomic <strong>compare-and-block</strong>, the waiting analogue of compare-and-swap. If the word changed after you decided to sleep, the kernel notices and refuses.</p>
+<figure><p><strong>Animation: The same race with FUTEX_WAIT</strong></p><ol><li>Same start: T2 loads 1 and decides to wait.</li><li>Same race: T1 stores 0 and calls FUTEX_WAKE before T2 is queued. It returns 0 waiters woken.</li><li>T2 passes the value it expects, 1. The kernel atomically rereads the word, finds 0, and refuses to sleep: the call fails at once with EAGAIN.</li><li>T2 loops back and retries the lock, which now succeeds. The stale decision cost one cheap system call instead of a hang.</li></ol></figure>
+<aside><strong>Key:</strong> <p>FUTEX_WAIT says &quot;sleep only if the word still holds the value I based my decision on&quot;. That expected-value check, done atomically by the kernel, is what makes lost wake-ups impossible.</p></aside>
+<p>On the kernel side, there is nothing to create or destroy. The kernel keeps internal state for a futex only while someone is waiting on it. The original design by Franke, Russell and Kirkwood (Ottawa Linux Symposium 2002) hashes the word's identity to find a wait queue; for a word in shared memory that identity is the backing page and offset, so two processes can share one futex at different virtual addresses.</p>
+<figure><p><strong>Animation: Who touches what: user space versus the kernel</strong></p><ol><li>Uncontended: T1 locks with one CAS on a 32-bit word in its own memory. The kernel is not involved and keeps no state for it.</li><li>T2 finds it locked and calls FUTEX_WAIT with the word's address. The kernel hashes the address to a bucket and checks the word's value there.</li><li>T3 also waits on the same address and joins the same queue. The queue exists only while someone is waiting on that word.</li><li>T1 unlocks in user space, then calls FUTEX_WAKE with count 1. The kernel removes one waiter from the queue and makes it runnable; which one is not guaranteed.</li></ol></figure>
+<p>A few facts worth knowing:</p>
+<ul><li>Futex support first merged in Linux 2.5.7 with different semantics; the semantics described here date from 2.5.40.</li><li><code>FUTEX_PRIVATE_FLAG</code> (Linux 2.6.22) tells the kernel the futex is not shared between processes, which lets it make extra optimizations. The kernel headers provide shorthand constants such as <code>FUTEX_WAIT_PRIVATE</code> and <code>FUTEX_WAKE_PRIVATE</code>.</li><li><code>FUTEX_WAKE</code> gives no guarantee about <em>which</em> waiter wakes, not even by priority.</li><li>The man page's synopsis calls it through <code>syscall(SYS_futex, ...)</code>, as the wrappers below do.</li></ul>
+<figure><pre><code>#include &lt;linux/futex.h&gt;
+#include &lt;stdint.h&gt;
+#include &lt;sys/syscall.h&gt;
+#include &lt;unistd.h&gt;
+
+static long futex_wait(uint32_t *w, uint32_t expected) {
+    // Sleeps only if *w == expected, checked atomically in the kernel.
+    return syscall(SYS_futex, w, FUTEX_WAIT_PRIVATE, expected, NULL);
+}
+
+static long futex_wake(uint32_t *w, int n) {
+    // Returns the number of waiters actually woken.
+    return syscall(SYS_futex, w, FUTEX_WAKE_PRIVATE, n);
+}</code></pre><figcaption>Thin wrappers over the raw system call, as most futex code uses them.</figcaption></figure>
+<aside><strong>Warn:</strong> <p>Returning from FUTEX_WAIT does not mean the lock is yours. The call can fail with EAGAIN, be interrupted by a signal (EINTR), or wake spuriously (return as if woken although no wake was meant for this lock), and another thread may grab the lock first. Always loop and re-check the word.</p></aside>
+<section><p><strong>Quiz:</strong> A waiter calls <code>FUTEX_WAIT(&amp;word, 2)</code>, but by the time the kernel checks, <code>word</code> is 0. What happens?</p><ol type="A"><li>The call returns immediately with EAGAIN and the thread does not sleep</li><li>The thread sleeps until the next FUTEX_WAKE</li><li>The kernel sets the word to 2 and then sleeps</li><li>The kernel wakes all other waiters on the word</li></ol><details><summary>Answer</summary><p><strong>The call returns immediately with EAGAIN and the thread does not sleep</strong>. FUTEX_WAIT only sleeps if the word equals the expected value at the moment the kernel checks it. A mismatch means the state changed since the caller decided to wait, so it returns EAGAIN and the caller retries in user space.</p></details></section>
+<section><p><strong>Quiz:</strong> Why does FUTEX_WAIT take an expected value at all, instead of simply sleeping?</p><ol type="A"><li>To pick which waiter FUTEX_WAKE will wake</li><li>To set the futex word to that value before sleeping</li><li>So a wake-up that happened after the caller's check but before it was queued is not lost</li><li>So the kernel can store the lock state between calls</li></ol><details><summary>Answer</summary><p><strong>So a wake-up that happened after the caller's check but before it was queued is not lost</strong>. The waiter decided to sleep based on an earlier load. If an unlock and wake happened after that load, the word has changed, and the atomic compare in FUTEX_WAIT catches it. The kernel never stores the lock state; it just compares.</p></details></section>
+<p><a href="/courses/mutex-spinlock-futex/3">← Fair spin locks: backoff, ticket locks and MCS queue locks</a>  ·  <a href="/courses/mutex-spinlock-futex/5">Building a mutex on a futex: the three-state lock →</a></p>
+</main></div>
+  </body>
+</html>

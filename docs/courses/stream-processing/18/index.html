@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Build it: crash, replay and three sinks in Python (Stream processing: logs, Kafka, Flink and exactly-once, lesson 18) | DevDump</title>
+    <meta name="description" content="Time to put the pieces in one small program you can run. Ten orders sit in a log, each with an order id, the minute it happened, and an amount. A stateful operator sums revenue per minute and emits a minute's total when the first order of a later minute arrives (an event-time window with a perfect…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/stream-processing/18" />
+    <meta property="og:title" content="Build it: crash, replay and three sinks in Python (Stream processing: logs, Kafka, Flink and exactly-once, lesson 18)" />
+    <meta property="og:description" content="Time to put the pieces in one small program you can run. Ten orders sit in a log, each with an order id, the minute it happened, and an amount. A stateful operator sums revenue per minute and emits a minute's total when the first order of a later minute arrives (an event-time window with a perfect…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/stream-processing/18" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/stream-processing.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Build it: crash, replay and three sinks in Python","url":"https://devdump.katkode.com/courses/stream-processing/18","isPartOf":{"@type":"Course","name":"Stream processing: logs, Kafka, Flink and exactly-once","url":"https://devdump.katkode.com/courses/stream-processing"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/stream-processing.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/stream-processing">Stream processing: logs, Kafka, Flink and exactly-once</a> · lesson 18 of 18</p><h1>Build it: crash, replay and three sinks in Python</h1>
+<p>Time to put the pieces in one small program you can run. Ten orders sit in a log, each with an order id, the minute it happened, and an amount. A stateful operator sums revenue per minute and emits a minute's total when the first order of a later minute arrives (an event-time window with a perfect watermark, since the toy log is in order). Every 4 records it checkpoints: it saves its position and its state.</p>
+<p>Then it crashes once, just before reading offset 7, and recovers from the last checkpoint. We run it against three sinks: a plain append, an idempotent upsert, and a two-phase commit sink that publishes only at checkpoints.</p>
+<figure><pre><code>import copy
+# offset -&gt; (order id, minute, amount)
+LOG = [(&quot;o1&quot;,0,5),(&quot;o2&quot;,0,7),(&quot;o3&quot;,0,3),(&quot;o4&quot;,1,4),(&quot;o5&quot;,1,6),
+       (&quot;o6&quot;,1,2),(&quot;o7&quot;,2,8),(&quot;o8&quot;,2,1),(&quot;o9&quot;,3,9),(&quot;o10&quot;,3,4)]
+
+class Append:                 # plain INSERT: every emit is a new row
+    def __init__(s): s.rows = []
+    def emit(s, k, v): s.rows.append((k, v))
+    def view(s): return s.rows
+
+class Upsert:                 # write by key: replay overwrites
+    def __init__(s): s.rows = {}
+    def emit(s, k, v): s.rows[k] = v
+    def view(s): return sorted(s.rows.items())
+
+class TwoPhase:               # stage writes, publish on checkpoint
+    def __init__(s): s.done, s.open = [], []
+    def emit(s, k, v): s.open.append((k, v))
+    def pre_commit(s): s.ready, s.open = s.open, []
+    def commit(s): s.done += s.ready; s.ready = []
+    def abort(s): s.open = []
+    def view(s): return s.done</code></pre><figcaption>sinks.py: the log and three sink strategies.</figcaption></figure>
+<p>The run loop below is the whole engine: process a record, maybe emit a finished minute, and checkpoint every 4 records by deep-copying the state. A crash throws away everything in memory, tells the sink to abort its open transaction, and restores the snapshot, which rewinds the read position, exactly like a Flink restore rewinding Kafka offsets. At the end of input it emits the last open minute and takes a final checkpoint, as Flink does when a bounded input ends.</p>
+<figure><pre><code>from sinks import *
+
+def run(sink, crash_at=None, every=4):
+    snap = {&quot;next&quot;: 0, &quot;state&quot;: {}, &quot;cur&quot;: None}
+    st = copy.deepcopy(snap)
+    off = 0
+    while off &lt; len(LOG):
+        if off == crash_at:                     # crash: lose memory
+            crash_at = None
+            if isinstance(sink, TwoPhase): sink.abort()
+            st = copy.deepcopy(snap); off = st[&quot;next&quot;]
+            continue
+        oid, minute, amt = LOG[off]
+        if st[&quot;cur&quot;] is not None and minute &gt; st[&quot;cur&quot;]:
+            sink.emit(st[&quot;cur&quot;], st[&quot;state&quot;].pop(st[&quot;cur&quot;]))
+        st[&quot;cur&quot;] = minute
+        st[&quot;state&quot;][minute] = st[&quot;state&quot;].get(minute, 0) + amt
+        off += 1
+        if off % every == 0:                    # checkpoint
+            st[&quot;next&quot;] = off
+            if isinstance(sink, TwoPhase): sink.pre_commit()
+            snap = copy.deepcopy(st)
+            if isinstance(sink, TwoPhase): sink.commit()
+    sink.emit(st[&quot;cur&quot;], st[&quot;state&quot;].pop(st[&quot;cur&quot;]))  # end of input
+    if isinstance(sink, TwoPhase): sink.pre_commit(); sink.commit()
+    return sink.view()
+
+for S in (Append, Upsert, TwoPhase):
+    print(S.__name__.ljust(8), &quot;no crash:&quot;, run(S()))
+    print(S.__name__.ljust(8), &quot;crash@7: &quot;, run(S(), crash_at=7))</code></pre><figcaption>run.py: the engine loop with checkpoints and one injected crash.</figcaption></figure>
+<figure><pre><code>Append   no crash: [(0, 15), (1, 12), (2, 9), (3, 13)]
+Append   crash@7:  [(0, 15), (1, 12), (1, 12), (2, 9), (3, 13)]
+Upsert   no crash: [(0, 15), (1, 12), (2, 9), (3, 13)]
+Upsert   crash@7:  [(0, 15), (1, 12), (2, 9), (3, 13)]
+TwoPhase no crash: [(0, 15), (1, 12), (2, 9), (3, 13)]
+TwoPhase crash@7:  [(0, 15), (1, 12), (2, 9), (3, 13)]</code></pre><figcaption>Output of python3 run.py.</figcaption></figure>
+<figure><p><strong>Animation: What happened in the crash@7 run</strong></p><ol><li>Offsets 0 to 3 are read. Reading offset 3 (minute 1) closes minute 0, so (0, 15) is emitted. The checkpoint after 4 records stores position 4 and minute 1's partial sum, 4.</li><li>Offsets 4 to 6. Reading offset 6 (minute 2) closes minute 1: the Append sink writes (1, 12) at once; TwoPhase holds it in its open transaction. Then, before offset 7, the crash.</li><li>Recovery restores position 4 and replays offsets 4 to 6, so minute 1 closes again. Append writes (1, 12) a second time. TwoPhase had aborted its open copy, so it holds only the new one.</li><li>Offset 7, then the checkpoint at position 8 commits TwoPhase's (1, 12). Offsets 8 and 9 close minute 2, and the end of input closes minute 3 with a final commit. Append ends with 5 rows, TwoPhase with 4.</li></ol></figure>
+<p>Read the output against the lessons:</p>
+<ul><li><strong>Append</strong> is an at-least-once sink: the state was restored correctly (minute 1 is still 12), but the output written after the checkpoint was written twice.</li><li><strong>Upsert</strong> is the idempotent sink: the replay produced the same value for the same key and overwrote it. It also showed each result as soon as it was computed.</li><li><strong>TwoPhase</strong> is the transactional sink, like <code>KafkaSink</code> with <code>EXACTLY_ONCE</code>: correct output, but each result waits for the next checkpoint. Instrumenting the no-crash run shows minute 1 visible after offset 7 instead of offset 6, and minute 2 at the end of input instead of after offset 8.</li></ul>
+<p>Simplified on purpose: one operator, no parallelism, no barriers, an in-order log, state saved in memory instead of durable storage, and a commit that cannot fail between pre-commit and commit.</p>
+<section><p><strong>Predict:</strong> Rerun with <code>crash_at=9</code> instead of 7. Which sinks end up wrong?</p><details><summary>Answer</summary><p>Only <strong>Append</strong>. The last checkpoint before offset 9 is at position 8, taken just before offset 8 was read. Reading offset 8 (minute 3) closed minute 2 and emitted (2, 9). The crash rewinds to position 8, so offset 8 is read again and (2, 9) is emitted twice: Append ends with <code>[(0, 15), (1, 12), (2, 9), (2, 9), (3, 13)]</code>. Upsert overwrites, and TwoPhase had aborted the first copy, so both still show four correct rows.</p></details></section>
+<section><p><strong>Predict:</strong> Suppose the operator stamped each result with the wall-clock time of emission and the Upsert key were (minute, emit_time). What would the crash@7 run produce?</p><details><summary>Answer</summary><p>Two rows for minute 1 again. The replayed result gets a new emit_time, so the key differs and the upsert inserts instead of overwriting. Idempotent sinks need <strong>deterministic keys</strong>: derived from event data (here, the minute), never from processing time.</p></details></section>
+<aside><strong>Key:</strong> <p>The whole course in one loop: a replayable log, state snapshotted together with the read position, and a sink that either commits with the snapshot or overwrites by a deterministic key. Remove any one and a single crash shows up in the output.</p></aside>
+<section><p><strong>Quiz:</strong> In the no-crash run, minute 1's total is visible in the Upsert sink right after offset 6 is read, but in the TwoPhase sink only after offset 7. Why?</p><ol type="A"><li>TwoPhase recomputes the total</li><li>TwoPhase publishes only when a checkpoint covering the result completes, and the next checkpoint comes after 8 records, that is after offset 7</li><li>Upsert skips the checkpoint</li><li>The log delivers offset 6 twice</li></ol><details><summary>Answer</summary><p><strong>TwoPhase publishes only when a checkpoint covering the result completes, and the next checkpoint comes after 8 records, that is after offset 7</strong>. A transactional sink trades latency for correctness: output produced between checkpoints stays in the open transaction until the next checkpoint completes. That is the same visibility delay the exactly-once lesson modeled as half an interval plus checkpoint time.</p></details></section>
+<p><a href="/courses/stream-processing/17">← Streaming SQL: dynamic tables, changelogs and joins</a>  </p>
+</main></div>
+  </body>
+</html>

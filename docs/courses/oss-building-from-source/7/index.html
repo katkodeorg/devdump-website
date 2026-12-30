@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Shared libraries at run time: RPATH, install and loader errors (Building large projects from source (CMake, CUDA builds), lesson 7) | DevDump</title>
+    <meta name="description" content="So far every library was static: archive members are copied into the executable at link time (the prerequisite course covered this). Most large projects also build shared libraries (.so on Linux, .dylib on macOS). The executable then stores only the library's name, and every time the program…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/oss-building-from-source/7" />
+    <meta property="og:title" content="Shared libraries at run time: RPATH, install and loader errors (Building large projects from source (CMake, CUDA builds), lesson 7)" />
+    <meta property="og:description" content="So far every library was static: archive members are copied into the executable at link time (the prerequisite course covered this). Most large projects also build shared libraries (.so on Linux, .dylib on macOS). The executable then stores only the library's name, and every time the program…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/oss-building-from-source/7" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/oss-building-from-source.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Shared libraries at run time: RPATH, install and loader errors","url":"https://devdump.katkode.com/courses/oss-building-from-source/7","isPartOf":{"@type":"Course","name":"Building large projects from source (CMake, CUDA builds)","url":"https://devdump.katkode.com/courses/oss-building-from-source"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/oss-building-from-source.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/oss-building-from-source">Building large projects from source (CMake, CUDA builds)</a> · lesson 7 of 11</p><h1>Shared libraries at run time: RPATH, install and loader errors</h1>
+<p>So far every library was static: archive members are copied into the executable at link time (the prerequisite course covered this). Most large projects also build <strong>shared libraries</strong> (<code>.so</code> on Linux, <code>.dylib</code> on macOS). The executable then stores only the library's <em>name</em>, and every time the program starts, the <strong>dynamic loader</strong> (the program <code>ld.so</code> on Linux) must find that file and map it into the process.</p>
+<p>So a successful link proves nothing about whether the program will start. Tiny example: make libcore shared, and <code>app</code> runs from the build directory but fails once installed. To see why, follow the loader's search.</p>
+<p>From <a href="https://man7.org/linux/man-pages/man8/ld.so.8.html">ld.so(8)</a>: a dependency name containing a slash is opened as a path. Otherwise the loader searches, in order:</p>
+<ol><li><code>DT_RPATH</code> in the binary, only if it has no <code>DT_RUNPATH</code></li><li>the <code>LD_LIBRARY_PATH</code> environment variable (ignored in secure-execution mode, such as setuid programs)</li><li><code>DT_RUNPATH</code>, used only for the binary's own direct dependencies</li><li><code>/etc/ld.so.cache</code>, a compiled list of libraries in the system directories, maintained by <code>ldconfig</code></li><li>the default paths <code>/lib</code> then <code>/usr/lib</code> (<code>/lib64</code>, <code>/usr/lib64</code> on some 64-bit systems)</li></ol>
+<p>RPATH and RUNPATH are both called the <em>run path</em>: a list of directories written into the binary at link time. In them, the token ORIGIN (written with a leading dollar sign) expands to the directory containing the program or library, which makes relative run paths possible.</p>
+<figure><p><strong>Animation: The Linux loader looking for libcore.so (simplified)</strong></p><ol><li>At startup the loader reads app's NEEDED entries. libcore.so has no slash in its name, so the loader must search for it instead of opening a path.</li><li>Simplified: DT_RPATH would be searched first only if the binary had no DT_RUNPATH, and this installed binary has neither. First stop: LD_LIBRARY_PATH, which is unset here.</li><li>The installed binary has no RUNPATH at all: CMake replaced the build-tree path with INSTALL_RPATH, which is empty by default.</li><li>Last, /etc/ld.so.cache and the default directories. libcore.so was installed under your own prefix, not /usr/lib, so the search fails and the program never reaches main.</li><li>Reinstalled with INSTALL_RPATH set to ORIGIN/../lib (ORIGIN expands to bin/, the program's own folder): the RUNPATH step now finds prefix/lib/libcore.so.</li></ol></figure>
+<p><strong>What CMake does.</strong> Per the <a href="https://cmake.org/cmake/help/latest/prop_tgt/BUILD_RPATH.html">BUILD_RPATH</a> docs, binaries in the build tree get a run path with the directories CMake knows they need, so running from the build tree just works. That run path is <em>not</em> used after install: <code>cmake --install</code> replaces it with <a href="https://cmake.org/cmake/help/latest/prop_tgt/INSTALL_RPATH.html">INSTALL_RPATH</a>, which is <strong>empty by default</strong>.</p>
+<p>Install goes under <code>CMAKE_INSTALL_PREFIX</code>, which defaults to <code>/usr/local</code> on UNIX, a directory that usually needs root. You do not need sudo: install to a prefix you own with <code>cmake --install build --prefix ~/.local</code>. CMake also adds a project's install prefix to its own <code>find_package</code> search paths, so projects configured with the same prefix find each other; otherwise add the prefix to <code>CMAKE_PREFIX_PATH</code>.</p>
+<figure><pre><code>include(GNUInstallDirs)            # defines CMAKE_INSTALL_LIBDIR (lib) etc.
+option(FIX_RPATH &quot;Give installed binaries a relative RPATH&quot; OFF)
+if(FIX_RPATH)
+  if(APPLE)
+    set(CMAKE_INSTALL_RPATH &quot;@loader_path/../${CMAKE_INSTALL_LIBDIR}&quot;)
+  else()
+    set(CMAKE_INSTALL_RPATH &quot;$ORIGIN/../${CMAKE_INSTALL_LIBDIR}&quot;)
+  endif()
+endif()
+add_library(core SHARED src/tensor.cpp src/log.cpp)    # was STATIC
+target_include_directories(core PUBLIC include)
+add_library(ops STATIC src/add.cpp src/matmul.cpp)
+target_link_libraries(ops PUBLIC core)
+add_executable(app src/main.cpp)
+target_link_libraries(app PRIVATE ops)
+install(TARGETS app core)          # app to bin/, libcore to lib/</code></pre><figcaption>The tiny project (same cmake_minimum_required and project lines as before) with core made SHARED and install rules added (GNUInstallDirs provides the standard bin/ and lib/ names).</figcaption></figure>
+<figure><pre><code>$ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release &amp;&amp; cmake --build build
+$ ./build/app                                   # from the build tree: works
+c[3] = 6.0, dot = 14.0
+$ otool -L build/app                            # macOS counterpart of ldd
+	@rpath/libcore.dylib (compatibility version 0.0.0, current version 0.0.0)
+$ otool -l build/app | grep -A2 LC_RPATH        # the build-tree RPATH
+         path /work/shared/build (offset 12)
+
+$ cmake --install build --prefix /work/shared/prefix
+-- Installing: /work/shared/prefix/bin/app
+-- Installing: /work/shared/prefix/lib/libcore.dylib
+$ ./prefix/bin/app
+dyld[8021]: Library not loaded: @rpath/libcore.dylib
+  Referenced from: &lt;E3D0...&gt; /work/shared/prefix/bin/app
+  Reason: no LC_RPATH's found                   # exit status 134
+
+$ cmake -S . -B build -DFIX_RPATH=ON &amp;&amp; cmake --build build
+$ rm -rf prefix &amp;&amp; cmake --install build --prefix /work/shared/prefix
+$ otool -l prefix/bin/app | grep -A2 LC_RPATH
+         path @loader_path/../lib (offset 12)
+$ ./prefix/bin/app
+c[3] = 6.0, dot = 14.0</code></pre><figcaption>Real run on macOS, paths shortened. The macOS loader is dyld: @rpath in a library name means search the run path (LC_RPATH entries), and @loader_path plays the role of ORIGIN. The install step deleted the build-tree LC_RPATH and added nothing, exactly as the docs describe.</figcaption></figure>
+<section><p><strong>Predict:</strong> After the fix, you move the whole <code>prefix/</code> folder somewhere else and run <code>bin/app</code> from there. Does it still start?</p><details><summary>Answer</summary><p>Yes. The run path is relative (<code>@loader_path/../lib</code> here, ORIGIN/../lib on Linux), so it is resolved from wherever <code>bin/app</code> currently lives and still points at the <code>lib/</code> next to it. In the real run, the moved copy printed <code>c[3] = 6.0, dot = 14.0</code>. An absolute run path such as <code>/home/you/prefix/lib</code> would have broken on the move, which is why relocatable installs use relative run paths.</p></details></section>
+<figure><pre><code># The same steps on Linux
+$ readelf -d prefix/bin/app | grep -E 'NEEDED|RUNPATH|RPATH'
+$ ldd prefix/bin/app            # an unresolvable entry prints as:
+	libcore.so =&gt; not found
+$ ./prefix/bin/app              # glibc's message format:
+./prefix/bin/app: error while loading shared libraries: libcore.so:
+cannot open shared object file: No such file or directory
+
+# quick experiment, not a fix:
+$ LD_LIBRARY_PATH=$PWD/prefix/lib ./prefix/bin/app
+# the fix: a relative install RPATH, then reinstall
+$ cmake -S . -B build -DCMAKE_INSTALL_RPATH='$ORIGIN/../lib'
+$ cmake --build build &amp;&amp; cmake --install build --prefix ~/.local</code></pre><figcaption>The Linux equivalents. The two error strings are the formats in glibc's loader source (elf/rtld.c for ldd's 'not found', elf/dl-catch.c and dl-load.c for the startup error).</figcaption></figure>
+<p><strong>C++ ABI errors.</strong> Two failures look like loader problems but are version mismatches in the C++ runtime. An <em>ABI</em> (application binary interface) is the binary-level contract between compiled pieces: symbol names, type layouts, calling conventions.</p>
+<ul><li><strong>GLIBCXX versions.</strong> GCC's C++ runtime keeps the file name <code>libstdc++.so.6</code> but adds a <em>symbol version</em> per release, listed in the <a href="https://gcc.gnu.org/onlinedocs/libstdc++/manual/abi.html">libstdc++ ABI table</a>. A binary built with a newer GCC can need a version an older system library lacks. glibc's loader then reports a message of the form version `GLIBCXX_3.4.31' not found (required by ./app).</li></ul>
+<figure><p><strong>Animation: GLIBCXX symbol versions: what the runtime has vs what app needs</strong></p><ol><li>libstdc++.so.6 keeps one file name but adds a symbol version with each GCC release (from the libstdc++ ABI table). A binary records which versions it uses.</li><li>A system whose libstdc++ came with GCC 12.1 provides versions up to GLIBCXX_3.4.30 (green).</li><li>Your app, built with GCC 13.1 and using a symbol first versioned there, needs GLIBCXX_3.4.31. The loader fails before main with: version `GLIBCXX_3.4.31' not found (required by ./app).</li><li>Fix by running against a libstdc++ at least as new as the compiler (ship it next to the app, or point RPATH at the toolchain's lib folder), or build with the oldest compiler you must support.</li></ol></figure>
+<ul><li><strong>The dual ABI.</strong> GCC 5.1 introduced new <code>std::string</code> and <code>std::list</code> implementations for C++11, placed in an inline namespace (<code>std::__cxx11::list</code>) so old and new can coexist. The macro <code>_GLIBCXX_USE_CXX11_ABI</code> picks one per source file; GCC's default is 1 (new). The <a href="https://gcc.gnu.org/onlinedocs/libstdc++/manual/using_dual_abi.html">dual ABI page</a> says linker errors about undefined references involving <code>std::__cxx11</code> or <code>[abi:cxx11]</code> mean you are linking objects compiled with different values, often a prebuilt third-party library. PyTorch exposes its choice as <code>torch.compiled_with_cxx11_abi()</code>, and a C++ extension or library linked with torch must use the same value.</li></ul>
+<aside><strong>Key:</strong> <p>Linking records names; the loader finds files at every start. CMake's build-tree run path makes things work in the build directory, and INSTALL_RPATH (empty by default) decides whether they work after install. Use a relative run path (ORIGIN/../lib on Linux, @loader_path/../lib on macOS) and install to a prefix you own.</p></aside>
+<aside><strong>Warn:</strong> <p>Exporting LD_LIBRARY_PATH in your shell profile is not a fix. It applies to every program you start, can make them load the wrong copy of a library, is ignored in secure-execution mode, and is missing on the next machine. Use it for a one-off experiment, then fix the run path.</p></aside>
+<section><p><strong>Quiz:</strong> <code>app</code> runs fine from <code>build/</code>, but after <code>cmake --install build --prefix ~/.local</code> it fails with <code>libcore.so: cannot open shared object file</code>. Why?</p><ol type="A"><li>The install step deleted libcore.so</li><li>LD_LIBRARY_PATH is reset by cmake --install</li><li>The install prefix must be /usr/local</li><li>The build-tree run path was replaced by INSTALL_RPATH, which is empty unless you set it, and ~/.local/lib is not a default search path</li></ol><details><summary>Answer</summary><p><strong>The build-tree run path was replaced by INSTALL_RPATH, which is empty unless you set it, and ~/.local/lib is not a default search path</strong>. CMake gives build-tree binaries a run path to the build directories and rewrites it at install time to INSTALL_RPATH. With nothing set, the installed app has no run path, and the loader's cache and default paths do not include ~/.local/lib. Setting CMAKE_INSTALL_RPATH to ORIGIN/../lib fixes it.</p></details></section>
+<section><p><strong>Quiz:</strong> You ship a tarball with bin/tool and lib/libengine.so for users to unpack anywhere. Which run path should tool have?</p><ol type="A"><li>ORIGIN/../lib (with the leading dollar sign), relative to the executable's folder</li><li>The absolute path of lib/ on the build machine</li><li>None; ask users to set LD_LIBRARY_PATH</li><li>/usr/local/lib</li></ol><details><summary>Answer</summary><p><strong>ORIGIN/../lib (with the leading dollar sign), relative to the executable's folder</strong>. ORIGIN expands to the directory containing the program, so ORIGIN/../lib finds lib/ wherever the tarball is unpacked. An absolute build-machine path does not exist on users' machines, /usr/local/lib is not where they unpacked it, and LD_LIBRARY_PATH pushes the problem onto every user.</p></details></section>
+<section><p><strong>Quiz:</strong> Linking your code against a prebuilt C++ library fails with: undefined reference to <code>parse(std::__cxx11::basic_string&lt;char, ...&gt; const&amp;)</code>. The library exists and is on the link line. Most likely cause?</p><ol type="A"><li>The library must be linked before your object files</li><li>A missing include directory</li><li>Your code and the library were compiled with different _GLIBCXX_USE_CXX11_ABI values</li><li>The run path is empty</li></ol><details><summary>Answer</summary><p><strong>Your code and the library were compiled with different _GLIBCXX_USE_CXX11_ABI values</strong>. The mangled name includes std::__cxx11, the new-ABI string type. Your objects ask for the new-ABI symbol, while the library (often built with an old GCC or with the macro set to 0) defines the old one. Rebuild one side with the matching macro. The run path matters only at run time, and include paths only at compile time.</p></details></section>
+<p><a href="/courses/oss-building-from-source/6">← Parallel builds: jobs, RAM and the critical path</a>  ·  <a href="/courses/oss-building-from-source/8">CUDA builds: PTX, cubins and the architecture list →</a></p>
+</main></div>
+  </body>
+</html>

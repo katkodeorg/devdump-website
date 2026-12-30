@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Block tables: virtual memory for the KV cache (PagedAttention and prefix caching, lesson 2) | DevDump</title>
+    <meta name="description" content="The prerequisite course introduced block tables as page tables for the KV cache. This lesson follows the vLLM paper's own version closely, because the next lesson opens the kernel that reads it. PagedAttention borrows the operating system's answer to fragmentation: paging. The paper's analogy is…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/paged-attention-prefix-caching/2" />
+    <meta property="og:title" content="Block tables: virtual memory for the KV cache (PagedAttention and prefix caching, lesson 2)" />
+    <meta property="og:description" content="The prerequisite course introduced block tables as page tables for the KV cache. This lesson follows the vLLM paper's own version closely, because the next lesson opens the kernel that reads it. PagedAttention borrows the operating system's answer to fragmentation: paging. The paper's analogy is…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/paged-attention-prefix-caching/2" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/paged-attention-prefix-caching.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Block tables: virtual memory for the KV cache","url":"https://devdump.katkode.com/courses/paged-attention-prefix-caching/2","isPartOf":{"@type":"Course","name":"PagedAttention and prefix caching","url":"https://devdump.katkode.com/courses/paged-attention-prefix-caching"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/paged-attention-prefix-caching.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/paged-attention-prefix-caching">PagedAttention and prefix caching</a> · lesson 2 of 8</p><h1>Block tables: virtual memory for the KV cache</h1>
+<p>The prerequisite course introduced block tables as page tables for the KV cache. This lesson follows the vLLM paper's own version closely, because the next lesson opens the kernel that reads it.</p>
+<p>PagedAttention borrows the operating system's answer to fragmentation: <strong>paging</strong>. The paper's analogy is direct: KV blocks are pages, tokens are bytes, and requests are processes.</p>
+<p>A <strong>KV block</strong> holds the keys and values of a fixed number of tokens, the <strong>block size</strong> $B$. A request sees its KV cache as a list of <em>logical</em> blocks, filled left to right. A per-request <strong>block table</strong> maps each logical block to a <em>physical</em> block anywhere in a pool that the engine carves out of GPU memory at startup. Each entry also records how many slots are filled.</p>
+<figure><p><strong>Animation: Block table translation (block size 4)</strong></p><ol><li>Prefill of request A, prompt &quot;Four score and seven years ago our&quot; (7 tokens). Only 2 blocks are allocated, not the maximum length: logical 0 maps to physical 7, logical 1 to physical 1. Logical 1 has one free slot.</li><li>First decode step: the new token &quot;fathers&quot; goes into the free slot of logical block 1. No allocation happens; only the filled count changes.</li><li>Second decode step: logical block 1 is full, so the manager grabs any free physical block (here 3) for logical block 2. Logically contiguous, physically scattered.</li><li>A second request B with a 6-token prompt gets physical blocks 5 and 2. Both requests share one pool; each wastes at most the unfilled tail of its last block.</li></ol></figure>
+<p>Request A's first three scenes follow Fig. 6 of the paper. Because a new physical block is allocated only when the previous one is full, the waste per sequence is bounded by one partly filled block. Every block has the same size, so there is no external fragmentation: any free block fits any request.</p>
+<figure><p><strong>Animation: Translating a token position to a physical slot</strong></p><ol><li>Position 0 is in logical block 0, offset 0. The table sends it to physical block 7, slot 28 of the pool.</li><li>Position 5 (&quot;ago&quot;) is logical block 1, offset 1. Physical block 1 starts at slot 4, so the slot is 5.</li><li>Position 8 (&quot;brought&quot;) is logical block 2, offset 0, which lives in physical block 3: slot 12. The kernel does this lookup on the fly; lesson 3 shows how.</li></ol></figure>
+<p>Attention itself is rewritten block by block. Number the blocks from 1: key block $K_j$ and value block $V_j$ hold the keys and values of tokens $(j-1)B+1$ to $jB$, stored as the $B$ columns of a matrix. The query of token $i$ is scored against one block at a time, wherever that block lives:</p>
+<figure><pre><code class="language-latex">A_{ij}=\frac{\exp\left(q_i^\top K_j/\sqrt{d}\right)}{\sum_{t=1}^{\lceil i/B\rceil}\exp\left(q_i^\top K_t/\sqrt{d}\right)\mathbf{1}},\qquad o_i=\sum_{j=1}^{\lceil i/B\rceil} V_j A_{ij}^\top</code></pre><figcaption>Eq. 4 of the vLLM paper. exp acts on each of the B scores separately, and the all-ones vector 1 adds them up. The paper writes the 1 inside the exp; it is moved out here so the sum is explicit. The result equals ordinary attention.</figcaption></figure>
+<p>In words: $q_i^\top K_j$ is a row of $B$ scores, one per key in block $j$, each divided by $\sqrt{d}$, where $d$ is the length of a key vector. $A_{ij}$ is that row after exponentiating and dividing by the sum of all exponentiated scores in blocks 1 to $\lceil i/B \rceil$, the block that holds token $i$. Laid side by side, the $A_{ij}$ of all blocks are the usual softmax over earlier tokens, cut into pieces of $B$. The output $o_i$ adds each value block's vectors weighted by its piece. Slots after token $i$ in its own block are masked out, which the equation leaves implicit.</p>
+<figure><pre><code>import numpy as np
+q = np.array([1.0, 0.0])                      # one query, d = 2
+K = np.array([[1, 0], [0, 1], [1, 1], [2, 0]], float)  # 4 keys
+V = np.array([10.0, 20.0, 30.0, 40.0])        # scalar values
+blocks = [[0, 1], [2, 3]]                     # B = 2: two KV blocks
+
+# ordinary attention over all 4 keys
+s = K @ q / np.sqrt(2)
+print(&quot;scores&quot;, s.round(3))
+w = np.exp(s) / np.exp(s).sum()
+print(&quot;ordinary output&quot;, round(float(w @ V), 4))
+
+# Eq. 4: score one block at a time, then normalise by the
+# sum over all blocks (exp(q K_t / sqrt d) 1 = block t's exp-score sum)
+num, den = 0.0, 0.0
+for j, idx in enumerate(blocks):
+    e = np.exp(K[idx] @ q / np.sqrt(2))       # exp scores of block j
+    print(f&quot;block {j}: exp scores {e.round(3)}, block sum {e.sum():.3f}&quot;)
+    num += e @ V[idx]
+    den += e.sum()
+print(&quot;blockwise output&quot;, round(num / den, 4))</code></pre><figcaption>A numeric check with one query and two blocks of 2 keys (d = 2, scalar values for readability). Runs with Python 3 and NumPy.</figcaption></figure>
+<figure><pre><code>scores [0.707 0.    0.707 1.414]
+ordinary output 28.9716
+block 0: exp scores [2.028 1.   ], block sum 3.028
+block 1: exp scores [2.028 4.113], block sum 6.141
+blockwise output 28.9716</code></pre><figcaption>Output of a real run. Each block contributes its exp scores and their sum; dividing the summed weighted values by 3.028 + 6.141 gives the same 28.9716 as one softmax over all four keys.</figcaption></figure>
+<figure><p><strong>Animation: Expected KV waste per sequence: paged vs reserve-max</strong></p><ol><li>Simplified model: the last block holds 1 to B tokens with equal odds, so on average (B-1)/2 slots sit empty. With B = 16 a 500-token sequence wastes about 1.5%, while reserving 2048 slots wastes 76%.</li><li>With B = 128 short sequences waste much more: the paper saw large blocks hurt on Alpaca (an instruction-following dataset of short prompts and answers), whose sequences are often shorter than one block.</li><li>B = 1 wastes nothing but forces the kernel to fetch one token at a time. The paper found 16 large enough for GPU efficiency and small enough for low waste, and made it vLLM's default.</li></ol></figure>
+<aside><strong>Key:</strong> <p>The block table is the whole trick: contiguous logical blocks, scattered physical blocks, allocation on demand. Waste is capped at one partly filled block per sequence.</p></aside>
+<aside><strong>Warn:</strong> <p>Paging is not free. The paper measured 20 to 26% higher attention kernel latency than FasterTransformer's kernel, from block-table lookups, extra branches and variable lengths (the next lesson shows where those come from). It still wins end to end because only the attention operator pays, and the larger batch more than makes up for it.</p></aside>
+<section><p><strong>Quiz:</strong> A kernel reads the KV of position <code>pos</code> at <code>base + pos * bytes_per_token</code>, as a contiguous kernel would. After switching to paged storage, what goes wrong?</p><ol type="A"><li>It reads the right tokens only while the sequence fits in its first block; later positions land in whatever block happens to sit next in memory</li><li>Nothing, because physical blocks are allocated in increasing order</li><li>It reads correct data but more slowly</li><li>It fails only for requests that share blocks</li></ol><details><summary>Answer</summary><p><strong>It reads the right tokens only while the sequence fits in its first block; later positions land in whatever block happens to sit next in memory</strong>. Logical blocks are mapped to arbitrary physical blocks (7, 1, 3 in the example). Only offsets inside a block are contiguous, so every access must go through the block table: <code>table[pos // B] * B + pos % B</code>.</p></details></section>
+<section><p><strong>Quiz:</strong> Why does vLLM avoid a block size of 1 even though it minimizes wasted slots?</p><ol type="A"><li>Block tables cannot store more than 1024 entries</li><li>Copy-on-write needs at least two tokens per block</li><li>Prefix caching only works with block sizes that are powers of two</li><li>The kernel processes fewer positions in parallel per fetch, underusing the GPU</li></ol><details><summary>Answer</summary><p><strong>The kernel processes fewer positions in parallel per fetch, underusing the GPU</strong>. The paper explains that more tokens per block let the PagedAttention kernel process more positions in parallel. Too small underuses the GPU, too large raises internal fragmentation and lowers sharing. 16 was the default it chose.</p></details></section>
+<p><a href="/courses/paged-attention-prefix-caching/1">← Recap: why the vLLM paper paged the KV cache</a>  ·  <a href="/courses/paged-attention-prefix-caching/3">Inside the PagedAttention kernel →</a></p>
+</main></div>
+  </body>
+</html>

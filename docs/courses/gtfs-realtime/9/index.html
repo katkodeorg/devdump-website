@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Lab: a synthetic feed in SQLite, service days and validation (Transit feeds: GTFS Schedule and GTFS Realtime, lesson 9) | DevDump</title>
+    <meta name="description" content="Time to run the schedule half of the course on a whole feed. No real agency data is used: a short generator script (not shown; it only writes the CSV rows described here, with lesson 6's SH1 as the shape) creates a synthetic feed that grows the toy. Route R1 now runs every 10 minutes from 07:00 to…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/gtfs-realtime/9" />
+    <meta property="og:title" content="Lab: a synthetic feed in SQLite, service days and validation (Transit feeds: GTFS Schedule and GTFS Realtime, lesson 9)" />
+    <meta property="og:description" content="Time to run the schedule half of the course on a whole feed. No real agency data is used: a short generator script (not shown; it only writes the CSV rows described here, with lesson 6's SH1 as the shape) creates a synthetic feed that grows the toy. Route R1 now runs every 10 minutes from 07:00 to…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/gtfs-realtime/9" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/gtfs-realtime.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Lab: a synthetic feed in SQLite, service days and validation","url":"https://devdump.katkode.com/courses/gtfs-realtime/9","isPartOf":{"@type":"Course","name":"Transit feeds: GTFS Schedule and GTFS Realtime","url":"https://devdump.katkode.com/courses/gtfs-realtime"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/gtfs-realtime.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/gtfs-realtime">Transit feeds: GTFS Schedule and GTFS Realtime</a> · lesson 9 of 10</p><h1>Lab: a synthetic feed in SQLite, service days and validation</h1>
+<p>Time to run the schedule half of the course on a whole feed. No real agency data is used: a short generator script (not shown; it only writes the CSV rows described here, with lesson 6's SH1 as the shape) creates a synthetic feed that grows the toy. Route R1 now runs every 10 minutes from 07:00 to 09:00 (trips T0700 to T0900, so T0800 is lesson 1's T1) plus the night trip T2440 (lesson 1's T2, 24:40:00 to 25:10:00). Route R2 has U1 and U2 through platform S3B, and route R3 has a frequency template F1. The feed has every file the course used: agency, stops (with station CEN), routes, trips, stop_times with shape_dist_traveled, calendar, calendar_dates (the July 3 holiday), shapes, frequencies, transfers and feed_info.</p>
+<p>GTFS is CSV, so loading it is easy; the work is in the types. A time such as 25:10:00 is not a valid time of day in SQLite or Python, so store <strong>seconds since the service-day origin</strong> next to the text. The loader below reads every file into a table of the same name and adds that column, plus an index for &quot;departures at a stop&quot;.</p>
+<figure><pre><code>import csv, glob, os, sqlite3
+db = sqlite3.connect(&quot;gtfs.db&quot;)
+for path in sorted(glob.glob(&quot;feed/*.txt&quot;)):
+    name = os.path.basename(path)[:-4]
+    rows = list(csv.reader(open(path, newline=&quot;&quot;)))
+    db.execute(f&quot;DROP TABLE IF EXISTS {name}&quot;)
+    db.execute(f&quot;CREATE TABLE {name} ({', '.join(rows[0])})&quot;)
+    db.executemany(f&quot;INSERT INTO {name} VALUES ({', '.join('?' * len(rows[0]))})&quot;, rows[1:])
+# GTFS times can exceed 24:00:00, so store seconds since the service-day origin
+db.execute(&quot;ALTER TABLE stop_times ADD COLUMN dep_s INTEGER&quot;)
+db.execute(&quot;&quot;&quot;UPDATE stop_times SET dep_s =
+  CAST(substr(departure_time, 1, instr(departure_time, ':') - 1) AS INTEGER) * 3600
+  + CAST(substr(departure_time, -5, 2) AS INTEGER) * 60 + CAST(substr(departure_time, -2) AS INTEGER)&quot;&quot;&quot;)
+db.execute(&quot;CREATE INDEX st_stop ON stop_times (stop_id, dep_s)&quot;)
+db.commit()
+print({t: db.execute(f&quot;SELECT count(*) FROM {t}&quot;).fetchone()[0]
+       for (t,) in db.execute(&quot;SELECT name FROM sqlite_master WHERE type='table' ORDER BY name&quot;)})
+# {'agency': 1, 'calendar': 1, 'calendar_dates': 1, 'feed_info': 1, 'frequencies': 1, 'routes': 3, 'shapes': 6, 'stop_times': 78, 'stops': 9, 'transfers': 1, 'trips': 17}</code></pre><figcaption>Load the synthetic feed into a throwaway SQLite database (Python 3.9 or later, sqlite3 3.51). Every column stays text except the derived dep_s.</figcaption></figure>
+<p><strong>Which services run on a date</strong> is one SQL statement: weekly pattern and date range from calendar.txt, minus removals, plus additions from calendar_dates.txt. <strong>Departures in a wall-clock window</strong> then need two service days: date D itself, and D - 1 for trips whose times are 24:00:00 or later, shifted by 86400 s. Forgetting the second query is the classic after-midnight bug.</p>
+<figure><pre><code>import sqlite3
+from datetime import date, timedelta
+db = sqlite3.connect(&quot;gtfs.db&quot;)
+DAYS = [&quot;monday&quot;,&quot;tuesday&quot;,&quot;wednesday&quot;,&quot;thursday&quot;,&quot;friday&quot;,&quot;saturday&quot;,&quot;sunday&quot;]
+def active(d):
+    ymd = d.strftime(&quot;%Y%m%d&quot;)
+    return [s for (s,) in db.execute(f&quot;&quot;&quot;
+      SELECT service_id FROM calendar
+       WHERE {DAYS[d.weekday()]} = '1' AND start_date &lt;= :d AND end_date &gt;= :d
+         AND service_id NOT IN (SELECT service_id FROM calendar_dates
+                                 WHERE date = :d AND exception_type = '2')
+      UNION
+      SELECT service_id FROM calendar_dates WHERE date = :d AND exception_type = '1'&quot;&quot;&quot;,
+      {&quot;d&quot;: ymd})]
+def departures(stop, day, t0, t1):
+    &quot;&quot;&quot;Departures at stop between wall-clock t0 and t1 (seconds) on calendar date day.
+    Service day D-1 contributes trips whose times are 24:00:00 or later.&quot;&quot;&quot;
+    out = []
+    for svc_day, shift in [(day - timedelta(days=1), 86400), (day, 0)]:
+        for svc in active(svc_day):
+            out += db.execute(&quot;&quot;&quot;
+              SELECT st.trip_id, st.departure_time, :sd FROM stop_times st
+                JOIN trips t ON t.trip_id = st.trip_id
+               WHERE st.stop_id = :stop AND t.service_id = :svc
+                 AND st.dep_s BETWEEN :a AND :b ORDER BY st.dep_s&quot;&quot;&quot;,
+              {&quot;stop&quot;: stop, &quot;svc&quot;: svc, &quot;a&quot;: t0 + shift, &quot;b&quot;: t1 + shift,
+               &quot;sd&quot;: svc_day.isoformat()}).fetchall()
+    return out
+for d in [date(2026, 7, 2), date(2026, 7, 3), date(2026, 7, 4)]:
+    print(d, d.strftime(&quot;%a&quot;), &quot;active:&quot;, active(d),
+          &quot;| S3 00:00-01:30:&quot;, departures(&quot;S3&quot;, d, 0, 5400))</code></pre><figcaption>Active services per date, and departures in a wall-clock window across two service days.</figcaption></figure>
+<figure><pre><code># output
+2026-07-02 Thu active: ['WKDY'] | S3 00:00-01:30: [('T2440', '24:53:00', '2026-07-01')]
+2026-07-03 Fri active: [] | S3 00:00-01:30: [('T2440', '24:53:00', '2026-07-02')]
+2026-07-04 Sat active: [] | S3 00:00-01:30: []</code></pre><figcaption>Departures at S3 between 00:00 and 01:30 on three calendar dates. The third value is the service day each departure belongs to.</figcaption></figure>
+<section><p><strong>Predict:</strong> July 3, 2026 is removed from WKDY by calendar_dates.txt. The query above still lists a departure at S3 at 00:53 on Friday July 3, and none at 00:53 on Saturday July 4. Why?</p><details><summary>Answer</summary><p>The 00:53 Friday bus is T2440 of <strong>Thursday's</strong> service day (24:53:00 on July 2), and Thursday runs. Saturday's 00:53 bus would belong to Friday's service day, which the holiday removed. The SQL found it because it also searched service day D - 1 with the 86400 s shift. This is lesson 2's timeline, reproduced by a query.</p></details></section>
+<figure><pre><code>import sqlite3
+from datetime import datetime, date
+from zoneinfo import ZoneInfo
+db = sqlite3.connect(&quot;gtfs.db&quot;)
+sec = lambda t: sum(int(x) * m for x, m in zip(t.split(&quot;:&quot;), (3600, 60, 1)))
+hms = lambda s: &quot;%02d:%02d:%02d&quot; % (s // 3600, s % 3600 // 60, s % 60)
+def origin(d, tz):                      # noon minus 12 hours on service day d, as POSIX time
+    return int(datetime(d.year, d.month, d.day, 12, tzinfo=ZoneInfo(tz)).timestamp()) - 43200
+tz = db.execute(&quot;SELECT agency_timezone FROM agency&quot;).fetchone()[0]
+for trip, a, b, h, exact in db.execute(&quot;SELECT * FROM frequencies&quot;):
+    starts = list(range(sec(a), sec(b), int(h)))        # end_time is excluded
+    print(trip, &quot;exact_times&quot;, exact, &quot;starts:&quot;, [hms(s) for s in starts])
+for d, t in [(date(2026, 7, 6), &quot;25:10:00&quot;), (date(2026, 3, 8), &quot;08:00:00&quot;)]:
+    p = origin(d, tz) + sec(t)
+    print(d, t, &quot;is POSIX&quot;, p, datetime.fromtimestamp(p, ZoneInfo(tz)).isoformat())
+# F1 exact_times 1 starts: ['06:00:00', '06:15:00', '06:30:00', '06:45:00']
+# 2026-07-06 25:10:00 is POSIX 1783404600 2026-07-07T01:10:00-05:00
+# 2026-03-08 08:00:00 is POSIX 1772974800 2026-03-08T08:00:00-05:00</code></pre><figcaption>Expand frequencies.txt and convert service-day times to instants with the noon-minus-12h origin (zoneinfo, America/Chicago).</figcaption></figure>
+<p>Two details in that output. F1 has <code>end_time</code> 06:50:00, not 07:00:00: for <code>exact_times=1</code> the spec requires end_time to be greater than the last desired start but less than that start plus <code>headway_secs</code>, so 06:45 is the last trip. And on 2026-03-08, the spring daylight saving change, 08:00:00 still lands at 08:00 local time (UTC minus 5 after the change) because the origin is noon minus 12 hours, as lesson 2 warned.</p>
+<p><strong>Validation.</strong> MobilityData's canonical GTFS Schedule Validator checks a zip against the reference and best practices and reports notices at three severities: ERROR for violations of the reference (&quot;required&quot;, &quot;must&quot;), WARNING for best practices (&quot;should&quot;, &quot;recommend&quot;), and INFO for unexpected findings. It is a Java application run as <code>java -jar gtfs-validator-cli.jar -i gtfs.zip -o output</code>, writing report.html and report.json (not run here: it needs Java and a download). To see what its notices mean, the lab breaks a copy of the feed on purpose and checks it with a small script that uses the validator's notice codes for seven of its rules.</p>
+<figure><p><strong>Animation: Five broken trips in the copy of stop_times.txt</strong></p><ol><li>One error per trip, columns are stop_sequence 1 to 5. Each maps to an ERROR notice in the validator's rule list.</li><li>T0710 seq 3 names stop S9, which is not in stops.txt: foreign_key_violation.</li><li>T0720 arrives at seq 4 at 07:12, before it left seq 3 at 07:33: stop_time_with_arrival_before_previous_departure_time.</li><li>T0730's last stop has no times. The first and last stop must have both arrival and departure: missing_trip_edge.</li><li>T0740 seq 2 has 7:46:0. Times must be H:MM:SS, HH:MM:SS or HHH:MM:SS (25:35:00 is fine): invalid_time.</li><li>T0750 seq 3 has shape_dist_traveled 2000, equal to seq 2. Distances must strictly increase: decreasing_or_equal_stop_time_distance.</li></ol></figure>
+<figure><pre><code>import csv, re, sys
+from geom import snap   # lesson 6's code block saved as geom.py; snap() returns (segment, offset, along)
+D = sys.argv[1]
+rd = lambda n: list(csv.DictReader(open(f&quot;{D}/{n}.txt&quot;, newline=&quot;&quot;)))
+TIME = re.compile(r&quot;^\d{1,3}:\d\d:\d\d<div id="root"></div>quot;)   # H:MM:SS, HH:MM:SS or HHH:MM:SS
+sec = lambda t: sum(int(x) * m for x, m in zip(t.split(&quot;:&quot;), (3600, 60, 1)))
+stops, out, trips = {s[&quot;stop_id&quot;]: s for s in rd(&quot;stops&quot;)}, set(), {}
+for s in stops.values():
+    p = stops.get(s[&quot;parent_station&quot;])
+    if s[&quot;location_type&quot;] == &quot;0&quot; and p and p[&quot;location_type&quot;] != &quot;1&quot;:
+        out.add((&quot;ERROR&quot;, &quot;wrong_parent_location_type&quot;, s[&quot;stop_id&quot;]))
+for r in rd(&quot;stop_times&quot;):
+    t = r[&quot;trip_id&quot;]; trips.setdefault(t, []).append(r)
+    if r[&quot;stop_id&quot;] not in stops: out.add((&quot;ERROR&quot;, &quot;foreign_key_violation&quot;, f&quot;{t} {r['stop_id']}&quot;))
+    for f in (&quot;arrival_time&quot;, &quot;departure_time&quot;):
+        if r[f] and not TIME.match(r[f]): out.add((&quot;ERROR&quot;, &quot;invalid_time&quot;, f&quot;{t} {r[f]}&quot;))</code></pre><figcaption>check.py, part 1: helpers, the parent-station rule, and per-row rules (foreign keys and time format). It reads the copy named on the command line: the five stop_times rows shown in the figure above, plus two edits to stops.txt (S3B and S4).</figcaption></figure>
+<figure><pre><code>for t, rows in trips.items():
+    rows.sort(key=lambda r: int(r[&quot;stop_sequence&quot;]))
+    for r in (rows[0], rows[-1]):
+        if not (r[&quot;arrival_time&quot;] and r[&quot;departure_time&quot;]): out.add((&quot;ERROR&quot;, &quot;missing_trip_edge&quot;, t))
+    for a, b in zip(rows, rows[1:]):
+        x, y, q = a[&quot;departure_time&quot;], b[&quot;arrival_time&quot;], b[&quot;stop_sequence&quot;]
+        if TIME.match(x) and TIME.match(y) and sec(y) &lt; sec(x):
+            out.add((&quot;ERROR&quot;, &quot;stop_time_with_arrival_before_previous_departure_time&quot;, f&quot;{t} seq {q}&quot;))
+        if b[&quot;shape_dist_traveled&quot;] and float(b[&quot;shape_dist_traveled&quot;] or 0) &lt;= float(a[&quot;shape_dist_traveled&quot;] or 0):
+            out.add((&quot;ERROR&quot;, &quot;decreasing_or_equal_stop_time_distance&quot;, f&quot;{t} seq {q}&quot;))
+for sid in sorted({r[&quot;stop_id&quot;] for r in rd(&quot;stop_times&quot;) if r[&quot;trip_id&quot;][0] == &quot;T&quot;} &amp; set(stops)):
+    d = snap(float(stops[sid][&quot;stop_lat&quot;]), float(stops[sid][&quot;stop_lon&quot;]))[1]
+    if d &gt; 100: out.add((&quot;WARNING&quot;, &quot;stop_too_far_from_shape&quot;, f&quot;{sid} {d:.0f} m&quot;))
+print(*sorted(out), len(out), sep=&quot;\n&quot;)
+# ('ERROR', 'decreasing_or_equal_stop_time_distance', 'T0750 seq 3')
+# ('ERROR', 'foreign_key_violation', 'T0710 S9')
+# ('ERROR', 'invalid_time', 'T0740 7:46:0')
+# ('ERROR', 'missing_trip_edge', 'T0730')
+# ('ERROR', 'stop_time_with_arrival_before_previous_departure_time', 'T0720 seq 4')
+# ('ERROR', 'wrong_parent_location_type', 'S3B')
+# ('WARNING', 'stop_too_far_from_shape', 'S4 300 m')
+# 7</code></pre><figcaption>check.py, part 2: per-trip rules and the stop-to-shape distance, then its output on the broken copy. On the clean feed it prints 0.</figcaption></figure>
+<p>Two notices did not come from stop_times. S3B's parent_station was changed to S3, a platform; a platform's parent must be a station, so that is wrong_parent_location_type. And S4 was moved about 300 m north: stop_too_far_from_shape is a WARNING because best practices, not the reference, say shapes should pass within 100 m of the stops a trip serves. The real validator checks far more, and its expired_calendar warning would also fire on this feed if validated after its service ended on 2026-08-31.</p>
+<aside><strong>Warn:</strong> <p>Do not fix a broken feed silently in your loader. Skipping a trip with a bad time or an unknown stop hides the problem from the agency and from your own metrics. Log the notice with its code and row, keep a count per feed version, and report it upstream; the validator's codes give both sides the same vocabulary.</p></aside>
+<aside><strong>Key:</strong> <p>Store GTFS times as seconds since the service-day origin, query two service days for any wall-clock window, and validate every new zip before swapping it in. ERROR notices break the reference; WARNING notices break best practices.</p></aside>
+<section><p><strong>Quiz:</strong> frequencies.txt has F1, start_time 06:00:00, headway_secs 900, exact_times 1, and you want trips at 06:00, 06:15, 06:30 and 06:45 only. Which end_time is valid?</p><ol type="A"><li>07:00:00, one headway after the last trip</li><li>06:45:00, the last trip's start</li><li>06:50:00</li><li>Any time after 06:45:00</li></ol><details><summary>Answer</summary><p><strong>06:50:00</strong>. For exact_times 1 the reference requires end_time greater than the last desired start time (06:45) and less than that start plus headway_secs (07:00). 06:50 satisfies both; 07:00 equals the upper bound and 06:45 equals the lower one.</p></details></section>
+<section><p><strong>Quiz:</strong> A departures query for 00:00 to 01:30 on a date only searches service day D. On which kind of trip does it fail?</p><ol type="A"><li>Frequency trips with exact_times 0</li><li>Trips added by calendar_dates.txt</li><li>Trips on routes without a shape</li><li>Trips of the previous service day with times of 24:00:00 or more, such as T2440 at 24:53:00</li></ol><details><summary>Answer</summary><p><strong>Trips of the previous service day with times of 24:00:00 or more, such as T2440 at 24:53:00</strong>. Late-night trips belong to the previous day's service and are written with times past 24:00:00. They only show up if you also query service day D - 1 and shift its times by 86400 s (or, on DST days, use the noon-minus-12h origin).</p></details></section>
+<p><a href="/courses/gtfs-realtime/8">← Journey planning over GTFS: Connection Scan and RAPTOR</a>  ·  <a href="/courses/gtfs-realtime/10">Lab: synthetic realtime feeds and how accurate the predictions are →</a></p>
+</main></div>
+  </body>
+</html>

@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Receives at scale and waiting for completions without spinning (RDMA: kernel-bypass networking with verbs, lesson 7) | DevDump</title>
+    <meta name="description" content="Picture a server with 1000 clients, each on its own RC QP. A SEND that finds no posted receive triggers Receiver Not Ready (lesson 6), so each receive queue must hold enough buffers for its client's largest burst, say 64 buffers of 4 KiB. That is $1000 \cdot 64 \cdot 4\,\text{KiB} =…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/rdma/7" />
+    <meta property="og:title" content="Receives at scale and waiting for completions without spinning (RDMA: kernel-bypass networking with verbs, lesson 7)" />
+    <meta property="og:description" content="Picture a server with 1000 clients, each on its own RC QP. A SEND that finds no posted receive triggers Receiver Not Ready (lesson 6), so each receive queue must hold enough buffers for its client's largest burst, say 64 buffers of 4 KiB. That is $1000 \cdot 64 \cdot 4\,\text{KiB} =…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/rdma/7" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/rdma.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Receives at scale and waiting for completions without spinning","url":"https://devdump.katkode.com/courses/rdma/7","isPartOf":{"@type":"Course","name":"RDMA: kernel-bypass networking with verbs","url":"https://devdump.katkode.com/courses/rdma"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/rdma.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/rdma">RDMA: kernel-bypass networking with verbs</a> · lesson 7 of 14</p><h1>Receives at scale and waiting for completions without spinning</h1>
+<p>Picture a server with 1000 clients, each on its own RC QP. A SEND that finds no posted receive triggers Receiver Not Ready (lesson 6), so each receive queue must hold enough buffers for its client's largest burst, say 64 buffers of 4 KiB. That is $1000 \cdot 64 \cdot 4\,\text{KiB} = 250\,\text{MiB}$ of pinned, registered memory, almost all of it idle at any moment because few clients are busy at once.</p>
+<p>The fix is to stop giving every QP its own receive ring.</p>
+<p>A <strong>shared receive queue (SRQ)</strong> is, in the NVIDIA manual's words, a queue that holds receive WQEs for incoming messages from any RC, UC or UD QP associated with it. You create it in a PD with <code>ibv_create_srq</code>, create each QP with <code>.srq</code> set, and post buffers with <code>ibv_post_srq_recv</code>. A SEND arriving on any of those QPs takes the next buffer from the shared pool.</p>
+<p>Size it for the aggregate load rather than the sum of worst cases: 4096 buffers of 4 KiB is 16 MiB. Then arm a <strong>low watermark</strong>: setting <code>srq_limit</code> with <code>ibv_modify_srq</code> makes the device raise the asynchronous event <code>IBV_EVENT_SRQ_LIMIT_REACHED</code> once fewer receives than that remain, so a thread can refill before senders hit RNR. The NVIDIA manual describes the event as the cue to post more receives and re-arm the limit.</p>
+<figure><p><strong>Animation: Registered receive memory for 1000 connections</strong></p><ol><li>Per-QP receive queues: 1000 x 64 x 4 KiB = 250 MiB, sized for every client bursting at once.</li><li>One SRQ sized for the aggregate (4096 buffers, an example choice): 16 MiB. The cost is that one noisy client can drain the shared pool for everyone, which the low watermark helps catch.</li></ol></figure>
+<figure><pre><code>void setup(void) {
+struct ibv_srq_init_attr sa = { .attr = { .max_wr = 4096, .max_sge = 1 } };
+struct ibv_srq *srq = ibv_create_srq(pd, &amp;sa);   /* one receive ring for many QPs */
+if (!srq) die(&quot;create_srq&quot;);
+
+struct ibv_qp_init_attr qa = { .send_cq = cq, .recv_cq = cq, .srq = srq,
+    .qp_type = IBV_QPT_RC, .cap = { .max_send_wr = 64, .max_send_sge = 1 } };
+/* every QP created with .srq = srq takes its receive buffers from the SRQ */
+
+struct ibv_srq_attr lim = { .srq_limit = 512 };   /* low watermark */
+if (ibv_modify_srq(srq, &amp;lim, IBV_SRQ_LIMIT)) die(&quot;arm limit&quot;);
+/* when fewer than 512 receives remain, the device raises the asynchronous
+   event IBV_EVENT_SRQ_LIMIT_REACHED; refill with ibv_post_srq_recv and re-arm */
+(void)qa;
+}</code></pre><figcaption>Create an SRQ, attach QPs to it, and arm the low watermark (syntax-checked against stub headers; not run on RDMA hardware).</figcaption></figure>
+<p>Two further designs cut per-peer state, and this course only names them: <strong>XRC</strong> (extended reliable connection; rdma-core's QP types <code>IBV_QPT_XRC_SEND</code> and <code>IBV_QPT_XRC_RECV</code>) and <strong>DCT</strong>, Mellanox's Dynamically Connected Transport, which sets connections up on demand. FaRM expected DCT to solve its QP scaling problem (each connected QP costs NIC state; lesson 9 counts it), but FaSST, an RPC-based transaction system that lesson 10 covers, measured READs over DCT (on 2016 hardware) reaching only 22.9 million requests/s per machine, 55.3% below ordinary RC READs: a DCT QP cannot read from several machines at once, and switching its target costs extra connection packets.</p>
+<p>So far every program busy-polled: one core spins in <code>ibv_poll_cq</code> whether or not anything arrives. The alternative is to sleep until the NIC signals:</p>
+<ol><li><code>ibv_create_comp_channel</code> gives a <strong>completion channel</strong>, backed by a file descriptor, and the CQ is created with that channel.</li><li><code>ibv_req_notify_cq</code> <strong>arms</strong> the CQ: the next new CQE adds an event to the channel. The man page stresses that the request is one-shot.</li><li><code>ibv_get_cq_event</code> blocks until an event arrives (or use <code>poll()</code> on the channel's fd).</li><li>Every event must be acknowledged with <code>ibv_ack_cq_events</code>, which takes a mutex, so the man page suggests acknowledging in batches.</li></ol>
+<p>With <code>solicited_only</code> set, only receives of messages carrying the solicited bit (and errors) raise events.</p>
+<aside><strong>Warn:</strong> <p>Re-arm before you drain, not after. If you poll the CQ empty and then arm it, a CQE that lands between your last poll and the arm raises no event, and you sleep with work waiting. The man page's order is: get the event, ack it, re-arm, then poll until empty. The price is an occasional event that finds the CQ already empty, which the man page tells you to expect.</p></aside>
+<figure><p><strong>Animation: An event-driven completion loop</strong></p><ol><li>Arm once before the first wait, so the very first CQE raises an event.</li><li>Sleep in the kernel until a CQE arrives on an armed CQ. No core spins meanwhile.</li><li>Acknowledge events in batches of 64: each ack takes a mutex, and destroying the CQ waits until every event has been acked.</li><li>Re-arm before draining. Any CQE that arrives from here on raises a new event, so nothing can slip through.</li><li>Drain everything now in the CQ, 16 at a time. If the drain also consumed the entry behind the next event, that event will find the CQ empty, which is harmless.</li></ol></figure>
+<figure><p><strong>Animation: Busy polling, event mode and poll-then-arm (schematic)</strong></p><ol><li>Schematic, not measured: a CQE arrives at time 10. The busy-poll core has spun since time 0 and sees it almost at once: lowest latency, one full core burned.</li><li>Event mode: the core sleeps (free for other work), then pays for an interrupt, a wakeup and a poll before it handles the CQE.</li><li>Hybrid: poll for a short while after each completion (traffic tends to come in bursts), and arm and sleep only when the CQ stays empty. Latency stays low under load and the core rests when idle.</li></ol></figure>
+<p>How much does sleeping cost? FaRM's authors found that using interrupts and blocking could increase RDMA latency by a factor of four, so FaRM pins threads and polls in user space. That is the usual choice for latency-critical servers; event mode suits mostly idle connections, and both <code>ibv_rc_pingpong -e</code> and perftest's <code>-e</code> flag let you compare the two on your own hardware.</p>
+<section><p><strong>Quiz:</strong> An event loop does: poll the CQ until it is empty, call <code>ibv_req_notify_cq</code>, then block in <code>ibv_get_cq_event</code>. Under light traffic it occasionally hangs with completions sitting in the CQ. Why?</p><ol type="A"><li>ibv_get_cq_event must be called twice per CQE</li><li>The completion channel overflowed</li><li>CQ events require solicited_only to be set</li><li>A CQE that arrived after the last poll but before the arm raised no event, because arming only reports CQEs added after it</li></ol><details><summary>Answer</summary><p><strong>A CQE that arrived after the last poll but before the arm raised no event, because arming only reports CQEs added after it</strong>. Notification is one-shot and covers only new CQEs after arming. Draining first and arming second leaves a window in which a completion is neither polled nor signaled. Re-arm first, then drain; tolerate the occasional event that finds the CQ empty.</p></details></section>
+<section><p><strong>Quiz:</strong> A storage target has 2000 RC connections that are mostly idle and receive bursts of small requests. Memory for receive buffers is tight, and request latency of tens of microseconds is acceptable. Which setup fits best?</p><ol type="A"><li>One SRQ sized for aggregate load with a low watermark to trigger refills, and a completion channel so threads sleep when idle</li><li>Per-QP receive queues of 256 buffers each and a dedicated busy-polling core per QP</li><li>UD QPs with no receive buffers</li><li>Unsignaled receives</li></ol><details><summary>Answer</summary><p><strong>One SRQ sized for aggregate load with a low watermark to trigger refills, and a completion channel so threads sleep when idle</strong>. An SRQ removes the per-connection worst-case sizing, the srq_limit event tells you when to refill, and event mode frees the cores while connections are idle. Receives cannot be unsignaled, and UD still needs posted receives.</p></details></section>
+<p><a href="/courses/rdma/6">← Two-sided SEND versus one-sided READ, WRITE and atomics</a>  ·  <a href="/courses/rdma/8">Ordering, fences, timeouts and recovering from errors →</a></p>
+</main></div>
+  </body>
+</html>

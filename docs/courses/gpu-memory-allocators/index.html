@@ -1,0 +1,580 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>GPU memory allocators and suballocation | DevDump</title>
+    <meta name="description" content="How PyTorch's caching allocator, cudaMallocAsync pools, graph-private pools, expandable segments and static memory plans carve GPU memory, and how to read an out-of-memory error." />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/gpu-memory-allocators" />
+    <meta property="og:title" content="GPU memory allocators and suballocation" />
+    <meta property="og:description" content="How PyTorch's caching allocator, cudaMallocAsync pools, graph-private pools, expandable segments and static memory plans carve GPU memory, and how to read an out-of-memory error." />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/gpu-memory-allocators" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/gpu-memory-allocators.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"Course","name":"GPU memory allocators and suballocation","description":"How PyTorch's caching allocator, cudaMallocAsync pools, graph-private pools, expandable segments and static memory plans carve GPU memory, and how to read an out-of-memory error.","url":"https://devdump.katkode.com/courses/gpu-memory-allocators","provider":{"@type":"Organization","name":"DevDump","url":"https://devdump.katkode.com"},"isAccessibleForFree":true,"inLanguage":"en","timeRequired":"PT130M","educationalLevel":"Advanced","teaches":["Explain why cudaMalloc per tensor stalls the CPU and how a caching allocator avoids it","Compute rounded sizes, pool choice and segment size for a request under PyTorch's default rules","Trace best-fit splitting and merging and measure fragmentation in an allocate/free sequence","Explain stream-associated reuse, record_stream, cudaMallocAsync release thresholds and reuse policies","Explain why graph capture needs a private pool and when two graphs can safely share one","Choose between expandable segments, max_split_size_mb and equal-size blocks for a fragmentation problem","Plan static buffer offsets from tensor lifetimes with greedy by size and compare to the lower bound","Classify an OOM as fragmentation, leak or genuine peak from its message, memory_summary and a snapshot"],"hasCourseInstance":{"@type":"CourseInstance","courseMode":"online","courseWorkload":"PT130M"},"hasPart":[{"@type":"LearningResource","name":"Why frameworks do not call cudaMalloc for every tensor","url":"https://devdump.katkode.com/courses/gpu-memory-allocators/1"},{"@type":"LearningResource","name":"Rounding, the small and large pools, and segment sizes","url":"https://devdump.katkode.com/courses/gpu-memory-allocators/2"},{"@type":"LearningResource","name":"Best fit, splitting and merging inside segments","url":"https://devdump.katkode.com/courses/gpu-memory-allocators/3"},{"@type":"LearningResource","name":"Streams: when a freed block is safe to reuse","url":"https://devdump.katkode.com/courses/gpu-memory-allocators/4"},{"@type":"LearningResource","name":"Graph capture and custom pools: private pools and MemPool","url":"https://devdump.katkode.com/courses/gpu-memory-allocators/5"},{"@type":"LearningResource","name":"Expandable segments: growing one segment with virtual memory","url":"https://devdump.katkode.com/courses/gpu-memory-allocators/6"},{"@type":"LearningResource","name":"Planning memory ahead of time: lifetimes and static buffer offsets","url":"https://devdump.katkode.com/courses/gpu-memory-allocators/7"},{"@type":"LearningResource","name":"Equal-size blocks, and diagnosing an out-of-memory error","url":"https://devdump.katkode.com/courses/gpu-memory-allocators/8"},{"@type":"LearningResource","name":"Build it: an allocator simulator, a Metal heap and a real snapshot","url":"https://devdump.katkode.com/courses/gpu-memory-allocators/9"}]}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/gpu-memory-allocators.md">Markdown</a></nav>
+<h1>GPU memory allocators and suballocation</h1><p>How PyTorch's caching allocator, cudaMallocAsync pools, graph-private pools, expandable segments and static memory plans carve GPU memory, and how to read an out-of-memory error.</p><p class="muted">GPU and accelerators · Advanced · 9 lessons · about 130 minutes</p><p><strong>Why it matters:</strong> GPU caching allocators reuse CPU allocator ideas on device memory.</p><p><strong>Prerequisites:</strong> <a href="/courses/gpu-programming-model">CUDA and Metal programming model: threads, blocks, warps</a>, <a href="/courses/slab-bump-buddy-allocators">Slab, bump/arena and buddy allocators</a></p><h2>What you will learn</h2><ul><li>Explain why cudaMalloc per tensor stalls the CPU and how a caching allocator avoids it</li><li>Compute rounded sizes, pool choice and segment size for a request under PyTorch's default rules</li><li>Trace best-fit splitting and merging and measure fragmentation in an allocate/free sequence</li><li>Explain stream-associated reuse, record_stream, cudaMallocAsync release thresholds and reuse policies</li><li>Explain why graph capture needs a private pool and when two graphs can safely share one</li><li>Choose between expandable segments, max_split_size_mb and equal-size blocks for a fragmentation problem</li><li>Plan static buffer offsets from tensor lifetimes with greedy by size and compare to the lower bound</li><li>Classify an OOM as fragmentation, leak or genuine peak from its message, memory_summary and a snapshot</li></ul><h2>Lessons</h2><ol><li><a href="/courses/gpu-memory-allocators/1">Why frameworks do not call cudaMalloc for every tensor</a></li><li><a href="/courses/gpu-memory-allocators/2">Rounding, the small and large pools, and segment sizes</a></li><li><a href="/courses/gpu-memory-allocators/3">Best fit, splitting and merging inside segments</a></li><li><a href="/courses/gpu-memory-allocators/4">Streams: when a freed block is safe to reuse</a></li><li><a href="/courses/gpu-memory-allocators/5">Graph capture and custom pools: private pools and MemPool</a></li><li><a href="/courses/gpu-memory-allocators/6">Expandable segments: growing one segment with virtual memory</a></li><li><a href="/courses/gpu-memory-allocators/7">Planning memory ahead of time: lifetimes and static buffer offsets</a></li><li><a href="/courses/gpu-memory-allocators/8">Equal-size blocks, and diagnosing an out-of-memory error</a></li><li><a href="/courses/gpu-memory-allocators/9">Build it: an allocator simulator, a Metal heap and a real snapshot</a></li></ol><h2>Full course text</h2>
+<article id="lesson-1"><h2>Lesson 1: Why frameworks do not call cudaMalloc for every tensor</h2>
+<p>A training step creates and destroys thousands of tensors: activations, gradients, temporary buffers inside each operator. Each one needs device memory. The obvious design is to call <code>cudaMalloc</code> when a tensor is created and <code>cudaFree</code> when it dies.</p>
+<p>That design is slow for a reason you know from the GPU programming model: the CPU only <em>launches</em> kernels into a stream and runs ahead, while the GPU executes them later. A <strong>stream</strong> is CUDA's queue of GPU work: work in one stream runs in the order it was launched, while work in different streams may run at the same time. The CUDA Programming Guide states that managing memory with <code>cudaMalloc</code> and <code>cudaFree</code> causes the GPU to synchronize across all executing streams. <code>cudaFree</code> cannot hand memory back while a queued kernel might still touch it, so the CPU stops running ahead.</p>
+<figure><p><strong>Animation: A synchronizing free stalls the CPU's run-ahead</strong></p><ol><li>Simplified model in illustrative time units (not measurements). The CPU launches kernel A (1 unit), and the GPU runs it for 9 units.</li><li>With cudaFree on A's input, the CPU must wait until kernel A finishes. Only then can it launch B, and the GPU sits idle while that launch happens.</li><li>With a caching allocator, free just returns the block to a pool on the CPU side. The CPU launches B immediately and the GPU runs A then B back to back: no idle gap.</li></ol></figure>
+<p>The fix is the same idea as the slab and arena allocators from the prerequisite course: get memory from the expensive source rarely, in big pieces, and carve it up yourself. PyTorch's <strong>CUDA caching allocator</strong> obtains large <strong>segments</strong> with <code>cudaMalloc</code>, splits them into <strong>blocks</strong> for tensors, and when a tensor dies it puts the block back in a free pool instead of calling <code>cudaFree</code>. The next request of a fitting size is served from the pool with no driver call. NVIDIA's own answer, <code>cudaMallocAsync</code>, uses pools too; lesson 4 covers it.</p>
+<p>Sizes in this course use binary units: a kibibyte (KiB) is 1024 bytes, a mebibyte (MiB) is 1024 KiB, or 1,048,576 bytes, and a gibibyte (GiB) is 1024 MiB. The allocator's constants are written in these units, so its numbers stay round.</p>
+<figure><p><strong>Animation: Where a tensor's memory comes from</strong></p><ol><li>The allocator sits between tensors and the driver. It keeps two pools of cached free blocks, one for small requests and one for large ones.</li><li>First allocation of a 3 MiB tensor: the large pool is empty, so the allocator calls cudaMalloc for a 20 MiB segment and carves the tensor's block from it.</li><li>The tensor dies. Its block goes back into the large pool and merges with the free rest of the segment. No cudaFree, no synchronization.</li><li>Next iteration, the same 3 MiB request is served straight from the large pool. The driver is not involved at all.</li><li>By default, only torch.cuda.empty_cache() or an out-of-memory retry returns whole unused segments to the driver with cudaFree. An optional garbage_collection_threshold, used with a per-process memory limit, also frees old cached blocks.</li></ol></figure>
+<p>Caching changes what memory numbers mean. PyTorch reports two:</p>
+<ul><li><code>torch.cuda.memory_allocated()</code>: bytes in blocks currently handed to tensors.</li><li><code>torch.cuda.memory_reserved()</code>: bytes in all segments the allocator holds, used or cached.</li></ul>
+<p>Tools such as <code>nvidia-smi</code> (the NVIDIA System Management Interface, a command-line tool that reports each GPU's memory use) see the driver's view, so cached memory still shows as used there. <code>torch.cuda.empty_cache()</code> releases cached segments that are entirely free; memory held by live tensors stays put. The bars below replay a short session, computed from the allocator's rules.</p>
+<figure><p><strong>Animation: Allocated vs reserved in a five-step session</strong></p><ol><li>x = a 1000 MiB tensor. Sizes of 10 MiB or more get a segment of the size rounded up to 2 MiB, here exactly 1000 MiB.</li><li>y = a 3 MiB tensor. Requests between 1 and 10 MiB get a 20 MiB segment, so reserved jumps by 20 while allocated grows by 3.</li><li>del x. Allocated drops by 1000 but reserved does not move: the segment is cached for reuse, and nvidia-smi still counts it.</li><li>empty_cache(). x's 1000 MiB segment is entirely free, so it is returned with cudaFree. y's segment is still split around a live tensor, so its 20 MiB stays.</li><li>del y, then empty_cache() again: now the 20 MiB segment is fully free and is released too.</li></ol></figure>
+<aside><strong>Key:</strong> <p>A caching allocator turns slow, synchronizing driver calls into fast CPU-side bookkeeping. The price is that freed memory is <em>kept</em>, so reserved memory, not allocated memory, is what other processes on the GPU see.</p></aside>
+<aside><strong>Warn:</strong> <p>Misconception: &quot;nvidia-smi shows 20 GB used, so my tensors use 20 GB.&quot; It shows reserved memory plus the CUDA context: the driver's per-process state on the GPU, such as loaded kernel code and the driver's own buffers, which uses device memory that PyTorch's counters never include. Compare <code>memory_allocated()</code> with <code>memory_reserved()</code> before hunting for a leak.</p></aside>
+<p>One more consequence of carving segments shows up when a tensor crosses processes. <code>torch.multiprocessing</code> can send a CUDA tensor to another process through CUDA IPC (inter-process communication). A CUDA IPC handle, from <code>cudaIpcGetMemHandle</code>, names a whole <code>cudaMalloc</code> allocation, so the allocator exports the handle of the tensor's entire segment plus the block's offset inside it, and the receiver maps that segment.</p>
+<p>The PyTorch docs then require the sending process to keep the original tensor as long as the receiving process retains a copy. So the producer's block cannot be freed and reused while a consumer still holds it, and if the consumer dies abnormally, the docs warn the memory can stay held for as long as the sender runs. Expandable segments (lesson 6) are not one cudaMalloc allocation, which is why they need a different sharing path.</p>
+<section><p><strong>Quiz:</strong> A script deletes its only large tensor and nvidia-smi still shows the same usage. What best explains this?</p><ol type="A"><li>The tensor leaked because Python did not run its destructor</li><li>The caching allocator kept the freed block in its pool, so the memory is still reserved</li><li>cudaFree is asynchronous and will finish on the next kernel launch</li><li>nvidia-smi only refreshes once per training step</li></ol><details><summary>Answer</summary><p><strong>The caching allocator kept the freed block in its pool, so the memory is still reserved</strong>. With caching, a free returns the block to PyTorch's pool, not to the driver. memory_allocated() drops; memory_reserved() and nvidia-smi do not until empty_cache() or an OOM retry releases whole free segments.</p></details></section>
+<section><p><strong>Quiz:</strong> You call torch.cuda.empty_cache() while a 3 MiB tensor is alive in a 20 MiB segment. How much of that segment is returned to the driver?</p><ol type="A"><li>All 20 MiB, because only 3 MiB is in use</li><li>17 MiB, the free part</li><li>None of it, because the segment is split around a live block</li><li>3 MiB, the live tensor is moved to the small pool</li></ol><details><summary>Answer</summary><p><strong>None of it, because the segment is split around a live block</strong>. The allocator can only cudaFree a whole segment, and only when no block in it is in use. A partly used segment keeps all of its memory reserved, including the free 17 MiB.</p></details></section></article>
+<article id="lesson-2"><h2>Lesson 2: Rounding, the small and large pools, and segment sizes</h2>
+<p>Before searching for a block, the caching allocator normalizes the request. The rules below come from PyTorch's core C++ library, c10, in <code>c10/cuda/CUDACachingAllocator.cpp</code> and the constants in <code>c10/core/AllocatorConfig.h</code>:</p>
+<ol><li><strong>Round</strong> the size up to a multiple of 512 bytes (minimum 512).</li><li><strong>Pick a pool</strong>: rounded sizes up to 1 MiB use the <em>small pool</em>, larger ones the <em>large pool</em>. The two pools never share segments.</li><li>On a pool miss, <strong>choose a segment size</strong> for cudaMalloc: 2 MiB for small requests, 20 MiB for requests under 10 MiB, otherwise the request rounded up to a multiple of 2 MiB.</li></ol>
+<p>Several of these numbers can be changed with allocator options, which you set as comma-separated <code>option:value</code> pairs in the <code>PYTORCH_ALLOC_CONF</code> environment variable. Its older name, <code>PYTORCH_CUDA_ALLOC_CONF</code>, is kept as an alias for backward compatibility and is still the name PyTorch's out-of-memory message prints.</p>
+<figure><pre><code class="language-latex">r(s) = \max\!\left(512,\; 512\left\lceil \tfrac{s}{512} \right\rceil\right)</code></pre><figcaption>Default rounding of a request of s bytes. Rounding to a common grain means blocks freed by one tensor fit later tensors of nearly the same size.</figcaption></figure>
+<figure><pre><code class="language-latex">\text{segment}(r) = \begin{cases} 2\ \text{MiB} &amp; r \le 1\ \text{MiB} \\ 20\ \text{MiB} &amp; 1\ \text{MiB} &lt; r &lt; 10\ \text{MiB} \\ 2\ \text{MiB} \cdot \lceil r / 2\ \text{MiB} \rceil &amp; r \ge 10\ \text{MiB} \end{cases}</code></pre><figcaption>Segment size requested from cudaMalloc on a miss. The 20 MiB value is the default of the large_segment_size_mb option.</figcaption></figure>
+<figure><p><strong>Animation: Tracing four requests through the sizing rules</strong></p><ol><li>size = 4 bytes. round_size returns 512 (the 512-byte minimum).</li><li>512 bytes is at most 1 MiB, so it goes to the small pool. If no cached block fits, a new segment of 2 MiB is requested from cudaMalloc.</li><li>size = 1,048,577 bytes. round_size returns 1,049,088 (next multiple of 512).</li><li>1,049,088 bytes is more than 1 MiB, so it goes to the large pool. If no cached block fits, a new segment of 20 MiB is requested from cudaMalloc.</li><li>size = 3,145,728 bytes. round_size returns 3,145,728 (next multiple of 512).</li><li>3,145,728 bytes is more than 1 MiB, so it goes to the large pool. If no cached block fits, a new segment of 20 MiB is requested from cudaMalloc.</li><li>size = 25,000,000 bytes. round_size returns 25,000,448 (next multiple of 512).</li><li>25,000,448 bytes is more than 1 MiB, so it goes to the large pool. If no cached block fits, a new segment of 24 MiB is requested from cudaMalloc.</li></ol></figure>
+<p>Why these choices? Small tensors are numerous, so packing them into shared 2 MiB segments avoids one driver call each: a 2 MiB segment holds 4096 blocks of 512 bytes. Medium tensors (1 to 10 MiB) share 20 MiB segments for the same reason. Tensors of 10 MiB or more get a segment of their own size rounded up to 2 MiB.</p>
+<p>The source comment summarizes it: small requests are packed into 2 MB buffers, and requests between 1 MB and 10 MB allocate and split a 20 MB block. The comment says MB, but the constants are 2 x 1,048,576 and 20 x 1,048,576 bytes, so it means MiB.</p>
+<section><p><strong>Predict:</strong> A 3 MiB tensor is the very first allocation in a fresh process. How much does memory_reserved() report right after it?</p><details><summary>Answer</summary><p><strong>20 MiB.</strong> 3 MiB is above the 1 MiB small-pool limit and below 10 MiB, so the miss triggers a 20 MiB segment. The tensor takes a 3 MiB block and the 17 MiB remainder stays free in the large pool, ready for the next medium tensor.</p></details></section>
+<p>The 512-byte grain works well for small sizes but can hurt for big tensors whose sizes differ slightly, for example batch-dependent shapes: each lands in a block of its own exact size and they rarely reuse each other's blocks. The option <code>roundup_power2_divisions</code> rounds such sizes to one of N evenly spaced points between two powers of two. With 4 divisions, the points between 1024 and 2048 MiB are 1024, 1280, 1536 and 1792, so a 1200 MiB request becomes 1280 MiB. The PyTorch docs use the same arithmetic on the number 1200.</p>
+<aside><strong>Tip:</strong> <p>In the source, power-of-two rounding applies only when the size is larger than 512 times the number of divisions, and the per-interval settings span sizes from 1 MiB to 64 GiB. For tiny sizes the 512-byte rule still wins.</p></aside>
+<aside><strong>Key:</strong> <p>Every request is rounded to 512 bytes, routed by size (at most 1 MiB small, otherwise large), and served from a block in that pool. Only a miss touches the driver, with a 2 MiB, 20 MiB or rounded-to-2-MiB segment.</p></aside>
+<section><p><strong>Quiz:</strong> Which request goes to the large pool?</p><ol type="A"><li>1,048,577 bytes</li><li>1,048,576 bytes (exactly 1 MiB)</li><li>4 bytes</li><li>524,288 bytes</li></ol><details><summary>Answer</summary><p><strong>1,048,577 bytes</strong>. 1,048,577 rounds up to 1,049,088 bytes, which is above the 1 MiB small-pool limit. Exactly 1 MiB rounds to itself and is still at most 1 MiB, so it stays small.</p></details></section>
+<section><p><strong>Quiz:</strong> Why does a 25,000,000-byte request get a 24 MiB segment instead of a 20 MiB one?</p><ol type="A"><li>Because 20 MiB segments are only for the small pool</li><li>Because large segments are always powers of two</li><li>Because cudaMalloc rounds every allocation to 8 MiB</li><li>Because the rounded size (about 23.8 MiB) is at least 10 MiB, so the segment is the size rounded up to a multiple of 2 MiB</li></ol><details><summary>Answer</summary><p><strong>Because the rounded size (about 23.8 MiB) is at least 10 MiB, so the segment is the size rounded up to a multiple of 2 MiB</strong>. 25,000,000 bytes rounds to 25,000,448 bytes, about 23.84 MiB. At 10 MiB or more the allocator asks for a segment rounded up to 2 MiB: 24 MiB. 20 MiB shared segments are only for 1 to 10 MiB requests.</p></details></section></article>
+<article id="lesson-3"><h2>Lesson 3: Best fit, splitting and merging inside segments</h2>
+<p>Inside a pool, free blocks are kept in a sorted set ordered by stream, then size, with ties broken by allocation order and address. To serve a request, the allocator takes the first block that is at least as large: the <strong>smallest block that fits</strong>, called <strong>best fit</strong>. If that block is bigger than needed, it may <strong>split</strong> it: the front becomes the tensor's block and the rest goes back to the pool as a free block. Each block keeps pointers to its neighbors in the same segment, so on free the allocator can <strong>merge</strong> (coalesce) it with free neighbors. It is the free-list design from the allocators course, applied to device memory that the CPU never touches.</p>
+<p>Two split rules matter for the trace below:</p>
+<ul><li><strong>Small pool:</strong> split if at least 512 bytes would remain.</li><li><strong>Large pool:</strong> split only if <em>more than 1 MiB</em> would remain (and the request is below <code>max_split_size_mb</code>, an optional size limit in MiB that is unlimited by default and explained below). A smaller leftover stays attached to the tensor's block as internal waste.</li></ul>
+<p>The figure replays a trace of nine operations on one stream, in MiB, simulated with these rules. Each cell is 1 MiB.</p>
+<figure><p><strong>Animation: A best-fit trace with splits, waste, a new segment and a merge</strong></p><ol><li>malloc A = 4 MiB. The large pool is empty, so the allocator calls cudaMalloc for a 20 MiB segment (requests under 10 MiB get 20 MiB), then splits it: A takes 4 MiB and a 16 MiB free block stays in the pool.</li><li>malloc B = 6 MiB. Best fit is the only free block (16 MiB). The remainder 10 MiB is more than 1 MiB, so the block is split again. No driver call this time.</li><li>malloc C = 5 MiB. Same story: split the 10 MiB block into C and a 5 MiB remainder.</li><li>malloc D = 4 MiB. The best fit is the 5 MiB block, but the remainder would be only 1 MiB, and large-pool blocks split only when more than 1 MiB is left. D gets all 5 MiB; the red cell is internal waste.</li><li>free A. Its block returns to the pool. Its neighbor B is still in use, so there is nothing to merge with: a 4 MiB hole.</li><li>free C. Another hole, 5 MiB, between B and D. The segment now has 9 MiB free, but the largest hole is only 5 MiB. Fragmentation = 1 - 5/9 = 0.444.</li><li>malloc E = 7 MiB. No free block is 7 MiB or larger, even though 9 MiB is free in segment 1. The allocator must cudaMalloc a second 20 MiB segment. Reserved memory doubles to 40 MiB.</li><li>free B. Now B's freed block has free neighbors on both sides, so the allocator merges A's hole, B and C's hole into one 15 MiB block. Coalescing undid the fragmentation in segment 1.</li><li>malloc F = 14 MiB. The 13 MiB tail of segment 2 is too small, so best fit is the merged 15 MiB block. The leftover would be 1 MiB (not more than 1 MiB), so F takes all 15 MiB.</li></ol></figure>
+<figure><pre><code class="language-latex">F = 1 - \frac{\text{largest free block}}{\text{total free in segments}}</code></pre><figcaption>A simple external fragmentation measure: 0 when all free memory is one block, close to 1 when it is scattered in small pieces.</figcaption></figure>
+<figure><p><strong>Animation: The same trace as numbers</strong></p><ol><li>After malloc A=4: reserved 20, allocated 4, requested 4, free 16, largest free block 16 MiB, fragmentation 0.0.</li><li>After malloc B=6: reserved 20, allocated 10, requested 10, free 10, largest free block 10 MiB, fragmentation 0.0.</li><li>After malloc C=5: reserved 20, allocated 15, requested 15, free 5, largest free block 5 MiB, fragmentation 0.0.</li><li>After malloc D=4: reserved 20, allocated 20, requested 19, free 0, largest free block 0 MiB, fragmentation 0.0.</li><li>After free A: reserved 20, allocated 16, requested 15, free 4, largest free block 4 MiB, fragmentation 0.0.</li><li>After free C: reserved 20, allocated 11, requested 10, free 9, largest free block 5 MiB, fragmentation 0.444.</li><li>After malloc E=7: reserved 40, allocated 18, requested 17, free 22, largest free block 13 MiB, fragmentation 0.409.</li><li>After free B: reserved 40, allocated 12, requested 11, free 28, largest free block 15 MiB, fragmentation 0.464.</li><li>After malloc F=14: reserved 40, allocated 27, requested 25, free 13, largest free block 13 MiB, fragmentation 0.0.</li></ol></figure>
+<p>Notice three different gaps. <strong>Requested vs allocated</strong> (25 vs 27 MiB at the end) is internal waste from rounding and unsplit leftovers. <strong>Allocated vs reserved</strong> is cached free memory. And <strong>free vs largest free block</strong> is external fragmentation: after step 6, 9 MiB were free but no 7 MiB request fit, so a new segment was reserved. PyTorch exposes these as <code>requested_bytes</code>, <code>allocated_bytes</code> and <code>reserved_bytes</code> in <code>torch.cuda.memory_stats()</code>, plus <code>inactive_split_bytes</code>, the free memory sitting inside split segments.</p>
+<section><p><strong>Predict:</strong> Why does the allocator refuse to split a large block when only 1 MiB or less would remain?</p><details><summary>Answer</summary><p>A sliver of 1 MiB or less would sit in the <strong>large</strong> pool, which only serves requests above 1 MiB, so it could only ever be used after merging with a neighbor. Giving it to the tensor instead keeps the pool free of tiny unusable blocks. The cost is internal waste, as with D (4 MiB requested, 5 MiB block).</p></details></section>
+<p>Free memory trapped in split segments is the classic cause of the confusing message &quot;tried to allocate X; Y reserved but unallocated&quot;. The allocator's out-of-memory (OOM) path is a chain: search the pool, then cudaMalloc, then (only if <code>max_split_size_mb</code> is set) release cached oversize blocks and retry, then free <strong>all unsplit cached segments</strong> and retry. In the source, the first release step is <code>release_available_cached_blocks</code> and the last is <code>release_cached_blocks</code>, which waits for outstanding events and then calls cudaFree, so it stalls the GPU. Neither runs during graph capture. Segments that contain even one live block cannot be released, so their holes do not help.</p>
+<p><code>max_split_size_mb</code> tackles this: blocks of at least that size are never split, so huge cached blocks are not chopped into pieces that strand memory. To still allow reuse, an oversize cached block may serve a request somewhat smaller than itself, up to <code>max_non_split_rounding_mb</code> larger (20 MB by default). The docs call <code>max_split_size_mb</code> a last resort for workloads that abort with OOM while showing many inactive split blocks, with a performance cost from zero to substantial.</p>
+<aside><strong>Warn:</strong> <p>Misconception: &quot;OOM with lots of reserved memory means a leak.&quot; Often it is fragmentation: the free memory exists but in holes smaller than the request, inside segments that cannot be released because a live tensor still occupies part of them.</p></aside>
+<aside><strong>Key:</strong> <p>Best fit plus split plus merge keeps reuse high, but a free hole only helps if it is big enough. Watch the gap between total free and the largest free block, not just the totals.</p></aside>
+<section><p><strong>Quiz:</strong> After step 6 of the trace, a 7 MiB request arrives with 9 MiB free in segment 1. Why does it trigger a new cudaMalloc?</p><ol type="A"><li>The 7 MiB request belongs in the small pool</li><li>The allocator never reuses a segment after a free</li><li>The free memory is two holes of 4 and 5 MiB; no single block is 7 MiB or larger</li><li>Segment 1 is reserved for tensors on another device</li></ol><details><summary>Answer</summary><p><strong>The free memory is two holes of 4 and 5 MiB; no single block is 7 MiB or larger</strong>. Blocks must be contiguous. The holes left by A (4 MiB) and C (5 MiB) are separated by live B, so best fit finds nothing of size 7 or more and a new 20 MiB segment is reserved.</p></details></section>
+<section><p><strong>Quiz:</strong> In the final state, memory_allocated() reports 27 MiB but tensors requested only 25 MiB. Where did the 2 extra MiB go?</p><ol type="A"><li>Two unsplit leftovers of 1 MiB each, attached to D and F</li><li>Event bookkeeping for streams</li><li>The rounding of 7 MiB up to 8 MiB</li><li>Metadata headers stored in device memory</li></ol><details><summary>Answer</summary><p><strong>Two unsplit leftovers of 1 MiB each, attached to D and F</strong>. D asked for 4 MiB and got a 5 MiB block; F asked for 14 MiB and got 15 MiB. In both cases the remainder (1 MiB) was not more than 1 MiB, so the large pool refused to split. allocated_bytes counts whole blocks; requested_bytes counts what tensors asked for.</p></details></section></article>
+<article id="lesson-4"><h2>Lesson 4: Streams: when a freed block is safe to reuse</h2>
+<p>A freed block may still be in use on the GPU. The CPU frees a tensor as soon as Python drops it, but kernels that read it may still be queued. Why is reusing that block right away safe at all?</p>
+<p>Because PyTorch associates every block with the <strong>stream</strong> it was allocated on and only reuses it for requests on the <strong>same</strong> stream. Work in one stream runs in order, so any kernel that later uses the reused block is queued <em>behind</em> the kernels that used the old tensor. The stream order does the synchronization for free. That is why the free pools are sorted by stream first: a search never returns a block from another stream.</p>
+<p>The danger is cross-stream use. If a tensor allocated on stream s0 is read by a kernel on side stream s1, freeing it lets s0 hand the block to a new tensor while s1's kernel may still be reading it. The fix is <code>tensor.record_stream(s1)</code>, which tells the allocator that stream s1 also uses this tensor's block. A CUDA <strong>event</strong> is a marker placed into a stream: it completes once all work queued on that stream before it has finished, and the CPU can check it without waiting. On free, the allocator records an event on every stream in the block's use set (the streams named by record_stream) and parks the block. Before later allocations it queries those events, and only when all have completed does the block return to its pool.</p>
+<figure><p><strong>Animation: record_stream delays reuse until the side stream is done</strong></p><ol><li>A is allocated on s0, the current stream, so its block belongs to s0's part of the pool.</li><li>A kernel reading A is launched on side stream s1. record_stream tells the allocator that s1 also uses A's block.</li><li>Python drops A. Since A was used on another stream, the allocator does not free the block yet; it records an event on s1 marking the end of s1's queued work.</li><li>A new allocation on s0 arrives. The allocator polls the event; sum(A) has not finished, so A's block is not eligible and another block is used.</li><li>Later the event has completed. The block is merged back into s0's pool and can be reused safely. No device-wide synchronization was ever needed.</li></ol></figure>
+<aside><strong>Warn:</strong> <p>Forgetting record_stream and its alternative, calling s0.wait_stream(s1) before the free (which makes all later work on s0 wait for the work already queued on s1), is a silent data race, not a crash: the new tensor's kernel on s0 may overwrite memory that s1 is still reading. The PyTorch docs note the synchronization is needed even when the side stream only writes.</p></aside>
+<section><p><strong>Quiz:</strong> Tensor A is allocated on s0, read by a kernel on s1, then deleted without record_stream. What can go wrong?</p><ol type="A"><li>Nothing; the allocator always waits for all streams before reuse</li><li>The allocator raises an error because A was used on two streams</li><li>The block leaks and is never reused</li><li>s0 can reuse A's block for a new tensor while s1's kernel is still reading it</li></ol><details><summary>Answer</summary><p><strong>s0 can reuse A's block for a new tensor while s1's kernel is still reading it</strong>. Without record_stream the allocator only knows about s0. Reuse on s0 is ordered after s0's work, but nothing orders it after s1's kernel, so the new tensor can overwrite data s1 is still using.</p></details></section>
+<p>NVIDIA built the same idea into the driver. Since CUDA 11.2, <code>cudaMallocAsync(&amp;p, size, stream)</code> and <code>cudaFreeAsync(p, stream)</code> are <strong>stream-ordered</strong>: the allocation becomes valid at that point in the stream and the free takes effect when the stream reaches it, without synchronizing the device. Memory comes from a <strong>memory pool</strong> (<code>cudaMemPool_t</code>); each device has a default pool. Freed memory can be reused immediately by later allocations on the same stream, and by any stream once the freeing stream has been synchronized with the CPU. Whether another stream may reuse it earlier is set by per-pool reuse policies, which lesson 5 walks through with two-stream examples.</p>
+<p>Pools hold on to freed physical memory only up to the <strong>release threshold</strong> (<code>cudaMemPoolAttrReleaseThreshold</code>). The NVIDIA blog notes the default is zero: on every stream, event or device synchronization, all unused pool memory goes back to the OS, and the next iteration's allocation pays the expensive path again. Setting the threshold high, for example <code>UINT64_MAX</code> (the largest 64-bit unsigned value, 2 to the 64 minus 1, which in effect means never release), keeps the memory cached; <code>cudaMemPoolTrimTo</code> shrinks the pool explicitly. PyTorch can use this allocator instead of its own via <code>PYTORCH_ALLOC_CONF=backend:cudaMallocAsync</code>; options such as <code>max_split_size_mb</code> are then ignored.</p>
+<figure><p><strong>Animation: Driver allocations in a loop that syncs every iteration</strong></p><ol><li>Simplified model: each iteration allocates the same buffers with cudaMallocAsync, frees them with cudaFreeAsync, then synchronizes the stream. Iteration 1: both pools must get memory from the OS once.</li><li>Iteration 2: with threshold 0, the sync released everything, so the pool must allocate again. With a high threshold, the cached memory is reused.</li><li>Iteration 3: the default pool has gone to the OS three times; the configured pool still once. Memory footprint is the tradeoff: the cached pool holds its memory between iterations.</li></ol></figure>
+<p><strong>RMM</strong>, the RAPIDS Memory Manager (RAPIDS is NVIDIA's open-source suite of GPU data science libraries), packages the same building blocks as composable <em>memory resources</em>: <code>cuda_memory_resource</code> (plain cudaMalloc), <code>cuda_async_memory_resource</code> (cudaMallocAsync pools), <code>pool_memory_resource</code> (a coalescing, best-fit pool suballocator, like PyTorch's), and <code>binning_memory_resource</code>, which routes size ranges to different upstream resources, often fixed-size bins for small sizes and a pool for large ones. One caution from RMM's docs applies to every suballocator: Compute Sanitizer, NVIDIA's tool for finding memory errors in CUDA programs, reports accesses outside an allocation, but a block carved from one big allocation sits inside a valid one, so running past its end is invisible. PyTorch offers <code>PYTORCH_NO_CUDA_MEMORY_CACHING=1</code>, which turns caching off so every tensor gets its own cudaMalloc, for the same reason.</p>
+<p>A worked composition shows which request goes where. RMM's binning resource keeps a map from bin size to resource. A request goes to the smallest bin at least as large as it, and anything larger than the largest bin goes straight to the binning resource's upstream. Bins built from a size range are <code>fixed_size_memory_resource</code>s, and each takes 128 blocks of its size from upstream when it is created, and 128 more whenever it runs out.</p>
+<p>In the code below, bins of 1 KiB to 256 KiB sit on a coalescing pool, which sits on the driver's cudaMallocAsync pool. The nine bins take 128 x (1 + 2 + ... + 256) KiB = 128 x 511 KiB = 65,408 KiB, about 63.9 MiB, from the pool up front. Tiny requests then cost a free-list pop with no search; big ones get best fit with splitting and merging.</p>
+<figure><pre><code># Not run (needs an NVIDIA GPU). API names from RMM's Python bindings.
+import rmm
+
+async_mr = rmm.mr.CudaAsyncMemoryResource()          # driver's stream-ordered pool
+pool = rmm.mr.PoolMemoryResource(async_mr, initial_pool_size=&quot;1GiB&quot;)
+binned = rmm.mr.BinningMemoryResource(pool, 10, 18)  # bins of 2^10 ... 2^18 bytes
+rmm.mr.set_current_device_resource(binned)
+
+# Where requests go:
+#   3,000 B   4 KiB bin   (smallest bin &gt;= request; 1,096 B internal waste)
+#   200 KiB   256 KiB bin
+#   300 KiB   pool        (larger than every bin: best fit, split, coalesce)
+#   64 MiB    pool        (carved from the 1 GiB it took from async_mr)</code></pre><figcaption>Three layers: fixed-size bins for small sizes, a coalescing pool for the rest, and cudaMallocAsync underneath. The bin choice is RMM's lower_bound lookup on bin sizes.</figcaption></figure>
+<aside><strong>Key:</strong> <p>Reusing a freed block on the same stream is safe without synchronization because stream order already serializes the old and new users. Cross-stream reuse needs events: record_stream in PyTorch, event dependencies in cudaMallocAsync pools.</p></aside>
+<section><p><strong>Quiz:</strong> An inference server uses cudaMallocAsync and calls cudaStreamSynchronize after every request. Allocation latency is high on every request. Which change targets the cause?</p><ol type="A"><li>Switch the frees to cudaFree</li><li>Allocate on a different stream for every request</li><li>Raise the pool's cudaMemPoolAttrReleaseThreshold so memory survives synchronization</li><li>Set max_split_size_mb in PYTORCH_ALLOC_CONF</li></ol><details><summary>Answer</summary><p><strong>Raise the pool's cudaMemPoolAttrReleaseThreshold so memory survives synchronization</strong>. With the default threshold of zero, each sync returns all unused pool memory to the OS, so the next request must allocate it again. A higher threshold keeps it cached. max_split_size_mb is ignored by the cudaMallocAsync backend.</p></details></section></article>
+<article id="lesson-5"><h2>Lesson 5: Graph capture and custom pools: private pools and MemPool</h2>
+<p>A CUDA graph is captured once (CUDA records the kernels launched on a stream instead of running them) and then replayed with one launch. Why that pays off is covered in the <em>CPU and GPU co-scheduling</em> course, which is not a prerequisite; this lesson needs only that much. One line from that story matters here. PyTorch's docs: &quot;A captured graph acts on the same virtual addresses every time it replays.&quot; If PyTorch freed that memory, a later replay could hit an illegal memory access; if it handed the memory to new tensors, the replay could corrupt their values.</p>
+<p>So the virtual addresses a graph uses must stay reserved for it across replays. The caching allocator detects that a capture is underway and serves the capture's allocations from a <strong>graph-private memory pool</strong>. The pool stays alive until its <code>CUDAGraph</code> object and all tensors created during capture go out of scope.</p>
+<p>Inside the private pool, allocation works as usual during capture: blocks are freed and reused, so the pool needs only the capture's high-water mark (peak), not the sum of everything it allocated. But the source comment adds the cost: the pool reserves that high-water mark away from the default pools for as long as the graph survives, whether it is idle or replaying.</p>
+<p>By default every capture gets its own private pool. That is safe, since no replay can touch another graph's memory, but it adds up. Take two graphs whose workloads each allocate two 1 GiB temporaries (a 2 GiB peak) and keep a 256 MiB output, simulated below with the rules of lessons 2 and 3.</p>
+<figure><p><strong>Animation: Two captured graphs sharing one private pool</strong></p><ol><li>Capture of g1, in its private pool. Each cell is 256 MiB. t1 and t2 are 1 GiB each, 10 MiB or more, so each gets its own cudaMalloc segment of exactly 1 GiB. Peak: 2 GiB.</li><li>Still in capture: free t1, then out1 (256 MiB) best-fits into S1 and splits it, since 768 MiB is left; then t2 is freed. g1 now holds 2 GiB that eager code can never use. Only out1 is live.</li><li>Capture g2 with pool=g1.pool(). Its t1 (1 GiB) reuses the free S2 with no cudaMalloc. Its t2 finds no free 1 GiB block (S1 has 768 MiB) and gets a new segment, S3.</li><li>g2 frees its t1, its out2 best-fits the 768 MiB block in S1, right after out1, and t2 is freed. Shared pool: 3 GiB reserved. Two private pools would hold 4 GiB.</li><li>Replay in the wrong order: g2, then g1. g1's replay writes its t1 across all of S1, where g2 put out2, so out2 is overwritten before anyone reads it. Replaying g1 then g2, the capture order, is safe.</li></ol></figure>
+<figure><p><strong>Animation: Reserved memory held by two captured graphs</strong></p><ol><li>Simulated with lesson 2 and 3 rules, not measured. After capturing g1: both setups hold its 2,048 MiB high-water mark.</li><li>After capturing g2: separate pools hold 4,096 MiB; the shared pool 3,072 MiB, because g2 reused the segment g1 had freed. Not 2,048: g1's live output still splits S1.</li></ol></figure>
+<figure><pre><code># Not run (needs an NVIDIA GPU). Pattern from PyTorch's CUDA semantics notes.
+g1 = torch.cuda.CUDAGraph()
+g2 = torch.cuda.CUDAGraph()
+# (create static inputs for g1 and g2, run warmups of their workloads...)
+with torch.cuda.graph(g1):
+    static_out_1 = g1_workload(static_in_1)
+# hint: g2 may share g1's private pool
+with torch.cuda.graph(g2, pool=g1.pool()):
+    static_out_2 = g2_workload(static_in_2)
+
+static_in_1.copy_(real_data_1)
+static_in_2.copy_(real_data_2)
+g1.replay()          # always in capture order,
+g2.replay()          # never concurrently</code></pre><figcaption>The pool argument is a hint to use a particular private pool. torch.cuda.make_graphed_callables does the same when given a tuple of callables.</figcaption></figure>
+<aside><strong>Warn:</strong> <p>The docs' safety condition for sharing: the graphs are always replayed in the order they were captured and never concurrently. Graphs that do not depend on each other's outputs may also share, if they never run concurrently, but replaying one can clobber another's outputs unless you <code>clone()</code> them first. Inference servers that capture one graph per batch size rely on this; the docs name vLLM, an open-source LLM serving engine, as an example.</p></aside>
+<section><p><strong>Quiz:</strong> Three graphs were captured into one shared pool in the order g1, g2, g3. Each request runs exactly one of them, chosen by batch size, and results are copied out before the next request. Is the sharing safe?</p><ol type="A"><li>No, because sharing requires every replay to follow g1, g2, g3</li><li>No, because shared pools can only hold two graphs</li><li>Only if expandable_segments is enabled</li><li>Yes, as long as two graphs never run at the same time and each output is cloned or copied before another graph replays</li></ol><details><summary>Answer</summary><p><strong>Yes, as long as two graphs never run at the same time and each output is cloned or copied before another graph replays</strong>. The danger is one graph writing temporaries over memory where another graph left an output that is still needed. If replays never overlap and every output is copied out before the next replay, nothing still needed can be clobbered. The docs list this pattern for independent graphs and name inference servers with variable batch sizes.</p></details></section>
+<p>CUDA itself has the same problem when graphs allocate. A <code>cudaMallocAsync</code> or <code>cudaFreeAsync</code> call captured into a graph becomes a <strong>graph memory node</strong> (an allocation or free node). The CUDA Programming Guide: graph allocations have fixed virtual addresses over the life of the graph, while the driver may change the physical memory behind them. Allocations whose lifetimes do not overlap inside a graph may share physical memory, and different graphs may map the same physical pages at different virtual addresses (virtual aliasing) when they cannot run at the same time, for example when launched into the same stream.</p>
+<p>Mapping happens at launch, because the stream is unknown at instantiation; <code>cudaGraphUpload</code> does it ahead of time. Destroying a graph does not return its physical memory to the OS: <code>cudaDeviceGraphMemTrim</code> does, and <code>cudaGraphMemAttrReservedMemCurrent</code> reports how much the driver holds for graphs.</p>
+<p>Sometimes memory must come from a different system allocator than <code>cudaMalloc</code>. <code>torch.cuda.memory.CUDAPluggableAllocator</code> loads alloc and free functions from a shared library. <code>change_current_allocator</code> swaps the allocator for the whole program, and only before the first allocation; if the new one has no caching, you lose every benefit of lessons 1 to 4.</p>
+<p><code>torch.cuda.MemPool</code> scopes it instead. A MemPool built with a pluggable allocator, used inside <code>with torch.cuda.use_mem_pool(pool):</code>, sends that region's allocations to the pool, and the caching rules still apply. The docs show it: two 1 MiB tensors land in one 2 MiB segment, and a third needs a second segment, exactly the small-pool rule from lesson 2. The docs' main example uses NCCL, the NVIDIA Collective Communications Library, which runs collectives across GPUs such as all-reduce (summing a tensor over all of them); its <code>ncclMemAlloc</code> is the system allocator.</p>
+<figure><p><strong>Animation: One caching allocator, several pools</strong></p><ol><li>Every allocation goes through the same caching rules from lessons 2 and 3. What differs is which pool's free blocks it may use, and which function fills that pool on a miss.</li><li>During graph capture, the allocator serves requests from the graph's private pool. Its blocks are never handed to eager code while the graph and its tensors live.</li><li>Inside <code>with torch.cuda.use_mem_pool(pool)</code>, requests use the MemPool. On a miss it calls its own allocator, here ncclMemAlloc, but blocks are still split, cached and reused by the usual rules.</li></ol></figure>
+<figure><pre><code># Not run (needs NVIDIA GPUs with NCCL). Shortened from PyTorch's CUDA notes.
+import torch, torch.distributed as dist
+from torch.distributed.distributed_c10d import _get_default_group
+
+dist.init_process_group(backend=&quot;nccl&quot;)
+device = torch.device(&quot;cuda&quot;, torch.cuda.current_device())
+backend = _get_default_group()._get_backend(device)
+allocator = backend.mem_allocator          # ncclMemAlloc / ncclMemFree
+
+pool = torch.cuda.MemPool(allocator)       # options: use_on_oom, no_split
+with torch.cuda.use_mem_pool(pool):
+    tensor = torch.arange(1024 * 1024 * 2, device=device)
+
+backend.register_mem_pool(pool)            # ncclCommRegister on its buffers
+dist.all_reduce(tensor[0:4])               # zero-copy NVLS reduction
+
+del tensor, pool                           # last reference: memory returned</code></pre><figcaption>The docs' example: all-reduce buffers from ncclMemAlloc, registered with NCCL, so the collective can use NVLink Switch reductions.</figcaption></figure>
+<p>Why bother? Buffers from <code>ncclMemAlloc</code> that are registered with NCCL let an all-reduce use NVLink Switch reductions (NVLS: the reduction is done by the switch that connects the GPUs over NVLink, NVIDIA's GPU-to-GPU interconnect), which the docs say can reduce contention between overlapping compute and communication kernels. The docs also list the catches. A MemPool's memory goes back to the system only when no tensor and no context manager still references it and the pool object is deleted. A block that the caching allocator split may not meet NCCL's alignment rules, and then NCCL falls back to another algorithm. And <code>ncclMemAlloc</code> can use more memory than requested, because NVLS buffers must meet NVLink multicast alignment rules. <code>use_on_oom=True</code> lets the default allocator borrow a pool's cached memory as a last resort before raising an OOM.</p>
+<p>Back to the driver's pools from lesson 4. A pool reuses freed memory on the same stream at once, and on any stream after the freeing stream is synchronized with the CPU. Between those, three per-pool attributes decide whether another stream may reuse memory freed by <code>cudaFreeAsync</code> on stream A:</p>
+<ul><li><code>cudaMemPoolReuseFollowEventDependencies</code>: before getting more physical memory, follow dependencies set up with CUDA events.</li><li><code>cudaMemPoolReuseAllowOpportunistic</code>: reuse if the freeing stream has already executed past the free.</li><li><code>cudaMemPoolReuseAllowInternalDependencies</code>: if getting more memory from the OS fails, insert a dependency on the freeing stream and reuse.</li></ul>
+<p>All three are enabled by default, per the CUDA Runtime API reference; each is turned on or off with <code>cudaMemPoolSetAttribute</code>.</p>
+<figure><p><strong>Animation: Three reuse policies, one freed buffer</strong></p><ol><li>Illustrative time units. Setup for all three: stream A runs kernel K on buffer p, then cudaFreeAsync(p). The free takes effect when A reaches it, at time 8. Can stream B get p?</li><li>FollowEventDependencies: A records an event after the free and B waits on it. The driver sees the free is ordered before B's allocation and gives B the memory of p without asking the OS.</li><li>AllowOpportunistic: no event links the streams. B allocates at time 12; the driver sees A has passed its free and reuses p. Had B allocated at time 5 it would get fresh memory, so the result depends on timing.</li><li>AllowInternalDependencies: B allocates at time 2 while K runs, and the OS has no more memory. The driver makes B wait for A's free and reuses p: the allocation succeeds, but B is now serialized behind A.</li></ol></figure>
+<p>What each one risks, per the Programming Guide: opportunistic reuse &quot;introduces run to run variance in allocation patterns based on the interleaving of CPU and GPU execution&quot;, and internal dependency insertion &quot;can serialize work in unexpected and potentially non-deterministic ways&quot; when you would rather synchronize explicitly on allocation failure. Event-dependency reuse has neither problem, because the dependency is one you created. Disabling a policy only removes that early reuse: memory still becomes reusable from any stream after a synchronization.</p>
+<aside><strong>Key:</strong> <p>A captured graph pins addresses, so its memory lives in a private pool until the graph dies. Sharing a pool between graphs is safe only when replays never overlap and no graph overwrites an output still needed: replay in capture order, or copy outputs out first. MemPool lets a code region use a different system allocator while keeping the caching rules.</p></aside>
+<section><p><strong>Quiz:</strong> A team wants a multi-stream cudaMallocAsync program to reuse freed memory in the same pattern on every run, for debugging. Which pool setting fits?</p><ol type="A"><li>Raise cudaMemPoolAttrReleaseThreshold to UINT64_MAX</li><li>Disable cudaMemPoolReuseAllowOpportunistic (and internal dependencies), keeping only event-based reuse</li><li>Enable cudaMemPoolReuseAllowInternalDependencies so allocations never fail</li><li>Call cudaDeviceGraphMemTrim after every iteration</li></ol><details><summary>Answer</summary><p><strong>Disable cudaMemPoolReuseAllowOpportunistic (and internal dependencies), keeping only event-based reuse</strong>. Opportunistic reuse depends on how far a stream has run when another stream allocates, which varies with timing; the guide names it as a source of run to run variance. Internal dependencies can also add non-deterministic serialization. Event-based reuse follows dependencies the program made. The release threshold and graph trimming do not affect cross-stream reuse decisions.</p></details></section></article>
+<article id="lesson-6"><h2>Lesson 6: Expandable segments: growing one segment with virtual memory</h2>
+<p>Fixed segments have a structural weakness. Once cudaMalloc returns a segment, its size is frozen. PyTorch's docs describe the failure: a model runs at batch size N and builds segments sized for N; then a batch of N + 1 needs slightly larger tensors. Some fit into the old segments, imperfectly, leaving unusable slivers at the end; the rest need new segments. In a model 50+ layers deep the pattern repeats 50+ times.</p>
+<p>The toy below, simulated with the rules from lessons 2 and 3, shows it on a GPU with 120 MiB available. Each cell is 2 MiB.</p>
+<figure><p><strong>Animation: Fixed segments: free memory exists, yet the allocation fails</strong></p><ol><li>Iteration 1 (batch 8): three 24 MiB activations. Each is 10 MiB or more, so each gets its own cudaMalloc segment of exactly 24 MiB. Reserved 72 of the toy GPU's 120 MiB; 48 MiB stays unreserved.</li><li>End of iteration 1: all three tensors are freed. The segments stay cached in the large pool as three free 24 MiB blocks. Reserved is still 72 MiB.</li><li>Iteration 2 (batch 9) first allocates three 22 MiB tensors. Each lands in a cached 24 MiB block; the 2 MiB remainder is more than 1 MiB, so the block is split. Three 2 MiB slivers appear.</li><li>Then a 26 MiB tensor Y1. No cached block is big enough, so cudaMalloc gives a new 26 MiB segment. Reserved 98 MiB, unreserved 22 MiB.</li><li>Y2 needs 26 MiB. cudaMalloc fails (22 MiB unreserved). Freeing cached segments does not help: every cached block lives in a split segment. 28 MiB is free in total, yet the result is out of memory.</li></ol></figure>
+<section><p><strong>Predict:</strong> At the OOM, there are 6 MiB of slivers plus 22 MiB unreserved: 28 MiB free for a 26 MiB request. What would let the allocator use it?</p><details><summary>Answer</summary><p>Physically, the slivers and the unreserved memory are just pages on the same GPU. They are unusable only because each <strong>segment is one fixed range of virtual addresses</strong> given by cudaMalloc. If the allocator could map new physical memory right after the end of an existing range, a growing allocation would stay contiguous and the slivers would never form. That is what CUDA's virtual memory management API allows.</p></details></section>
+<p>Since CUDA 10.2 the driver exposes the steps that cudaMalloc bundles together, much like <code>mmap</code> does on the CPU:</p>
+<ol><li><code>cuMemAddressReserve</code>: reserve a range of virtual addresses (no memory yet).</li><li><code>cuMemCreate</code>: allocate a physical memory chunk, sized to a multiple of the granularity from <code>cuMemGetAllocationGranularity</code> (the smallest size and alignment the driver can map for that kind of memory, queried at run time).</li><li><code>cuMemMap</code>: map that chunk at an offset in the reserved range.</li><li><code>cuMemSetAccess</code>: grant devices read/write access to the mapped range.</li></ol>
+<p>Unmapping (<code>cuMemUnmap</code>) and <code>cuMemRelease</code> undo it. NVIDIA's blog uses this to grow a vector in place without copying.</p>
+<figure><pre><code>// grow a reserved range by one physical chunk (error checks omitted)
+CUmemGenericAllocationHandle h;
+cuMemCreate(&amp;h, chunk, &amp;prop, 0);            // physical memory
+cuMemMap(base + mapped, chunk, 0, h, 0);      // place it after the mapped part
+CUmemAccessDesc acc = {};
+acc.location = prop.location;
+acc.flags = CU_MEM_ACCESS_FLAGS_PROT_READWRITE;
+cuMemSetAccess(base + mapped, chunk, &amp;acc, 1);
+mapped += chunk;</code></pre><figcaption>The core of growing a segment. base was obtained once with cuMemAddressReserve; chunk is a multiple of the allocation granularity.</figcaption></figure>
+<p>With <code>PYTORCH_ALLOC_CONF=expandable_segments:True</code>, the allocator keeps one segment per stream (per pool) that grows on demand. It reserves address space for 1 1/8 of the GPU's total memory and maps physical memory in fixed chunks: 2 MiB for the small pool and the large segment size (20 MiB by default) for the large pool. Why more than the whole GPU? The source says the extra eighth &quot;allows for some cases where we have to unmap pages earlier in the segment to put them at the end&quot;. Reserving costs only address space, and the source notes there is 256 TiB of it (newer versions can shrink it per stream with <code>expandable_segments_reserve</code>). The source notes mapping is expensive and its cost grows with the number of chunks, hence the larger chunks for large tensors. When growing, it maps at the lowest address that fits, so freed pieces tend to merge back into one block.</p>
+<figure><p><strong>Animation: Expandable segment: the same workload fits</strong></p><ol><li>Iteration 1 with expandable_segments (VA = virtual address): one segment per stream. The three 24 MiB tensors tile from address 0 (72 MiB). Physical memory is mapped in 20 MiB chunks, so 4 chunks (80 MiB) are mapped; the rest is reserved address space only.</li><li>End of iteration 1: all freed. The mapped 80 MiB stays cached, and because the frees are adjacent they merge into one big free range instead of three separate segments.</li><li>Iteration 2: the three 22 MiB tensors tile from the lowest address, ending at 66 MiB. No 2 MiB slivers: the space after M3 is contiguous with the rest of the segment.</li><li>Y1 (26 MiB) goes at 66 to 92 MiB. The segment grows by mapping one more 20 MiB chunk (cuMemCreate plus cuMemMap) at its end: 100 MiB mapped.</li><li>Y2 (26 MiB) goes at 92 to 118 MiB after mapping a sixth chunk: 120 MiB mapped, 118 MiB live. The same workload that hit OOM with fixed segments now fits.</li></ol></figure>
+<aside><strong>Tip:</strong> <p>Simplified: the real allocator keeps the usual best-fit search over blocks in the segment, can unmap fully free chunks on OOM and remap them elsewhere, and rounds sizes as in lesson 2. The figure keeps only the effect that matters: one contiguous, growable range.</p></aside>
+<p>The tradeoffs, per the docs and source: initial allocation is slightly slower, and mapping changes involve some synchronous work with the GPU. <code>cudaDeviceEnablePeerAccess</code>, the call that lets kernels on one GPU read and write another GPU's memory directly, does not cover memory mapped with cuMemMap, so the allocator maps peers itself.</p>
+<p>Cross-process sharing cannot use the usual CUDA IPC handle either, because that handle names one cudaMalloc allocation (lesson 1). The source's header comment still lists IPC as unsupported, but the current code shares an expandable segment on Linux by exporting its physical chunks as POSIX file descriptors (or fabric handles), and the environment variable <code>TORCH_CUDA_EXPANDABLE_SEGMENTS_IPC=0</code> turns that off. The option itself can be toggled at runtime with <code>torch.cuda.memory._set_allocator_settings</code>, so a program can turn it off around tensors that must be shared the usual way.</p>
+<aside><strong>Key:</strong> <p>Fixed segments freeze their size at cudaMalloc time, so shapes that drift leave slivers. Expandable segments separate virtual addresses from physical memory (reserve once, map chunks as needed), so the segment grows contiguously instead.</p></aside>
+<section><p><strong>Quiz:</strong> Which workload benefits most from expandable_segments?</p><ol type="A"><li>Batched inference where the batch size changes slightly between iterations</li><li>A model whose tensor shapes are identical every iteration</li><li>A job that only allocates 1 KiB tensors</li><li>A program that shares every CUDA tensor with worker processes via IPC</li></ol><details><summary>Answer</summary><p><strong>Batched inference where the batch size changes slightly between iterations</strong>. Fixed segments work well when sizes repeat exactly. Drifting batch sizes create slightly larger tensors that leave slivers in old segments. Small-only workloads already pack into 2 MiB segments, and a program that shares every tensor over IPC gains nothing from growable segments while needing their separate sharing path.</p></details></section>
+<section><p><strong>Quiz:</strong> In the fixed-segment toy, why could release_cached_blocks not rescue the Y2 allocation?</p><ol type="A"><li>Because release_cached_blocks only works on the small pool</li><li>Because the device was out of virtual address space</li><li>Because Y2 was on a different stream</li><li>Because all cached free memory was inside segments that also held live tensors, and only whole unsplit segments can be released</li></ol><details><summary>Answer</summary><p><strong>Because all cached free memory was inside segments that also held live tensors, and only whole unsplit segments can be released</strong>. cudaFree releases a whole segment. Segments 1 to 3 each held a live 22 MiB tensor next to a 2 MiB hole, so none could be returned. The 22 MiB of unreserved memory alone was too small.</p></details></section></article>
+<article id="lesson-7"><h2>Lesson 7: Planning memory ahead of time: lifetimes and static buffer offsets</h2>
+<p>Everything so far decides where a tensor goes at the moment it is created, without knowing what comes next. But when the whole graph of operations is known before it runs, as in an inference engine running a fixed model, allocation becomes an offline packing problem. Solve it once, then every run uses the same offsets in one preallocated block: no search, no splitting, no fragmentation at run time.</p>
+<p>Pisarchyk and Lee (Google, 2020) frame it with one record per intermediate tensor: its <strong>usage interval</strong> [first op, last op], the indices of the first and last operator that use it as input or output in execution order, plus its size. Their rule: no two tensors with intersecting usage intervals can share memory. Tensors whose intervals do not intersect may.</p>
+<p>A small example: seven intermediate tensors, T0 to T6, produced and consumed by ops 0 to 6. Most live for two ops, from the op that writes them to the op that reads them. T1 is a skip connection, written at op 1 and read again at op 4, like the residual input of a block. Sizes are in MiB, and all numbers below come from a script.</p>
+<figure><p><strong>Animation: Seven intermediate tensors and their lifetimes</strong></p><ol><li>Op i runs during [i, i+1). Each bar spans a tensor's usage interval, from the op that writes it to the last op that reads it. T1 is a skip connection: written at op 1, read again at op 4.</li><li>At op 1, T0, T1 and T2 are live: 32 + 8 + 48 = 88 MiB. At op 3, T1, T3 and T4: 8 + 40 + 56 = 104 MiB, the largest of any op. No plan can use less than 104 MiB.</li><li>T2 (ops 1 to 2) and T4 (ops 3 to 4) are never live at the same time, so they may occupy the same bytes. Finding many such pairs is the whole game.</li></ol></figure>
+<figure><pre><code class="language-latex">\text{naive} = \sum_t s_t, \qquad \text{lower bound} = \max_{\text{op}} \sum_{t \,:\, f_t \le \text{op} \le l_t} s_t</code></pre><figcaption>s_t is tensor t's size and [f_t, l_t] its usage interval. The paper calls the inner sum the op's breadth: everything in it must be in memory while that op runs.</figcaption></figure>
+<p>The paper's <strong>Greedy by Size for Offset Calculation</strong> places one large arena and gives each tensor an offset in it:</p>
+<ol><li>Sort tensors by size, largest first.</li><li>For each tensor, look only at already placed tensors whose intervals intersect its own, in offset order, and find the gaps between them.</li><li>Take the smallest gap that fits; if none fits, place it after the highest of those tensors.</li></ol>
+<p>Large tensors go first because they are the hardest to fit; small ones fill the gaps left over. Note that step 2 ignores tensors whose lifetimes are disjoint, which is exactly how memory gets reused.</p>
+<figure><p><strong>Animation: Greedy by size: packing 7 tensors into one arena</strong></p><ol><li>Each lane is one op; the axis is the offset in one arena, in MiB. Largest first: T4 (56 MiB, live at ops 3 to 4). Nothing is placed yet, so it goes at offset 0.</li><li>T2 (48 MiB, ops 1 to 2) never overlaps T4 in time, so it ignores T4 and takes offset 0 too: the same bytes, used at different times.</li><li>T3 (40 MiB, ops 2 to 3) overlaps T2 at op 2 and T4 at op 3. No gap below them fits, so it goes right after the highest of them: offset 56.</li><li>T0 (32 MiB, ops 0 to 1) overlaps only T2 (0 to 48). It goes at 48; T3 at 56 is irrelevant because their lifetimes are disjoint.</li><li>T5 (24 MiB, ops 4 to 5) overlaps only T4 (0 to 56), so it lands at 56, reusing bytes T3 and T0 used earlier.</li><li>T6 (16 MiB, ops 5 to 6) overlaps only T5 (56 to 80). The gap from 0 to 56 is the smallest that fits, so it takes offset 0.</li><li>Last and smallest, the skip connection T1 (8 MiB, ops 1 to 4) overlaps T0, T2, T3, T4 and T5; the first free spot is 96. Arena: 104 MiB, equal to the lower bound.</li></ol></figure>
+<figure><pre><code># Greedy by Size for Offset Calculation (Pisarchyk and Lee, Algorithm 3)
+tensors = [  # name, first op, last op, size in MiB
+    (&quot;T0&quot;, 0, 1, 32), (&quot;T1&quot;, 1, 4, 8), (&quot;T2&quot;, 1, 2, 48), (&quot;T3&quot;, 2, 3, 40),
+    (&quot;T4&quot;, 3, 4, 56), (&quot;T5&quot;, 4, 5, 24), (&quot;T6&quot;, 5, 6, 16)]
+
+def plan(tensors):
+    placed = []                                   # (offset, size, first, last)
+    offsets = {}
+    for name, f, l, size in sorted(tensors, key=lambda t: -t[3]):
+        prev, best, best_gap = 0, None, None
+        for off, sz, f2, l2 in sorted(placed):    # by offset
+            if max(f, f2) &lt;= min(l, l2):          # lifetimes overlap
+                gap = off - prev
+                if gap &gt;= size and (best_gap is None or gap &lt; best_gap):
+                    best, best_gap = prev, gap    # smallest gap that fits
+                prev = max(prev, off + sz)
+        offsets[name] = prev if best is None else best
+        placed.append((offsets[name], size, f, l))
+    return offsets, max(o + s for o, s, _, _ in placed)
+
+offsets, total = plan(tensors)
+naive = sum(t[3] for t in tensors)
+bound = max(sum(s for _, f, l, s in tensors if f &lt;= op &lt;= l) for op in range(7))
+print(&quot;offsets:&quot;, offsets)
+print(f&quot;naive {naive} MiB, plan {total} MiB, lower bound {bound} MiB&quot;)
+
+# Output (Python 3.15):
+# offsets: {'T4': 0, 'T2': 0, 'T3': 56, 'T0': 48, 'T5': 56, 'T6': 0, 'T1': 96}
+# naive 224 MiB, plan 104 MiB, lower bound 104 MiB</code></pre><figcaption>Algorithm 3 of the paper in Python, run on the example; the output is real.</figcaption></figure>
+<section><p><strong>Predict:</strong> Now let a dynamic allocator handle the same seven tensors as they appear, in program order: put each at the lowest free offset that fits, and free it after its last use. Will it also need 104 MiB?</p><details><summary>Answer</summary><p><strong>No: 184 MiB.</strong> T0 goes at 0, then the long-lived T1 at 32 and T2 at 40. When T0 dies, its 32 MiB hole is too small for T3 (40 MiB), so T3 goes on top at 88. When T2 dies, the holes are 0 to 32 and 40 to 88, both too small for T4 (56 MiB), so T4 goes to 128. The small T1 pins the middle. This is fragmentation caused by lifetimes, which the <em>Memory fragmentation</em> course treats in depth. The planner wins because it sees the future.</p></details></section>
+<figure><p><strong>Animation: Arena size for the same seven tensors</strong></p><ol><li>Giving every tensor its own memory costs the sum, 224 MiB. The lower bound, the largest set live at one op, is 104 MiB.</li><li>Online first fit in program order, lowest free offset, freeing each tensor after its last use: 184 MiB. The 8 MiB T1 lands at 32 between T0 and T2, so the holes they leave are too small for T3 and T4.</li><li>Greedy by size, which sees all lifetimes in advance: 104 MiB, the lower bound. Same tensors, same order of execution, 80 MiB less.</li></ol></figure>
+<p>The paper compares two ways to share. <strong>Shared Objects</strong> assigns each tensor to one of a few whole buffers, each sized for the largest tensor ever placed in it; it suits GPU textures, which must be used whole. <strong>Offset Calculation</strong> places tensors at offsets in one arena; it works for CPU memory and GPU buffers, but not for textures. A Shared Objects solution converts to an Offset one by laying the buffers end to end, but not the reverse. Here both reach 104 MiB (buffers of 56, 40 and 8 MiB).</p>
+<p>On real models, Greedy by Size for offsets reaches the lower bound on MobileNet v1 and v2, Inception v3, PoseNet and BlazeFace; for MobileNet v2 that is 5.742 MB against 26.313 MB naive. On DeepLab v3 it is 4.653 MB, within 8% of the 4.320 MB bound, and the paper recommends trying both Greedy by Size and Strip Packing Best-fit before the first inference. The authors thank the TensorFlow Lite team for adopting these strategies in its memory manager.</p>
+<p>The limits are the flip side of the gains. The plan needs every size known in advance; the paper says tensors with dynamically changing sizes need the algorithm rerun as sizes become known, and it applies the strategies to inference only, since training must keep intermediates alive for the backward pass. That is why training frameworks keep a runtime caching allocator, and why dynamic shapes fall back to one.</p>
+<p>Running a plan needs an API that lets you choose offsets. On Apple GPUs that is a placement heap (<code>MTLHeapType.placement</code>), which Apple's docs recommend &quot;when you need direct control over memory use and heap fragmentation&quot;. Lesson 9 runs this exact plan on one.</p>
+<aside><strong>Warn:</strong> <p>Misconception: &quot;memory sharing between tensors needs a smart runtime allocator.&quot; A runtime allocator can only react to the request in front of it. When lifetimes are known, an offline plan can reach the lower bound, as here, while a simple online first-fit policy on the same requests needed 77% more memory here (184 versus 104 MiB); how much an online allocator loses depends on the order and sizes.</p></aside>
+<aside><strong>Key:</strong> <p>Static planning turns allocation into packing rectangles of size x lifetime. The lower bound is the largest set of tensors live at one op; greedy by size often reaches it. It needs static shapes; a caching allocator does not.</p></aside>
+<section><p><strong>Quiz:</strong> A tensor U of 48 MiB has usage interval [2, 5] and is placed second. T, already at offset 0, is 64 MiB with interval [6, 8]. Where does greedy by size put U?</p><ol type="A"><li>At offset 0, because T's lifetime does not intersect U's</li><li>At offset 64, right after T</li><li>In a new arena, because 48 MiB does not fit in T's 64 MiB</li><li>At offset 16, to align U's end with T's end</li></ol><details><summary>Answer</summary><p><strong>At offset 0, because T's lifetime does not intersect U's</strong>. Only placed tensors whose usage intervals intersect the new one constrain it. [2, 5] and [6, 8] do not intersect, so U sees an empty arena and takes offset 0, reusing T's bytes at a different time.</p></details></section>
+<section><p><strong>Quiz:</strong> Why does the paper sort tensors by size, largest first?</p><ol type="A"><li>Because larger tensors are always live longer</li><li>Because the arena size must be a power of two</li><li>Because large tensors are hardest to place, while small ones can fill the gaps that remain</li><li>Because execution order puts the largest tensors first</li></ol><details><summary>Answer</summary><p><strong>Because large tensors are hardest to place, while small ones can fill the gaps that remain</strong>. Placing big rectangles first leaves small leftover gaps that later, smaller tensors fit into. Placing small tensors first can strand them in the middle, as T1 did for the online allocator, forcing big ones to the top.</p></details></section></article>
+<article id="lesson-8"><h2>Lesson 8: Equal-size blocks, and diagnosing an out-of-memory error</h2>
+<p>Variable sizes are the root of fragmentation. If every allocation is the same size, any free block fits any request, and external fragmentation disappears. LLM serving uses exactly this for the KV cache (the stored keys and values of earlier tokens): vLLM allocates one large chunk of device memory once, divides it into equal KV blocks of a fixed number of tokens (16 by default), and gives each request a block table that maps its logical blocks to physical ones, so a request's waste is bounded by its one partly filled last block. The block pool is a suballocator <em>on top of</em> whatever allocator provided the big chunk, like a slab cache sitting on pages. The mechanism, the kernel that reads through block tables, and the measured waste numbers belong to the <em>PagedAttention and prefix caching</em> and <em>LLM inference systems and KV-cache memory management</em> courses.</p>
+<section><p><strong>Quiz:</strong> Why does a pool of equal-size KV blocks have no external fragmentation?</p><ol type="A"><li>Because blocks are always allocated at adjacent addresses</li><li>Because the GPU defragments memory in the background</li><li>Because any free block can satisfy any request for a block, so free memory is never too scattered to use</li><li>Because each request's maximum length is reserved up front</li></ol><details><summary>Answer</summary><p><strong>Because any free block can satisfy any request for a block, so free memory is never too scattered to use</strong>. External fragmentation means free memory exists but not in a usable shape. With one block size and a block table for indirection, any free block is usable by any request, so all free blocks count.</p></details></section>
+<p>When a PyTorch job runs out of memory, measure before turning knobs. <code>torch.cuda.memory._record_memory_history()</code> starts recording every allocation and free with stack traces; <code>torch.cuda.memory._dump_snapshot(&quot;snap.pickle&quot;)</code> saves the history plus the current segments and blocks; dropping the file on <a href="https://pytorch.org/memory_viz">pytorch.org/memory_viz</a> shows an Active Memory Timeline of live tensors and an Allocator State History of each segment and how it is split. Pass <code>max_entries</code> to bound the history, since the default keeps every event. The snapshot only sees memory from PyTorch's allocator: NCCL's own internal buffers or raw cudaMalloc calls by other libraries are invisible to it (a MemPool like lesson 5's is tracked).</p>
+<figure><pre><code># Not run (needs an NVIDIA GPU). train_step is your own training step.
+import torch
+
+torch.cuda.memory._record_memory_history(max_entries=100_000)
+try:
+    for step in range(5):
+        train_step()
+finally:
+    torch.cuda.memory._dump_snapshot(&quot;snap.pickle&quot;)
+    torch.cuda.memory._record_memory_history(enabled=None)
+
+print(torch.cuda.memory_summary())  # allocated, reserved, inactive split</code></pre><figcaption>Record a few steps, dump a snapshot for memory_viz, then stop recording. memory_summary prints the same counters the trace lesson computed.</figcaption></figure>
+<p>Before any snapshot, read the out-of-memory error (OOM) message itself. By the time it is raised, the allocator has already searched its pools, called cudaMalloc, and freed every cached segment that held no live block, then retried. The source spells out what that leaves: the only memory still reserved but unallocated sits in segments split around a live block.</p>
+<p>Below is a worked case from the simulator in lesson 9, on a toy GPU of 6,912 MiB (6.75 GiB): 3,000 MiB of weights, and 16 layers that each keep two activations, of batch x 2 MiB and batch x 3 MiB, until the backward pass. One step runs at batch 40, the next at batch 47. The message and table are formatted with PyTorch's own templates (the OOM string in CUDACachingAllocator.cpp, <code>_format_size</code> from <code>memory_summary</code>) but filled with simulated numbers, not a real GPU.</p>
+<figure><pre><code>CUDA out of memory. Tried to allocate 142.00 MiB. GPU 0 has a total
+capacity of 6.75 GiB of which 122.00 MiB is free. Of the allocated memory
+6.48 GiB is allocated by PyTorch, and 156.00 MiB is reserved by PyTorch but
+unallocated. If reserved but unallocated memory is large try setting
+PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True to avoid fragmentation.
+
+        Metric         | Cur Usage  | Peak Usage |
+--------------------------------------
+ Allocated memory      |   6634 MiB |   6634 MiB |
+       from large pool |   6634 MiB |   6634 MiB |
+       from small pool |      0 MiB |      0 MiB |
+--------------------------------------
+ GPU reserved memory   |   6790 MiB |   6910 MiB |
+       from large pool |   6790 MiB |   6910 MiB |
+       from small pool |      0 MiB |      0 MiB |
+--------------------------------------
+ Non-releasable memory | 159744 KiB | 159744 KiB |
+       from large pool | 159744 KiB | 159744 KiB |
+       from small pool |      0 KiB |      0 KiB |</code></pre><figcaption>Simulated, not run on a GPU: the toy run's OOM message (process details omitted) and an excerpt of memory_summary rows (the real table also has Tot Alloc and Tot Freed columns and more metrics).</figcaption></figure>
+<section><p><strong>Predict:</strong> The job wants a 142 MiB segment. 122 MiB is free on the device and 156 MiB is reserved but unallocated, 278 MiB together. Is this a leak, a genuine peak, or fragmentation?</p><details><summary>Answer</summary><p><strong>Fragmentation.</strong> The free pieces add up to more than the request, yet none is big enough. Non-releasable memory (<code>inactive_split_bytes</code>) equals the whole 156 MiB of reserved-but-unallocated memory, so all of it is free blocks inside split segments. A snapshot shows six 26 MiB holes: batch-47 activations of 94 MiB landed in cached 120 MiB blocks from batch 40, and 120 minus 94 is more than 1 MiB, so each block was split. The largest free block is 26 MiB, far below 142.</p></details></section>
+<figure><p><strong>Animation: Three simulated OOMs on the same toy GPU, read by their numbers</strong></p><ol><li>Fragmentation (batch 40 then 47): 156 MiB reserved but unallocated plus 122 MiB free could hold the 142 MiB segment, but only in pieces. With expandable_segments the same run finishes: peak allocated 6,761 MiB, reserved 6,780 MiB.</li><li>Leak (every step keeps a 64 MiB tensor in a list): allocated at the end of each step climbs 3,064, 3,128, ..., 3,704 MiB instead of returning to the 3,000 MiB of weights. At the OOM nothing is cached: reserved equals allocated.</li><li>Genuine peak (batch 50 from a fresh start): the step needs 3,000 + 16 x (100 + 150) = 7,000 MiB on a 6,912 MiB GPU. Reserved equals allocated, nothing is stranded, and expandable segments fail too.</li></ol></figure>
+<p>Each case has a signature, and each has a different fix:</p>
+<ul><li><strong>Fragmentation:</strong> reserved but unallocated is large and equals non-releasable (inactive split) memory, and the request is no bigger than device-free memory plus that, but bigger than the largest free block. Fix the shape problem: <code>expandable_segments:True</code> first, <code>max_split_size_mb</code> as the documented last resort.</li><li><strong>Leak:</strong> allocated at the same point of every step keeps rising; at the OOM, reserved is close to allocated. No allocator option helps. Use the snapshot's stack traces on the blocks that survive between steps to find who holds them.</li><li><strong>Genuine peak:</strong> reserved is close to allocated and the step's live set really exceeds the GPU. Shrink the peak: a smaller batch, or keep fewer activations alive at once.</li></ul>
+<p><code>memory_summary</code> has no &quot;largest free block&quot; row; the snapshot has the blocks. The helper below computes it per pool from <code>torch.cuda.memory_snapshot()</code>.</p>
+<figure><pre><code># Not run (needs an NVIDIA GPU). Field names from the snapshot docs.
+import torch
+
+def free_space_report():
+    out = {}
+    for seg in torch.cuda.memory_snapshot():          # one dict per segment
+        pool = seg[&quot;segment_type&quot;]                    # &quot;small&quot; or &quot;large&quot;
+        r = out.setdefault(pool, {&quot;inactive&quot;: 0, &quot;largest&quot;: 0, &quot;split&quot;: 0})
+        split = len(seg[&quot;blocks&quot;]) &gt; 1
+        for b in seg[&quot;blocks&quot;]:
+            if b[&quot;state&quot;] == &quot;inactive&quot;:              # free for reuse
+                r[&quot;inactive&quot;] += b[&quot;size&quot;]
+                r[&quot;largest&quot;] = max(r[&quot;largest&quot;], b[&quot;size&quot;])
+                if split:
+                    r[&quot;split&quot;] += b[&quot;size&quot;]           # cannot be cudaFree'd
+    return {p: {k: v / 2**20 for k, v in r.items()} for p, r in out.items()}
+
+try:
+    train_step()
+except torch.OutOfMemoryError:
+    print(free_space_report())                        # MiB per pool
+    raise</code></pre><figcaption>Classify an OOM from inside the process: total inactive bytes, the largest single free block, and the part that sits in split segments, per pool.</figcaption></figure>
+<p>Two more cases the docs cover:</p>
+<ul><li><strong>Shapes vary slightly between steps:</strong> expandable segments, or <code>roundup_power2_divisions</code> (lesson 2) so nearby sizes share blocks.</li><li><strong>Latency spikes from the sync-and-free-all path in a server:</strong> <code>garbage_collection_threshold</code> (for example 0.8) reclaims old unused blocks earlier, before that path triggers, but only when a per-process limit is set with <code>torch.cuda.set_per_process_memory_fraction</code>: once usage passes 80% of that limit, the allocator frees the cached blocks that have gone unused longest.</li></ul>
+<p>A leak is often a reference cycle holding tensors; the snapshot's stack traces point to it.</p>
+<aside><strong>Tip:</strong> <p>How the garbage collector picks blocks, from the source: each cached block records how many free-block searches its pool had done when it was cached, and its age is the number of searches since. On a pool miss, before cudaMalloc, unsplit large-pool blocks at least as old as the average are freed, repeating until usage is under the threshold, without first synchronizing on outstanding events as the full release path does. The current source runs this only when a per-process memory limit is set.</p></aside>
+<aside><strong>Key:</strong> <p>All of these allocators are the same pattern at different layers: grab big memory rarely, carve it with your own rules, and choose block sizes that match the workload. Equal sizes kill external fragmentation; growable virtual ranges kill slivers; stream order makes reuse cheap.</p></aside>
+<section><p><strong>Quiz:</strong> A training job OOMs. memory_allocated is 30 GB, memory_reserved is 39 GB on a 40 GB GPU, and memory_summary shows 8 GB of inactive split blocks. What should you try first?</p><ol type="A"><li>Enable expandable_segments to avoid stranded slivers in fixed segments</li><li>Call empty_cache() before every step</li><li>Switch to a smaller block size for the KV cache</li><li>Lower garbage_collection_threshold to 0.1</li></ol><details><summary>Answer</summary><p><strong>Enable expandable_segments to avoid stranded slivers in fixed segments</strong>. 8 GB free inside split segments is fragmentation, which empty_cache cannot release because those segments hold live tensors. Expandable segments target exactly that; max_split_size_mb is the documented fallback.</p></details></section>
+<section><p><strong>Quiz:</strong> After every training step you print memory_allocated(): 3.1, 3.2, 3.3, 3.4 GiB, while memory_reserved() stays just above it. The job OOMs on step 40. Which change addresses the cause?</p><ol type="A"><li>Set expandable_segments:True so the slivers disappear</li><li>Find what keeps tensors alive between steps, using the snapshot's stack traces for blocks that survive each step</li><li>Call torch.cuda.empty_cache() at the end of every step</li><li>Raise max_split_size_mb so large blocks are not split</li></ol><details><summary>Answer</summary><p><strong>Find what keeps tensors alive between steps, using the snapshot's stack traces for blocks that survive each step</strong>. Allocated memory at the same point of each step should be flat. A steady climb with reserved close to allocated is a leak: live tensors, not stranded free space. Allocator options only rearrange free memory, and empty_cache releases only free segments. The snapshot records a stack trace for every live block.</p></details></section></article>
+<article id="lesson-9"><h2>Lesson 9: Build it: an allocator simulator, a Metal heap and a real snapshot</h2>
+<p>Rules stick when you run them. This lab has three parts. Part 1 runs anywhere: a Python simulator of the caching allocator from lessons 2 and 3 (512-byte rounding, small and large pools, 2 and 20 MiB segments, best fit, the split rule, merging, a free set per stream, the OOM retry), checked against the numbers this course already showed. Part 2 uses Metal, Apple's GPU programming interface, because a Metal heap is a real GPU suballocator you can inspect on a Mac laptop, and it reports the same quantities. Part 3 needs an NVIDIA GPU, for example a hosted notebook: record a real snapshot.</p>
+<p>The simulator is a model, not PyTorch: it keeps one free list instead of sorted sets, ignores events, max_split_size_mb and garbage collection, and treats an expandable segment as a block list that grows at its end (keeping the 1 MiB large-pool split rule there, where PyTorch splits down to 512 bytes).</p>
+<figure><pre><code># cachesim.py: a toy model of PyTorch's CUDA caching allocator
+import math
+MiB = 1024 * 1024
+
+def round_size(n):                      # 512-byte grain
+    return max(512, 512 * math.ceil(n / 512))
+
+def segment_size(r):                    # size asked of cudaMalloc on a miss
+    if r &lt;= MiB:
+        return 2 * MiB
+    if r &lt; 10 * MiB:
+        return 20 * MiB
+    return 2 * MiB * math.ceil(r / (2 * MiB))
+
+class Block:
+    def __init__(self, seg, size):
+        self.seg, self.size = seg, size
+        self.used, self.req = False, 0
+        self.prev = self.next = None
+
+class Segment:
+    def __init__(self, size, small, stream):
+        self.size, self.small, self.stream = size, small, stream
+        self.head = Block(self, size)
+
+    def blocks(self):
+        b = self.head
+        while b:
+            yield b
+            b = b.next
+
+class Allocator:
+    def __init__(self, capacity, expandable=False):
+        self.capacity, self.expandable = capacity, expandable
+        self.segments = []
+
+    def reserved(self):
+        return sum(s.size for s in self.segments)
+
+    def _blocks(self):
+        return [b for s in self.segments for b in s.blocks()]
+
+    def allocated(self):
+        return sum(b.size for b in self._blocks() if b.used)
+
+    def requested(self):
+        return sum(b.req for b in self._blocks() if b.used)
+
+    def free_blocks(self):
+        return [b for b in self._blocks() if not b.used]</code></pre><figcaption>cachesim.py, part 1: sizing rules and the data structures. A Segment is one cudaMalloc result; Blocks form a linked list inside it.</figcaption></figure>
+<figure><pre><code>    # ---- part 2: malloc = best fit, else a new or grown segment ----
+    def malloc(self, n, stream=0):
+        r = round_size(n)
+        small = r &lt;= MiB
+        fits = [b for b in self.free_blocks() if b.size &gt;= r
+                and b.seg.small == small and b.seg.stream == stream]
+        b = min(fits, key=lambda b: b.size) if fits else None
+        if b is None:
+            b = self._grow(r, small, stream) if self.expandable \
+                else self._new_segment(r, small, stream)
+        if b is None and not self.expandable:
+            self._release_unsplit()          # the OOM path's last resort
+            b = self._new_segment(r, small, stream)
+        if b is None:
+            raise MemoryError(f&quot;OOM on {r / MiB:.0f} MiB&quot;)
+        left = b.size - r                    # split rule per pool
+        if left &gt;= 512 if small else left &gt; MiB:
+            rest = Block(b.seg, left)
+            rest.prev, rest.next = b, b.next
+            if b.next:
+                b.next.prev = rest
+            b.next, b.size = rest, r
+        b.used, b.req = True, n
+        return b
+
+    def _new_segment(self, r, small, stream):
+        size = segment_size(r)
+        if self.reserved() + size &gt; self.capacity:
+            return None
+        seg = Segment(size, small, stream)
+        self.segments.append(seg)
+        return seg.head
+
+    def _release_unsplit(self):
+        self.segments = [s for s in self.segments
+                         if s.head.used or s.head.next]</code></pre><figcaption>Part 2, continuing the Allocator class: best fit within the same pool and stream, a new segment on a miss, the release-unsplit retry, and the split rule.</figcaption></figure>
+<figure><pre><code>    # ---- part 3: expandable segments and free with merge ----
+    def _grow(self, r, small, stream):
+        chunk = 2 * MiB if small else 20 * MiB
+        seg = next((s for s in self.segments
+                    if s.small == small and s.stream == stream), None)
+        if seg is None:
+            seg = Segment(0, small, stream)
+            seg.head.used = True             # placeholder, removed below
+            self.segments.append(seg)
+        tail = list(seg.blocks())[-1]
+        have = 0 if tail.used else tail.size
+        need = chunk * math.ceil((r - have) / chunk)
+        if self.reserved() + need &gt; self.capacity:
+            return None
+        if tail.used and tail.size == 0:     # first chunk of a new segment
+            tail.used = False
+        elif tail.used:
+            new = Block(seg, 0)
+            tail.next, new.prev, tail = new, tail, new
+        tail.size += need                    # map chunks at the end
+        seg.size += need
+        return tail
+
+    def free(self, b):
+        b.used, b.req = False, 0
+        if b.next and not b.next.used:       # merge with right neighbour
+            b.size += b.next.size
+            b.next = b.next.next
+            if b.next:
+                b.next.prev = b
+        if b.prev and not b.prev.used:       # merge with left neighbour
+            b.prev.size += b.size
+            b.prev.next = b.next
+            if b.next:
+                b.next.prev = b.prev</code></pre><figcaption>Part 3: expandable mode maps 2 or 20 MiB chunks at the end of one segment per pool and stream; free merges with free neighbours on both sides.</figcaption></figure>
+<figure><p><strong>Animation: Stepping the simulator through steps D and E of lesson 3</strong></p><ol><li>malloc D = 4 MiB. Rounded, it stays 4,194,304 bytes, which is above 1 MiB, so it searches the large pool of stream 0.</li><li>Free blocks at this point: only the 5 MiB tail of segment 1. It is the only candidate, so best fit returns it.</li><li>left = 1 MiB. The large pool splits only when more than 1 MiB would remain, so D keeps the whole 5 MiB block: 1 MiB of internal waste.</li><li>Later, after A and C are freed: malloc E = 7 MiB. The free blocks are 4 and 5 MiB, so fits is empty.</li><li>A miss: _new_segment asks for 20 MiB, because 7 MiB is between 1 and 10 MiB. Reserved goes from 20 to 40 MiB.</li><li>left = 13 MiB, more than 1 MiB, so the block is split: E gets 7 MiB and a 13 MiB free block goes back to the pool.</li></ol></figure>
+<figure><pre><code># replay.py: check the simulator against this course
+from cachesim import Allocator, MiB
+
+def stats(a):
+    free = [b.size for b in a.free_blocks()]
+    frag = 1 - max(free) / sum(free) if free else 0.0
+    return (a.reserved() // MiB, a.allocated() // MiB,
+            a.requested() // MiB, round(frag, 3))
+
+# Lesson 3: the nine-step best-fit trace (sizes in MiB)
+a = Allocator(capacity=80 * 1024 * MiB)
+A = a.malloc(4 * MiB); B = a.malloc(6 * MiB)
+C = a.malloc(5 * MiB); D = a.malloc(4 * MiB)
+a.free(A); a.free(C)
+assert stats(a) == (20, 11, 10, 0.444), stats(a)
+E = a.malloc(7 * MiB)
+assert stats(a) == (40, 18, 17, 0.409), stats(a)
+a.free(B); F = a.malloc(14 * MiB)
+assert stats(a) == (40, 27, 25, 0.0), stats(a)
+print(&quot;best-fit trace:&quot;, stats(a))
+
+# Lesson 6: batch N, then N + 1, on a 120 MiB toy GPU
+for expandable in (False, True):
+    a = Allocator(capacity=120 * MiB, expandable=expandable)
+    xs = [a.malloc(24 * MiB) for _ in range(3)]
+    for x in xs:
+        a.free(x)
+    ms = [a.malloc(22 * MiB) for _ in range(3)]
+    y1 = a.malloc(26 * MiB)
+    try:
+        y2 = a.malloc(26 * MiB)
+        result = &quot;fits&quot;
+    except MemoryError as e:
+        result = str(e)
+    free = sum(b.size for b in a.free_blocks()) // MiB
+    print(f&quot;expandable={expandable}: {result}, reserved&quot;
+          f&quot; {a.reserved() // MiB} MiB, free in segments {free} MiB&quot;)
+
+# Output (Python 3.15):
+# best-fit trace: (40, 27, 25, 0.0)
+# expandable=False: OOM on 26 MiB, reserved 98 MiB, free in segments 6 MiB
+# expandable=True: fits, reserved 120 MiB, free in segments 2 MiB</code></pre><figcaption>replay.py: the assertions are the numbers from lesson 3's bars, and the last two lines reproduce lesson 6's fixed and expandable toys. The output is real.</figcaption></figure>
+<p>Extensions worth doing: add <code>max_split_size_mb</code> (never split blocks at or above it) and rerun lesson 8's workload (allocate 3,000 MiB, then per layer batch x 2 and batch x 3 MiB, 16 layers, free in reverse; batch 40 then 47 on 6,912 MiB); add a second stream and check that a block freed on stream 0 is not reused by stream 1; add a <code>pool</code> field to model graph-private pools and reproduce the 3,072 versus 4,096 MiB of lesson 5.</p>
+<p>Part 2: a real GPU suballocator. In Metal, Apple's GPU programming interface, an <code>MTLHeap</code> is a memory pool from which you suballocate buffers. In an automatic heap Metal places each buffer; <code>usedSize</code> is the size of all resources in the heap, and <code>maxAvailableSize(alignment:)</code> is the largest resource you could allocate now, which Apple's docs say &quot;measures fragmentation within the heap&quot;. The program creates a 16 MiB heap, fills it with four 3 MiB buffers, and releases them out of order.</p>
+<figure><pre><code>// heap.swift (part 1): an automatic Metal heap. Build: swiftc -O heap.swift
+import Metal
+let dev = MTLCreateSystemDefaultDevice()!
+let KiB = 1024, MiB = 1024 * 1024
+let sa = dev.heapBufferSizeAndAlign(length: 3 * MiB, options: .storageModePrivate)
+print(&quot;3 MiB buffer in a heap: size \(sa.size), align \(sa.align)&quot;)
+
+let d = MTLHeapDescriptor()
+d.size = 16 * MiB
+d.storageMode = .private
+d.type = .automatic                         // Metal chooses each offset
+let heap = dev.makeHeap(descriptor: d)!
+func show(_ tag: String) {
+    print(tag.padding(toLength: 22, withPad: &quot; &quot;, startingAt: 0),
+          &quot;used \(heap.usedSize / KiB) KiB, heap \(heap.currentAllocatedSize / KiB) KiB,&quot;,
+          &quot;largest new buffer \(heap.maxAvailableSize(alignment: sa.align) / KiB) KiB&quot;)
+}
+show(&quot;empty&quot;)
+var bufs: [MTLBuffer?] = (0..&lt;4).map { _ in
+    heap.makeBuffer(length: 3 * MiB, options: .storageModePrivate) }
+show(&quot;4 x 3 MiB&quot;)
+bufs[1] = nil; bufs[3] = nil               // release two buffers
+show(&quot;released #1 and #3&quot;)
+bufs[2] = nil
+show(&quot;released #2&quot;)</code></pre><figcaption>A Swift host for Metal; the only GPU work is buffer allocation inside a 16 MiB heap.</figcaption></figure>
+<figure><pre><code>3 MiB buffer in a heap: size 3145728, align 256
+empty                  used 0 KiB, heap 16384 KiB, largest new buffer 16384 KiB
+4 x 3 MiB              used 12288 KiB, heap 16384 KiB, largest new buffer 4096 KiB
+released #1 and #3     used 6144 KiB, heap 16384 KiB, largest new buffer 7168 KiB
+released #2            used 3072 KiB, heap 16384 KiB, largest new buffer 13312 KiB</code></pre><figcaption>Output with Metal on macOS 26.7.1; two runs gave identical numbers.</figcaption></figure>
+<p>Read it as in lesson 3. With buffers #1 and #3 released, 10 MiB is free (16 minus 6 in use), but the largest new buffer is 7 MiB: #3's hole has merged with the 4 MiB tail, while #1's hole is cut off by #2. That is $F = 1 - 7/10 = 0.3$. Releasing #2 joins the holes into one 13 MiB range, so this allocator coalesces neighbours just as the CUDA one does.</p>
+<p>The second program runs lesson 7's plan on a placement heap, where the app picks every offset (in 64 KiB units, so the 104 MiB plan becomes a 6,656 KiB heap). The GPU addresses confirm T4, T2 and T6 share the same bytes, and Metal accepts overlapping placements without complaint: keeping lifetimes disjoint is the app's job. One observation: this placement heap reports <code>usedSize</code> 0.</p>
+<figure><pre><code>// heap.swift (part 2): the static plan from lesson 7 on a placement heap
+let u = 64 * KiB                                 // 1 plan MiB = 64 KiB here
+let plan: [(String, Int, Int)] = [(&quot;T4&quot;, 0, 56), (&quot;T2&quot;, 0, 48), (&quot;T3&quot;, 56, 40),
+    (&quot;T0&quot;, 48, 32), (&quot;T5&quot;, 56, 24), (&quot;T6&quot;, 0, 16), (&quot;T1&quot;, 96, 8)]
+let p = MTLHeapDescriptor()
+p.size = 104 * u
+p.storageMode = .private
+p.type = .placement                              // we choose each offset
+let ph = dev.makeHeap(descriptor: p)!
+var placed: [MTLBuffer] = []
+for (name, off, size) in plan {
+    let b = ph.makeBuffer(length: size * u, options: .storageModePrivate,
+                          offset: off * u)!
+    placed.append(b)
+    print(name, &quot;offset \(off * u / KiB) KiB, gpuAddress - first =&quot;,
+          &quot;\((b.gpuAddress - placed[0].gpuAddress) / UInt64(KiB)) KiB&quot;)
+}
+print(&quot;placement heap: size \(ph.size / KiB) KiB, used \(ph.usedSize / KiB) KiB&quot;)
+
+// Output (Metal, macOS 26.7.1):
+// T4 offset 0 KiB, gpuAddress - first = 0 KiB
+// T2 offset 0 KiB, gpuAddress - first = 0 KiB
+// T3 offset 3584 KiB, gpuAddress - first = 3584 KiB
+// T0 offset 3072 KiB, gpuAddress - first = 3072 KiB
+// T5 offset 3584 KiB, gpuAddress - first = 3584 KiB
+// T6 offset 0 KiB, gpuAddress - first = 0 KiB
+// T1 offset 6144 KiB, gpuAddress - first = 6144 KiB
+// placement heap: size 6656 KiB, used 0 KiB</code></pre><figcaption>The plan's offsets, used as-is. Output from a real run is in the comments.</figcaption></figure>
+<p>Frameworks on Apple silicon keep the same allocated-versus-cached split as PyTorch's CUDA allocator. In MLX, Apple's array framework for machine learning, <code>mx.get_active_memory()</code> is memory in use, <code>mx.get_cache_memory()</code> is memory &quot;not currently used that has not been returned to the system allocator&quot;, and <code>mx.set_cache_limit(0)</code> disables the cache. PyTorch's MPS backend reports <code>torch.mps.current_allocated_memory()</code>, which excludes its allocator's cached pools, against <code>torch.mps.driver_allocated_memory()</code>, which includes them, and offers <code>torch.mps.empty_cache()</code>. The code below follows those docs and was not run.</p>
+<figure><pre><code># Not run (needs MLX, and PyTorch with MPS).
+# The same allocated-versus-cached split on Apple silicon, from the docs.
+import mlx.core as mx
+a = mx.zeros((64, 1024, 1024)); mx.eval(a)       # 256 MiB of float32
+print(mx.get_active_memory(), mx.get_cache_memory())
+del a                                            # freed into MLX's cache
+print(mx.get_active_memory(), mx.get_cache_memory())
+mx.set_cache_limit(0)                            # 0 disables the cache
+mx.clear_cache()                                 # cache memory back to 0
+
+import torch
+x = torch.zeros(64, 1024, 1024, device=&quot;mps&quot;)
+print(torch.mps.current_allocated_memory(),      # tensors only
+      torch.mps.driver_allocated_memory())       # includes cached pools
+del x
+torch.mps.empty_cache()                          # release unoccupied cache</code></pre><figcaption>Not run. API names and meanings from the MLX memory management docs and PyTorch's torch.mps docs.</figcaption></figure>
+<p>Part 3, on an NVIDIA GPU: record the allocator's history while batch sizes drift, dump a snapshot and open it at pytorch.org/memory_viz. In the Allocator State History, select the last event and look for segments where a live block sits next to an inactive one: those are the split segments that <code>inactive_split_bytes</code> counts. Then restart with <code>expandable_segments:True</code> and compare <code>memory_reserved()</code> and <code>inactive_split_bytes</code>. Lesson 8's <code>free_space_report()</code> gives the same answer from inside the process.</p>
+<figure><pre><code># Not run; for a hosted notebook with an NVIDIA GPU.
+import torch
+torch.cuda.memory._record_memory_history(max_entries=100_000)
+for bs in (40, 47, 40, 47):                      # drifting batch sizes
+    x = torch.randn(bs, 4096, 1024, device=&quot;cuda&quot;)
+    loss = model(x).sum(); loss.backward()
+    print(bs, torch.cuda.memory_allocated() &gt;&gt; 20,
+          torch.cuda.memory_reserved() &gt;&gt; 20,
+          torch.cuda.memory_stats()[&quot;inactive_split_bytes.all.current&quot;] &gt;&gt; 20)
+torch.cuda.memory._dump_snapshot(&quot;fixed.pickle&quot;)  # open in pytorch.org/memory_viz
+torch.cuda.memory._record_memory_history(enabled=None)
+# Then restart the kernel with, before importing torch:
+#   os.environ[&quot;PYTORCH_ALLOC_CONF&quot;] = &quot;expandable_segments:True&quot;
+# rerun, and compare memory_reserved and inactive_split_bytes.</code></pre><figcaption>Not run (needs an NVIDIA GPU). model is any small network; the snapshot API is from PyTorch's Understanding CUDA Memory Usage page.</figcaption></figure>
+<aside><strong>Key:</strong> <p>The same three numbers tell the story on every allocator you can inspect: memory in use, memory held, and the largest piece you could get now. A simulator that reproduces them for known traces is the fastest way to test an allocator idea before touching a GPU.</p></aside>
+<section><p><strong>Quiz:</strong> In the Metal run, after releasing #1 and #3, the heap reports 6 MiB used and a 7 MiB largest new buffer in a 16 MiB heap. What would a 9 MiB buffer request do?</p><ol type="A"><li>Succeed, because 10 MiB is free</li><li>Succeed after Metal compacts #2 and #4 toward the start of the heap</li><li>Succeed only on a placement heap</li><li>Fail, because no contiguous 9 MiB range is free even though 10 MiB is free in total</li></ol><details><summary>Answer</summary><p><strong>Fail, because no contiguous 9 MiB range is free even though 10 MiB is free in total</strong>. maxAvailableSize reports the largest resource that can be allocated now: 7 MiB. The 10 MiB of free space is split into a 3 MiB hole and a 7 MiB range. Heaps do not move live buffers, and a placement heap would only let you choose offsets, not create contiguous space.</p></details></section></article><h2>Sources</h2><ul><li><a href="https://docs.pytorch.org/docs/stable/notes/cuda.html">PyTorch docs: CUDA semantics, memory management</a></li><li><a href="https://github.com/pytorch/pytorch/blob/main/c10/cuda/CUDACachingAllocator.cpp">PyTorch source: c10/cuda/CUDACachingAllocator.cpp</a></li><li><a href="https://github.com/pytorch/pytorch/blob/main/c10/core/AllocatorConfig.h">PyTorch source: c10/core/AllocatorConfig.h (size constants)</a></li><li><a href="https://docs.pytorch.org/docs/stable/torch_cuda_memory.html">PyTorch docs: Understanding CUDA Memory Usage</a></li><li><a href="https://pytorch.org/blog/understanding-gpu-memory-1/">PyTorch blog: Understanding GPU Memory 1</a></li><li><a href="https://docs.nvidia.com/cuda/cuda-programming-guide/04-special-topics/stream-ordered-memory-allocation.html">CUDA Programming Guide: Stream-Ordered Memory Allocator</a></li><li><a href="https://developer.nvidia.com/blog/using-cuda-stream-ordered-memory-allocator-part-1/">NVIDIA blog: Using the CUDA Stream-Ordered Memory Allocator, Part 1</a></li><li><a href="https://developer.nvidia.com/blog/introducing-low-level-gpu-virtual-memory-management/">NVIDIA blog: Introducing Low-Level GPU Virtual Memory Management</a></li><li><a href="https://docs.nvidia.com/cuda/cuda-programming-guide/04-special-topics/virtual-memory-management.html">CUDA Programming Guide: Virtual Memory Management</a></li><li><a href="https://github.com/rapidsai/rmm">RAPIDS RMM (memory resources)</a></li><li><a href="https://arxiv.org/abs/2309.06180">Kwon et al., Efficient Memory Management for LLM Serving with PagedAttention</a></li><li><a href="https://docs.nvidia.com/cuda/cuda-programming-guide/04-special-topics/cuda-graphs.html">CUDA Programming Guide: CUDA Graphs (graph memory nodes)</a></li><li><a href="https://docs.pytorch.org/docs/stable/generated/torch.cuda.memory.MemPool.html">PyTorch docs: torch.cuda.memory.MemPool</a></li><li><a href="https://docs.pytorch.org/docs/stable/generated/torch.cuda.memory.CUDAPluggableAllocator.html">PyTorch docs: torch.cuda.memory.CUDAPluggableAllocator</a></li><li><a href="https://docs.pytorch.org/docs/stable/multiprocessing.html">PyTorch docs: torch.multiprocessing (sharing CUDA tensors)</a></li><li><a href="https://github.com/pytorch/pytorch/blob/main/torch/cuda/memory.py">PyTorch source: torch/cuda/memory.py (memory_summary)</a></li><li><a href="https://arxiv.org/abs/2001.03288">Pisarchyk and Lee, Efficient Memory Management for Deep Neural Net Inference</a></li><li><a href="https://github.com/rapidsai/rmm/blob/main/cpp/src/mr/detail/binning_memory_resource_impl.cpp">RMM source: binning_memory_resource_impl.cpp (bins, lower_bound lookup)</a></li><li><a href="https://developer.apple.com/documentation/metal/mtlheap">Apple Metal docs: MTLHeap</a></li><li><a href="https://developer.apple.com/documentation/metal/mtlheap/maxavailablesize(alignment:)">Apple Metal docs: MTLHeap maxAvailableSize(alignment:)</a></li><li><a href="https://developer.apple.com/documentation/metal/mtlheaptype/placement">Apple Metal docs: MTLHeapType.placement</a></li><li><a href="https://ml-explore.github.io/mlx/build/html/python/memory_management.html">MLX docs: Memory Management</a></li><li><a href="https://docs.pytorch.org/docs/stable/mps.html">PyTorch docs: torch.mps</a></li></ul>
+</main></div>
+  </body>
+</html>

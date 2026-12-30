@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Inside a CDCL solver: watched literals, VSIDS and restarts (Constraint solvers: propagation, CDCL, local search and CP-SAT, lesson 6) | DevDump</title>
+    <meta name="description" content="Lesson 5 showed what a CDCL solver deduces. This lesson is about doing it fast. Picture a formula with a million clauses: after every assignment, a naive unit propagation would rescan all of them to look for new unit clauses. Unit propagation is also called Boolean constraint propagation (BCP).…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/constraint-solvers/6" />
+    <meta property="og:title" content="Inside a CDCL solver: watched literals, VSIDS and restarts (Constraint solvers: propagation, CDCL, local search and CP-SAT, lesson 6)" />
+    <meta property="og:description" content="Lesson 5 showed what a CDCL solver deduces. This lesson is about doing it fast. Picture a formula with a million clauses: after every assignment, a naive unit propagation would rescan all of them to look for new unit clauses. Unit propagation is also called Boolean constraint propagation (BCP).…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/constraint-solvers/6" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/constraint-solvers.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Inside a CDCL solver: watched literals, VSIDS and restarts","url":"https://devdump.katkode.com/courses/constraint-solvers/6","isPartOf":{"@type":"Course","name":"Constraint solvers: propagation, CDCL, local search and CP-SAT","url":"https://devdump.katkode.com/courses/constraint-solvers"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/constraint-solvers.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/constraint-solvers">Constraint solvers: propagation, CDCL, local search and CP-SAT</a> · lesson 6 of 11</p><h1>Inside a CDCL solver: watched literals, VSIDS and restarts</h1>
+<p>Lesson 5 showed what a CDCL solver deduces. This lesson is about doing it fast. Picture a formula with a million clauses: after every assignment, a naive unit propagation would rescan all of them to look for new unit clauses.</p>
+<p>Unit propagation is also called <strong>Boolean constraint propagation (BCP)</strong>. The Chaff authors (Moskewicz et al., 2001) report that for most SAT problems more than 90% of the solver's run time is spent in BCP, and on some difficult instances their solver spent about 80% in BCP, about 10% on decisions and about 10% on conflict analysis. So most of the engineering goes into making BCP cheap.</p>
+<p>Chaff made CDCL fast with two engineering ideas.</p>
+<ul><li><strong>Two watched literals</strong>: a clause can only become unit or false after all but one of its literals are false, so the solver tracks just two non-false literals per clause and visits a clause only when one of those two becomes false. On backtracking, the watches need no update.</li><li><strong>VSIDS</strong> (variable state independent decaying sum): a counter per literal, bumped for literals in each new conflict clause and periodically divided by a constant; decide on the unassigned literal with the highest counter. Recent conflicts dominate. The name spells this out: the score is a sum of bumps, it decays through the periodic division, and it does not depend on the current assignment, so it is cheap to keep up to date.</li></ul>
+<figure><p><strong>Animation: Two watched literals on clause c3</strong></p><ol><li>Clause c3 watches two literals that are not false: W1 on not-x4 and W2 on not-x5. Only a change to x4 or x5 will make the solver look at this clause.</li><li>Level 1 forces x4=1, so not-x4 is false. The solver visits c3, finds x6 is not false, and moves W1 there. The clause is still neither unit nor false.</li><li>Level 2 sets x2 and x8. Neither is watched here, so c3 is not visited at all. Most clauses are skipped this way on most assignments.</li><li>Level 3 forces x5=1, so W2's literal is false. No other non-false literal is free to watch, so the clause is unit: the other watch, x6, must be true.</li><li>After the backjump to level 1, x5 and x6 are unassigned again. Both watched literals are non-false once more, so nothing in the watch lists has to change. Backtracking is cheap.</li></ol></figure>
+<p>The same rules on two clauses at once, including a literal that is not watched. Clause A is $(x_1 \lor x_2 \lor x_3 \lor x_4)$ and clause B is $(\neg x_1 \lor x_3 \lor x_5)$. The trace below was produced by our own watched-literal solver, which counts every time a clause is looked at.</p>
+<figure><p><strong>Animation: Two watched literals on two clauses</strong></p><ol><li>A = (x1 or x2 or x3 or x4) watches x1 and x2; B = (not x1 or x3 or x5) watches not-x1 and x3. Nothing is assigned and no clause has been visited.</li><li>Decision x1=0. A's watch x1 is now false, so A is visited once and the watch moves to x3, the first literal that is not false. B's watch not-x1 became true, which never triggers a visit. Visits so far: 1.</li><li>Decision x4=0. x4 is in A but not watched, so neither clause is touched. Visits so far: still 1.</li><li>Decision x3=0 hits a watch in both clauses. A finds no replacement (x1 and x4 are false), so A is unit and x2=1 is forced. B's other watch, not-x1, is true, so B is satisfied and left alone. Visits: 3.</li><li>Suppose a later conflict backjumps to level 1: x2, x3 and x4 become unassigned. The watches stay where they are, and both of A's watches are non-false again. Undoing costs nothing in the watch lists.</li></ol></figure>
+<p>MiniSat (Een and Sorensson, 2003) distilled this design into a solver whose core is under 600 lines of C++, and it became a common base for research solvers. It keeps a decaying activity per variable (bumped in conflicts, multiplied by a constant below 1 for all variables), uses first-UIP learning, <strong>restarts</strong> the search periodically while keeping learned clauses (a restart undoes every decision and starts again from level 0, so an unlucky early choice is not kept forever), and periodically deletes inactive learned clauses so propagation stays fast.</p>
+<p>The MiniSat paper prints its constants. Variable activities decay by a factor 0.95 per conflict and clause activities by 0.999. Rather than multiplying every activity, MiniSat grows the bump amount by dividing it by 0.95, which has the same effect on the ordering since only relative values matter, and rescales everything by $10^{-100}$ before the numbers overflow.</p>
+<p>Restarts: the first one comes after 100 conflicts and the limit grows by 1.5 times after each. Learned clauses: the cap starts at one third of the problem clauses and grows by 1.1 times per restart; when it is reached, <code>reduceDB</code> deletes about half of the learned clauses, the least active ones, but never a <strong>locked</strong> clause, one that is the reason for a current assignment.</p>
+<p>Later solvers changed this design in three ways. Glucose (Audemard and Simon, 2009) ranks learned clauses by their <strong>literal block distance</strong>, the number of decision levels a clause spans, and keeps clauses with a small distance instead of deleting by activity. <strong>Phase saving</strong> (Pipatsrisawat and Darwiche, 2007) gives a variable its last value when it is decided again, so after a restart the solver quickly rebuilds most of its old assignment. Restarts now follow the Luby sequence or fire when recently learned clauses span many levels, and solvers also simplify the formula between searches, for example by eliminating variables. Kissat and CaDiCaL, both by Armin Biere, are current reference solvers; PySAT can call CaDiCaL.</p>
+<figure><p><strong>Animation: VSIDS activity on a real run: bump, decay, pick</strong></p><ol><li>Our CDCL solver, restarts off, on random 3-SAT seed 4 of our generator (8 variables, 36 clauses). Activities start at 0, so decisions take the lowest index: x1=0, then x2=0. Learning (x1 or x2) bumps both by 1, then all decay by 0.95.</li><li>The learned clause forces x2=1 at level 1. The next decision is x3=0, and the next conflict learns (not x2 or x3). x2 goes to (0.95 + 1) x 0.95 = 1.8525, x3 to 0.95, and x1 decays to 0.9025.</li><li>Propagation now fails at level 1 and the solver learns the unit clause (x1). x1 is bumped to (0.9025 + 1) x 0.95 = 1.8074; x2 decays to 1.7599. The solver jumps to level 0, where x1=1 is fixed for good.</li><li>Next decision: the unassigned variable with the highest activity is x2 (1.7599, above x3 at 0.9025), not x3 or the untouched x4 to x8. Recent conflicts steer the search. Two more conflicts then prove this formula unsatisfiable.</li></ol></figure>
+<p>Chaff explains why restarts are safe: learned clauses survive the restart, so the solver does not simply repeat its earlier search, and completeness can be kept by restarting less and less often. MiniSat does exactly that with its growing limit.</p>
+<p>Now build the core yourself. The code below is DPLL with unit propagation in about 30 lines, no learning, branching on the lowest free variable and trying true first. On lesson 5's clauses c1 to c6 it returns a satisfying assignment.</p>
+<figure><pre><code>nodes = 0
+
+def unit_propagate(clauses, assign):
+    while True:
+        changed = False
+        for c in clauses:
+            if any(assign.get(abs(l)) == (l &gt; 0) for l in c):
+                continue                          # clause already satisfied
+            free = [l for l in c if abs(l) not in assign]
+            if not free:
+                return False                      # every literal false: conflict
+            if len(free) == 1:                    # unit clause: forced value
+                assign[abs(free[0])] = free[0] &gt; 0
+                changed = True
+        if not changed:
+            return True
+
+def dpll(clauses, n, assign):
+    global nodes
+    nodes += 1
+    assign = dict(assign)
+    if not unit_propagate(clauses, assign):
+        return None
+    free = [v for v in range(1, n + 1) if v not in assign]
+    if not free:
+        return assign
+    v = free[0]                                   # branch on the lowest free variable
+    for value in (True, False):
+        result = dpll(clauses, n, {**assign, v: value})
+        if result is not None:
+            return result
+    return None
+
+f = [[-1, 4], [-3, 5], [-4, -5, 6], [-5, 7], [-6, -7], [-2, 8]]   # c1..c6
+print(dpll(f, 8, {}))
+# Output: {1: True, 4: True, 2: True, 8: True, 3: False, 5: False, 6: True, 7: False}</code></pre><figcaption>Run as shown. A real solver replaces the full rescan in unit_propagate with watch lists, and the recursion with a trail and conflict analysis.</figcaption></figure>
+<p>A family that hurts: the <strong>pigeonhole formulas</strong> PHP(n+1, n) say that n+1 pigeons sit in n holes, each pigeon somewhere and no two in the same hole. They are unsatisfiable for every n, and the reason is obvious to a person, yet hard for resolution.</p>
+<figure><pre><code>def php(pigeons, holes):            # variable p*holes+h+1: pigeon p sits in hole h
+    x = lambda p, h: p * holes + h + 1
+    cnf = [[x(p, h) for h in range(holes)] for p in range(pigeons)]  # each pigeon somewhere
+    cnf += [[-x(p, h), -x(q, h)] for h in range(holes)             # no two share a hole
+            for p in range(pigeons) for q in range(p + 1, pigeons)]
+    return cnf, pigeons * holes
+
+for n in range(3, 8):
+    nodes = 0
+    cnf, nv = php(n + 1, n)
+    r = dpll(cnf, nv, {})
+    print(f&quot;PHP({n+1},{n}): {nv} vars, {len(cnf)} clauses, &quot;
+          f&quot;{'SAT' if r else 'UNSAT'}, {nodes} DPLL nodes&quot;)
+# Output:
+# PHP(4,3): 12 vars, 22 clauses, UNSAT, 17 DPLL nodes
+# PHP(5,4): 20 vars, 45 clauses, UNSAT, 103 DPLL nodes
+# PHP(6,5): 30 vars, 81 clauses, UNSAT, 749 DPLL nodes
+# PHP(7,6): 42 vars, 133 clauses, UNSAT, 6491 DPLL nodes
+# PHP(8,7): 56 vars, 204 clauses, UNSAT, 65561 DPLL nodes</code></pre><figcaption>Appended to the DPLL script and run: the node count multiplies by roughly 6 to 10 per extra hole.</figcaption></figure>
+<figure><p><strong>Animation: Pigeonhole PHP(n+1, n): search effort as n grows</strong></p><ol><li>Plain DPLL from the code above: 17, 103, 749, 6491 and 65561 nodes. Each extra hole multiplies the work by roughly 6 to 10.</li><li>Our small CDCL solver (watched literals, first UIP, VSIDS-style activity, MiniSat-style restarts) needs 7, 27, 143, 720 and 3684 conflicts. Far fewer, yet it still grows about 5x per hole; at n=8 it took 19726.</li></ol></figure>
+<p>Why does clause learning not rescue it? Every clause CDCL learns is derived by resolution, so an unsatisfiable run is, in effect, a resolution proof. Haken (1985) proved, as Buss's survey of proof complexity states it, that there is a constant $c &gt; 0$ such that any resolution proof of the pigeonhole formulas needs at least $2^{cn}$ lines. No heuristic can beat that bound; only a different kind of reasoning can, such as the matching propagator from lesson 4, which refutes the same problem in polynomial time.</p>
+<p>Off-the-shelf solvers hit the same wall, only later. PySAT's documentation shows its default solver refuting PHP with 5 holes in 201 conflicts with 2 restarts.</p>
+<figure><pre><code># Hand the 8-pigeon formula to a production solver.
+# 1. Write the CNF in DIMACS format: a header &quot;p cnf &lt;variables&gt; &lt;clauses&gt;&quot;,
+#    then one clause per line, literals as signed integers, ending in 0.
+cnf, nv = php(8, 7)
+with open(&quot;php8_7.cnf&quot;, &quot;w&quot;) as f:
+    f.write(f&quot;p cnf {nv} {len(cnf)}\n&quot;)
+    for c in cnf:
+        f.write(&quot; &quot;.join(map(str, c)) + &quot; 0\n&quot;)
+
+# 2a. Command line, as in the MiniSat README:   minisat php8_7.cnf
+# 2b. From Python with PySAT (usage as in its documentation):
+from pysat.solvers import Solver
+with Solver(bootstrap_with=cnf) as s:      # default backend
+    print(s.solve())                       # False: PHP is UNSAT
+    print(s.accum_stats())                 # restarts, conflicts, decisions, propagations
+
+# Output (PySAT 1.9, default backend MiniSat 2.2):
+# False
+# {'restarts': 49, 'conflicts': 11530, 'decisions': 14613, 'propagations': 169821}</code></pre><figcaption>How to hand the same CNF to a production solver. Through PySAT, MiniSat refutes the 8-pigeon formula in 11,530 conflicts.</figcaption></figure>
+<p>What do current solvers look like? The yearly <a href="https://satcompetition.github.io/2025/output.html">SAT Competition</a> gives a feel. Solvers read DIMACS CNF and must print <code>s SATISFIABLE</code> with value lines listing a model, <code>s UNSATISFIABLE</code>, or <code>s UNKNOWN</code>. In the main track an UNSATISFIABLE answer must come with a proof written in the DRAT format, which an independent checker verifies. A SAT answer is easy to check by plugging in the model; an UNSAT answer is only trusted with such a certificate.</p>
+<aside><strong>Key:</strong> <p>Fast CDCL is mostly bookkeeping. Two watched literals make propagation touch only clauses that might become unit and make backtracking free; decaying activities point decisions at recent conflicts; restarts undo early choices while learned clauses and saved phases keep the knowledge. None of it changes what can be proven, only how fast.</p></aside>
+<section><p><strong>Quiz:</strong> With two watched literals, how many times is clause c3 visited when the solver assigns x2 and x8 at level 2?</p><ol type="A"><li>Once for each of the two assignments</li><li>Once, to check that it is still satisfiable</li><li>Zero times</li><li>Three times, once per literal in the clause</li></ol><details><summary>Answer</summary><p><strong>Zero times</strong>. A clause sits only on the watch lists of its two watched literals. x2 and x8 are not in c3 at all, and even assignments to unwatched literals of a clause cost nothing. That is the point: work is proportional to watch events, not to clause count.</p></details></section>
+<section><p><strong>Quiz:</strong> A variation on the VSIDS run: activities are x2 = 1.7599 and x3 = 0.9025, and x5 has 0. Suppose the next conflict learns (not x3 or x5); bump each by 1, then multiply all by 0.95. If x2 is assigned, which unassigned variable is decided next?</p><ol type="A"><li>x5, because it was just bumped from 0</li><li>x3, at about 1.81, ahead of x5 at 0.95</li><li>x2, because its activity is still the highest</li><li>x1, because it was learned as a unit clause</li></ol><details><summary>Answer</summary><p><strong>x3, at about 1.81, ahead of x5 at 0.95</strong>. x3 becomes (0.9025 + 1) x 0.95 = 1.8074 and x5 becomes 0.95; x2 decays to 1.6719 but is assigned, and x1 is fixed at level 0. Among unassigned variables x3 has the highest activity, so it is decided next.</p></details></section>
+<p><a href="/courses/constraint-solvers/5">← SAT solvers: DPLL, unit propagation and clause learning</a>  ·  <a href="/courses/constraint-solvers/7">Encoding problems into SAT: one-hot, at-most-one and counters →</a></p>
+</main></div>
+  </body>
+</html>

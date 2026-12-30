@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Why compile a model: the cost of one op at a time (ML compilers: torch.compile, XLA and MLIR, lesson 1) | DevDump</title>
+    <meta name="description" content="Start with one line of PyTorch: y = torch.relu(x w + b) 0.5 + 1.0. In eager mode (PyTorch's default, where each operation runs the moment Python reaches it) this line is five separate operations: multiply, add, ReLU, multiply, add. Each one is a separate kernel, a compiled loop that reads its…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/ml-compilers/1" />
+    <meta property="og:title" content="Why compile a model: the cost of one op at a time (ML compilers: torch.compile, XLA and MLIR, lesson 1)" />
+    <meta property="og:description" content="Start with one line of PyTorch: y = torch.relu(x w + b) 0.5 + 1.0. In eager mode (PyTorch's default, where each operation runs the moment Python reaches it) this line is five separate operations: multiply, add, ReLU, multiply, add. Each one is a separate kernel, a compiled loop that reads its…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/ml-compilers/1" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/ml-compilers.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Why compile a model: the cost of one op at a time","url":"https://devdump.katkode.com/courses/ml-compilers/1","isPartOf":{"@type":"Course","name":"ML compilers: torch.compile, XLA and MLIR","url":"https://devdump.katkode.com/courses/ml-compilers"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/ml-compilers.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/ml-compilers">ML compilers: torch.compile, XLA and MLIR</a> · lesson 1 of 14</p><h1>Why compile a model: the cost of one op at a time</h1>
+<p>Start with one line of PyTorch: <code>y = torch.relu(x * w + b) * 0.5 + 1.0</code>. In <strong>eager mode</strong> (PyTorch's default, where each operation runs the moment Python reaches it) this line is five separate operations: multiply, add, ReLU, multiply, add. Each one is a separate <strong>kernel</strong>, a compiled loop that reads its whole input from memory and writes its whole output back.</p>
+<p>The Kernel fusion course showed why that is wasteful: these elementwise ops do almost no math per byte, so time goes to moving bytes. One loop that does all five steps per element reads <code>x</code> once and writes <code>y</code> once.</p>
+<p>Why can't eager PyTorch just do that? Because it never sees the line as a whole. The PyTorch 2 paper puts it plainly: an eager framework &quot;only has visibility of a single operator at a time, and thus cannot automatically perform optimizations, like fusion or scheduling, that cross operator boundaries.&quot;</p>
+<p>An <strong>ML compiler</strong> fixes this by getting the whole program as a <strong>graph</strong>: nodes are operations, edges are the tensors flowing between them. A graph is one kind of <strong>IR</strong> (intermediate representation), the internal program form a compiler analyzes and rewrites. With the graph in hand, the compiler can fuse, simplify and pick memory layouts, then generate a few fast kernels.</p>
+<p>Every ML compiler has to solve two separate problems:</p>
+<ol><li><strong>Capture</strong>: get a graph out of a Python program that may print, branch, call NumPy or mutate globals.</li><li><strong>Code generation</strong>: turn that graph into fast kernels for a CPU, GPU or TPU.</li></ol>
+<p>This course follows two complete answers. <strong>torch.compile</strong> (PyTorch 2) captures by rewriting Python bytecode with TorchDynamo, and generates code with TorchInductor. <strong>JAX with XLA</strong> captures by tracing a pure function, and compiles through StableHLO and HLO. Then it opens <strong>MLIR</strong>, the compiler toolkit many of these systems build their IRs on.</p>
+<figure><p><strong>Animation: The shape of every ML compiler</strong></p><ol><li>Generic pipeline: capture a graph from Python, optimize it as a graph, lower it toward the hardware, emit kernels. Capture is the frontend problem; the rest is code generation.</li><li>torch.compile: TorchDynamo captures an FX graph from bytecode, AOTAutograd adds the backward pass and simplifies ops, TorchInductor fuses and writes Triton (GPU) or C++ (CPU).</li><li>JAX: tracing records a jaxpr, which is lowered to StableHLO; XLA optimizes HLO (fusion, layouts) and emits code through LLVM.</li></ol></figure>
+<figure><pre><code># Run on a laptop CPU, PyTorch 2.16 CPU build, 2 threads.
+import torch, time, statistics as st
+torch.set_num_threads(2)
+def chain(x, w, b):
+    return torch.relu(x * w + b) * 0.5 + 1.0
+x = torch.randn(4096, 4096); w = torch.randn(4096); b = torch.randn(4096)
+def bench(fn, n=60):
+    ts = []
+    for _ in range(n):
+        t = time.perf_counter(); fn(x, w, b); ts.append(time.perf_counter() - t)
+    return st.median(ts) * 1e3
+print(&quot;eager median ms: %.2f&quot; % bench(chain))
+cf = torch.compile(chain)
+t = time.perf_counter(); cf(x, w, b)
+print(&quot;first compiled call s: %.2f&quot; % (time.perf_counter() - t))
+print(&quot;compiled median ms: %.2f&quot; % bench(cf))
+# Output, first run (empty compile cache):
+# eager median ms: 6.32
+# first compiled call s: 4.14
+# compiled median ms: 2.15</code></pre><figcaption>The five-op chain, eager vs torch.compile. Real output from one run; medians of 60 calls.</figcaption></figure>
+<figure><p><strong>Animation: Same chain, 4096 x 4096 FP32, laptop CPU, 2 threads</strong></p><ol><li>Measured medians: 6.32 ms eager vs 2.15 ms compiled, a 2.9x speedup. The compiler made one fused C++ loop out of the five ops.</li><li>A byte model predicts more: eager moves 5 x 134.2 MB = 671.1 MB, fused moves 134.2 MB, a 5x cut. Real CPUs do not turn every saved byte into saved time, so measure.</li></ol></figure>
+<section><p><strong>Predict:</strong> The compiled version saves about 4.17 ms per call, but its first call took 4.14 s. Roughly how many calls does it take before compiling pays off? And what do you expect on the next run of the same script, when the compiler's on-disk cache is warm?</p><details><summary>Answer</summary><p>About 4.14 s / 4.17 ms = <strong>993 calls</strong>. Compiling is an up-front cost that only pays when the compiled code runs many times, as in a training loop or a server.</p>
+<p>On the second run of the script the first compiled call took 0.66 to 0.89 s, because TorchInductor reuses cached results from disk (lesson 9). That run's steady state was also a little faster (5.35 vs 1.79 ms per call), so break-even drops to about 0.66 s / 3.56 ms = 185 calls.</p></details></section>
+<aside><strong>Key:</strong> <p>An ML compiler = <strong>capture</strong> (get a graph out of Python) + <strong>code generation</strong> (turn the graph into few, fast kernels). It costs time up front and pays back only over many calls.</p></aside>
+<aside><strong>Warn:</strong> <p>Compiled is not automatically faster. On the same machine, the tanh-approximate GELU version of this chain ran in 23.57 ms compiled vs 9.51 ms eager, about 2.5 to 3 times slower across runs. One likely cause: the generated loop calls a vectorized tanh that was slower here than eager's GELU kernel. Always time both.</p></aside>
+<p>The road map: lessons 2 to 10 follow torch.compile from capture (tracing, TorchDynamo, graph breaks, guards, dynamic shapes) through AOTAutograd and TorchInductor to ahead-of-time export. Lessons 11 and 12 do the same for JAX and XLA, lesson 13 covers MLIR, and lesson 14 is a debugging field guide.</p>
+<section><p><strong>Quiz:</strong> Why can't eager PyTorch fuse <code>relu(x * w + b)</code> into one kernel on its own?</p><ol type="A"><li>Because it runs each op as Python reaches it and never sees the ops that follow</li><li>Because GPUs cannot run more than one operation per kernel</li><li>Because fused kernels give different numerical results, so PyTorch forbids them</li><li>Because ReLU is not an elementwise operation</li></ol><details><summary>Answer</summary><p><strong>Because it runs each op as Python reaches it and never sees the ops that follow</strong>. Eager mode executes one operator at a time with no view of the rest of the program. Fusion needs to know the next ops before running the first one, which is exactly what a captured graph provides.</p></details></section>
+<section><p><strong>Quiz:</strong> A model will be called 50 times in a short script. Compiling takes 4 s and saves 4 ms per call. What should you expect?</p><ol type="A"><li>A big win: compiled code is about 3x faster</li><li>No difference, because compile time is hidden in a background thread</li><li>A net loss: 50 calls save about 0.2 s, far less than the 4 s compile</li><li>It depends only on the GPU model</li></ol><details><summary>Answer</summary><p><strong>A net loss: 50 calls save about 0.2 s, far less than the 4 s compile</strong>. 50 x 4 ms = 0.2 s saved against 4 s spent compiling. Compilation is amortized over calls; short scripts and one-off evaluations often run faster in eager mode.</p></details></section>
+<p>  <a href="/courses/ml-compilers/2">Capturing a graph: tracing and why it breaks →</a></p>
+</main></div>
+  </body>
+</html>

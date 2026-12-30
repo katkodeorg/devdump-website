@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>CUDA Graphs: paying the launch cost once (CPU and GPU co-scheduling: streams, pinned memory and overlap, lesson 6) | DevDump</title>
+    <meta name="description" content="Overlap fixes the copies. There is a second kind of waste that overlap cannot touch: the CPU cost of issuing the work. The CUDA Programming Guide spells out what a launch costs. &quot;When you place a kernel into a stream, the host driver performs a sequence of operations in preparation for the…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/cpu-gpu-coscheduling/6" />
+    <meta property="og:title" content="CUDA Graphs: paying the launch cost once (CPU and GPU co-scheduling: streams, pinned memory and overlap, lesson 6)" />
+    <meta property="og:description" content="Overlap fixes the copies. There is a second kind of waste that overlap cannot touch: the CPU cost of issuing the work. The CUDA Programming Guide spells out what a launch costs. &quot;When you place a kernel into a stream, the host driver performs a sequence of operations in preparation for the…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/cpu-gpu-coscheduling/6" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/cpu-gpu-coscheduling.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"CUDA Graphs: paying the launch cost once","url":"https://devdump.katkode.com/courses/cpu-gpu-coscheduling/6","isPartOf":{"@type":"Course","name":"CPU and GPU co-scheduling: streams, pinned memory and overlap","url":"https://devdump.katkode.com/courses/cpu-gpu-coscheduling"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/cpu-gpu-coscheduling.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/cpu-gpu-coscheduling">CPU and GPU co-scheduling: streams, pinned memory and overlap</a> · lesson 6 of 9</p><h1>CUDA Graphs: paying the launch cost once</h1>
+<p>Overlap fixes the copies. There is a second kind of waste that overlap cannot touch: the CPU cost of <em>issuing</em> the work.</p>
+<p>The CUDA Programming Guide spells out what a launch costs. &quot;When you place a kernel into a stream, the host driver performs a sequence of operations in preparation for the execution of the kernel on the GPU. These operations, necessary for setting up and launching the kernel, are an overhead cost which must be paid for each kernel that is issued. For a GPU kernel with a short execution time, this overhead cost can be a significant fraction of the overall end-to-end execution time.&quot;</p>
+<p>That is exactly the shape of an inference decode step (one pass of a language model that produces one new token): dozens or hundreds of small kernels per token, each only microseconds long. A <strong>CUDA graph</strong> records that whole sequence once and replays it. &quot;A graph is defined separately from its execution. This allows a graph to be defined once and then launched repeatedly&quot;, so &quot;CPU launch costs are reduced compared to streams, because much of the setup is done in advance&quot;.</p>
+<p>NVIDIA's CUDA Graphs article measures the effect with a deliberately tiny kernel. On a Tesla V100 with CUDA 10.1, a kernel the article calls <code>shortKernel</code> takes <strong>2.9 us</strong> (us is microseconds, millionths of a second). It is launched <code>NKERNEL = 20</code> times per step for <code>NSTEP = 1000</code> steps, so 20000 launches in all. Measured time per kernel:</p>
+<ul><li>Synchronize after every launch: <strong>9.6 us</strong> (6.7 us of overhead, 69.8 percent of wall time)</li><li>Launches overlapped, one synchronize per step: <strong>3.8 us</strong> (0.9 us, 23.7 percent)</li><li>Replayed from a CUDA graph: <strong>3.4 us</strong> (0.5 us, 14.7 percent)</li></ul>
+<p>Over 20000 kernels that is 192.0 ms, 76.0 ms and 68.0 ms. The floor, if overhead vanished entirely, would be 58.0 ms.</p>
+<figure><p><strong>Animation: Time per kernel for 2.9 us of real work</strong></p><ol><li>The kernel is 2.9 us. Synchronizing after each launch costs 9.6 us per kernel: the host round trip is more than twice the work.</li><li>Stop synchronizing inside the step and let the launches pipeline: 3.8 us per kernel. Most of the damage was the host waiting, not the launch itself.</li><li>Capturing the 20 launches into a graph and replaying it gives 3.4 us: 1.1176x over overlapped launches, 2.8235x over per-launch synchronize. The remaining 0.5 us is the per-kernel cost a graph cannot remove.</li></ol></figure>
+<p>Two things to read off those numbers before reaching for graphs.</p>
+<p>First, the big win was free: dropping the per-launch synchronize took 9.6 us to 3.8 us, a 2.53x improvement with no new API. Graphs then added 1.1176x on top. If your profile shows the host blocking after every launch, fix that first.</p>
+<p>Second, graphs are not free to build. The article reports roughly <strong>400 us</strong> to create and instantiate the graph (instantiating, with <code>cudaGraphInstantiate</code>, checks the recorded graph and turns it into an executable one, doing the launch setup once), and that the first launch is about 33 percent slower than later ones. Replay saves 3.8 minus 3.4 = 0.4 us per kernel over overlapped launches, so you break even after 400 / 0.4 = <strong>1000 kernel launches</strong>, which is 50 steps of 20. Amortized over all 20000 kernels, setup is 0.020 us per kernel, negligible. So graphs pay off only for a shape you replay many times, which is the normal case for a decode loop and never the case for a one-shot computation.</p>
+<p>One more cost hides in that 400 us: it is paid <strong>per shape</strong>. A graph replays the exact launches it recorded, with the same grid sizes, arguments and addresses. If the next step has a different batch size, the recorded graph no longer describes it, and you must capture and instantiate again. A server whose batch size changes every step cannot pay 400 us each time; the fix is to capture a fixed set of shapes ahead of time, shown later in this lesson.</p>
+<figure><p><strong>Animation: When launch overhead is worth attacking</strong></p><ol><li>With 0.9 us of launch overhead, a 2.9 us kernel loses 23.68 percent of its wall time to launching. At 10 us that is 8.26 percent, at 50 us 1.77 percent, at 500 us 0.18 percent.</li><li>Set the overhead to 6.7 us, the per-launch-synchronize case. Even a 50 us kernel now loses 11.8 percent. Removing host synchronization inside the step matters far more than the launch path itself.</li><li>Back to 0.9 us and look to the right. Beyond roughly 100 us per kernel both curves are under 1 percent and a graph can save you almost nothing. Graphs are a cure for many small kernels, not for big ones.</li></ol></figure>
+<figure><pre><code>bool graphCreated = false;
+cudaGraph_t graph;
+cudaGraphExec_t instance;
+
+for (int istep = 0; istep &lt; NSTEP; ++istep) {
+    if (!graphCreated) {
+        cudaStreamBeginCapture(stream, cudaStreamCaptureModeGlobal);
+        for (int k = 0; k &lt; NKERNEL; ++k)
+            shortKernel&lt;&lt;&lt;blocks, threads, 0, stream&gt;&gt;&gt;(out_d, in_d);
+        cudaStreamEndCapture(stream, &amp;graph);
+        cudaGraphInstantiate(&amp;instance, graph, NULL, NULL, 0);
+        graphCreated = true;        // ~400 us, paid once
+    }
+    cudaGraphLaunch(instance, stream);
+    cudaStreamSynchronize(stream);
+}</code></pre><figcaption>Stream capture, from the Programming Guide's own listing. Work issued to a capturing stream is not executed; it is appended to a graph.</figcaption></figure>
+<p>Capture is not always possible, and the rules are specific.</p>
+<p>The CUDA guide: capture works &quot;on any CUDA stream except <code>cudaStreamLegacy</code> (the NULL stream)&quot;. Recall from lesson 4 that a context is a process's per-device state. While any stream in the context is being captured and was not created with <code>cudaStreamNonBlocking</code>, &quot;any attempted use of the legacy stream is invalid&quot;, and &quot;it is therefore also invalid to call synchronous APIs in this case&quot;, with <code>cudaMemcpy</code> named as an example. It is also invalid &quot;to synchronize or query the execution status of a stream which is being captured&quot;. Break any of these and &quot;any associated capture graphs are invalidated&quot;: <code>cudaStreamEndCapture</code> then returns an error and a NULL graph.</p>
+<p>PyTorch's CUDA notes list the same constraints in framework terms: &quot;Capture must occur on a non-default stream&quot;, &quot;Ops that synchronize the CPU with the GPU (e.g., <code>.item()</code> calls) are prohibited&quot;, &quot;Dynamic control flow (based on CPU or GPU data) is prohibited&quot;, &quot;Dynamic shapes are prohibited&quot;, &quot;CPU work is not captured&quot; and will &quot;be elided during replay&quot;, and &quot;Every replay reads from and writes to the same (virtual) memory addresses&quot;. (<code>.item()</code> turns a one-element GPU tensor into a Python number, so the CPU must wait for the GPU to compute it and copy it back.)</p>
+<p>They also require warmup: &quot;Before capture, warm up the workload to be captured by running a few eager iterations&quot; (eager means running the operations normally, one call at a time, with no capture), and &quot;Warmup must occur on a side stream&quot;.</p>
+<aside><strong>Warn:</strong> <p>&quot;CPU work is not captured&quot; is the one that bites in inference. If your decode step contains host-side sampling, a tokenizer call, a Python branch on a logit, or a <code>.item()</code> to test a stop condition, that code is either rejected at capture time or silently dropped at replay. A graph replays a fixed sequence of GPU operations at fixed addresses with fixed shapes. Everything variable must move out of the captured region, or run on the device (PyTorch allows <code>torch.cond</code> for GPU-data control flow).</p></aside>
+<p>Inference code in Python reaches graphs through PyTorch: by hand with <code>torch.cuda.CUDAGraph</code> and the <code>torch.cuda.graph</code> context manager, or through <code>torch.compile(mode=&quot;reduce-overhead&quot;)</code>, which does the warmup, capture and static buffers for you and records one graph per input shape. The CUDA semantics notes give the recipe. Allocate <strong>static</strong> input and output tensors that live as long as the graph. Warm up a few eager iterations on a side stream. Capture once. Then, for every new batch, copy the data into the static input, call <code>replay()</code>, and read the static output.</p>
+<p>What a replay saves, in the notes' words: it &quot;skips all layers of argument setup and kernel dispatch, including Python, C++, and CUDA driver overheads&quot;, and submits the entire graph's work &quot;with a single call to cudaGraphLaunch&quot;.</p>
+<figure><pre><code># Needs an NVIDIA GPU. Pattern from PyTorch's CUDA semantics notes.
+static_in = torch.zeros(B, D, device=&quot;cuda&quot;)       # fixed address, fixed shape
+
+s = torch.cuda.Stream()                           # warm up on a side stream
+s.wait_stream(torch.cuda.current_stream())
+with torch.cuda.stream(s):
+    for _ in range(3):
+        static_out = model(static_in)
+torch.cuda.current_stream().wait_stream(s)
+
+g = torch.cuda.CUDAGraph()
+with torch.cuda.graph(g):                         # capture: nothing executes
+    static_out = model(static_in)
+
+for batch in batches:                             # every batch has shape (B, D)
+    static_in.copy_(batch)                        # new data, same address
+    g.replay()                                    # one launch for the whole step
+    use(static_out)                               # read before the next replay</code></pre><figcaption>torch.cuda.graph sets a side stream for capture by itself. The output tensor is overwritten by every replay, so read or clone it first.</figcaption></figure>
+<figure><pre><code># Per-op CPU cost of eager PyTorch, measured on CPU (no GPU needed).
+import time, torch
+torch.set_num_threads(2)
+
+def per_op_us(numel, ops=20000):
+    x = torch.zeros(numel)
+    for _ in range(200):                  # warm up
+        x = x + 1
+    t0 = time.perf_counter()
+    for _ in range(ops):
+        x = x + 1                         # one dispatched op per iteration
+    return (time.perf_counter() - t0) / ops * 1e6
+
+for numel in (8, 1_000, 100_000, 1_000_000):
+    us = per_op_us(numel, ops=20000 if numel &lt;= 1000 else 500)
+    print(f&quot;{numel:&gt;9} elements: {us:8.2f} us per add&quot;)</code></pre><figcaption>How large is the Python and dispatcher part of a launch? You can measure it on any machine: time one tiny op many times.</figcaption></figure>
+<p>Output with PyTorch 2.15 on two CPU threads (a rerun gave 0.72 and 0.76 us for the small sizes, so expect about 10 percent variation with system load):</p>
+<pre><code>        8 elements:     0.67 us per add
+     1000 elements:     0.69 us per add
+   100000 elements:    11.29 us per add
+  1000000 elements:    40.28 us per add</code></pre>
+<p>The first two lines are the same. About 0.7 us per op is pure CPU cost, Python plus PyTorch's dispatcher, paid whatever the tensor size; the real work only shows up at 100,000 elements. On a GPU the eager path pays this plus the CUDA driver's launch for every kernel, and a decode step issues hundreds of them. Graph replay pays it once per step.</p>
+<p>Graphs have fixed shapes, but a server's batch changes every step. The standard answer is <strong>bucketing</strong>: capture one graph per size in a list, and pad each batch up to the smallest captured size that holds it. Padded rows compute values nobody reads; a batch above the largest size runs eagerly. Every captured graph costs capture time and GPU memory (how captures share a memory pool is covered in the <em>GPU memory allocators</em> course, which is not a prerequisite), so the list trades padding waste against graph count. The <em>vLLM attention backends</em> and <em>SGLang</em> courses, also outside this course's prerequisites, give the lists those engines use.</p>
+<p>Why not patch one graph instead? <code>cudaGraphExecUpdate</code> can update an instantiated graph in place from a <strong>topologically identical</strong> graph, which the guide calls much more efficient than re-instantiating. It fits a step whose kernel arguments or pointers changed. A new batch size that changes which kernels run, or how many, changes the topology, and that needs a fresh instantiation.</p>
+<figure><pre><code># Pad each batch up to the smallest captured size that holds it.
+import bisect
+
+def pad(b, sizes):
+    i = bisect.bisect_left(sizes, b)
+    return sizes[i] if i &lt; len(sizes) else None   # None: run eagerly
+
+pow2 = [1, 2, 4, 8, 16, 32, 64, 128]
+step8 = [1, 2, 4] + list(range(8, 129, 8))        # 1, 2, 4, 8, 16, ..., 128
+
+for name, sizes in ((&quot;powers of 2&quot;, pow2), (&quot;1, 2, 4, then every 8&quot;, step8)):
+    real = padded = 0
+    worst = (0, 0)
+    for b in range(1, 129):                       # every batch size equally likely
+        p = pad(b, sizes)
+        real += b; padded += p
+        worst = max(worst, ((p - b) / p, b))
+    print(f&quot;{name}: {len(sizes)} graphs, wasted rows {100*(padded-real)/padded:.1f}%, &quot;
+          f&quot;worst {100*worst[0]:.1f}% at batch {worst[1]}&quot;)
+
+# powers of 2: 8 graphs, wasted rows 24.4%, worst 49.2% at batch 65
+# 1, 2, 4, then every 8: 19 graphs, wasted rows 4.9%, worst 43.8% at batch 9</code></pre><figcaption>Run with plain Python; the last two lines are its real output. Batch sizes 1 to 128 are weighted equally, a stated assumption: real traffic is rarely uniform.</figcaption></figure>
+<figure><p><strong>Animation: Rows computed for six batches under two bucket lists</strong></p><ol><li>The real batch sizes. Each one must run on a captured graph at least this large, or eagerly.</li><li>Powers of two (8 graphs): 4, 16, 64, 128, 128. Batch 65 computes 128 rows, 49.2 percent of them padding. 129 is above the largest graph and runs eagerly (drawn as 129).</li><li>1, 2, 4, then every 8 (19 graphs): 4, 16, 40, 72, 104. Waste over all sizes falls from 24.4 to 4.9 percent, for 11 more captures. Small batches still waste the most: 9 pads to 16, 43.8 percent.</li></ol></figure>
+<section><p><strong>Quiz:</strong> Your decode step issues 180 kernels averaging 40 us each and you replay the step 2000 times. Launch overhead is about 0.9 us per kernel. Is a CUDA graph worth capturing?</p><ol type="A"><li>Yes: 180 kernels is many small kernels, exactly the graph case</li><li>No: graphs only help when kernels are under 3 us</li><li>Yes: 360000 launches easily amortize the 400 us instantiation</li><li>Probably not much: overhead is at most about 2.2 percent of the step, so a graph can recover at most a fraction of that</li></ol><details><summary>Answer</summary><p><strong>Probably not much: overhead is at most about 2.2 percent of the step, so a graph can recover at most a fraction of that</strong>. At 40 us per kernel, 0.9 us of overhead is at most 0.9/40.9 = 2.2 percent of wall time, and a graph removes only part of that (0.9 us to 0.5 us in the measured case), so the ceiling is roughly 1 percent. Amortization is fine and 180 kernels is a lot, but neither matters if the overhead being removed is tiny. Measure the fraction first.</p></details></section>
+<section><p><strong>Quiz:</strong> You are capturing on a stream from cudaStreamCreate. During capture you call cudaMemcpy (no stream) to upload a small constant. What happens?</p><ol type="A"><li>The copy is recorded as a memcpy node in the graph</li><li>The copy executes immediately and is simply left out of the graph</li><li>The capture graph is invalidated, and cudaStreamEndCapture returns an error and a NULL graph</li><li>Capture succeeds but the graph can only be launched on the legacy stream</li></ol><details><summary>Answer</summary><p><strong>The capture graph is invalidated, and cudaStreamEndCapture returns an error and a NULL graph</strong>. cudaMemcpy enqueues to the legacy stream and synchronizes on it. While a non-blocking-flagless stream is being captured, any use of the legacy stream is invalid, and synchronous APIs are therefore invalid too. An invalid operation during capture invalidates the capture graph, and cudaStreamEndCapture returns an error and a NULL graph.</p></details></section>
+<section><p><strong>Quiz:</strong> Measured per-kernel times are 9.6 us with a synchronize after every launch, 3.8 us with overlapped launches and 3.4 us from a graph. What should you do first?</p><ol type="A"><li>Capture a graph, since it gives the lowest number</li><li>Remove the per-launch synchronization, which is worth 2.53x, before considering the extra 1.12x from a graph</li><li>Fuse the kernels, since 2.9 us kernels are too small to launch individually</li><li>Increase the block count so each kernel runs longer and overhead matters less</li></ol><details><summary>Answer</summary><p><strong>Remove the per-launch synchronization, which is worth 2.53x, before considering the extra 1.12x from a graph</strong>. 9.6 to 3.8 us is 2.53x for free, by simply not blocking the host inside the step; the graph then adds 3.8/3.4 = 1.1176x. Fusion and bigger kernels are real options but they change the computation, while removing a needless synchronize changes nothing but the schedule. Cheapest structural fix first.</p></details></section>
+<section><p><strong>Quiz:</strong> A server captured decode graphs for batch sizes 1, 2, 4, 8, 16, 32, 64 and 128. A step has 65 running requests. What happens?</p><ol type="A"><li>It replays the 128 graph with 63 padded rows, so 49.2 percent of the rows computed are waste</li><li>It replays the 64 graph and one request waits for the next step</li><li>It runs eagerly, because 65 is not a captured size</li><li>It updates the 64 graph in place with cudaGraphExecUpdate to hold 65 rows</li></ol><details><summary>Answer</summary><p><strong>It replays the 128 graph with 63 padded rows, so 49.2 percent of the rows computed are waste</strong>. A batch is padded to the smallest captured size that holds it, so 65 uses 128 and 63 of 128 rows are padding. Only batches above the largest size run eagerly. cudaGraphExecUpdate needs a topologically identical graph and does not resize anything by itself. A denser list (every 8) would pad 65 to 72.</p></details></section>
+<p><a href="/courses/cpu-gpu-coscheduling/5">← A worked pipeline: four chunks, and the copy-bound crossover</a>  ·  <a href="/courses/cpu-gpu-coscheduling/7">In an inference server: double buffering and reading the gaps →</a></p>
+</main></div>
+  </body>
+</html>

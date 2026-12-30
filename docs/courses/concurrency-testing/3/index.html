@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Preemption bounds, weak memory and what loom cannot see (Concurrency testing with loom, shuttle, Miri and ThreadSanitizer, lesson 3) | DevDump</title>
+    <meta name="description" content="Exhaustive search is loom's default, and for anything beyond a few operations it can run for hours. The loom docs offer a pragmatic cut: a preemption bound. A preemption is a switch where the running thread could have continued but loom forcibly stops it and runs another. With a bound of $n$, loom…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/concurrency-testing/3" />
+    <meta property="og:title" content="Preemption bounds, weak memory and what loom cannot see (Concurrency testing with loom, shuttle, Miri and ThreadSanitizer, lesson 3)" />
+    <meta property="og:description" content="Exhaustive search is loom's default, and for anything beyond a few operations it can run for hours. The loom docs offer a pragmatic cut: a preemption bound. A preemption is a switch where the running thread could have continued but loom forcibly stops it and runs another. With a bound of $n$, loom…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/concurrency-testing/3" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/concurrency-testing.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Preemption bounds, weak memory and what loom cannot see","url":"https://devdump.katkode.com/courses/concurrency-testing/3","isPartOf":{"@type":"Course","name":"Concurrency testing with loom, shuttle, Miri and ThreadSanitizer","url":"https://devdump.katkode.com/courses/concurrency-testing"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/concurrency-testing.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/concurrency-testing">Concurrency testing with loom, shuttle, Miri and ThreadSanitizer</a> · lesson 3 of 8</p><h1>Preemption bounds, weak memory and what loom cannot see</h1>
+<p>Exhaustive search is loom's default, and for anything beyond a few operations it can run for hours. The loom docs offer a pragmatic cut: a <strong>preemption bound</strong>. A <em>preemption</em> is a switch where the running thread could have continued but loom forcibly stops it and runs another. With a bound of $n$, loom checks every execution that contains at most $n$ preemptions. Switches that happen because a thread blocked or finished are free.</p>
+<figure><pre><code>LOOM_MAX_PREEMPTIONS=3 RUSTFLAGS=&quot;--cfg loom&quot; cargo test --test loom_my_struct --release
+
+// or in code
+let mut b = loom::model::Builder::new();
+b.preemption_bound = Some(3);
+b.check(|| { /* test body */ });</code></pre><figcaption>Both forms come from the loom docs and source. The docs say a bound of 2 or 3 is enough to catch most bugs in practice.</figcaption></figure>
+<section><p><strong>Predict:</strong> For the two-thread counter (2 steps each), how many of the 6 orders survive a preemption bound of 0, and does that bound catch the lost update?</p><details><summary>Answer</summary><p>With bound 0 a thread can only lose the CPU by finishing, so only the 2 serial orders remain, and if every load sees the latest store both end at 2. <strong>In that interleaving model, bound 0 misses the bug</strong> (real loom still catches this one at bound 0, because a load may also read an older store, the weak-memory side covered later in this lesson); bound 1 allows a single forced switch, for example right after L1, which gives L1 L2 S2 S1: a failing order. A script confirms the failing orders need 1 or 2 preemptions, so any bound of at least 1 catches it.</p></details></section>
+<figure><p><strong>Animation: Schedules checked under a preemption bound (3 threads x 3 steps)</strong></p><ol><li>Simplified model, counted by script: 3 threads, 3 visible steps each, 1,680 interleavings in total. Bound 0 leaves just the 6 serial orders.</li><li>Each extra preemption admits many more schedules: 42 with bound 1, 192 with bound 2, 552 with bound 3.</li><li>Bound 3 covers about a third of the space (552 of 1,680); the full space needs bound 6. The bet behind bounding is that most real bugs need only a few badly timed switches.</li></ol></figure>
+<p>Other knobs live on the same <code>Builder</code> (the <code>loom::model::Builder</code> configuration object in the code above) and environment variables: <code>LOOM_MAX_BRANCHES</code> caps thread switches per execution (default 1,000 in the source), <code>LOOM_MAX_PERMUTATIONS</code> and <code>LOOM_MAX_DURATION</code> cap total work, and loom models at most <code>MAX_THREADS</code> threads, which is 5 in the current source, counting the main thread. A larger test needs a different strategy, which is the next lesson.</p>
+<p>Schedules are only half of it. Under the C11 memory model a load may return an <strong>older</strong> store, not just the latest one. Following CDSChecker, loom computes a <em>may-read-from</em> set for each load: stores to that location that are not hidden by a later store already ordered before the load by happens-before. Each choice from that set becomes another branch to explore. This is how loom finds bugs that no interleaving of instructions can produce.</p>
+<figure><pre><code>use loom::sync::atomic::AtomicUsize;
+use loom::sync::Arc;
+use loom::thread;
+use std::sync::atomic::Ordering::Relaxed;
+
+loom::model(|| {
+    let x = Arc::new(AtomicUsize::new(0));
+    let y = Arc::new(AtomicUsize::new(0));
+    let th = { let (x, y) = (x.clone(), y.clone());
+        thread::spawn(move || { x.store(1, Relaxed); y.load(Relaxed) }) };
+    y.store(1, Relaxed);
+    let b = x.load(Relaxed);
+    let a = th.join().unwrap();
+    // loom's own litmus test asserts that (a, b) == (0, 0) is observed
+});</code></pre><figcaption>The store-buffering litmus test from loom's test suite (lightly condensed). A litmus test is a tiny program, a few accesses per thread, whose possible outcomes show what a memory model allows. Each thread stores 1 to one variable and then loads the other.</figcaption></figure>
+<figure><p><strong>Animation: Store buffering: outcomes (a, b) by model</strong></p><ol><li>All 6 interleavings of the 4 operations, run as a sequentially consistent machine (script): (1,1) four times, (0,1) once, (1,0) once. (0,0) is impossible, since some store must come first.</li><li>With Relaxed, neither load is ordered after the other thread's store, so each may read the initial 0. loom explores that and its test asserts (0,0) is observed. The new bar only marks that (0,0) is reachable; it is not an interleaving count.</li></ol></figure>
+<p>loom also checks plain memory. Wrap non-atomic shared data in <code>loom::cell::UnsafeCell</code> and access it through <code>with</code> and <code>with_mut</code>. loom tracks causality for each access and panics with <em>Causality violation: Concurrent read and write accesses</em> when a read and a write are not ordered by happens-before. This is the loom version of a data race check, and it is exactly how a missing Release/Acquire pair on a flag shows up.</p>
+<figure><pre><code>struct Chan { data: loom::cell::UnsafeCell&lt;usize&gt;, guard: AtomicUsize }
+
+impl Chan {
+    fn set(&amp;self) {
+        self.data.with_mut(|v| unsafe { *v += 123 });
+        self.guard.store(1, Release);
+    }
+    fn get(&amp;self) {
+        if self.guard.load(Acquire) == 0 { return; }  // remove this check and loom panics
+        self.data.with(|v| unsafe { assert_eq!(*v, 123) });
+    }
+}</code></pre><figcaption>From loom's UnsafeCell tests. With the guard check, reading data happens only after an Acquire load that saw the Release store, so the accesses are ordered. Without it, loom reports a causality violation.</figcaption></figure>
+<aside><strong>Warn:</strong> <p>Known gaps, from the loom README: <code>SeqCst</code> loads and stores are treated as <code>AcqRel</code>, which is weaker, so loom can raise <strong>false alarms</strong> on code that relies on SeqCst (<code>fence(SeqCst)</code> is supported). And loom does not explore <strong>load buffering</strong>, where a later store becomes visible to an earlier load, so it can <strong>miss bugs</strong>. So loom is neither fully sound nor fully complete for C11: it can flag executions C11 forbids and skip ones it allows.</p></aside>
+<aside><strong>Tip:</strong> <p>loom's scheduler is deliberately unfair: it may never run the thread a spin loop is waiting for. Put <code>loom::thread::yield_now()</code> inside spin and retry loops so loom knows another thread must run for this one to make progress.</p></aside>
+<section><p><strong>Quiz:</strong> A loom test with <code>LOOM_MAX_PREEMPTIONS=2</code> passes. What can you conclude?</p><ol type="A"><li>The code is correct for every schedule</li><li>The code is correct on x86 but maybe not on Arm</li><li>No execution with at most 2 forced switches violates the test's assertions, within loom's memory-model coverage</li><li>Nothing, since bounded runs are random samples</li></ol><details><summary>Answer</summary><p><strong>No execution with at most 2 forced switches violates the test's assertions, within loom's memory-model coverage</strong>. A bounded run is still systematic, not random, but it only covers executions with at most 2 preemptions. It also inherits loom's model gaps (SeqCst as AcqRel, no load buffering), so it is strong evidence, not a proof.</p></details></section>
+<section><p><strong>Quiz:</strong> A loom test of a seqlock (a lock where readers retry if a writer bumped a sequence counter) that uses <code>store(.., SeqCst)</code> panics, but you are confident the algorithm is correct under C11. What is the most likely explanation?</p><ol type="A"><li>loom found a real bug that hardware hides</li><li>The preemption bound was set too high</li><li>loom does not support SeqCst at all and always panics</li><li>loom treats SeqCst loads and stores as AcqRel, so it may explore executions that SeqCst forbids, producing a false alarm</li></ol><details><summary>Answer</summary><p><strong>loom treats SeqCst loads and stores as AcqRel, so it may explore executions that SeqCst forbids, producing a false alarm</strong>. The README lists this exact limitation. Check whether the failing execution relies on a reordering SeqCst would forbid; fence(SeqCst) is modeled correctly, plain SeqCst accesses are weakened.</p></details></section>
+<p><a href="/courses/concurrency-testing/2">← How loom takes over the scheduler and walks every schedule</a>  ·  <a href="/courses/concurrency-testing/4">Randomized schedulers with guarantees: PCT and shuttle →</a></p>
+</main></div>
+  </body>
+</html>

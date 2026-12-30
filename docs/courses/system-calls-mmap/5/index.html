@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Editing the map: munmap, mprotect, mremap and how exec builds it (System calls and mmap, lesson 5) | DevDump</title>
+    <meta name="description" content="The virtual memory course showed /proc/PID/maps: one line per virtual memory area (VMA), a run of addresses with one set of permissions and one backing. The mmap call from the last lesson adds exactly one VMA to that list. It records start, end, permissions, flags, and the file and offset behind…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/system-calls-mmap/5" />
+    <meta property="og:title" content="Editing the map: munmap, mprotect, mremap and how exec builds it (System calls and mmap, lesson 5)" />
+    <meta property="og:description" content="The virtual memory course showed /proc/PID/maps: one line per virtual memory area (VMA), a run of addresses with one set of permissions and one backing. The mmap call from the last lesson adds exactly one VMA to that list. It records start, end, permissions, flags, and the file and offset behind…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/system-calls-mmap/5" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/system-calls-mmap.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Editing the map: munmap, mprotect, mremap and how exec builds it","url":"https://devdump.katkode.com/courses/system-calls-mmap/5","isPartOf":{"@type":"Course","name":"System calls and mmap","url":"https://devdump.katkode.com/courses/system-calls-mmap"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/system-calls-mmap.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/system-calls-mmap">System calls and mmap</a> · lesson 5 of 9</p><h1>Editing the map: munmap, mprotect, mremap and how exec builds it</h1>
+<p>The virtual memory course showed <code>/proc/PID/maps</code>: one line per <strong>virtual memory area</strong> (VMA), a run of addresses with one set of permissions and one backing. The <code>mmap</code> call from the last lesson adds exactly one VMA to that list. It records start, end, permissions, flags, and the file and offset behind the range, and nothing else happens until a page is touched.</p>
+<p>This lesson covers the calls that edit the list after that (<code>munmap</code>, <code>mprotect</code>, <code>mremap</code>) and the <code>mmap</code> calls that run before your <code>main</code> even starts. Remember the page size: on x86-64 Linux, 4 KiB.</p>
+<p>Who makes the first VMAs? <code>execve</code>, the system call that starts a new program. LWN's walk through the kernel's ELF loader (<a href="https://lwn.net/Articles/631631/">How programs get run: ELF binaries</a>) gives the steps. <strong>ELF</strong> (Executable and Linkable Format) is the file format of Linux programs; its <em>program header table</em> lists <strong>segments</strong>. The kernel cares about <code>PT_LOAD</code> segments, which describe the program's memory (code and data, plus the size of the zero-filled bss), and <code>PT_INTERP</code>, which names the run-time linker.</p>
+<p>The kernel sets up the stack, maps each <code>PT_LOAD</code> segment, sets up zero-filled pages for the bss, and maps the vDSO pages. For a dynamically linked program it also maps the interpreter's own <code>PT_LOAD</code> segments (typically <code>/lib64/ld-linux-x86-64.so.2</code>) and starts execution there, not at your code. The run-time linker, ld.so, then finds each shared library, maps it with <code>mmap</code>, resolves symbols, and only then jumps to the program's entry point.</p>
+<figure><p><strong>Animation: How execve and ld.so build the first VMAs</strong></p><ol><li>execve opens the file and reads its ELF header and program header table. The old program's VMAs are thrown away.</li><li>Each PT_LOAD segment becomes a file-backed VMA (code r-x, read-only data r--, data rw-), with zero-filled pages for the bss after the data.</li><li>The kernel also places the stack (at a randomized top) and maps the vDSO pages from the cost lesson.</li><li>PT_INTERP names the run-time linker. The kernel maps its PT_LOAD segments too and sets the start address to the interpreter's entry point, not the program's.</li><li>ld.so runs in user mode. It finds the shared libraries the program needs and maps each one with ordinary mmap calls, so every library adds a few more VMAs.</li><li>With symbols resolved, ld.so jumps to the program's own entry point, and eventually main runs. All of this happened before your first line of code.</li></ol></figure>
+<p>Three calls edit the list afterwards. All take page-aligned addresses and work on whole pages.</p>
+<ul><li><strong>munmap(addr, len)</strong> removes the pages: <a href="https://man7.org/linux/man-pages/man2/mmap.2.html">mmap(2)</a> says later references to them are invalid memory references, which Linux delivers as SIGSEGV. Unmapping the middle of a VMA leaves two smaller VMAs, one on each side.</li><li><strong>mprotect(addr, len, prot)</strong> changes permissions (<a href="https://man7.org/linux/man-pages/man2/mprotect.2.html">mprotect(2)</a>); an access that breaks them gets SIGSEGV. A VMA has one set of permissions, so the man page's own example: making the middle of a read/write region read-only results in three mappings.</li><li><strong>mremap(old, old_len, new_len, flags)</strong> grows, shrinks or moves a mapping (<a href="https://man7.org/linux/man-pages/man2/mremap.2.html">mremap(2)</a>). If there is no room to grow in place it fails, unless <code>MREMAP_MAYMOVE</code> lets the kernel move it; then every pointer into the old range is invalid. The man page notes this makes a very efficient <code>realloc</code>: the kernel moves page table entries instead of copying bytes.</li></ul>
+<figure><p><strong>Animation: Four anonymous pages, edited twice</strong></p><ol><li>Before: nothing is mapped at these four page addresses.</li><li>mmap 4 pages read/write, private anonymous. One VMA, one line in /proc/self/maps. No physical page exists yet.</li><li>mprotect page 2 to PROT_READ. One VMA cannot hold two permission sets, so the kernel splits A into three: pages 0 to 1, page 2, page 3. Count: 3 VMAs.</li><li>munmap page 1. The first piece shrinks to page 0 and a hole opens. Still 3 VMAs: page 0, page 2, page 3.</li><li>Accesses now: page 0 read or write works, page 1 anything faults (no VMA), page 2 reads work but writes fault (permissions), page 3 works.</li></ol></figure>
+<figure><pre><code># after mmap(NULL, 4 pages, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS, -1, 0)
+7f3a1c000000-7f3a1c004000 rw-p 00000000 00:00 0
+
+# after mprotect(p + 2 pages, 1 page, PROT_READ)
+7f3a1c000000-7f3a1c002000 rw-p 00000000 00:00 0
+7f3a1c002000-7f3a1c003000 r--p 00000000 00:00 0
+7f3a1c003000-7f3a1c004000 rw-p 00000000 00:00 0
+
+# after munmap(p + 1 page, 1 page)
+7f3a1c000000-7f3a1c001000 rw-p 00000000 00:00 0
+7f3a1c002000-7f3a1c003000 r--p 00000000 00:00 0
+7f3a1c003000-7f3a1c004000 rw-p 00000000 00:00 0</code></pre><figcaption>What /proc/self/maps would show after each step on x86-64 Linux, built from the rules in proc_pid_maps(5). The addresses are illustrative, and in a real process the kernel may merge a new anonymous mapping with a neighbour that has the same attributes.</figcaption></figure>
+<section><p><strong>Predict:</strong> After those two edits the program tries five accesses: read page 0, write page 1, read page 2, write page 2, write page 3. Which ones fault?</p><details><summary>Answer</summary><p><strong>Write page 1</strong> faults because no VMA covers it any more, and <strong>write page 2</strong> faults because the VMA is read-only. The others succeed: page 0 and page 3 are still read/write, and page 2 can be read. On Linux both faults are SIGSEGV (an invalid memory reference for unmapped pages, mprotect(2) for a protection violation). The run below catches the signals with a handler and <code>siglongjmp</code> (a jump back to a saved point in the program) so it can keep going.</p></details></section>
+<figure><pre><code>#include &lt;setjmp.h&gt;
+#include &lt;signal.h&gt;
+#include &lt;stdio.h&gt;
+#include &lt;sys/mman.h&gt;
+#include &lt;unistd.h&gt;
+
+static sigjmp_buf env;
+static void on_segv(int s) { siglongjmp(env, s); }
+
+static void try(const char *what, char *addr, int write) {
+    int sig = sigsetjmp(env, 1);
+    if (sig == 0) {
+        if (write) *(volatile char *)addr = 1;
+        else       (void)*(volatile char *)addr;
+        printf(&quot;%-14s ok\n&quot;, what);
+    } else {
+        printf(&quot;%-14s %s\n&quot;, what, sig == SIGSEGV ? &quot;SIGSEGV&quot; : &quot;SIGBUS&quot;);
+    }
+}
+
+int main(void) {
+    long pg = sysconf(_SC_PAGESIZE);
+    struct sigaction sa = {0};
+    sa.sa_handler = on_segv;
+    sigaction(SIGSEGV, &amp;sa, NULL);
+    sigaction(SIGBUS, &amp;sa, NULL);
+
+    char *p = mmap(NULL, 4 * pg, PROT_READ | PROT_WRITE,
+                   MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    mprotect(p + 2 * pg, pg, PROT_READ);   /* page 2 read-only */
+    munmap(p + 1 * pg, pg);                /* page 1 gone */
+
+    try(&quot;read  page 0&quot;, p, 0);
+    try(&quot;write page 1&quot;, p + 1 * pg, 1);
+    try(&quot;read  page 2&quot;, p + 2 * pg, 0);
+    try(&quot;write page 2&quot;, p + 2 * pg, 1);
+    try(&quot;write page 3&quot;, p + 3 * pg, 1);
+    return 0;
+}
+
+/* Run on macOS (Apple Silicon, 16 KiB pages):
+read  page 0   ok
+write page 1   SIGSEGV
+read  page 2   ok
+write page 2   SIGBUS
+write page 3   ok */</code></pre><figcaption>vma.c: the same edits and accesses, using the system page size. On macOS the protection fault is delivered as SIGBUS, a macOS difference; Linux delivers SIGSEGV for both faults.</figcaption></figure>
+<p>Each VMA costs kernel memory, so the number per process is capped by <code>vm.max_map_count</code>, default 65,530 (<a href="https://docs.kernel.org/admin-guide/sysctl/vm.html">sysctl vm docs</a>); some distributions raise it, Fedora to 1,048,576 since Fedora 39. The docs say most programs need fewer than a thousand, and malloc debuggers may use one or two per allocation. Worked example: a debugging allocator puts a <code>PROT_NONE</code> guard page after every block. Each block then needs 2 VMAs (data, guard), so the cap is reached at about 65,530 / 2 = 32,765 live blocks (a few fewer, since the program's code, libraries, heap and stack already use some VMAs), and the next <code>mmap</code> or <code>mprotect</code> fails with <code>ENOMEM</code>.</p>
+<aside><strong>Warn:</strong> <p><code>munmap</code> can fail with <code>ENOMEM</code> even though it frees memory. mmap(2) explains why: unmapping a region in the middle of a mapping creates two smaller mappings, and that can exceed the per-process limit.</p></aside>
+<aside><strong>Key:</strong> <p>The kernel's view of your memory is a list of VMAs. <code>execve</code> and ld.so create the first ones, <code>mmap</code> adds, <code>munmap</code> removes and splits, <code>mprotect</code> splits by permission, and <code>mremap</code> resizes or moves. <code>/proc/PID/maps</code> is that list, and it is the first thing to read when a mapping misbehaves.</p></aside>
+<section><p><strong>Quiz:</strong> A 3-page read/write anonymous mapping has its middle page changed to PROT_READ, and then its last page unmapped. How many lines does this region now take in /proc/self/maps?</p><ol type="A"><li>4</li><li>3</li><li>2</li><li>1</li></ol><details><summary>Answer</summary><p><strong>2</strong>. mprotect splits the region into three VMAs (rw, r, rw). munmap of the last page removes the third VMA entirely, leaving page 0 (rw) and page 1 (r): 2 lines. No hole is created inside a remaining VMA, so nothing else splits.</p></details></section>
+<section><p><strong>Quiz:</strong> A program grows a 1 GiB mapping with mremap(p, 1 GiB, 2 GiB, MREMAP_MAYMOVE) and keeps using a pointer it saved earlier, q = p + 4096. What can go wrong?</p><ol type="A"><li>Nothing: mremap always grows a mapping in place</li><li>If the kernel moved the mapping, q points into the old, now unmapped range, so using it can fault</li><li>The first 1 GiB is copied byte by byte, so q sees stale data</li><li>mremap fails because MREMAP_MAYMOVE only works on file mappings</li></ol><details><summary>Answer</summary><p><strong>If the kernel moved the mapping, q points into the old, now unmapped range, so using it can fault</strong>. With MREMAP_MAYMOVE the kernel may relocate the mapping when there is no room to grow in place, and mremap(2) warns that absolute pointers into the old location become invalid. Use the returned address, or store offsets from the start instead of raw pointers.</p></details></section>
+<p><a href="/courses/system-calls-mmap/4">← mmap: putting a file into your address space</a>  ·  <a href="/courses/system-calls-mmap/6">MAP_SHARED, MAP_PRIVATE and copy-on-write →</a></p>
+</main></div>
+  </body>
+</html>

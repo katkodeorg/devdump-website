@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Lab: watching torch.compile fuse, break and differ (Kernel fusion: moving fewer bytes through HBM, lesson 7) | DevDump</title>
+    <meta name="description" content="Time to watch a compiler fuse. This lab takes the chain from lessons 1 and 2 (scale, shift, GELU, dropout) and asks three questions. How many kernels did torch.compile make? What happens when a graph break splits the chain? Do fused results match eager bit for bit? How it was run: the PyTorch…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/kernel-fusion/7" />
+    <meta property="og:title" content="Lab: watching torch.compile fuse, break and differ (Kernel fusion: moving fewer bytes through HBM, lesson 7)" />
+    <meta property="og:description" content="Time to watch a compiler fuse. This lab takes the chain from lessons 1 and 2 (scale, shift, GELU, dropout) and asks three questions. How many kernels did torch.compile make? What happens when a graph break splits the chain? Do fused results match eager bit for bit? How it was run: the PyTorch…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/kernel-fusion/7" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/kernel-fusion.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Lab: watching torch.compile fuse, break and differ","url":"https://devdump.katkode.com/courses/kernel-fusion/7","isPartOf":{"@type":"Course","name":"Kernel fusion: moving fewer bytes through HBM","url":"https://devdump.katkode.com/courses/kernel-fusion"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/kernel-fusion.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/kernel-fusion">Kernel fusion: moving fewer bytes through HBM</a> · lesson 7 of 7</p><h1>Lab: watching torch.compile fuse, break and differ</h1>
+<p>Time to watch a compiler fuse. This lab takes the chain from lessons 1 and 2 (scale, shift, GELU, dropout) and asks three questions. How many kernels did <code>torch.compile</code> make? What happens when a <strong>graph break</strong> splits the chain? Do fused results match eager bit for bit?</p>
+<p>How it was run: the PyTorch scripts were not run for this course, so they are labelled <em>not run here</em> and the PyTorch output shown is the output published in PyTorch's own docs. The byte models are computed by script, and the CPU and numerics demos were run in C and NumPy on one CPU thread.</p>
+<figure><pre><code># not run here. Needs PyTorch 2.x: on a CPU Inductor emits C++, on a CUDA GPU Triton.
+# Run as: TORCH_LOGS=&quot;graph_breaks,fusion,output_code&quot; python lab.py
+import torch
+import torch.nn.functional as F
+
+def chain(x, w, b):
+    h = F.gelu(x * w + b, approximate=&quot;tanh&quot;)
+    return F.dropout(h, p=0.1, training=True)
+
+dev = &quot;cuda&quot; if torch.cuda.is_available() else &quot;cpu&quot;
+x = torch.randn(8192, 4096, device=dev, dtype=torch.bfloat16)
+w = torch.randn(4096, device=dev, dtype=torch.bfloat16)
+b = torch.randn(4096, device=dev, dtype=torch.bfloat16)
+
+# Python equivalent of the env var:
+# torch._logging.set_logs(graph_breaks=True, fusion=True, output_code=True)
+fast = torch.compile(chain)
+y = fast(x, w, b)   # first call compiles and prints the generated code</code></pre><figcaption>Not run here. fusion and output_code come from the PyTorch TORCH_LOGS recipe (Inductor's fusion decisions, the generated Triton or C++ code); graph_breaks is another TORCH_LOGS option that prints every break and its reason.</figcaption></figure>
+<p>What to look for, using the published run in PyTorch's TORCH_LOGS recipe. It compiles a two-op function, <code>z = x + y</code> then <code>z + 2</code>, on a CUDA GPU. The output code holds a single Triton kernel, <code>triton_poi_fused_add_0</code>, with a comment listing both source nodes it absorbed (<code>[z, add_1]</code>), and the wrapper's call function launches it once with <code>triton_poi_fused_add_0.run(...)</code>.</p>
+<p>So the recipe for counting is: read the call function at the bottom of the output code and count the launches (<code>.run(</code> lines on a GPU, calls into generated C++ on a CPU). For our chain, look for one kernel that loads x, w and b, does the multiply, the add, the tanh and dropout's random keep test, and stores y (the lab's tensors do not require gradients, so no keep mask is saved). A tiny extra call that draws dropout's random seed may also appear; it moves a few bytes. Any other full-size kernel the call function launches is a separate HBM round trip.</p>
+<figure><p><strong>Animation: The fused kernel from the PyTorch recipe's published log</strong></p><ol><li>The signature is the first clue: two input pointers (x, y) and one output pointer. The intermediate z has no pointer at all, so it can never be written to memory.</li><li>Each program instance handles XBLOCK consecutive elements; the mask turns off lanes past the 4 elements of the 2 x 2 tensor.</li><li>One load per input. These are the only reads from global memory in the whole function.</li><li>z = x + y is tmp2, a register value. The second add uses it straight away. This is vertical fusion as it appears in generated code.</li><li>One store of the final result. Two ops, one launch, 2 reads and 1 write per element instead of 2 reads and 2 writes plus a re-read.</li></ol></figure>
+<p>On a laptop without a GPU the same lab still works, because TorchInductor also has a CPU backend. The PyTorch 2 paper describes it: it generates C++ with OpenMP (compiler directives that split a loop across CPU threads), in a vectorized variant that maps most operations to PyTorch's <code>at::vec::Vectorized</code> class (several elements at a time, 16 floats with AVX-512) and a plain variant, both parallelized with <code>#pragma omp for</code>. The scheduler is shared, though some fusion rules are backend specific (lesson 6 notes reduction-broadcast-reduction fusion is Triton only), so for this pointwise chain a CPU run shows one fused C++ loop where a GPU run shows one Triton kernel.</p>
+<p>To see the effect of such a loop without PyTorch, the next demo is hand-written C that mimics it (it is not Inductor output): three separate loops over FP32 arrays versus one fused loop, on 16,777,216 elements (67.1 MB per array) on one CPU core.</p>
+<figure><pre><code>#define C 4096   /* channels; n = 4096 rows x 4096 */
+void k_mul(const float*x,const float*w,float*o,long n){
+  for(long r=0;r&lt;n;r+=C) for(int c=0;c&lt;C;c++) o[r+c]=x[r+c]*w[c]; }
+void k_add(const float*x,const float*b,float*o,long n){
+  for(long r=0;r&lt;n;r+=C) for(int c=0;c&lt;C;c++) o[r+c]=x[r+c]+b[c]; }
+void k_relu(const float*x,float*o,long n){
+  for(long i=0;i&lt;n;i++) o[i]=x[i]&gt;0?x[i]:0; }
+void fused_relu(const float*x,const float*w,const float*b,float*o,long n){
+  for(long r=0;r&lt;n;r+=C) for(int c=0;c&lt;C;c++){
+    float v=x[r+c]*w[c]+b[c]; o[r+c]=v&gt;0?v:0; } }
+static inline float gelu(float v){
+  return 0.5f*v*(1.f+tanhf(0.7978845608f*(v+0.044715f*v*v*v))); }
+/* k_gelu and fused_gelu: the same pattern with gelu() in place of ReLU.
+   Unfused: k_mul(x,w,t1); k_add(t1,b,t2); k_relu(t2,y)  (or k_gelu)
+   Each function is noinline; timed best of 5 repetitions.
+   Built with: cc -O2 fuse.c -lm   (Apple clang 21, one thread) */</code></pre><figcaption>Run on one CPU thread. FP32 arrays: three loops move 24 bytes per element (each reads 4 and writes 4), the fused loop moves 8, so the bandwidth bound is 3x.</figcaption></figure>
+<figure><p><strong>Animation: Measured on one CPU core, 16.8M FP32 elements (ms)</strong></p><ol><li>ReLU chain: 3.52 ms for three loops (they stream about 114 GB/s) versus 1.29 ms fused. Three runs gave 2.70x to 2.76x, close to the 3x byte bound.</li><li>GELU chain: 31.1 ms versus 30.1 ms, only 1.03x. The fused loop spends about 1.8 ns per element, while streaming its 8 bytes takes under 0.1 ns.</li></ol></figure>
+<p>Why the GELU chain barely moved: this build calls the C library's <code>tanhf</code> one element at a time, so the loop is limited by math, not memory. Rebuilt with <code>-fveclib=Accelerate</code> so the compiler can call a vectorized tanh, the same loops took 14.4 ms and 13.0 ms: faster, but still only 1.11x from fusion.</p>
+<p>This is lesson 1's rule seen from the other side. Fusion removes bytes, so it pays only when a kernel sits below the ridge. In this course's A100 model, GELU at 2.25 FLOP/B is far below the ridge and fusion wins; on one CPU core with a slow tanh, the same op sits above it. Check which side of the ridge a kernel is on before expecting a fusion speedup.</p>
+<section><p><strong>Predict:</strong> While debugging, you add <code>print(&quot;shifted&quot;)</code> between the shift and the GELU inside the compiled function. It still runs. What happens to the fused kernel and to the HBM traffic?</p><details><summary>Answer</summary><p><strong>The chain splits in two.</strong> Printing is a graph break: Dynamo (TorchDynamo, the front end of <code>torch.compile</code> that traces Python code into graphs) compiles the graph traced so far, runs the print in normal Python, then resumes tracing in a new graph (PyTorch docs). Graph 1 (scale, shift) must hand its result t2 to graph 2 (GELU, dropout) through memory.</p>
+<p>In lesson 2's training model (with the keep mask): graph 1 reads x and writes t2 ($4N$), graph 2 reads t2 and writes y and the mask ($5N$): $9N$ = 302.0 MB, 148.1 us, against $5N$ = 167.8 MB, 82.3 us for the unbroken chain. Still faster than eager's 279.8 us, but one stray print cost 1.8x.</p></details></section>
+<figure><p><strong>Animation: A graph break forces an HBM round trip</strong></p><ol><li>Dynamo hits the print and compiles what it has so far: graph 1 computes scale and shift, and its output t2 must be stored in HBM because the graph ends there.</li><li>Control returns to normal Python, which runs the print. No tensor work happens here, but the fused chain has already been cut.</li><li>Dynamo resumes in graph 2, which reads t2 back to apply GELU and dropout. 9N bytes in total instead of 5N.</li><li>Remove the print and the whole chain is one graph again: one kernel, x in, y and mask out, no t2.</li></ol></figure>
+<figure><pre><code># not run here; continues lab.py (x, w, b and chain come from there)
+import torch, torch.nn.functional as F
+
+def chain_dbg(x, w, b):
+    t = x * w + b
+    print(&quot;shifted&quot;)            # graph break
+    return F.dropout(F.gelu(t, approximate=&quot;tanh&quot;), p=0.1, training=True)
+
+torch._logging.set_logs(graph_breaks=True)   # same as TORCH_LOGS=&quot;graph_breaks&quot;
+torch.compile(chain_dbg)(x, w, b)            # runs, and logs the break and its reason
+torch._dynamo.reset()                        # drop cached graphs so the next call recompiles
+try:
+    torch.compile(chain_dbg, fullgraph=True)(x, w, b)  # errors at the break instead
+except Exception as e:
+    print(&quot;fullgraph:&quot;, type(e).__name__)
+
+# count launched kernels (reading profiles is taught in gpu-profiling-sol)
+from torch.profiler import profile, ProfilerActivity
+fast = torch.compile(chain); fast(x, w, b)   # compile outside the profile
+acts = [ProfilerActivity.CPU] + ([ProfilerActivity.CUDA] if torch.cuda.is_available() else [])
+with profile(activities=acts) as prof:
+    fast(x, w, b)
+print(prof.key_averages().table(row_limit=15))</code></pre><figcaption>Not run here. PyTorch's docs recommend fullgraph=True to find and remove graph breaks: it always captures a single graph or raises an error.</figcaption></figure>
+<p>Prints are one common break. PyTorch's list of common graph breaks also names data-dependent operations: control flow that depends on tensor values, and direct reads of tensor data such as <code>.item()</code>. For <code>.item()</code> the docs suggest <code>torch._dynamo.config.capture_scalar_outputs = True</code>. Every break is a place where fusion stops and a tensor goes through memory.</p>
+<p>For a visual map from each original op to the kernel that absorbed it, PyTorch documents provenance tracking: run with <code>TORCH_TRACE=&lt;dir&gt; INDUCTOR_PROVENANCE=1</code>, then open the log with the tlparse tool and its <code>--inductor-provenance</code> flag.</p>
+<p>Fused code also rounds differently. TorchInductor's config file explains why: PyTorch eager computes BF16 and FP16 ops by upcasting the inputs to FP32 and downcasting the result, and when two low-precision ops are fused, Inductor drops the downcast and upcast pair between them. Its comment adds that Inductor's results should typically be closer to an FP64 reference. Setting <code>emulate_precision_casts</code> (environment variable <code>TORCHINDUCTOR_EMULATE_PRECISION_CASTS=1</code>) keeps those roundings to match eager.</p>
+<p>To see the size of the effect, a NumPy script emulated both orders for scale, shift and GELU on 1,048,576 BF16 inputs (256 x 4096). Eager-style rounds t1, t2 and the output to BF16; fused-style keeps t1 and t2 in FP32 and rounds once. 36.91% of outputs differed bitwise, the largest difference was 0.03125, and on all but 11 of the 387,026 elements where they differed, the fused value was the closer one to FP64.</p>
+<figure><p><strong>Animation: Error against an FP64 reference (NumPy emulation)</strong></p><ol><li>Mean absolute error over 1,048,576 outputs: 10.44e-4 when every intermediate is rounded to BF16, 5.67e-4 when only the output is. Simplified: real kernels use their own tanh.</li><li>Worst case: 266.1e-4 versus 155.7e-4. Fused is not less correct than eager; it is more accurate and different.</li></ol></figure>
+<aside><strong>Warn:</strong> <p><code>torch.testing.assert_close</code> defaults for BF16 are rtol 1.6e-2 and atol 1e-5. In the emulation, eager vs fused failed them on 1.16% of elements, all small outputs. Example: x times w plus b is -0.000160 in FP32, but eager's rounded t1 cancels exactly against b, so eager outputs 0 where fused gives -8.01e-5 (FP64 agrees with fused). Compare both against a higher-precision reference. Bitwise equality is the deterministic-inference course's topic.</p></aside>
+<section><p><strong>Quiz:</strong> A compiled training step logs a graph break every step at <code>loss.item()</code>, used to print the loss. What is the best fix?</p><ol type="A"><li>Set fullgraph=False so the break is allowed</li><li>Lower the BF16 tolerance in the tests</li><li>Move the .item() call outside the compiled function, or set capture_scalar_outputs as the docs suggest, so the step compiles as one graph</li><li>Disable fusion so the break no longer matters</li></ol><details><summary>Answer</summary><p><strong>Move the .item() call outside the compiled function, or set capture_scalar_outputs as the docs suggest, so the step compiles as one graph</strong>. fullgraph=False is already the default and is what allows the break. A data read like .item() ends the graph, so the tensors around it go through memory. Moving it out of the compiled region (or capturing scalar outputs) keeps the step as one graph. Tolerances and disabling fusion do not address the break.</p></details></section>
+<section><p><strong>Quiz:</strong> At inference (no dropout), compiled BF16 outputs differ from eager in about a third of elements, by at most a few BF16 steps. What is the most likely cause?</p><ol type="A"><li>The fused kernel keeps intermediates in FP32 and rounds once, while eager rounds after every op</li><li>Dropout masks differ between runs</li><li>Inductor has a bug and the compiled model must not be used</li><li>BF16 is not supported by fused kernels</li></ol><details><summary>Answer</summary><p><strong>The fused kernel keeps intermediates in FP32 and rounds once, while eager rounds after every op</strong>. Inductor elides the downcast and upcast between fused low-precision ops, so it rounds once where eager rounds per op. Differences of a few BF16 steps in many elements are expected. Check both against an FP32 or FP64 reference, or enable emulate_precision_casts if you need eager's numerics.</p></details></section>
+<section><p><strong>Quiz:</strong> On one CPU core, fusing the ReLU chain gave 2.7x but fusing the GELU chain gave 1.03x. Why?</p><ol type="A"><li>The GELU chain has more ops, so fusion saves fewer bytes</li><li>With a scalar tanh, the GELU loop is limited by math, so removing bytes barely changes its time</li><li>The CPU cache is too small for the GELU loop</li><li>The compiler already fused the three GELU loops</li></ol><details><summary>Answer</summary><p><strong>With a scalar tanh, the GELU loop is limited by math, so removing bytes barely changes its time</strong>. Both chains move the same 24 versus 8 bytes per element. The GELU loop spends about 1.8 ns per element on math, far more than its bytes cost, so it sits above the CPU core's ridge. Fusion only removes memory traffic, so it helps kernels below the ridge.</p></details></section>
+<p><a href="/courses/kernel-fusion/6">← Limits of fusion and how compilers decide</a>  </p>
+</main></div>
+  </body>
+</html>

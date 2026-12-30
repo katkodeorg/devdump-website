@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Building an idempotency key store (RPC in practice: deadlines, retries, hedging and idempotency keys, lesson 14) | DevDump</title>
+    <meta name="description" content="The client's side is simple: generate a unique key per logical operation and send it on every attempt. The IETF draft The Idempotency-Key HTTP Header Field recommends a UUID or a similar random identifier; Stripe suggests V4 UUIDs, accepts keys up to 255 characters and warns against using…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/rpc-timeouts-retries-idempotency/14" />
+    <meta property="og:title" content="Building an idempotency key store (RPC in practice: deadlines, retries, hedging and idempotency keys, lesson 14)" />
+    <meta property="og:description" content="The client's side is simple: generate a unique key per logical operation and send it on every attempt. The IETF draft The Idempotency-Key HTTP Header Field recommends a UUID or a similar random identifier; Stripe suggests V4 UUIDs, accepts keys up to 255 characters and warns against using…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/rpc-timeouts-retries-idempotency/14" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/rpc-timeouts-retries-idempotency.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Building an idempotency key store","url":"https://devdump.katkode.com/courses/rpc-timeouts-retries-idempotency/14","isPartOf":{"@type":"Course","name":"RPC in practice: deadlines, retries, hedging and idempotency keys","url":"https://devdump.katkode.com/courses/rpc-timeouts-retries-idempotency"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/rpc-timeouts-retries-idempotency.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/rpc-timeouts-retries-idempotency">RPC in practice: deadlines, retries, hedging and idempotency keys</a> · lesson 14 of 15</p><h1>Building an idempotency key store</h1>
+<p>The client's side is simple: generate a unique key per logical operation and send it on every attempt. The IETF draft <em>The Idempotency-Key HTTP Header Field</em> recommends a UUID or a similar random identifier; Stripe suggests V4 UUIDs, accepts keys up to 255 characters and warns against using sensitive data such as email addresses as keys. Protobuf APIs follow AIP-155: an optional <code>request_id</code> field in the request message, restricted to 36 ASCII characters, with a random UUID recommended.</p>
+<p>The server's side is where the care goes. It must answer four kinds of request correctly, and record keys so that a crash cannot leave the effect without the record or the record without the effect.</p>
+<p>The draft (version 09) lists the cases:</p>
+<ul><li><strong>First time</strong> (key and fingerprint not seen): process normally.</li><li><strong>Retry after completion</strong>: respond consistently with the request having been completed.</li><li><strong>Concurrent retry</strong>, while the original is still running: a conflict, HTTP <strong>409</strong>.</li><li><strong>Key missing</strong> where the operation requires one: <strong>400</strong>. <strong>Key reused with a different payload</strong>: <strong>422</strong>.</li></ul>
+<p>The <strong>fingerprint</strong> is, for example, a checksum of the request payload, stored with the key; the draft makes it optional but documents that without it, a reused key with a different payload is silently treated as a duplicate. AWS's article takes the same position: if the parameters differ under the same client token, assume a different intent and return a validation error.</p>
+<figure><p><strong>Animation: What an idempotency layer does with each request</strong></p><ol><li>A request arrives. The first question: does it carry a key at all?</li><li>No key on an operation that requires one: reject with 400 and point to the docs.</li><li>Key never seen: process it, and store the key, fingerprint and response in the same transaction as the effect.</li><li>Key seen, fingerprint differs: the client reused a key for a different request. Reject with 422.</li><li>Key seen, same fingerprint, original still running: 409, try again later. Finished: replay the stored response.</li></ol></figure>
+<p>Here is that logic over SQLite, using only Python's standard library. The debit and the key record are written in <strong>one transaction</strong>, which AWS describes as essential: recording the token and all mutating operations for the request must be atomic, consistent, isolated and durable (ACID), so that a crash can never leave one without the other. <code>BEGIN IMMEDIATE</code> takes SQLite's write lock up front, so two requests with the same key cannot both pass the lookup.</p>
+<figure><pre><code>import hashlib, json, sqlite3
+db = sqlite3.connect(&quot;:memory:&quot;, isolation_level=None)
+db.executescript(&quot;&quot;&quot;
+CREATE TABLE accounts (id TEXT PRIMARY KEY, cents INTEGER);
+CREATE TABLE idem (key TEXT PRIMARY KEY, fingerprint TEXT,
+                   status TEXT, response TEXT);
+INSERT INTO accounts VALUES ('ana', 10000);&quot;&quot;&quot;)
+
+def fingerprint(body):
+    return hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
+
+def charge(key, body, crash=False):
+    if key is None:
+        return 400, &quot;Idempotency-Key is missing&quot;
+    fp = fingerprint(body)
+    db.execute(&quot;BEGIN IMMEDIATE&quot;)              # one writer
+    try:
+        row = db.execute(&quot;SELECT fingerprint, status, response FROM idem &quot;
+                         &quot;WHERE key = ?&quot;, (key,)).fetchone()
+        if row:
+            db.execute(&quot;ROLLBACK&quot;)
+            if row[0] != fp:
+                return 422, &quot;key reused with a different payload&quot;
+            if row[1] == &quot;in_progress&quot;:
+                return 409, &quot;original request still running&quot;
+            return 200, row[2] + &quot; (replayed)&quot;
+        db.execute(&quot;UPDATE accounts SET cents = cents - ? WHERE id = ?&quot;,
+                   (body[&quot;cents&quot;], body[&quot;account&quot;]))
+        if crash:
+            raise RuntimeError(&quot;process died before commit&quot;)
+        resp = &quot;charged %d&quot; % body[&quot;cents&quot;]
+        db.execute(&quot;INSERT INTO idem VALUES (?, ?, 'done', ?)&quot;,
+                   (key, fp, resp))
+        db.execute(&quot;COMMIT&quot;)                   # debit and key together
+        return 200, resp
+    except RuntimeError:
+        db.execute(&quot;ROLLBACK&quot;)
+        return 503, &quot;crashed&quot;</code></pre><figcaption>idem_store.py: the idempotency layer and the effect in one transaction</figcaption></figure>
+<figure><pre><code>from idem_store import db, charge, fingerprint
+
+def bal(): return db.execute(&quot;SELECT cents FROM accounts&quot;).fetchone()[0]
+b = {&quot;account&quot;: &quot;ana&quot;, &quot;cents&quot;: 500}
+for label, args in [(&quot;first try, crashes&quot;, (&quot;k1&quot;, b, True)),
+                    (&quot;retry&quot;, (&quot;k1&quot;, b)),
+                    (&quot;retry again&quot;, (&quot;k1&quot;, b)),
+                    (&quot;same key, 700 cents&quot;, (&quot;k1&quot;, dict(b, cents=700))),
+                    (&quot;no key&quot;, (None, b))]:
+    print(f&quot;{label:20}&quot;, charge(*args), &quot;balance&quot;, bal())
+
+# another request holds key k2 and has not finished yet
+db.execute(&quot;INSERT INTO idem VALUES ('k2', ?, 'in_progress', NULL)&quot;,
+           (fingerprint(b),))
+print(f&quot;{'k2 while running':20}&quot;, charge(&quot;k2&quot;, b), &quot;balance&quot;, bal())</code></pre><figcaption>idem_demo.py: drive it through each case</figcaption></figure>
+<figure><pre><code>first try, crashes   (503, 'crashed') balance 10000
+retry                (200, 'charged 500') balance 9500
+retry again          (200, 'charged 500 (replayed)') balance 9500
+same key, 700 cents  (422, 'key reused with a different payload') balance 9500
+no key               (400, 'Idempotency-Key is missing') balance 9500
+k2 while running     (409, 'original request still running') balance 9500</code></pre><figcaption>Output</figcaption></figure>
+<p>Line by line: the first attempt debited inside a transaction and then crashed before commit, so the rollback undid the debit <strong>and</strong> left no key behind; the balance is unchanged and the retry is processed as new. The retry charged 500 and stored the response. The next retry replayed it without touching the balance. Reusing <code>k1</code> with 700 cents got 422, and a missing key got 400. For <code>k2</code>, a row marked <code>in_progress</code> stood in for another request still running, and got 409.</p>
+<p>When does <code>in_progress</code> occur for real? When the effect lives <strong>outside</strong> your database, such as a card network or an email provider, it cannot join your transaction. Then the server records the key as in progress and commits, calls the external system (passing the same key along if that system accepts one), and finally records the response. A crash in between leaves the row in progress, so the service needs a recovery path: finish or retry the external step using the same key, or reconcile with the external system. A <code>GetCharge(key)</code> status query that returns the stored outcome resolves a lost reply.</p>
+<p>How long to keep keys is a contract with clients. Stripe's API v1 saves the status code and body of the first request once endpoint execution begins, <strong>including 500 errors</strong>, and removes keys after they are at least 24 hours old; a key reused after that is a new request. It does not save results when parameters fail validation or the request conflicts with another one running concurrently, so those can be retried. AWS keeps EC2 client tokens for the lifetime of the resource plus an interval for late-arriving requests, and still answers a late retry with an equivalent response even after the instance was terminated.</p>
+<aside><strong>Warn:</strong> <p>Check-then-insert without a lock or a unique constraint is a race: two concurrent requests with the same key both see no row and both charge. Use a transaction that locks, or a unique constraint on the key so the second insert fails. Store the key together with the caller's identity (account or API key) and look it up by both; otherwise a guessed or colliding key replays another account's response. <em>Race conditions and business logic flaws</em> shows how attackers exploit exactly this window.</p></aside>
+<section><p><strong>Quiz:</strong> A Stripe API v1 request fails parameter validation. The client fixes the body and retries with the same idempotency key. What happens?</p><ol type="A"><li>Stripe replays the validation error</li><li>Stripe processes it as a new request</li><li>Stripe returns a key-reuse error</li><li>Stripe waits 24 hours before accepting the key</li></ol><details><summary>Answer</summary><p><strong>Stripe processes it as a new request</strong>. Stripe saves results only after endpoint execution begins; a request that fails validation never starts execution, so nothing is stored under the key and the corrected retry is processed.</p></details></section>
+<section><p><strong>Quiz:</strong> Your service keeps idempotency keys for 1 hour. A client queues failed payments and retries them for up to 24 hours. What can go wrong?</p><ol type="A"><li>Nothing, since the key is still unique</li><li>Every retry after 1 hour returns 409</li><li>The fingerprint check rejects the retry</li><li>A retry after expiry charges the payment again</li></ol><details><summary>Answer</summary><p><strong>A retry after expiry charges the payment again</strong>. After expiry the server has no memory of the key, exactly as Stripe documents for reuse after removal. Retention has to cover the client's whole retry window.</p></details></section>
+<p><a href="/courses/rpc-timeouts-retries-idempotency/13">← At-most-once, at-least-once, and an effect that happens once</a>  ·  <a href="/courses/rpc-timeouts-retries-idempotency/15">Putting it together: one call path with every safeguard →</a></p>
+</main></div>
+  </body>
+</html>

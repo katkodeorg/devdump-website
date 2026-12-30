@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>The LLM engine loop: hiding CPU scheduling behind the GPU (CPU and GPU co-scheduling: streams, pinned memory and overlap, lesson 9) | DevDump</title>
+    <meta name="description" content="Everything in this course meets in one loop. An LLM server (the LLM inference systems and KV-cache course, not a prerequisite, goes deeper) runs steps. In each one the CPU schedules, choosing which requests run and how many tokens each gets; it prepares inputs, the token ids, positions and block…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/cpu-gpu-coscheduling/9" />
+    <meta property="og:title" content="The LLM engine loop: hiding CPU scheduling behind the GPU (CPU and GPU co-scheduling: streams, pinned memory and overlap, lesson 9)" />
+    <meta property="og:description" content="Everything in this course meets in one loop. An LLM server (the LLM inference systems and KV-cache course, not a prerequisite, goes deeper) runs steps. In each one the CPU schedules, choosing which requests run and how many tokens each gets; it prepares inputs, the token ids, positions and block…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/cpu-gpu-coscheduling/9" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/cpu-gpu-coscheduling.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"The LLM engine loop: hiding CPU scheduling behind the GPU","url":"https://devdump.katkode.com/courses/cpu-gpu-coscheduling/9","isPartOf":{"@type":"Course","name":"CPU and GPU co-scheduling: streams, pinned memory and overlap","url":"https://devdump.katkode.com/courses/cpu-gpu-coscheduling"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/cpu-gpu-coscheduling.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/cpu-gpu-coscheduling">CPU and GPU co-scheduling: streams, pinned memory and overlap</a> · lesson 9 of 9</p><h1>The LLM engine loop: hiding CPU scheduling behind the GPU</h1>
+<p>Everything in this course meets in one loop. An LLM server (the <em>LLM inference systems and KV-cache</em> course, not a prerequisite, goes deeper) runs <strong>steps</strong>. In each one the CPU <strong>schedules</strong>, choosing which requests run and how many tokens each gets; it <strong>prepares inputs</strong>, the token ids, positions and block tables (which KV cache blocks each request owns) the kernels read; the GPU runs one forward pass and samples a token per request; and the CPU <strong>processes outputs</strong>: it appends each token, checks stop conditions, detokenizes and streams.</p>
+<p>Tiny example: if the GPU part of a step takes 8 ms and the CPU parts 7 ms, and they run in order, the GPU is idle 7 of every 15 ms, 47 percent of the time.</p>
+<p>vLLM's v0.6.0 post measured this for Llama 3 8B on one H100. The HTTP API server took 33 percent of the total execution time. Scheduling, which there includes gathering the last step's results, choosing the next step's requests and preparing their inputs, took 29 percent. Only 38 percent was GPU execution. The team named two causes: high CPU overhead, from keeping most of vLLM in Python with native lists and dicts, and a lack of asynchrony, with the scheduler and output processor blocking the GPU. The V1 announcement explains why it got worse as hardware improved: for a small model like Llama 8B on an H100, the GPU time per step can be as low as about 5 ms.</p>
+<figure><p><strong>Animation: Where the time went: Llama 3 8B on one H100 (before vLLM v0.6.0)</strong></p><ol><li>vLLM's profile before v0.6.0. The two CPU components together took 62 percent of the time.</li><li>In this course's terms the host is the slowest stage of the pipeline: everything but the 38 percent is time the GPU could have spent computing.</li></ol></figure>
+<p>The fixes map onto this course one by one:</p>
+<ul><li><strong>Separate processes.</strong> v0.6.0 moved the API server, which handles request validation, tokenization and JSON formatting, into its own process, connected to the engine by ZMQ, a lightweight messaging library. In one process they competed for the Python GIL, the global interpreter lock that lets only one thread run Python at a time. This is host parallelism from lesson 7.</li><li><strong>Multi-step scheduling.</strong> Schedule and prepare inputs once, then run $n$ steps: 28 percent more throughput for Llama 70B on 4 H100s, at the price of tokens arriving in bursts and a higher time to first token at low load, since a new request waits for the current $n$ steps.</li><li><strong>Asynchronous output processing.</strong> Process step $k
+  </body>
+</html>
+s outputs while step $k+1$ runs: 8.7 percent lower time per output token for 70B on 4 H100s.</li></ul>
+<p>Both were features of vLLM's original (V0) engine. Multi-step scheduling has since been removed from vLLM, and the V1 engine gets the same overlap from async scheduling, below.</p>
+<p>Then the step that removes the gap entirely: <strong>overlapped scheduling</strong>, building step $k+1$ while step $k$ is still on the GPU. SGLang v0.4 calls it a zero-overhead batch scheduler and reported a profile with no GPU idle time across five consecutive decode batches; vLLM calls it async scheduling.</p>
+<p>To compare the designs, a stated per-step model: scheduling $S$ = 3 ms, input preparation $P$ = 2 ms, output processing $O$ = 2 ms, GPU forward pass $G$ = 8 ms. The simulator below plays 1,000 steps of each loop. It is a toy: real costs vary with batch size, and the loops are simplified from the engines' code.</p>
+<figure><pre><code># Toy engine loop. Per step the CPU schedules (S), prepares inputs (P)
+# and processes outputs (O); the GPU runs the forward pass (G). In ms.
+def serial(S, P, O, G, n):
+    t = 0.0
+    for _ in range(n):
+        t += S + P + G + O            # each stage waits for the last
+    return t, n * G
+
+def async_output(S, P, O, G, n):
+    cpu = gpu = 0.0
+    for _ in range(n):
+        cpu = max(cpu, gpu) + S + P   # scheduling waits for the tokens
+        gpu = cpu + G                 # launch step k
+        cpu += O                      # outputs of step k-1 meanwhile
+    return max(cpu, gpu + O), n * G
+
+def overlapped(S, P, O, G, n):
+    cpu = gpu = prev = 0.0
+    for _ in range(n):
+        cpu += S + P                  # plan step k without its tokens
+        start = max(gpu, cpu)         # queued behind step k-1
+        prev, gpu = gpu, start + G
+        cpu = max(cpu, prev) + O      # outputs of step k-1, one late
+    return max(cpu, gpu + O), n * G
+
+n = 1000
+for S, P, O, G in [(3, 2, 2, 8), (4, 3, 2, 8)]:
+    print(f&quot;S={S} P={P} O={O} G={G}&quot;)
+    for f in (serial, async_output, overlapped):
+        t, busy = f(S, P, O, G, n)
+        print(f&quot;  {f.__name__:12s} {t/n:6.2f} ms/step &quot;
+              f&quot;{1000*n/t:6.1f} steps/s  GPU busy {100*busy/t:5.1f}%&quot;)
+L = 179   # mean output tokens per request (ShareGPT, vLLM v0.6 post)
+print(f&quot;one-step-late waste: 1 slot in {L+1} = {100/(L+1):.2f}%&quot;)</code></pre><figcaption>Runs with plain Python in well under a second. The second parameter set makes the CPU work (9 ms) larger than the GPU step (8 ms).</figcaption></figure>
+<p>Real output:</p>
+<pre><code>S=3 P=2 O=2 G=8
+  serial        15.00 ms/step   66.7 steps/s  GPU busy  53.3%
+  async_output  13.00 ms/step   76.9 steps/s  GPU busy  61.5%
+  overlapped     8.01 ms/step  124.9 steps/s  GPU busy  99.9%
+S=4 P=3 O=2 G=8
+  serial        17.00 ms/step   58.8 steps/s  GPU busy  47.1%
+  async_output  15.00 ms/step   66.7 steps/s  GPU busy  53.3%
+  overlapped     9.01 ms/step  111.0 steps/s  GPU busy  88.8%
+one-step-late waste: 1 slot in 180 = 0.56%</code></pre>
+<p>The pattern is lesson 5's formula in disguise. Serial pays $S+P+G+O$. Async output hides only $O$, giving $S+P+G$. Overlapped pays $\max(G,\,S+P+O)$: 8 ms when the CPU's 7 ms fits under the GPU, 9 ms once the CPU needs 9, when the GPU idles 11 percent again and only less CPU work helps.</p>
+<figure><p><strong>Animation: Three decode steps under three loop designs (toy model)</strong></p><ol><li>Serial: schedule and prepare (5 ms), forward (8 ms), process outputs (2 ms), repeat. 15 ms per step; three steps take 45 ms and the GPU is idle 7 ms of every 15.</li><li>Async output: step k's outputs are processed while step k+1 runs. Planning still waits for the previous step to finish, so the period is 5 + 8 = 13 ms.</li><li>Overlapped: plan k+1 runs while step k is on the GPU, and step k's outputs are processed one step late. The GPU runs steps back to back at 8 ms; the CPU's 7 ms fits underneath.</li></ol></figure>
+<p>Why is overlapping a step harder than overlapping a copy? Chunk $i+1
+  </body>
+</html>
+s copy never needed chunk $i
+  </body>
+</html>
+s result. A decode step does: step $k+1
+  </body>
+</html>
+s input tokens are step $k
+  </body>
+</html>
+s sampled outputs. To plan $k+1$ early, the CPU must refer to tokens that do not exist yet.</p>
+<p>SGLang builds step $k+1$ from request slot numbers only. Step $k
+  </body>
+</html>
+s sampling writes each new token into a GPU buffer indexed by slot, and step $k+1
+  </body>
+</html>
+s first kernel reads its inputs from that buffer. Both are on the same stream, so lesson 3's in-order rule guarantees the read sees the write without the CPU ever waiting (the <em>SGLang</em> course, not a prerequisite, traces this <code>FutureMap</code>). vLLM's scheduler config describes <code>async_scheduling_depth</code> as the step on the GPU plus depth minus 1 steps scheduled ahead of it; the default, 2, overlaps one step's host work (output processing, scheduling, input preparation) with the next step's GPU work.</p>
+<p>The price is that the CPU sees every token one step late. Stop checks (end of sequence, stop strings), streaming, grammar updates and freeing finished requests happen for step $k$ while step $k+1$ already runs. A request that finishes at step $k$ still holds a slot in step $k+1$, and that token is thrown away; vLLM's async output processing accepted the same cost of one extra step per request. The ShareGPT set (conversations shared from ChatGPT) in vLLM's benchmarks averages 179 output tokens, so that is 1 slot in 180, 0.56 percent: cheap next to the toy serial loop's 47 percent GPU idle time.</p>
+<p>CUDA graphs finish the job. Input preparation writes into persistent buffers (vLLM V1's persistent batch caches the input tensors and applies only each step's changes), and fixed addresses are what lesson 6's replay needs. Decode steps replay graphs captured per size, with padding: vLLM keys graphs by token count and by default (FULL_AND_PIECEWISE) replays a full graph for uniform decode batches, one token per request; SGLang captures decode graphs up to <code>--cuda-graph-max-bs-decode</code>.</p>
+<aside><strong>Key:</strong> <p>An engine step is a two-stage pipeline: CPU work and GPU work. Overlap turns the period from their sum into their maximum, CUDA graphs shrink the launch cost inside the GPU stage, and the CPU must never become the larger stage. The price of planning ahead is seeing each token one step late.</p></aside>
+<section><p><strong>Quiz:</strong> Why is overlapping step k+1's scheduling with step k harder than overlapping a copy with a kernel, and what does it cost?</p><ol type="A"><li>Step k+1's inputs are step k's sampled tokens, so the plan must refer to tokens not yet produced (filled in on the GPU); the cost is stop checks one step late, a wasted slot per finished request</li><li>Python cannot run a scheduler thread while the GPU driver is active, so a second process is needed; the cost is IPC latency</li><li>The GPU cannot queue two forward passes, so step k+1 needs a host synchronize before launch</li><li>Each in-flight step needs its own copy of the KV cache, doubling memory</li></ol><details><summary>Answer</summary><p><strong>Step k+1's inputs are step k's sampled tokens, so the plan must refer to tokens not yet produced (filled in on the GPU); the cost is stop checks one step late, a wasted slot per finished request</strong>. A copy for chunk i+1 never depends on chunk i, but a decode step's inputs are the previous step's outputs. Engines plan with placeholders (SGLang's slot-indexed buffer) that the GPU resolves in stream order. Because outputs are processed one step late, a request that finished at step k rides along in step k+1 and its extra token is discarded.</p></details></section>
+<section><p><strong>Quiz:</strong> A fully overlapped loop has 4 ms of scheduling, 3 ms of input preparation and 2 ms of output processing per step, and an 8 ms GPU step. What is the step period, and what helps?</p><ol type="A"><li>8 ms; overlap hides all CPU work</li><li>17 ms; overlap cannot help once the CPU is slow</li><li>9 ms with the GPU busy about 89 percent; only less CPU work per step helps, for example a persistent batch or moving work to other processes</li><li>4.5 ms, because scheduling and preparation run in parallel</li></ol><details><summary>Answer</summary><p><strong>9 ms with the GPU busy about 89 percent; only less CPU work per step helps, for example a persistent batch or moving work to other processes</strong>. Overlap gives max(G, S + P + O) = max(8, 9) = 9 ms, and the simulator prints 9.01 ms per step with the GPU busy 88.8 percent. The CPU is now the slowest stage, so a faster GPU or graphs would not help. Cutting CPU work, as vLLM V1 did with its persistent batch and fewer Python objects, does.</p></details></section>
+<section><p><strong>Quiz:</strong> On a lightly loaded vLLM v0.6 server you raise --num-scheduler-steps from 1 to 10. What should you expect?</p><ol type="A"><li>Lower time to first token, because scheduling happens less often</li><li>Possibly better throughput, but new requests wait for the current 10 steps, so time to first token rises at low load and tokens arrive in bursts</li><li>No change, since multi-step only matters for prefill</li><li>The GPU idles more, because it must wait for ten schedules</li></ol><details><summary>Answer</summary><p><strong>Possibly better throughput, but new requests wait for the current 10 steps, so time to first token rises at low load and tokens arrive in bursts</strong>. Multi-step scheduling spreads one scheduling pass over n steps, which reduces CPU overhead per step. vLLM's post lists the trade-offs: bumpy inter-token latency, since output tokens for several steps are returned together, and higher time to first token (TTFT) at low request rates, since a new request can start only after the current multi-step run finishes.</p></details></section>
+<section><p><strong>Quiz:</strong> vLLM V1 keeps its input tensors in a persistent batch and applies only each step's changes, instead of building fresh tensors every step. Which rule from lesson 6 makes this fit decode graphs?</p><ol type="A"><li>Graphs can only read pinned host memory, so inputs must stay in pinned host buffers</li><li>Every replay reads and writes the same addresses, so inputs must land in the same buffers</li><li>Graphs are instantiated per batch size, so fresh tensors would force a new capture every step</li><li>Synchronizing calls are invalid during capture, so the tensors must be built on the GPU</li></ol><details><summary>Answer</summary><p><strong>Every replay reads and writes the same addresses, so inputs must land in the same buffers</strong>. PyTorch's notes say every replay reads from and writes to the same (virtual) memory addresses. A replayed graph reads whatever sits in the buffers it captured, so each step's tokens and positions must be written into those persistent tensors; fresh tensors would sit at addresses the graph never reads. Changing batch sizes are handled by bucketing, not by the persistent batch.</p></details></section>
+<p><a href="/courses/cpu-gpu-coscheduling/8">← Host memory as a tier: unified memory, zero-copy and offloading</a>  </p>
+</main></div>
+  </body>
+</html>

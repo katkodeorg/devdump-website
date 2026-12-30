@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Lab: break and fix a workload on a local kind cluster (Containers and Kubernetes: namespaces, cgroups and scheduling, lesson 15) | DevDump</title>
+    <meta name="description" content="Every mechanism in this course has a cheap local reproduction, and seeing the event or the cgroup file yourself is what makes the model stick. kind is a tool for running local Kubernetes clusters using Docker containers as nodes, so a laptop with Docker can hold a three node cluster. This lab is…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/containers-kubernetes/15" />
+    <meta property="og:title" content="Lab: break and fix a workload on a local kind cluster (Containers and Kubernetes: namespaces, cgroups and scheduling, lesson 15)" />
+    <meta property="og:description" content="Every mechanism in this course has a cheap local reproduction, and seeing the event or the cgroup file yourself is what makes the model stick. kind is a tool for running local Kubernetes clusters using Docker containers as nodes, so a laptop with Docker can hold a three node cluster. This lab is…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/containers-kubernetes/15" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/containers-kubernetes.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Lab: break and fix a workload on a local kind cluster","url":"https://devdump.katkode.com/courses/containers-kubernetes/15","isPartOf":{"@type":"Course","name":"Containers and Kubernetes: namespaces, cgroups and scheduling","url":"https://devdump.katkode.com/courses/containers-kubernetes"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/containers-kubernetes.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/containers-kubernetes">Containers and Kubernetes: namespaces, cgroups and scheduling</a> · lesson 15 of 15</p><h1>Lab: break and fix a workload on a local kind cluster</h1>
+<p>Every mechanism in this course has a cheap local reproduction, and seeing the event or the cgroup file yourself is what makes the model stick. <a href="https://kind.sigs.k8s.io/">kind</a> is a tool for running local Kubernetes clusters using Docker containers as nodes, so a laptop with Docker can hold a three node cluster.</p>
+<p>This lab is written as commands plus what the documentation says you should see. None of the output below is a measurement. Each step names the lesson that explains it. Do the steps in order on a cluster you can throw away.</p>
+<figure><p><strong>Animation: Seven failures, seven lessons</strong></p><ol><li>Step 1: create the cluster and a small app with requests, limits and a Service. Note which worker each pod lands on; you will need it in step 2.</li><li>Step 2: drive load and read cpu.max and cpu.stat in the container's cgroup on its kind node. The signal is nr_throttled growing almost as fast as nr_periods.</li><li>Step 3: give a process a memory limit below its needs. The signal is in kubectl describe: Reason OOMKilled, Exit Code 137, restarts on the same node.</li><li>Step 4: a liveness budget shorter than startup. The signal is a climbing restart count and CrashLoopBackOff; a startup probe fixes it without touching liveness.</li><li>Step 5: an impossible request, then a taint on every node. The signal is the FailedScheduling event, which names the filter that rejected each node.</li><li>Step 6: metrics-server plus load. Watch the HPA's replica count against the ratio formula, and the scale-up limits of 100% or 4 pods per 15 s.</li><li>Step 7: count failed requests during a rollout, then add a preStop sleep and count again. The difference is the endpoint propagation gap.</li></ol></figure>
+<figure><pre><code># Needs Docker, kind and kubectl.
+cat &gt; kind.yaml &lt;&lt;'EOF'
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+nodes:                     # the three node example from kind's quick start
+- role: control-plane
+- role: worker
+- role: worker
+EOF
+kind create cluster --config kind.yaml
+kubectl get nodes          # expect one control-plane and two workers, Ready
+
+# a small HTTP app with requests and limits, plus a Service in front
+kubectl create deployment web --image=registry.k8s.io/hpa-example --replicas=2
+kubectl set resources deployment web \
+    --requests=cpu=200m,memory=64Mi --limits=cpu=500m,memory=128Mi
+kubectl expose deployment web --port=80
+kubectl get pods -o wide   # note which worker each pod landed on
+</code></pre><figcaption>Cluster config from kind's quick start; kubectl subcommands as documented. The image is the one used by the HPA walkthrough.</figcaption></figure>
+<p><strong>Step 2, throttling.</strong> The 500m limit should appear as <code>50000 100000</code> in <code>cpu.max</code>, from lesson 3's arithmetic. Under load, compare <code>nr_throttled</code> with <code>nr_periods</code> in <code>cpu.stat</code>: a ratio near 1 is the throttling signature. To find the file, ask the runtime inside the kind node for the container's pid, then read that pid's line in <code>/proc/&lt;pid&gt;/cgroup</code>, whose cgroup v2 entry has the form <code>0::path</code>. Lesson 9's PSI file <code>cpu.pressure</code> sits in the same directory.</p>
+<p><strong>Step 3, OOMKilled.</strong> The <a href="https://kubernetes.io/docs/tasks/configure-pod-container/assign-memory-resource/">memory resources task</a> provides the pod: it tries to allocate 250 MiB under a 100 MiB limit. The documented signature is status OOMKilled, last state terminated with reason OOMKilled and exit code 137, and a restart count that keeps climbing. The pod never moves node; that is the cgroup killer, not eviction.</p>
+<figure><pre><code># step 2, throttling (lesson 3): load the app, then read its cgroup on the node
+kubectl run load --image=busybox:1.28 --restart=Never -- \
+    /bin/sh -c &quot;while true; do wget -q -O- http://web; done&quot;
+
+NODE=$(kubectl get pod -l app=web -o jsonpath='{.items[0].spec.nodeName}')
+CID=$(docker exec $NODE crictl ps --name hpa-example -q | head -1)
+docker exec $NODE crictl inspect $CID | grep -m1 '&quot;pid&quot;'   # the container's pid
+docker exec $NODE cat /proc/&lt;pid&gt;/cgroup        # 0::/path, see cgroups(7)
+docker exec $NODE cat /sys/fs/cgroup/&lt;path&gt;/cpu.max /sys/fs/cgroup/&lt;path&gt;/cpu.stat
+# expect cpu.max &quot;50000 100000&quot; for the 500m limit, and nr_throttled rising
+# against nr_periods while the load runs
+
+# step 3, OOMKilled (lesson 9): the docs' own example, 250M allocated, 100Mi limit
+kubectl create namespace mem-example
+kubectl apply -f https://k8s.io/examples/pods/resource/memory-request-limit-2.yaml \
+    --namespace=mem-example
+kubectl get pod memory-demo-2 -n mem-example -w   # STATUS OOMKilled, RESTARTS rising
+kubectl describe pod memory-demo-2 -n mem-example # Reason OOMKilled, Exit Code 137
+</code></pre><figcaption>Placeholders in angle brackets are values you read from the previous command. crictl runs inside each kind node.</figcaption></figure>
+<p><strong>Step 4, CrashLoopBackOff.</strong> With initialDelaySeconds 10, periodSeconds 5 and failureThreshold 3, liveness fails for the third time at 20 s, well before a 40 s startup ends, so lesson 10's quiz predicts the first restart at about 20 s, then back-off delays that start at 10 s and double. Adding a startup probe with a 300 s budget suspends liveness until the app is up.</p>
+<p><strong>Step 5, Pending.</strong> A 64 CPU request cannot fit any kind node, so the scheduler leaves the pod Pending and records a FailedScheduling event naming insufficient CPU. Tainting every node produces the same status for a different reason, an untolerated taint, and the event says so. Read the event before touching anything.</p>
+<figure><pre><code># step 4, CrashLoopBackOff (lesson 10): liveness shorter than startup.
+# Use a container that sleeps 40 s before serving and a liveness probe with
+# initialDelaySeconds 10, periodSeconds 5, failureThreshold 3.
+kubectl get pod slow -w      # RESTARTS climbs; STATUS shows CrashLoopBackOff
+# fix: add a startupProbe with failureThreshold 30 and periodSeconds 10
+
+# step 5, Pending (lessons 6 and 8)
+kubectl run big --image=busybox:1.28 --overrides=\
+  '{&quot;spec&quot;:{&quot;containers&quot;:[{&quot;name&quot;:&quot;big&quot;,&quot;image&quot;:&quot;busybox:1.28&quot;,&quot;command&quot;:[&quot;sleep&quot;,&quot;3600&quot;],
+    &quot;resources&quot;:{&quot;requests&quot;:{&quot;cpu&quot;:&quot;64&quot;}}}]}}'
+kubectl describe pod big     # Events: FailedScheduling, Insufficient cpu
+kubectl delete pod big
+kubectl taint nodes --all dedicated=lab:NoSchedule   # every node, control plane too
+kubectl run tol --image=busybox:1.28 -- sleep 3600
+kubectl describe pod tol     # FailedScheduling: untolerated taint
+# add a toleration for dedicated=lab:NoSchedule and it schedules
+</code></pre><figcaption>The probe numbers are lesson 10's worked example; the node names are kind's defaults for this config.</figcaption></figure>
+<p><strong>Step 6, HPA.</strong> metrics-server collects resource metrics every 15 seconds by default and serves the Metrics API that the HPA reads. Then follow the <a href="https://kubernetes.io/docs/tasks/run-application/horizontal-pod-autoscale-walkthrough/">HPA walkthrough</a>: autoscale at 50% of the request, start a load generator, and watch the replica count. Check each new count against lesson 14's ratio and its 0.1 tolerance.</p>
+<p><strong>Step 7, rollout errors.</strong> Run a request loop from a pod and restart the Deployment. Then add a 5 s preStop sleep and repeat. Lesson 12 predicts fewer failures the second time; how many you see depends on how fast endpoint changes propagate in your cluster, which is the point of measuring it.</p>
+<figure><pre><code># step 6, HPA (lesson 14): install metrics-server, then follow the HPA walkthrough
+kubectl apply -f https://github.com/kubernetes-sigs/metrics-server/releases/latest/download/components.yaml
+# if metrics-server logs certificate errors, its README's testing-only
+# flag --kubelet-insecure-tls disables kubelet certificate verification
+kubectl top pods
+kubectl autoscale deployment web --cpu=50% --min=1 --max=10
+kubectl get hpa web --watch     # compare REPLICAS with ceil(n x current / target)
+
+# step 7, rolling update with and without preStop (lesson 12)
+while true; do wget -q -O /dev/null -T 1 http://web || echo FAIL; done   # from a pod
+kubectl rollout restart deployment web       # count FAIL lines
+# add lifecycle.preStop.sleep.seconds: 5 to the container, repeat, count again
+</code></pre><figcaption>Install command from the metrics-server README; autoscale flags from the HPA walkthrough.</figcaption></figure>
+<aside><strong>Tip:</strong> <p>Clean up with <code>kind delete cluster</code>. If a step does not behave as described, that is information too: check the Kubernetes version kind installed, the cgroup version of the node (<code>stat -fc %T /sys/fs/cgroup</code> prints cgroup2fs on v2) and the events, and work out which lesson's model your cluster is departing from.</p></aside>
+<section><p><strong>Quiz:</strong> In step 3, kubectl describe shows Reason OOMKilled and Exit Code 137. Which file in the container's cgroup directory confirms that the kernel, not the kubelet, killed it?</p><ol type="A"><li>memory.events, whose oom_kill counter has increased</li><li>cpu.stat, whose nr_throttled counts kills</li><li>memory.max, which is set to 0 after a kill</li><li>pids.max, which drops when a process dies</li></ol><details><summary>Answer</summary><p><strong>memory.events, whose oom_kill counter has increased</strong>. memory.events counts max (usage about to exceed memory.max), oom and oom_kill (processes killed by an OOM killer) for the cgroup. A rising oom_kill there, with the pod still on the same node, is the cgroup OOM killer. A kubelet eviction would instead fail the pod and leave the counter alone unless the kernel also acted.</p></details></section>
+<section><p><strong>Quiz:</strong> In step 5, after tainting every node, the pod tol is Pending. You remove the taint from kind-worker only. What happens to tol, and why?</p><ol type="A"><li>Nothing until you delete and recreate it, because scheduling decisions are final</li><li>It is scheduled to kind-worker: the scheduler keeps retrying unschedulable pods, and kind-worker now passes the taint filter</li><li>It schedules on the control-plane node, because control planes ignore taints</li><li>It stays Pending because the toleration is still missing</li></ol><details><summary>Answer</summary><p><strong>It is scheduled to kind-worker: the scheduler keeps retrying unschedulable pods, and kind-worker now passes the taint filter</strong>. A Pending pod stays in the scheduler's queue and is retried when the cluster changes. With kind-worker untainted, the TaintToleration filter passes there, so the pod binds to it. Lesson 7's level-based loop is at work: nothing had to remember the earlier failure.</p></details></section>
+<p><a href="/courses/containers-kubernetes/14">← Autoscaling and GPU scheduling: two control loops</a>  </p>
+</main></div>
+  </body>
+</html>

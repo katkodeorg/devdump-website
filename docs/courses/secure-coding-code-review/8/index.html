@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Go: nil maps, data races and the race detector (Secure code review: spot the bug in Python, Go, JS, C and Rust, lesson 8) | DevDump</title>
+    <meta name="description" content="Go is a memory-safe language from Google: slices are bounds-checked and a garbage collector frees memory, so the overflows and use-after-frees of the memory-safety course do not happen in ordinary Go. Its sharp edges are elsewhere, mostly in concurrency. A Go server handles each request in a…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/secure-coding-code-review/8" />
+    <meta property="og:title" content="Go: nil maps, data races and the race detector (Secure code review: spot the bug in Python, Go, JS, C and Rust, lesson 8)" />
+    <meta property="og:description" content="Go is a memory-safe language from Google: slices are bounds-checked and a garbage collector frees memory, so the overflows and use-after-frees of the memory-safety course do not happen in ordinary Go. Its sharp edges are elsewhere, mostly in concurrency. A Go server handles each request in a…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/secure-coding-code-review/8" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/secure-coding-code-review.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Go: nil maps, data races and the race detector","url":"https://devdump.katkode.com/courses/secure-coding-code-review/8","isPartOf":{"@type":"Course","name":"Secure code review: spot the bug in Python, Go, JS, C and Rust","url":"https://devdump.katkode.com/courses/secure-coding-code-review"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/secure-coding-code-review.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/secure-coding-code-review">Secure code review: spot the bug in Python, Go, JS, C and Rust</a> · lesson 8 of 18</p><h1>Go: nil maps, data races and the race detector</h1>
+<p>Go is a memory-safe language from Google: slices are bounds-checked and a garbage collector frees memory, so the overflows and use-after-frees of the memory-safety course do not happen in ordinary Go. Its sharp edges are elsewhere, mostly in <strong>concurrency</strong>. A Go server handles each request in a <strong>goroutine</strong>, a function running concurrently with others in the same address space. (Effective Go says they got their own name because the existing terms, threads, coroutines and processes, convey inaccurate connotations.) Many goroutines touching the same data at once is normal in Go, and so are bugs that appear only when two requests arrive together.</p>
+<p>Start with something smaller. A Go <strong>map</strong> is a hash table. Every Go type has a <em>zero value</em>, the value a variable has before you assign one, and a map's zero value is <code>nil</code>. The specification: &quot;A nil map is equivalent to an empty map except that no elements may be added.&quot;</p>
+<figure><pre><code>package main
+
+import &quot;fmt&quot;
+
+type Cache struct {
+	byUser map[string]int
+}
+
+func main() {
+	var c Cache                  // zero value: byUser is a nil map
+	fmt.Println(c.byUser[&quot;ana&quot;]) // reading a nil map is fine: prints 0
+	c.byUser[&quot;ana&quot;] = 1          // writing panics
+}
+
+// output (Go 1.24):
+// 0
+// panic: assignment to entry in nil map
+
+// FIX: construct the map before use, in one place
+func NewCache() *Cache { return &amp;Cache{byUser: make(map[string]int)} }</code></pre><figcaption>A struct literal or zero value leaves its maps nil. Review every map field for who creates it.</figcaption></figure>
+<p>A <strong>panic</strong> is Go's run-time error that unwinds the goroutine. In a web server it is not usually fatal: the <code>net/http</code> documentation says that if a handler panics, the server assumes the effect was isolated to that request, recovers, logs a stack trace and closes the connection. So a nil-map write on a rare code path becomes a request that always fails, and possibly a cheap way to fill error logs. That is a bug, and on a path an attacker can reach on demand, a denial-of-service finding.</p>
+<p>Concurrent map writes are worse. The Go FAQ explains that maps were deliberately not made safe for simultaneous use, because most uses do not need it, and admits this &quot;means uncontrolled map access can crash the program&quot;. In our test, eight goroutines incrementing one map entry stopped the entire program with <code>fatal error: concurrent map writes</code>, not a per-request panic.</p>
+<figure><pre><code>hits := map[string]int{}
+var wg sync.WaitGroup
+for i := 0; i &lt; 8; i++ {
+	wg.Add(1)
+	go func() { // one goroutine per request
+		defer wg.Done()
+		for j := 0; j &lt; 100000; j++ {
+			hits[&quot;/login&quot;]++ // unsynchronised map write
+		}
+	}()
+}
+wg.Wait()
+
+// output:
+// fatal error: concurrent map writes</code></pre><figcaption>A shared map written from request handlers without a lock. The runtime detected the conflict and stopped the whole process.</figcaption></figure>
+<p>Maps at least fail loudly. Most races do not. The Go memory model defines a <strong>data race</strong> as a write to a memory location happening concurrently with another read or write to the same location, unless all the accesses are atomic. It also warns that races on multi-word values such as interfaces, maps, slices and strings can lead to arbitrary memory corruption: Go's memory safety assumes a race-free program.</p>
+<p>The security-relevant pattern is <strong>check then act</strong>: read a value, decide, then write, with another goroutine able to change the value in between. It is the TOCTOU bug from lesson 4, inside one process.</p>
+<figure><p><strong>Animation: Two withdrawals race on one balance</strong></p><ol><li>Two requests arrive at the same moment to withdraw 100 from a balance of 100. Each runs in its own goroutine.</li><li>Both check balance &gt;= 100. Both see 100, because neither has written yet. Both decide to pay.</li><li>Both act: two payouts of 100 from a balance of 100. Whether the stored result is 0 or -100 depends on timing; either way, money left twice.</li><li>With a mutex, the second goroutine waits until the first has checked and written. It then reads 0 and refuses.</li></ol></figure>
+<p>Races are hard to see in review and rarely show up in tests, so Go ships a <strong>race detector</strong>: build or test with <code>-race</code> and the program records memory accesses and reports conflicting ones as they happen. The Go documentation is careful about its limits: it only finds races that happen at run time, so it cannot find races in code paths that are not executed, and a <code>-race</code> binary can use 5 to 10 times more memory and run 2 to 20 times slower. Run your tests with it, and if coverage is thin, run a <code>-race</code> build under realistic load.</p>
+<figure><pre><code>// race/main.go (vulnerable, excerpt)
+balance := 100
+for i := 0; i &lt; 2; i++ {
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		if balance &gt;= 100 { // check   (line 15)
+			balance -= 100 // then act (line 16)
+		}
+	}()
+}
+
+$ go run -race main.go
+==================
+WARNING: DATA RACE
+Read at 0x00c000192038 by goroutine 6:
+  main.main.func1()
+      .../race/main.go:15 +0x74
+
+Previous write at 0x00c000192038 by goroutine 7:
+  main.main.func1()
+      .../race/main.go:16 +0x98
+...
+==================
+balance: 0
+Found 1 data race(s)
+exit status 66</code></pre><figcaption>Real output, paths shortened. Note the program printed a plausible balance: without -race nothing looks wrong.</figcaption></figure>
+<figure><pre><code>type Account struct {
+	mu      sync.Mutex
+	balance int
+}
+
+func (a *Account) Withdraw(n int) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.balance &lt; n { // check and act under one lock
+		return false
+	}
+	a.balance -= n
+	return true
+}
+
+// go run -race: balance: 0   (no race reported)</code></pre><figcaption>Fixed. The lock makes the check and the write one step. In a database, the equivalent is one conditional UPDATE or a transaction.</figcaption></figure>
+<p>Why the fix works: a <code>sync.Mutex</code> (mutual exclusion lock) lets only one goroutine at a time run the code between <code>Lock</code> and <code>Unlock</code>, so no second goroutine can read the balance between the check and the write. Putting the lock and the data in one type, with methods as the only way in, means a reviewer can check every access in one file.</p>
+<p><strong>Defender view.</strong> <em>Prevent</em>: in review, for every variable or map shared by handlers, ask which lock protects it; flag check-then-act on shared state; require <code>go test -race</code> in continuous integration (CI, running checks automatically on every change). <em>Detect</em>: <code>fatal error: concurrent map writes</code> or race reports in logs, and business symptoms such as duplicate payouts or negative balances. <em>Respond</em>: treat a race on money or permissions as a security bug and reconcile the affected records.</p>
+<aside><strong>Key:</strong> <p>Go is memory-safe only for race-free programs. In every diff, find state shared between goroutines (globals, maps in structs, caches) and confirm one lock or channel owns it. Run tests with -race, and remember it only sees the paths your tests execute.</p></aside>
+<section><p><strong>Quiz:</strong> A Go handler stores sessions in a package-level <code>map[string]Session</code> that every request reads and some requests write, with no lock. What is the most serious consequence?</p><ol type="A"><li>The map grows without limit</li><li>Each request gets its own copy, so writes are lost</li><li>Concurrent writes can stop the whole server with a fatal error, and racing reads can see corrupted state</li><li>Nothing, because Go maps are safe for concurrent use</li></ol><details><summary>Answer</summary><p><strong>Concurrent writes can stop the whole server with a fatal error, and racing reads can see corrupted state</strong>. The Go FAQ says uncontrolled map access can crash the program, and our run ended with fatal error: concurrent map writes. The memory model warns races on maps can corrupt memory. Maps are shared by reference, not copied per request.</p></details></section>
+<section><p><strong>Quiz:</strong> A team's tests pass under <code>go test -race</code> with no reports. Can they conclude the code is race-free?</p><ol type="A"><li>No, it only reports races on paths the tests actually executed</li><li>Yes, the detector checks all code statically</li><li>Yes, as long as the tests ran twice</li><li>No, because the race detector only works on maps</li></ol><details><summary>Answer</summary><p><strong>No, it only reports races on paths the tests actually executed</strong>. The Go documentation says the detector finds only races that happen at run time, so unexecuted paths are invisible. It is not a static analyser, and it detects races on any memory, not just maps.</p></details></section>
+<p><a href="/courses/secure-coding-code-review/7">← Log4Shell as a review miss: a logger that interpreted its input</a>  ·  <a href="/courses/secure-coding-code-review/9">Go: ignored errors, text/template and Go's review tools →</a></p>
+</main></div>
+  </body>
+</html>

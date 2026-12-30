@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>The SPSC ring buffer: one producer, one consumer, no CAS at all (Lock-free stacks and queues: Treiber, Michael-Scott, Vyukov, lesson 7) | DevDump</title>
+    <meta name="description" content="Most real queues have exactly one writer and one reader: a network thread handing packets to a worker, an audio callback feeding a mixer. With a single producer and single consumer (SPSC), a fixed array used as a ring needs no CAS at all. Tiny example, capacity 4: the producer writes items into…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/lock-free-stacks-queues/7" />
+    <meta property="og:title" content="The SPSC ring buffer: one producer, one consumer, no CAS at all (Lock-free stacks and queues: Treiber, Michael-Scott, Vyukov, lesson 7)" />
+    <meta property="og:description" content="Most real queues have exactly one writer and one reader: a network thread handing packets to a worker, an audio callback feeding a mixer. With a single producer and single consumer (SPSC), a fixed array used as a ring needs no CAS at all. Tiny example, capacity 4: the producer writes items into…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/lock-free-stacks-queues/7" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/lock-free-stacks-queues.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"The SPSC ring buffer: one producer, one consumer, no CAS at all","url":"https://devdump.katkode.com/courses/lock-free-stacks-queues/7","isPartOf":{"@type":"Course","name":"Lock-free stacks and queues: Treiber, Michael-Scott, Vyukov","url":"https://devdump.katkode.com/courses/lock-free-stacks-queues"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/lock-free-stacks-queues.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/lock-free-stacks-queues">Lock-free stacks and queues: Treiber, Michael-Scott, Vyukov</a> · lesson 7 of 9</p><h1>The SPSC ring buffer: one producer, one consumer, no CAS at all</h1>
+<p>Most real queues have exactly one writer and one reader: a network thread handing packets to a worker, an audio callback feeding a mixer. With a <strong>single producer and single consumer (SPSC)</strong>, a fixed array used as a ring needs no CAS at all.</p>
+<p>Tiny example, capacity 4: the producer writes items into slots 0, 1, 2, 3, 0, 1, ... and advances <code>tail</code>; the consumer reads them in the same order and advances <code>head</code>. The trick is ownership: <strong>only the producer ever writes <code>tail</code> and only the consumer ever writes <code>head</code></strong>. Each index has one writer, so plain atomic loads and stores are enough; no read-modify-write is needed.</p>
+<p>Lamport described this queue in 1983 (<em>Specifying Concurrent Program Modules</em>, ACM TOPLAS): an array Q of m slots and two integers HEAD and TAIL, both starting at 0. PUT waits while TAIL minus HEAD equals m, writes <code>Q[TAIL mod m]</code> and then increments TAIL; GET waits while TAIL minus HEAD is 0, reads <code>Q[HEAD mod m]</code> and then increments HEAD. Because the indices count forever and are only reduced to a slot when used, TAIL minus HEAD is the number of items, and all m slots are usable. (Many implementations instead wrap the indices and leave one slot empty to tell full from empty, as Rigtorp's article does.)</p>
+<figure><pre><code>// One producer thread calls try_push, one consumer thread calls try_pop.
+// head and tail only grow; slot = index &amp; mask (capacity is a power of 2).
+struct Ring {
+  std::vector&lt;uint64_t&gt; buf; size_t mask;          // buf.size() == capacity
+  alignas(128) std::atomic&lt;size_t&gt; head{0};        // written only by the consumer
+  alignas(128) std::atomic&lt;size_t&gt; tail{0};        // written only by the producer
+
+  bool try_push(uint64_t v) {
+    size_t t = tail.load(std::memory_order_relaxed);       // own index
+    size_t h = head.load(std::memory_order_acquire);       // slot really free?
+    if (t - h == buf.size()) return false;                 // full
+    buf[t &amp; mask] = v;                                     // plain write
+    tail.store(t + 1, std::memory_order_release);          // publish the slot
+    return true;
+  }
+  bool try_pop(uint64_t&amp; v) {
+    size_t h = head.load(std::memory_order_relaxed);       // own index
+    size_t t = tail.load(std::memory_order_acquire);       // pairs with push
+    if (h == t) return false;                              // empty
+    v = buf[h &amp; mask];
+    head.store(h + 1, std::memory_order_release);          // give the slot back
+    return true;
+  }
+};</code></pre><figcaption>A Lamport ring in C++ with try_ operations, as tested. Unsigned subtraction t - h stays correct even after the counters wrap around 2 to the 64.</figcaption></figure>
+<figure><p><strong>Animation: Capacity 4: head and tail chase each other around the ring</strong></p><ol><li>Empty: head = tail = 0. tail - head = 0 items.</li><li>Push a, b, c: each writes slot tail &amp; 3, then stores tail + 1 with release. tail = 3, head = 0, so 3 items.</li><li>Pop returns a and stores head = 1 with release, handing slot 0 back to the producer.</li><li>Push d into slot 3 (t = 4), then e: 4 - 1 = 3 &lt; 4, so e goes to slot 4 &amp; 3 = 0. The ring has wrapped; tail = 5.</li><li>Push f: tail - head = 5 - 1 = 4 = capacity, so the ring is full and try_push returns false without writing anything.</li><li>Pop returns b (head = 2). Now 5 - 2 = 3, so f fits in slot 5 &amp; 3 = 1 and tail = 6. Order out is a, b, then c, d, e, f.</li></ol></figure>
+<p><strong>The orderings, both directions.</strong> The producer's release store of <code>tail</code> pairs with the consumer's acquire load of <code>tail</code>: a consumer that sees tail = t + 1 also sees the item written to slot t. That is the publish direction.</p>
+<p>The other direction is easy to miss. The consumer's release store of <code>head</code> pairs with the producer's acquire load of <code>head</code>, so the consumer's <em>read</em> of a slot happens before the producer <em>overwrites</em> it on the next lap. Each side loads its own index relaxed, because only it ever writes that index. The SPSCQueue library uses exactly this pattern (acquire loads of the other side's index, release stores of its own).</p>
+<p><strong>Wait-free.</strong> <code>try_push</code> and <code>try_pop</code> each run a fixed number of steps and never retry, whatever the other thread is doing, so both are <strong>wait-free</strong>: the top rung of lesson 1's ladder. Rigtorp's SPSCQueue documents itself as a wait-free SPSC queue. The waiting versions are different: Lamport's PUT spins while the ring is full, and SPSCQueue's <code>push</code> loops until a slot frees up. Those wait for the other thread to act, so they are blocking by definition, which is usually what you want at the edge of a pipeline.</p>
+<p><strong>Making it fast.</strong> Rigtorp's article explains why the plain ring still moves cache lines on every operation: each push writes <code>tail</code> and reads <code>head</code>, each pop writes <code>head</code> and reads <code>tail</code>, so the two index lines bounce between the cores about once per item. Two fixes:</p>
+<ol><li><strong>Pad</strong> <code>head</code> and <code>tail</code> onto separate cache lines (the separate false-sharing course, not a prerequisite here, goes deeper) so a write to one does not invalidate the other; lines are 64 bytes on most x86 chips and 128 bytes on Apple's arm64 chips, which is why this code pads to 128.</li><li><strong>Cache the other side's index.</strong> The producer keeps a private copy of <code>head</code> and reloads the shared one only when the ring <em>looks</em> full; the consumer does the same with <code>tail</code> when it looks empty. If the consumer sees 100 items available, the next 99 pops never read <code>tail</code>, and their stores to <code>head</code> stay in the consumer's own cache until the producer next refreshes its copy.</li></ol>
+<figure><pre><code>alignas(128) size_t head_cache = 0;   // producer-private copy of head
+alignas(128) size_t tail_cache = 0;   // consumer-private copy of tail
+
+bool try_push(uint64_t v) {
+  size_t t = tail.load(std::memory_order_relaxed);
+  if (t - head_cache == buf.size()) {                 // looks full: refresh
+    head_cache = head.load(std::memory_order_acquire);
+    if (t - head_cache == buf.size()) return false;
+  }
+  buf[t &amp; mask] = v;
+  tail.store(t + 1, std::memory_order_release);
+  return true;
+}   // try_pop mirrors it with tail_cache, reloading tail only when h == tail_cache</code></pre><figcaption>The cached-index version (as tested). The cached copies are private, so they are plain variables, each on its own padded line that only its owner touches.</figcaption></figure>
+<figure><p><strong>Animation: Measured: what padding and caching buy (median of 5 runs)</strong></p><ol><li>20 million items through a 1,024-slot ring, rerun in review. Unpadded 16.2 (10.2-16.6), padded 13.2 (13.1-13.2), padded plus cached 63.6 (53.8-69.1) million items per second.</li><li>Padding alone did not help here: each side still reads the other's index every operation, so a line moves per item either way. Caching removes most of those reads: about 5x the padded ring. An earlier run on a busy machine gave only 29.</li></ol></figure>
+<p>Rigtorp's own measurement on an AMD Ryzen 9 3900X, with the two threads on different core complexes, went from 5.5 million items per second for a padded ring to 112 million with cached indices, and roughly 3 cache misses per item fell to a small fraction. The size of the gain depends on the machine, but the direction is the same.</p>
+<p>The LMAX Disruptor applies a related idea: a consumer that finds the producer's cursor several steps ahead processes all of those entries before touching the shared sequence again, and each sequence has a single writer.</p>
+<p><strong>Where you meet it.</strong> Linux io_uring is built from two of these rings shared between an application and the kernel. For the submission ring the application is the producer: it fills the entry at <code>tail &amp; ring_mask</code> and then stores the tail with <code>memory_order_release</code>; for the completion ring the kernel produces and the application loads the tail with acquire, reads entries and stores the head with release (io_uring(7) man page). The separate io-uring course, not a prerequisite here, covers the rings in depth.</p>
+<section><p><strong>Predict:</strong> Two producer threads share this ring. Both load tail = 7 at the same moment and the ring has room. What happens?</p><details><summary>Answer</summary><p>Both write slot 7 &amp; mask, so one item overwrites the other, and both store tail = 8. One item is lost and the consumer may read a half-old slot. The single-writer rule is the whole correctness argument: with two producers, <strong>claiming</strong> a slot needs an atomic read-modify-write (a CAS or fetch-and-add on the position), and because claiming and filling are now separate steps, each slot needs its own &quot;ready&quot; mark so a consumer does not read a claimed but unfilled slot. That is exactly Vyukov's per-cell sequence number in the next lesson.</p></details></section>
+<section><p><strong>Quiz:</strong> In try_push, what is the weakest ordering on the store to <code>tail</code> that is still correct?</p><ol type="A"><li>release, so the slot write is visible to a consumer that acquire-loads the new tail</li><li>relaxed, because only the producer writes tail</li><li>seq_cst, because two threads are involved</li><li>acq_rel, because it is a read-modify-write</li></ol><details><summary>Answer</summary><p><strong>release, so the slot write is visible to a consumer that acquire-loads the new tail</strong>. Single-writer makes relaxed enough for <em>atomicity</em> of tail, but not for the data: without release, a consumer could see tail advance and read the slot before the item's bytes arrive. It is a plain store, not a read-modify-write, so acq_rel does not apply, and nothing here needs a single global order.</p></details></section>
+<section><p><strong>Quiz:</strong> A developer makes the consumer's store to <code>head</code> relaxed, reasoning that the consumer only reads the slots. What can break?</p><ol type="A"><li>Nothing, reads never race</li><li>The consumer may see stale items</li><li>tail may go backwards</li><li>The producer may see the new head, reuse the slot and overwrite it before the consumer's read of that slot has completed</li></ol><details><summary>Answer</summary><p><strong>The producer may see the new head, reuse the slot and overwrite it before the consumer's read of that slot has completed</strong>. Release on head orders the consumer's read of the slot before the hand-back. Without it the producer's write on the next lap is not ordered after that read, which is a data race in C++ and can return the new value instead of the old one on weakly ordered hardware.</p></details></section>
+<p><a href="/courses/lock-free-stacks-queues/6">← Michael-Scott in real C++: atomics, orderings and counted pointers</a>  ·  <a href="/courses/lock-free-stacks-queues/8">Vyukov's bounded MPMC queue: a sequence number per cell →</a></p>
+</main></div>
+  </body>
+</html>

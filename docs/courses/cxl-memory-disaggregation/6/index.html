@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Lab: build a CXL region in QEMU and inspect the CPU-less node (CXL and memory disaggregation: far memory you can load and store, lesson 6) | DevDump</title>
+    <meta name="description" content="Lesson 5 named decoders, regions and dax modes. Here you build them on a machine you can create without CXL hardware: a QEMU virtual machine with two emulated Type 3 memory devices. You will list the CXL objects, assemble a 2-way interleaved region, turn it into a NUMA node, check one address…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/cxl-memory-disaggregation/6" />
+    <meta property="og:title" content="Lab: build a CXL region in QEMU and inspect the CPU-less node (CXL and memory disaggregation: far memory you can load and store, lesson 6)" />
+    <meta property="og:description" content="Lesson 5 named decoders, regions and dax modes. Here you build them on a machine you can create without CXL hardware: a QEMU virtual machine with two emulated Type 3 memory devices. You will list the CXL objects, assemble a 2-way interleaved region, turn it into a NUMA node, check one address…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/cxl-memory-disaggregation/6" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/cxl-memory-disaggregation.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Lab: build a CXL region in QEMU and inspect the CPU-less node","url":"https://devdump.katkode.com/courses/cxl-memory-disaggregation/6","isPartOf":{"@type":"Course","name":"CXL and memory disaggregation: far memory you can load and store","url":"https://devdump.katkode.com/courses/cxl-memory-disaggregation"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/cxl-memory-disaggregation.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/cxl-memory-disaggregation">CXL and memory disaggregation: far memory you can load and store</a> · lesson 6 of 9</p><h1>Lab: build a CXL region in QEMU and inspect the CPU-less node</h1>
+<p>Lesson 5 named decoders, regions and dax modes. Here you build them on a machine you can create without CXL hardware: a QEMU virtual machine with two emulated Type 3 memory devices. You will list the CXL objects, assemble a 2-way interleaved region, turn it into a NUMA node, check one address against lesson 5's decode formula, and take the memory offline again.</p>
+<p>You need a Linux host with QEMU (x86-64 system emulation) and a guest kernel with the CXL drivers. The QEMU documentation lists the options needed as of Linux 5.18: <code>CONFIG_CXL_BUS</code>, <code>CONFIG_CXL_PCI</code>, <code>CONFIG_CXL_ACPI</code>, <code>CONFIG_CXL_PMEM</code>, <code>CONFIG_CXL_MEM</code>, <code>CONFIG_CXL_PORT</code> and <code>CONFIG_CXL_REGION</code>, plus the DAX kmem driver for system-ram mode, and the guest needs the <code>cxl</code> and <code>daxctl</code> tools from the ndctl project. The outputs shown are the example outputs printed in the ndctl and kernel documentation; your device names and addresses will differ.</p>
+<aside><strong>Warn:</strong> <p>QEMU emulates CXL <em>function</em>, not <em>timing</em>. Its documentation describes what software running on the emulated host can see, and notes that QEMU does not emulate a coherency protocol. The device's memory is an ordinary <code>memory-backend-ram</code> object in host RAM. Decoders, regions, NUMA nodes, hot-plug and poison flows are real; any latency you measure in the guest is host DRAM plus emulation overhead, not a CXL link.</p></aside>
+<figure><pre><code># host: one CXL host bridge, two root ports, two volatile Type 3 devices,
+# one 4 GB fixed memory window (CFMW) routed to that host bridge
+qemu-system-x86_64 -M q35,cxl=on -m 4G,maxmem=8G,slots=8 -smp 4 \
+  -kernel bzImage -append &quot;root=/dev/vda console=ttyS0&quot; \
+  -drive file=guest.img,if=virtio -nographic \
+  -object memory-backend-ram,id=vmem0,share=on,size=256M \
+  -object memory-backend-ram,id=vmem1,share=on,size=256M \
+  -device pxb-cxl,bus_nr=12,bus=pcie.0,id=cxl.1 \
+  -device cxl-rp,port=0,bus=cxl.1,id=root_port0,chassis=0,slot=2 \
+  -device cxl-rp,port=1,bus=cxl.1,id=root_port1,chassis=0,slot=3 \
+  -device cxl-type3,bus=root_port0,volatile-memdev=vmem0,id=cxl-vmem0,sn=0x1 \
+  -device cxl-type3,bus=root_port1,volatile-memdev=vmem1,id=cxl-vmem1,sn=0x2 \
+  -M cxl-fmw.0.targets.0=cxl.1,cxl-fmw.0.size=4G,cxl-fmw.0.interleave-granularity=4k</code></pre><figcaption>Built from the QEMU CXL documentation's volatile-device and multi-port examples; the kernel, image and boot arguments are placeholders. pxb-cxl is the host bridge, cxl-rp a root port, cxl-type3 the memory device, and cxl-fmw the window firmware will publish in the CEDT.</figcaption></figure>
+<figure><p><strong>Animation: The emulated topology, level by level</strong></p><ol><li>At boot the guest sees only what firmware published: one fixed window that targets one host bridge. In Linux it is a root decoder under the CXL root port object.</li><li>The CXL drivers enumerate the PCIe tree: the host bridge, its two root ports and a memdev behind each. Nothing is decoded yet; the HDM decoders are unprogrammed.</li><li>cxl create-region programs the decoders: the host bridge decoder interleaves the range across its two ports, and each endpoint decoder maps every second chunk to its own DPA.</li><li>The region becomes a DAX device, and daxctl hot-plugs it as system RAM: 512 MB appears as a new NUMA node with memory and no CPUs.</li></ol></figure>
+<p>Inside the guest, walk the objects with <code>cxl list</code>. The flags pick object types: <code>-M</code> memdevs, <code>-D</code> decoders, <code>-R</code> regions, <code>-u</code> human-readable sizes, and <code>-d root</code> limits decoders to root decoders. Decoders are named <code>decoder&lt;port&gt;.&lt;instance&gt;</code>, as the kernel's theory-of-operation document explains, so <code>decoder0.0</code> is the first decoder of port 0.</p>
+<p><code>cxl create-region</code> prints the new region as JSON. The ndctl documentation's example shows the fields to read: <code>resource</code> (the region's base HPA), <code>size</code>, <code>interleave_ways</code>, <code>interleave_granularity</code>, and a <code>mappings</code> list giving each endpoint decoder's interleave <code>position</code>. Position is the number lesson 5's decode formula computes with chunk mod ways.</p>
+<figure><pre><code>#!/bin/sh
+# guest: lab.sh, run as root inside the VM
+set -e
+cxl list -M -u                      # two memdevs, mem0 and mem1
+cxl list -D -d root -u              # the root decoder from the CFMW
+cxl create-region -m -t ram -d decoder0.0 -w 2 -g 4096 mem0 mem1
+cxl list -R -T -u                   # resource, ways, granularity, mappings
+cat /sys/devices/system/memory/auto_online_blocks   # want: offline
+daxctl list                         # dax0.0, often already system-ram
+N=$(daxctl reconfigure-device --mode=system-ram dax0.0 |
+    sed -n 's/.*&quot;target_node&quot;:\([0-9]*\).*/\1/p')
+numactl --hardware                  # a node with memory and no CPUs
+cat /sys/devices/system/node/node$N/meminfo | head -4
+for b in /sys/devices/system/node/node$N/memory*; do
+  cat $b/valid_zones                # expect Movable
+done</code></pre><figcaption>Decoder, region and dax names depend on enumeration order: read them from the listings rather than copying these. daxctl onlines the memory as movable by default.</figcaption></figure>
+<p>What to look for. <code>numactl --hardware</code> should show one more node than before, with a size near 512 MB and an empty CPU list, and its row in the distance table. That node's <code>meminfo</code> shows its MemTotal and MemFree. Each memory block has a <code>valid_zones</code> file; the kernel's memory hot-plug guide says an online block reports its zone, and <strong>Movable</strong> means <code>ZONE_MOVABLE</code>, which <code>daxctl</code> asks for by default.</p>
+<p>Then check lesson 5's formula on a real decoder, at the very end, after <code>daxctl offline-memory</code>: the kernel warns that poison injected into volatile memory in use can crash the system. If the devices support it, the test-only debugfs file <code>/sys/kernel/debug/cxl/regionX/inject_poison</code> takes an offset into the region (the driver in <code>drivers/cxl/core/region.c</code> treats it so, although the ABI text says HPA), finds the device and its 64-byte-aligned DPA, and injects poison there. <code>cxl list -M --media-errors</code> then shows which memdev holds it, at which DPA.</p>
+<figure><pre><code># decode.py: predict position and DPA for an offset into the lab region
+ways, gran = 2, 4096          # lab.sh: cxl create-region -w 2 -g 4096
+def decode(off):              # off = HPA minus the region's resource
+    chunk = off // gran
+    pos = chunk % ways
+    dpa = (chunk // ways) * gran + off % gran
+    return pos, dpa
+for off in (0x0, 0x1000, 0x1380, 0x2fc0):
+    pos, dpa = decode(off)
+    print(f&quot;offset {off:#06x}: position {pos}, DPA {dpa:#x} ({dpa})&quot;)
+
+$ python3 decode.py
+offset 0x0000: position 0, DPA 0x0 (0)
+offset 0x1000: position 1, DPA 0x0 (0)
+offset 0x1380: position 1, DPA 0x380 (896)
+offset 0x2fc0: position 0, DPA 0x1fc0 (8128)
+
+# guest, after daxctl offline-memory dax0.0:
+cxl list -R -T -u               # mappings: which memdev is position 1
+echo 0x1380 &gt; /sys/kernel/debug/cxl/region0/inject_poison
+cxl list -M --media-errors -u   # expect DPA 0x380 on that memdev</code></pre><figcaption>The Python part uses the lab's own layout (2 ways, 4096 bytes). It takes region offsets, as inject_poison does. The memdev listing shows absolute DPA, which adds the decoder's DPA base, 0 for the first volatile decoder of a QEMU device.</figcaption></figure>
+<p>To measure, reuse the pointer-chase harness from the <em>Cache hierarchy</em> course's lab (<code>chase.c</code>), placed with <code>numactl</code> exactly as the NUMA course's lab placed it on a remote node: <code>--cpunodebind=0 --membind=0</code> for local DRAM, then <code>--membind=N</code> for the CXL node. Confirm the placement by watching MemFree drop in the CXL node's <code>meminfo</code>.</p>
+<p>In QEMU this proves placement only. For real device latency use published numbers: Sun et al. measured idle latency with Intel MLC's pointer chase over a region larger than the last-level cache on three CXL devices, and found one only 35% slower than a remote-socket DDR5 node while the others were about 2x and 3x slower (lesson 4's callout).</p>
+<figure><pre><code># guest: same binary, two placements
+cc -O2 chase.c -o chase
+numactl --cpunodebind=0 --membind=0  ./chase 64   # local DRAM node
+numactl --cpunodebind=0 --membind=$N ./chase 64   # emulated CXL node
+grep MemFree /sys/devices/system/node/node$N/meminfo  # 2nd shell, while chase runs
+
+# take the CXL memory away again
+daxctl offline-memory dax0.0
+# ndctl documentation's example output:
+#   dax0.0: 62 sections offlined
+#   offlined memory for 1 device</code></pre><figcaption>chase.c is the Cache hierarchy course's harness, unchanged. The offline example output is quoted from the daxctl-offline-memory documentation, for a different, 7.87 GiB device.</figcaption></figure>
+<p>Offlining is where <code>ZONE_MOVABLE</code> earns its keep. The kernel's memory hot-plug guide says offlining tries to migrate every movable page off the block; most kernel allocations, such as page tables, are unmovable, so offlining can fail, and it may retry for a long time, or forever, until aborted. A failed attempt leaves the block online with an error such as <code>Device or resource busy</code>. Long-term pinned pages, as used by RDMA and vfio, cannot live in <code>ZONE_MOVABLE</code> at all. The kernel's CXL hot-plug notes add that capacity onlined into <code>ZONE_NORMAL</code> should be considered permanently attached.</p>
+<section><p><strong>Predict:</strong> You onlined the CXL node with <code>daxctl reconfigure-device --no-movable</code>, so its blocks are in ZONE_NORMAL, ran a busy workload for an hour, stopped it, and then ran <code>daxctl offline-memory</code>. What do you expect, and why?</p><details><summary>Answer</summary><p>Expect offlining to <strong>fail or hang</strong>, typically with <code>Device or resource busy</code>. In ZONE_NORMAL the kernel was free to put unmovable allocations (page tables, slab objects, other kernel data) on the CXL node while the workload ran. Stopping the workload frees its user pages, but kernel objects may remain, and offlining can only migrate movable pages. That is why <code>daxctl</code> defaults to movable onlining: it keeps the capacity removable at the price of serving only user and other movable data.</p></details></section>
+<section><p><strong>Quiz:</strong> Which of these can the QEMU lab tell you reliably?</p><ol type="A"><li>The latency penalty of CXL memory relative to local DRAM</li><li>Which memdev and DPA a given host physical address decodes to, and whether offlining succeeds</li><li>The bandwidth of a PCIe 5.0 x8 CXL link</li><li>Whether hardware back-invalidate keeps two hosts coherent</li></ol><details><summary>Answer</summary><p><strong>Which memdev and DPA a given host physical address decodes to, and whether offlining succeeds</strong>. QEMU emulates the CXL objects and their decode faithfully, so region layout, NUMA node creation, poison lists and hot-plug behave as on hardware. Timing is not emulated (the memory is host RAM), and QEMU does not emulate a coherency protocol, so latency, bandwidth and coherence questions need real devices or published measurements.</p></details></section>
+<section><p><strong>Quiz:</strong> In the lab, which object exists before you run any command, and which one did <code>cxl create-region</code> create?</p><ol type="A"><li>Both the root decoder and the region come from firmware; create-region only names them</li><li>The region comes from the CEDT; create-region creates the root decoder</li><li>The memdevs are created by create-region; the root decoder by daxctl</li><li>The root decoder comes from the firmware's CFMW in the CEDT; create-region programs the host-bridge and endpoint decoders and creates the region</li></ol><details><summary>Answer</summary><p><strong>The root decoder comes from the firmware's CFMW in the CEDT; create-region programs the host-bridge and endpoint decoders and creates the region</strong>. Platform firmware (here QEMU's cxl-fmw option) fixes the windows, which Linux shows as root decoders. Everything below is programmable: create-region allocates HPA from the window, programs the HDM decoders along the path, and creates the region, which the DAX layer then exposes as dax0.0.</p></details></section>
+<p><a href="/courses/cxl-memory-disaggregation/5">← From device to NUMA node: decoders, interleaving and regions</a>  ·  <a href="/courses/cxl-memory-disaggregation/7">Pooling in the standard: logical devices, switches, Dynamic Capacity →</a></p>
+</main></div>
+  </body>
+</html>

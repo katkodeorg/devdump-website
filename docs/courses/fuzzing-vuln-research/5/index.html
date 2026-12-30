@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Writing good harnesses: fast, deterministic and structure-aware (Fuzzing and vulnerability research, lesson 5) | DevDump</title>
+    <meta name="description" content="A fuzzer can only find bugs in code its harness reaches. The libFuzzer documentation lists the rules a fuzz target must follow: - it must not exit() on any input (the fuzzer would stop); - it must be as deterministic as possible: the same input must take the same path, or coverage feedback becomes…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/fuzzing-vuln-research/5" />
+    <meta property="og:title" content="Writing good harnesses: fast, deterministic and structure-aware (Fuzzing and vulnerability research, lesson 5)" />
+    <meta property="og:description" content="A fuzzer can only find bugs in code its harness reaches. The libFuzzer documentation lists the rules a fuzz target must follow: - it must not exit() on any input (the fuzzer would stop); - it must be as deterministic as possible: the same input must take the same path, or coverage feedback becomes…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/fuzzing-vuln-research/5" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/fuzzing-vuln-research.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Writing good harnesses: fast, deterministic and structure-aware","url":"https://devdump.katkode.com/courses/fuzzing-vuln-research/5","isPartOf":{"@type":"Course","name":"Fuzzing and vulnerability research","url":"https://devdump.katkode.com/courses/fuzzing-vuln-research"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/fuzzing-vuln-research.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/fuzzing-vuln-research">Fuzzing and vulnerability research</a> · lesson 5 of 16</p><h1>Writing good harnesses: fast, deterministic and structure-aware</h1>
+<p>A fuzzer can only find bugs in code its harness reaches. The libFuzzer documentation lists the rules a fuzz target must follow:</p>
+<ul><li>it must not <code>exit()</code> on any input (the fuzzer would stop);</li><li>it must be as <strong>deterministic</strong> as possible: the same input must take the same path, or coverage feedback becomes noise;</li><li>it must be <strong>fast</strong>: avoid cubic complexity, logging and large memory use;</li><li>ideally it should not modify <strong>global state</strong>, so one run cannot affect the next;</li><li>threads it starts should be joined before it returns.</li></ul>
+<p>Go's fuzzing docs say the same in other words: targets run in parallel and in no particular order, so state must not persist between calls.</p>
+<p>Real code often fights these rules. A random number generator seeded from the clock makes two identical inputs take different paths; a checksum on every chunk (PNG has a CRC per chunk) rejects nearly every mutation. libFuzzer proposes one build macro for all such cases, <code>FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION</code>, under which the project seeds its generator with a constant or skips checksum verification. The name is the warning: such a build must never ship.</p>
+<p>A second problem is <strong>structure</strong>. Many APIs do not take one byte buffer: they take a mode flag, an integer, two strings. <strong>FuzzedDataProvider</strong> (FDP), a single-header C++ library shipped with LLVM, splits the fuzzer's bytes into typed values with calls like <code>ConsumeIntegral</code>, <code>ConsumeBool</code>, <code>ConsumeRandomLengthString</code> and <code>PickValueInArray</code>, so the harness can build well-formed calls or files from raw bytes.</p>
+<figure><pre><code>#include &lt;fuzzer/FuzzedDataProvider.h&gt;
+#include &lt;cstdint&gt;
+#include &lt;string&gt;
+#include &lt;vector&gt;
+
+extern &quot;C&quot; {
+struct rec { char name[16]; uint32_t count; };
+int parse_tlv(const uint8_t *buf, size_t n, struct rec *out);
+}
+
+// Build a structurally valid TLV file, so every run gets past the magic check.
+extern &quot;C&quot; int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
+  FuzzedDataProvider fdp(data, size);
+  std::vector&lt;uint8_t&gt; file = {'T', 'L', 'V', '1'};
+  while (fdp.remaining_bytes() &gt; 0) {
+    uint8_t type = fdp.PickValueInArray({'N', 'C', 'X'});
+    std::string value = fdp.ConsumeRandomLengthString(255);
+    file.push_back(type);
+    file.push_back(static_cast&lt;uint8_t&gt;(value.size()));
+    file.insert(file.end(), value.begin(), value.end());
+  }
+  rec r = {};
+  parse_tlv(file.data(), file.size(), &amp;r);
+  return 0;
+}</code></pre><figcaption>A structure-aware harness for the same parser. It always writes the magic and correct record framing, so every input exercises record handling. Build tlv.c as C first (clang -fsanitize=fuzzer-no-link,address -c tlv.c), then link tlv.o with clang++ -fsanitize=fuzzer,address.</figcaption></figure>
+<p>Three real runs of the TLV parser, each with seed 1, compare what gets the fuzzer past the magic check:</p>
+<ol><li>Raw-bytes harness with comparison tracing turned <strong>off</strong> (<code>-use_cmp=0 -use_memmem=0</code>) and no dictionary: 36,464,292 runs in 31 seconds, coverage stuck at 4, no crash.</li><li>The same, plus a two-line <strong>dictionary</strong> file (<code>magic=&quot;TLV1&quot;</code> and <code>name=&quot;N&quot;</code>): crash shortly after execution 6,413.</li><li>Default settings (comparison tracing on): crash shortly after execution 33,022, as in the last lesson.</li></ol>
+<p>And the FDP harness above, with comparison tracing off: crash shortly after execution 6,383, reported as a stack-buffer-overflow this time, because <code>rec r</code> lives on the stack.</p>
+<figure><p><strong>Animation: Coverage reached on the raw TLV harness (real runs, seed 1)</strong></p><ol><li>With no way to learn the magic, 36 million inputs in 31 s cover 4 edges: the rejection path. No crash.</li><li>A dictionary hands the fuzzer the token TLV1. It reaches the record loop and the N branch (11 edges) and crashes within about 6,500 runs.</li><li>Default comparison tracing learns the token by itself and also reaches 11 edges and the crash, after about 33,000 runs. Either way, the bug is behind one check.</li></ol></figure>
+<p>The best-documented lesson about harness reach comes from Google's Big Sleep team, an AI vulnerability research project (covered in lesson 15), explaining why OSS-Fuzz, Google's free continuous fuzzing service for open source (lesson 10), missed a bug. In 2024 their AI agent found a stack buffer underflow in SQLite's <code>generate_series</code> extension, a bug so new it had not yet reached an official release. Their explanation for why fuzzing missed it: the OSS-Fuzz harness was not built with the <code>generate_series</code> extension enabled, and SQLite's alternative fuzzingshell.c harness carried an older, unaffected copy of the function. Then they tried fuzzing the right binary with AFL, with the needed keywords already in the corpus, and the bug was still not found after 150 CPU-hours. Coverage-guided fuzzing is strong on the code you point it at and blind to the code you do not.</p>
+<aside><strong>Tip:</strong> <p>Check what your harness reaches. libFuzzer and OSS-Fuzz can produce coverage reports; read them and look for important functions with zero hits. A missing build flag or an unregistered extension can hide a whole subsystem.</p></aside>
+<aside><strong>Warn:</strong> <p>A harness that crashes on its own (a null pointer it should have checked, an <code>abort()</code> on documented bad input) floods you with false reports. Treat harness bugs as bugs: the fuzzer is only as trustworthy as the target function.</p></aside>
+<section><p><strong>Quiz:</strong> Your harness calls a function that writes a log line and appends to a global cache on every call. What two problems does this cause?</p><ol type="A"><li>Logging slows every run, and the global cache makes later runs depend on earlier inputs, so crashes may not reproduce</li><li>None, as long as the program does not crash</li><li>libFuzzer refuses to compile code with globals</li><li>The global cache is counted as new coverage, which is good</li></ol><details><summary>Answer</summary><p><strong>Logging slows every run, and the global cache makes later runs depend on earlier inputs, so crashes may not reproduce</strong>. The libFuzzer docs ask for fast targets without logging and without global state. A cache carried between runs means a crash can depend on a sequence of inputs, and the saved single input will not reproduce it.</p></details></section>
+<section><p><strong>Quiz:</strong> Why did the FuzzedDataProvider harness find the bug quickly even with comparison tracing off?</p><ol type="A"><li>FDP disables AddressSanitizer</li><li>FDP contains a list of known bugs</li><li>It writes the magic and the record framing itself, so every input is structurally valid and only values are fuzzed</li><li>It runs more inputs per second than a raw harness</li></ol><details><summary>Answer</summary><p><strong>It writes the magic and the record framing itself, so every input is structurally valid and only values are fuzzed</strong>. Structure-aware harnesses move the format's rigid parts into code. The fuzzer's bytes only choose types, lengths and contents, so no effort is wasted on inputs the parser rejects at the first check.</p></details></section>
+<p><a href="/courses/fuzzing-vuln-research/4">← A real hunt with libFuzzer: harness, run log and the crash</a>  ·  <a href="/courses/fuzzing-vuln-research/6">Sanitizers as oracles: which bug each one catches →</a></p>
+</main></div>
+  </body>
+</html>

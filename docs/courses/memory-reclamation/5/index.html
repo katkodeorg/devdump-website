@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Build it: a minimal epoch reclaimer, its fence, and AddressSanitizer (Memory reclamation: epochs, hazard pointers, RCU, lesson 5) | DevDump</title>
+    <meta name="description" content="Lesson 4 gave the epoch rules. This lesson turns them into about 75 lines of C++ and breaks them on purpose. The pieces: - a global epoch counter; - one slot per thread holding &quot;pinned in epoch e&quot; or &quot;not pinned&quot;, packed into one word as (e &lt;&lt; 1) | 1, padded to 64 bytes so slots do not share a…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/memory-reclamation/5" />
+    <meta property="og:title" content="Build it: a minimal epoch reclaimer, its fence, and AddressSanitizer (Memory reclamation: epochs, hazard pointers, RCU, lesson 5)" />
+    <meta property="og:description" content="Lesson 4 gave the epoch rules. This lesson turns them into about 75 lines of C++ and breaks them on purpose. The pieces: - a global epoch counter; - one slot per thread holding &quot;pinned in epoch e&quot; or &quot;not pinned&quot;, packed into one word as (e &lt;&lt; 1) | 1, padded to 64 bytes so slots do not share a…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/memory-reclamation/5" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/memory-reclamation.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Build it: a minimal epoch reclaimer, its fence, and AddressSanitizer","url":"https://devdump.katkode.com/courses/memory-reclamation/5","isPartOf":{"@type":"Course","name":"Memory reclamation: epochs, hazard pointers, RCU","url":"https://devdump.katkode.com/courses/memory-reclamation"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/memory-reclamation.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/memory-reclamation">Memory reclamation: epochs, hazard pointers, RCU</a> · lesson 5 of 10</p><h1>Build it: a minimal epoch reclaimer, its fence, and AddressSanitizer</h1>
+<p>Lesson 4 gave the epoch rules. This lesson turns them into about 75 lines of C++ and breaks them on purpose. The pieces:</p>
+<ul><li>a global epoch counter;</li><li>one slot per thread holding &quot;pinned in epoch e&quot; or &quot;not pinned&quot;, packed into one word as <code>(e &lt;&lt; 1) | 1</code>, padded to 64 bytes so slots do not share a line on x86 (Apple M-series lines are 128 bytes, and crossbeam pads to 128 on both, so production code should too);</li><li>three limbo lists per thread, each tagged with the epoch its garbage was retired in;</li><li><code>try_advance</code>, which bumps the epoch only if every pinned thread is in the current one;</li><li><code>collect</code>, which frees a list once the epoch is at least its tag plus 2.</li></ul>
+<p>The test bench is the Treiber stack from lesson 1: three threads loop pop, then push a fresh node, for a fixed time, built with AddressSanitizer (ASan), the compiler's memory-error detector, which reports a read of freed memory as <code>heap-use-after-free</code>.</p>
+<figure><pre><code>std::atomic&lt;uint64_t&gt; global_epoch{0};
+struct alignas(64) Slot { std::atomic&lt;uint64_t&gt; state{0}; };  // (epoch &lt;&lt; 1) | pinned
+Slot slots[16];
+thread_local Local me;              // my id, three Limbo lists, a pin counter
+
+void pin() {
+  uint64_t e = global_epoch.load(relaxed);
+  slots[me.id].state.store((e &lt;&lt; 1) | 1, relaxed);  // &quot;I am pinned in e&quot;
+  std::atomic_thread_fence(seq_cst);                // StoreLoad: before any shared load
+  if (++me.pins % 64 == 0) { try_advance(); collect(global_epoch.load(relaxed)); }
+}
+void unpin() { slots[me.id].state.store(0, release); }
+
+bool try_advance() {
+  uint64_t e = global_epoch.load(relaxed);
+  std::atomic_thread_fence(seq_cst);
+  for (auto&amp; s : slots) {
+    uint64_t st = s.state.load(relaxed);
+    if ((st &amp; 1) &amp;&amp; (st &gt;&gt; 1) != e) return false;   // pinned in an older epoch
+  }
+  std::atomic_thread_fence(acquire);
+  return global_epoch.compare_exchange_strong(e, e + 1, release);
+}
+
+template &lt;class T&gt; void retire(T* p) {   // while pinned, after the unlink
+  uint64_t e = global_epoch.load(seq_cst);
+  Limbo&amp; l = me.limbo[e % 3];
+  if (l.tag != e) { free_all(l); l.tag = e; }      // its old tag is at most e - 3
+  l.push(p);
+}
+void collect(uint64_t now) {             // free my lists tagged at most now - 2
+  for (auto&amp; l : me.limbo) if (l.tag + 2 &lt;= now) free_all(l);
+}</code></pre><figcaption>The core of mini_ebr.h; memory orders are shortened to their names. Retire tags garbage with the global epoch read after the unlink, not with the epoch the thread pinned in, which may be one behind.</figcaption></figure>
+<p>One line needs care. <code>pin</code> stores &quot;pinned in e&quot; and then the caller loads <code>top</code>. That is a store followed by a load to a different location, the <strong>store buffering</strong> pattern from the memory-ordering course: without a full fence, the load may be satisfied while the store still sits in this core's store buffer, invisible to other cores. Even x86 allows that reordering.</p>
+<p>The advancer runs the mirror image: it reads every slot after a fence. With both fences, one of two things must be true: the advancer sees the pin, or the pinned thread's load of <code>top</code> sees every unlink that happened before the advance. Either way, nothing this thread can reach gets freed under it.</p>
+<figure><p><strong>Animation: Remove the pin fence and an advance can miss a reader</strong></p><ol><li>R stores &quot;pinned in 7&quot; but, with no fence, the store waits in R's store buffer. R's load of top runs first and returns node A.</li><li>W pops A and retires it with tag 7, the current epoch.</li><li>The advancer scans the slots. R's slot still reads &quot;not pinned&quot;, so nothing blocks it: the epoch goes 7 to 8, then, after another scan, 8 to 9.</li><li>Epoch 9 is tag 7 plus 2, so A's list is freed.</li><li>R's store finally drains, but R already holds A and now reads A's next field: a use-after-free. With the fence, R's load could not run before its pin was visible.</li></ol></figure>
+<p>crossbeam-epoch's <code>pin</code> says exactly this in its source: &quot;Now we must store <code>new_epoch</code> into <code>self.epoch</code> and execute a <code>SeqCst</code> fence. The fence makes sure that any future loads from <code>Atomic</code>s will not happen before this store.&quot; On x86 it replaces the fence with a <code>SeqCst</code> compare-and-swap on the slot, which compiles to <code>lock cmpxchg</code> instead of <code>mfence</code>, because &quot;benchmarks have shown that the second one makes pinning faster in this particular case.&quot; The same comment admits it is &quot;not clear that this is permitted by the C++ memory model&quot;; it relies on experimental evidence. Its <code>try_advance</code> loads the epoch and then runs a <code>SeqCst</code> fence before reading the slots, as above.</p>
+<p>Now the experiment, three ways, on an 18-core arm64 machine, so 3 workers never oversubscribe it:</p>
+<ol><li><strong>Free immediately</strong>: <code>pop</code> calls <code>delete</code> right after its CAS. ASan stops the program within 0.14 s of wall time in each of 3 runs, at the line <code>Node* n = t-&gt;next;</code>.</li><li><strong>Epoch reclaimer</strong>: 3 runs of 2 seconds each, 17.6 to 18.7 million pop and push pairs per run, no report.</li><li><strong>Epoch reclaimer with the pin fence deleted</strong>: 5 runs of 2 seconds, 14.8 to 18.2 million pairs each, no report either.</li></ol>
+<figure><pre><code>$ clang++ -std=c++20 -O1 -g -fsanitize=address ebr_demo.cpp -o ebr_asan
+$ ./ebr_asan free 1000
+==25015==ERROR: AddressSanitizer: heap-use-after-free on address 0x6020000195f8 ...
+READ of size 8 at 0x6020000195f8 thread T3
+    #0 0x00010027cee8 in pop(Mode) ebr_demo.cpp:47
+    #1 0x000100283efc in main::$_0::operator()() const ebr_demo.cpp:68
+0x6020000195f8 is located 8 bytes inside of 16-byte region [0x6020000195f0,0x602000019600)
+freed by thread T1 here:
+    #1 0x00010027ce0c in pop(Mode) ebr_demo.cpp:48
+previously allocated by thread T1 here:
+    #1 0x000100283f08 in main::$_0::operator()() const ebr_demo.cpp:69
+SUMMARY: AddressSanitizer: heap-use-after-free ebr_demo.cpp:47 in pop(Mode)
+
+$ ./ebr_asan ebr 2000
+ebr: 17599969 pop+push pairs in 2000 ms, peak unreclaimed 108431, epoch 191907</code></pre><figcaption>Real output, frames trimmed. Line 47 reads the popped node's next field, line 48 is the delete that another thread ran first; offset 8 in the 16-byte node is the next field. The ebr line is one of the three clean runs.</figcaption></figure>
+<section><p><strong>Predict:</strong> The fence-free version survived about 80 million pops with no report. Does that show the fence is unnecessary on that machine?</p><details><summary>Answer</summary><p>No. The bad schedule needs R's pin store to stay invisible across <em>two</em> epoch advances, a window of a few instructions, and ASan does not model memory ordering at all: it only reports an access to memory that is already freed. A passing stress run is a sample, not a proof. The memory model allows the reordering, so the fence stays. A model checker explores schedules instead of sampling them: Rust's loom, for example, supports <code>fence(SeqCst)</code> and can walk store-buffering outcomes, and GenMC does the same for C and C++.</p></details></section>
+<p>Last, the cost of EBR's weakness with real numbers: lesson 4's final scene, where one pinned thread stalls. A fourth thread pins, loads <code>top</code>, sleeps 300 ms and unpins, while the three workers keep going. The same run with hazard pointers instead has the fourth thread hold one hazard pointer for 300 ms. Both builds use -O2 without ASan, and the main thread samples the retired-but-unfreed count every 50 ms.</p>
+<figure><p><strong>Animation: Retired but not yet freed, sampled every 50 ms (one run each)</strong></p><ol><li>Epoch reclaimer. The reader pins near 100 ms; from then on the epoch cannot pass its epoch plus 1 and every retire waits: 71 thousand, then up to 1,401 thousand at 350 ms. It unpins near 400 ms and the backlog drops to 126 nodes.</li><li>Hazard pointers, same workload and stall: 11 to 30 nodes at every sample, too small to see here. Only the one protected node is pinned; with at most H = 4 slots in use the scan threshold is R = max(16, 2H) = 16, so N x R = 4 x 16 = 64 bounds the total.</li></ol></figure>
+<p>Two more epoch runs peaked at 1.99 and 2.11 million nodes, about 5 million retires per second piling up. Peak resident memory (the <code>maximum resident set size</code> reported by <code>/usr/bin/time -l</code>) was 83 to 128 MB across the three stalled runs, against 1.8 MB for the same workload with no stall and 2.1 MB for the stalled hazard pointer run. Nothing about the stalled thread was wrong; it was simply asleep while pinned.</p>
+<p>crossbeam-epoch is this design plus the production engineering listed in lesson 4: thread-local bags, a global queue of sealed bags and <code>Guard::repin</code>.</p>
+<aside><strong>Warn:</strong> <p>Tag garbage with the global epoch read <em>after</em> the unlink. Tagging with the epoch the thread pinned in is a quiet bug: the global epoch may already be one ahead, and a reader pinned in that newer epoch, which loaded the node before the unlink, would still be running when the list is freed.</p></aside>
+<aside><strong>Key:</strong> <p>An epoch reclaimer is small: pin is store, full fence, then loads; advance needs every pinned slot in the current epoch; free at tag plus 2. ASan catches the free-immediately bug in a fraction of a second, but no stress run proves the fence is optional.</p></aside>
+<section><p><strong>Quiz:</strong> Without the fence in pin(), which interleaving lets a node be freed while this thread uses it?</p><ol type="A"><li>The thread's load of top runs before its pin store is visible, and the epoch advances twice while the store is still buffered</li><li>The thread unpins before its last load</li><li>Two threads pin in the same epoch at the same time</li><li>The advancer reads a slot that is torn between two values</li></ol><details><summary>Answer</summary><p><strong>The thread's load of top runs before its pin store is visible, and the epoch advances twice while the store is still buffered</strong>. The pin store must be visible before any shared load. If the load overtakes it, advancers see the thread as unpinned, and two advances make the popped node's tag old enough to free. Pinning in the same epoch is the normal case, and the slot is one atomic word, so it cannot tear.</p></details></section>
+<section><p><strong>Quiz:</strong> A teammate's EBR passes a 10-minute stress test under ASan on x86 with the pin fence commented out. What do you tell them?</p><ol type="A"><li>Ship it: 10 minutes covers every schedule</li><li>Keep the fence: x86 also lets a later load pass an earlier store, ASan cannot see ordering bugs, and the window is tiny, so passing proves nothing</li><li>Remove the fence in try_advance too, for symmetry</li><li>Switch to Relaxed everywhere, since x86 is strongly ordered</li></ol><details><summary>Answer</summary><p><strong>Keep the fence: x86 also lets a later load pass an earlier store, ASan cannot see ordering bugs, and the window is tiny, so passing proves nothing</strong>. x86 keeps most orders but not store-then-load: its store buffer lets a later load complete first, which is why crossbeam executes a full barrier there too. Stress tests sample schedules; a model checker such as Rust's loom explores them.</p></details></section>
+<p><a href="/courses/memory-reclamation/4">← Epoch-based reclamation: free garbage two epochs later</a>  ·  <a href="/courses/memory-reclamation/6">RCU: publish a new version, free the old after a grace period →</a></p>
+</main></div>
+  </body>
+</html>

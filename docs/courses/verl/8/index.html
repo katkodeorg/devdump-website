@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Agent loops: multi-turn rollouts and tool calling in verl (verl: the HybridFlow RL training stack for LLMs, lesson 8) | DevDump</title>
+    <meta name="description" content="A tiny agentic trajectory: the model writes four tokens ending in a tool call, a tool replies with three tokens, and the model writes three more tokens with the answer. The trainer must see all ten response tokens in order, because the model's second turn was conditioned on the tool's reply, yet…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/verl/8" />
+    <meta property="og:title" content="Agent loops: multi-turn rollouts and tool calling in verl (verl: the HybridFlow RL training stack for LLMs, lesson 8)" />
+    <meta property="og:description" content="A tiny agentic trajectory: the model writes four tokens ending in a tool call, a tool replies with three tokens, and the model writes three more tokens with the answer. The trainer must see all ten response tokens in order, because the model's second turn was conditioned on the tool's reply, yet…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/verl/8" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/verl.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Agent loops: multi-turn rollouts and tool calling in verl","url":"https://devdump.katkode.com/courses/verl/8","isPartOf":{"@type":"Course","name":"verl: the HybridFlow RL training stack for LLMs","url":"https://devdump.katkode.com/courses/verl"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/verl.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/verl">verl: the HybridFlow RL training stack for LLMs</a> · lesson 8 of 9</p><h1>Agent loops: multi-turn rollouts and tool calling in verl</h1>
+<p>A tiny agentic trajectory: the model writes four tokens ending in a tool call, a tool replies with three tokens, and the model writes three more tokens with the answer. The trainer must see all ten response tokens in order, because the model's second turn was conditioned on the tool's reply, yet only seven of them were chosen by the policy. The RL infrastructure course's lesson 9 explains why rollouts like this run as client coroutines against inference servers and why they must pass token ids, not text. This lesson is verl's API for writing one.</p>
+<p>The pieces, from verl's agentic RL and agent loop docs:</p>
+<ul><li><strong>AgentLoopManager</strong> splits a batch across <strong>AgentLoopWorker</strong>s (Ray actors). Each worker runs many asyncio coroutines at once, one <code>AgentLoopBase.run</code> per session (n per prompt).</li><li><strong>LLMServerClient</strong> is the gateway an agent loop calls. On a session's first turn it picks the server with the fewest active requests; later turns with the same <code>request_id</code> stick to that server, so its prefix cache is reused.</li><li><strong>Async servers</strong>, one per data-parallel group of the inference engine (vLLM or SGLang), expose a token-in, token-out <code>generate</code> next to the usual chat-completions API.</li></ul>
+<p>Which loop a row uses comes from its <code>agent_name</code> field: <code>single_turn_agent</code> is the default and <code>tool_agent</code> is the built-in multi-turn tool loop.</p>
+<figure><p><strong>Animation: One two-turn agent loop</strong></p><ol><li>Turn 1: the loop sends token ids, not messages. The client routes the new session to the least-loaded server and remembers the choice for this request_id.</li><li>The server returns the sampled token ids and their log-probs, stopping at the tool parser's stop token.</li><li>The loop parses the tool call and awaits the tool. While it waits, the worker's other coroutines keep the server busy.</li><li>Turn 2 goes to the same server, whose cache already holds the earlier tokens. The final answer ends the loop, which returns an AgentLoopOutput.</li></ol></figure>
+<p>Why token ids? verl's docs found that the ids from applying the chat template to the final message list may differ from the ids the model actually sampled: a tool parser rewrites the assistant message, and text-to-token conversion is not reversible (their example: the tokens for <code>&lt;think&gt;</code> re-encoded from text differ from those the model generated). They report that re-templating the final messages kept PPO from converging even in single turn. So a loop returns <code>prompt_ids</code>, <code>response_ids</code> (model and tool tokens interleaved) and a <code>response_mask</code> with 1 on model tokens and 0 on tool tokens, plus optional <code>response_logprobs</code>.</p>
+<figure><pre><code>from uuid import uuid4
+from verl.experimental.agent_loop.agent_loop import AgentLoopBase, AgentLoopOutput, register
+
+@register(&quot;calc_agent&quot;)                       # rows with agent_name=&quot;calc_agent&quot; use this loop
+class CalcAgentLoop(AgentLoopBase):
+    async def run(self, sampling_params, **kwargs) -&gt; AgentLoopOutput:
+        ids = await self.ct_build_initial_tokens(list(kwargs[&quot;raw_prompt&quot;]))   # chat template once
+        n_prompt, mask, rid, turns = len(ids), [], uuid4().hex, 1   # user turn counted
+        for _ in range(4):                    # turn limit
+            out = await self.server_manager.generate(
+                request_id=rid, prompt_ids=ids, sampling_params=sampling_params)
+            ids += out.token_ids; turns += 1
+            mask += [1] * len(out.token_ids)  # model tokens are trained
+            call = parse_calc_call(out.token_ids)          # your parser
+            if call is None:
+                break
+            tool_ids = self.tokenizer.encode(run_calc(call))   # simplified: see note
+            ids += tool_ids; turns += 1
+            mask += [0] * len(tool_ids)       # tool tokens are context only
+        return AgentLoopOutput(prompt_ids=ids[:n_prompt], response_ids=ids[n_prompt:],
+                               response_mask=mask, num_turns=turns, metrics={})</code></pre><figcaption>A minimal custom loop against verl's agent-loop API (it needs a rollout server). The built-in ToolAgentLoop appends tool turns with ct_merge_context_msg so the chat template's role markers stay exact; encoding raw tool text, as here, skips them.</figcaption></figure>
+<figure><pre><code>prompt_ids    [11, 12, 13]
+response_ids  [21, 22, 23, 24, 31, 32, 33, 41, 42, 43]
+response_mask [1, 1, 1, 1, 0, 0, 0, 1, 1, 1]
+advantage a   [0.707, 0.707, 0.707, 0.707, 0.0, 0.0, 0.0, 0.707, 0.707, 0.707]
+advantage b   [-0.707, -0.707, -0.707, -0.707, -0.0, -0.0, -0.0, -0.707, -0.707, -0.707]
+8 trajectories sequential 1.64 s, concurrent 0.21 s</code></pre><figcaption>Real output of a CPU toy: the same loop shape with a scripted fake server and tool (id 24 ends the tool call), returning verl's AgentLoopOutput, then verl's compute_grpo_outcome_advantage for a group of 2 with rewards 1 and 0. Sleeps: 0.05 s per generate, 0.1 s per tool.</figcaption></figure>
+<figure><p><strong>Animation: The trajectory the trainer sees</strong></p><ol><li>Ten response tokens: four from turn 1 (24 ends the tool call), three from the tool, three from turn 2.</li><li>The loop wrote 1 for every token the model sampled and 0 for the tool's tokens.</li><li>GRPO over a group of 2 (rewards 1 and 0) gives this trajectory +0.707. The estimator multiplies by response_mask, so the tool tokens get 0 and the loss ignores them.</li></ol></figure>
+<p>Configure the built-in tool loop under <code>actor_rollout_ref.rollout.multi_turn</code>: <code>enable</code>, <code>format</code> (the tool-call syntax the parser expects, default <code>hermes</code>), <code>max_assistant_turns</code> and <code>max_user_turns</code>, <code>max_parallel_calls</code> (default 1), and <code>max_tool_response_length</code>. Tools come from two places. <code>function_tool_path</code> points at a Python file of <code>@function_tool</code> functions whose JSON schema verl infers from type hints and a Google-style docstring; sync functions run in a thread so they do not block the event loop. <code>tool_config_path</code> points at a YAML list of <code>BaseTool</code> subclasses for tools that need per-trajectory state with <code>create</code> and <code>release</code> hooks, such as a code sandbox (the in-tree Sandbox Fusion tool was removed; its docs now describe the pattern for your own <code>BaseTool</code>). Before the first rollout, workers check that the token builder matches the chat template (<code>tokenization_sanity_check_mode</code>, default <code>strict</code>).</p>
+<figure><pre><code>from verl.experimental.agent_loop.tools.function_tool import function_tool
+
+@function_tool(&quot;calculator&quot;)
+def calculator(expression: str) -&gt; str:
+    &quot;&quot;&quot;Evaluate a Python-style arithmetic expression.
+
+    Args:
+        expression: A Python-style arithmetic expression, e.g. &quot;(3+4)*5&quot;.
+    &quot;&quot;&quot;
+    return str(eval(expression, {&quot;__builtins__&quot;: {}}, {}))
+
+# config: actor_rollout_ref.rollout.multi_turn.enable=True
+#         actor_rollout_ref.rollout.multi_turn.function_tool_path=path/to/tools.py
+#         actor_rollout_ref.rollout.agent.default_agent_loop=tool_agent</code></pre><figcaption>A stateless tool, from verl's multi-turn docs. A missing docstring Args entry or type hint fails at registration. eval with empty builtins is the doc's toy; a real code tool belongs in a sandbox.</figcaption></figure>
+<p>Tool latency is why every session is a coroutine. While one trajectory awaits a tool, the worker's event loop runs the others, and the inference server keeps batching their decode steps. In the CPU toy above, 8 trajectories that each spend 0.1 s in generation and 0.1 s in a tool took 1.64 s one after another and 0.21 s with <code>asyncio.gather</code>. Real servers add contention, but the shape holds: tool time overlaps instead of adding up.</p>
+<figure><p><strong>Animation: 8 toy trajectories: awaited one by one versus as coroutines</strong></p><ol><li>Measured on the CPU toy (sleeps stand in for decode and tool time). Concurrency turns the sum of waits into roughly the longest single wait.</li></ol></figure>
+<aside><strong>Warn:</strong> <p>A mask bug is silent. If tool tokens get mask 1, the loss pushes the policy to predict tool output, which it never chose, and advantages credit or blame the model for text it did not write. If a parser rewrites the assistant turn and the loop re-encodes text, the trained ids differ from the sampled ones. Log a few decoded trajectories with their masks (<code>trainer.rollout_data_dir</code>) before a long run.</p></aside>
+<section><p><strong>Quiz:</strong> Why does verl's response_mask put 0 on tool-output tokens?</p><ol type="A"><li>The tool output is too long to fit in the context</li><li>Tool tokens have no log-probs, so the KL term would be undefined</li><li>The policy did not choose them; training on them would teach the model to predict tool output and misassign credit, so they stay as context only</li><li>vLLM cannot generate tool tokens</li></ol><details><summary>Answer</summary><p><strong>The policy did not choose them; training on them would teach the model to predict tool output and misassign credit, so they stay as context only</strong>. Tool tokens are observations, like the prompt. They must stay in the sequence because later model tokens depend on them, but their loss weight is 0. verl's estimators multiply advantages by response_mask, and the loss averages only over mask-1 tokens.</p></details></section>
+<section><p><strong>Quiz:</strong> What does LLMServerClient's sticky session buy in a multi-turn rollout?</p><ol type="A"><li>It guarantees the same random seed for every turn</li><li>Each turn of a session goes to the server that already holds its earlier tokens in the prefix cache, so the next turn's prefill is mostly reused</li><li>It lets two servers split one sequence's KV cache</li><li>It forces all sessions of a prompt onto one GPU so GRPO groups stay together</li></ol><details><summary>Answer</summary><p><strong>Each turn of a session goes to the server that already holds its earlier tokens in the prefix cache, so the next turn's prefill is mostly reused</strong>. The first turn picks the least-loaded server; later turns with the same request_id go back to it. Its prefix cache already holds the conversation, so only the new tokens need prefill. Group membership is tracked by uid, not by server.</p></details></section>
+<p><a href="/courses/verl/7">← The V1 trainer: TransferQueue, sync and async modes, partial rollout</a>  ·  <a href="/courses/verl/9">Algorithms as config: critics, estimators and rollout correction →</a></p>
+</main></div>
+  </body>
+</html>

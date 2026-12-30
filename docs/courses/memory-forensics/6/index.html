@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Finding processes: walking the list versus scanning for tags (Memory forensics, lesson 6) | DevDump</title>
+    <meta name="description" content="Windows represents each process with an EPROCESS structure, which Microsoft describes as the process object for a process. Its layout is not documented for programmers (an opaque structure), which is why tools rely on symbol files for the offsets. Tiny example: in the Lab 0 kernel, from its symbol…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/memory-forensics/6" />
+    <meta property="og:title" content="Finding processes: walking the list versus scanning for tags (Memory forensics, lesson 6)" />
+    <meta property="og:description" content="Windows represents each process with an EPROCESS structure, which Microsoft describes as the process object for a process. Its layout is not documented for programmers (an opaque structure), which is why tools rely on symbol files for the offsets. Tiny example: in the Lab 0 kernel, from its symbol…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/memory-forensics/6" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/memory-forensics.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Finding processes: walking the list versus scanning for tags","url":"https://devdump.katkode.com/courses/memory-forensics/6","isPartOf":{"@type":"Course","name":"Memory forensics","url":"https://devdump.katkode.com/courses/memory-forensics"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/memory-forensics.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/memory-forensics">Memory forensics</a> · lesson 6 of 16</p><h1>Finding processes: walking the list versus scanning for tags</h1>
+<p>Windows represents each process with an <strong>EPROCESS</strong> structure, which Microsoft describes as the process object for a process. Its layout is not documented for programmers (an opaque structure), which is why tools rely on symbol files for the offsets.</p>
+<p>Tiny example: in the Lab 0 kernel, from its symbol table, <code>UniqueProcessId</code> is at offset 0xB4, <code>ActiveProcessLinks</code> at 0xB8, <code>CreateTime</code> at 0xA0, the parent's PID at 0x140 and the 15-byte <code>ImageFileName</code> at 0x16C. With those five numbers and the page-table walk from lesson 2, you can list processes yourself.</p>
+<p><code>ActiveProcessLinks</code> is a pair of pointers, Flink (forward) and Blink (backward), that chains every live EPROCESS into a circular <strong>doubly linked list</strong>. The kernel global <code>PsActiveProcessHead</code> is the list head. Each Flink points to the <em>links field</em> of the next process, not to its start, so you subtract 0xB8 to get back to the EPROCESS. This is exactly what <code>windows.pslist</code> does. The script below does it by hand on the real image and finds the same 34 processes.</p>
+<figure><pre><code>import struct, sys
+from datetime import datetime, timedelta, timezone
+f = open(sys.argv[1], &quot;rb&quot;)
+DTB, KBASE = 0x185000, 0x82604000          # windows.info
+HEAD = KBASE + 0x14DD70                     # PsActiveProcessHead (from symbols)
+PID, LINKS, PPID, CTIME, NAME = 0xB4, 0xB8, 0x140, 0xA0, 0x16C  # _EPROCESS
+
+def phys(va):                               # PAE walk from the previous step
+    rd = lambda a: (f.seek(a), struct.unpack(&quot;&lt;Q&quot;, f.read(8)))[1][0]
+    M = 0x000FFFFFFFFFF000
+    pde = rd((rd(DTB + (va &gt;&gt; 30) * 8) &amp; M) + ((va &gt;&gt; 21) &amp; 0x1FF) * 8)
+    if pde &amp; 0x80:
+        return (pde &amp; 0x000FFFFFFFE00000) | (va &amp; 0x1FFFFF)
+    return (rd((pde &amp; M) + ((va &gt;&gt; 12) &amp; 0x1FF) * 8) &amp; M) | (va &amp; 0xFFF)
+
+def read(va, n):
+    f.seek(phys(va)); return f.read(n)
+u32 = lambda va: struct.unpack(&quot;&lt;I&quot;, read(va, 4))[0]
+
+def filetime(va):
+    ft = struct.unpack(&quot;&lt;Q&quot;, read(va, 8))[0]
+    return datetime(1601, 1, 1, tzinfo=timezone.utc) + timedelta(microseconds=ft // 10)
+
+flink, seen = u32(HEAD), 0
+while flink != HEAD:                        # circular list: stop back at the head
+    ep = flink - LINKS                      # from the list entry back to the EPROCESS
+    name = read(ep + NAME, 15).split(b&quot;\0&quot;)[0].decode()
+    if seen &lt; 3 or name in (&quot;cmd.exe&quot;, &quot;DumpIt.exe&quot;):
+        print(f&quot;{u32(ep + PID):&gt;5} {u32(ep + PPID):&gt;5} {name:15} {filetime(ep + CTIME):%H:%M:%S}&quot;)
+    seen += 1
+    flink = u32(flink)                      # Flink: next entry
+print(&quot;processes on the list:&quot;, seen)</code></pre><figcaption>A hand-made pslist for this one image. Offsets come from its symbol table; the 0x14DD70 offset of PsActiveProcessHead is relative to the kernel base.</figcaption></figure>
+<figure><pre><code>    4     0 System          08:29:16
+  260     4 smss.exe        08:29:16
+  340   332 csrss.exe       08:29:21
+ 2096   324 cmd.exe         08:30:18
+ 2412   324 DumpIt.exe      08:30:48
+processes on the list: 34</code></pre><figcaption>Real output: the same PIDs, parents and times as windows.pslist.</figcaption></figure>
+<p>A list has a weakness: anything with kernel write access can <strong>unlink</strong> an entry by pointing its neighbours' Flink and Blink around it. The process keeps running (the scheduler works with threads, not this list), but list walkers no longer see it.</p>
+<p><code>windows.psscan</code> does not trust the list. Kernel objects are allocated from <strong>pools</strong>, and each pool allocation carries a 4-byte <strong>pool tag</strong> naming its owner. Process objects use <code>Proc</code>, and psscan's source searches for <code>Pro\xe3</code> and <code>Proc</code> (the first is Proc with the high bit of the last byte set). It scans the physical image for the tag and validates what follows. It finds unlinked processes, and also exited ones whose memory has not been reused yet.</p>
+<figure><pre><code>import mmap, struct, sys
+f = open(sys.argv[1], &quot;rb&quot;)
+m = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
+TAG = b&quot;Pro\xe3&quot;            # &quot;Proc&quot; with the top bit set, as psscan searches
+hits, procs, pos = 0, [], m.find(TAG)
+while pos != -1:
+    hits += 1
+    win = m[pos: pos + 0x80]
+    k = win.find(b&quot;\x03\x00\x26\x00&quot;)   # process object header: Type 3, size 0x26
+    if k != -1:
+        ep = pos + k
+        pid = struct.unpack(&quot;&lt;I&quot;, m[ep + 0xB4: ep + 0xB8])[0]
+        name = m[ep + 0x16C: ep + 0x17B].split(b&quot;\0&quot;)[0].decode(&quot;latin-1&quot;)
+        if 0 &lt; pid &lt; 65536 and name:
+            procs.append((ep, pid, name))
+    pos = m.find(TAG, pos + 1)
+print(&quot;tag hits:&quot;, hits, &quot; plausible processes:&quot;, len(procs))
+for ep, pid, name in procs:
+    if name in (&quot;cmd.exe&quot;, &quot;dwm.exe&quot;):
+        print(f&quot;  physical {ep:#x}  pid {pid}  {name}&quot;)</code></pre><figcaption>A rough psscan: find the tag, then look nearby for a process object header (type 3, size 0x26) and read the PID and name. Real psscan validates many more fields.</figcaption></figure>
+<figure><pre><code>tag hits: 40  plausible processes: 36
+  physical 0x3d309030  pid 1992  dwm.exe
+  physical 0x3d3a6610  pid 2096  cmd.exe
+  physical 0x3d3bc030  pid 1992  dwm.exe</code></pre><figcaption>Real output. windows.psscan also reports 36 rows, including two copies each of dwm.exe and VBoxTray.exe. cmd.exe's physical offset matches lesson 2's walk.</figcaption></figure>
+<figure><p><strong>Animation: Unlinking hides a process from the walk, not from the scan</strong></p><ol><li>Normal list: head, then 2096, then 5120, then 2412 (a simplified three-process list; PID 5120 is hypothetical, not in Lab 0).</li><li>Kernel-level malware rewrites 2096's Flink to point at 2412 (and 2412's Blink back at 2096). Process 5120 still runs.</li><li>pslist follows Flinks and never reaches 5120.</li><li>psscan reads every page looking for process pool tags and finds 5120's object anyway. In pslist but not psscan, or the reverse: explain every difference.</li></ol></figure>
+<p><code>windows.malware.psxview</code> (formerly <code>windows.psxview</code>) puts several views side by side. Its source says it uses four methods described in <em>The Art of Memory Forensics</em> (a standard reference book on the subject): the active list, the pool scan, a scan of threads (thrdscan) and the process table kept by csrss.exe, the Windows subsystem process. On Lab 0, rows for the same process appear twice because the list walk reports virtual offsets and the scan physical ones, and the two extra copies of dwm.exe (Desktop Window Manager, which draws the desktop) and VBoxTray.exe (VirtualBox's in-guest helper) have identical PIDs and times: stale copies of live processes, not hidden ones. Differences need explaining, not alarm.</p>
+<aside><strong>Warn:</strong> <p>Scanning finds what the list misses, and also things that are no longer true: exited processes and stale copies of live ones. A psscan-only entry with an exit time is history; one without an exit time whose PID is not in the list is the interesting case.</p></aside>
+<section><p><strong>Quiz:</strong> psscan shows two entries for PID 1992 dwm.exe with the same create time and different physical offsets; pslist shows one. What is the most likely explanation?</p><ol type="A"><li>Two different processes share PID 1992</li><li>A rootkit cloned dwm.exe</li><li>pslist has a bug that drops processes</li><li>One is the live object and the other a stale copy left in memory, so there is one process, not a hidden twin</li></ol><details><summary>Answer</summary><p><strong>One is the live object and the other a stale copy left in memory, so there is one process, not a hidden twin</strong>. Windows does not run two live processes with the same PID. Identical PIDs and times at different physical offsets point to leftover memory, which scanners find because they ignore whether memory is in use.</p></details></section>
+<section><p><strong>Quiz:</strong> Why does walking ActiveProcessLinks require subtracting 0xB8 from each Flink?</p><ol type="A"><li>Because Windows encrypts pointers with 0xB8</li><li>Each Flink points to the links field inside the next EPROCESS, which sits 0xB8 bytes after the start of that structure</li><li>Because 0xB8 is the size of a page header</li><li>Because PIDs are stored 0xB8 bytes before each list</li></ol><details><summary>Answer</summary><p><strong>Each Flink points to the links field inside the next EPROCESS, which sits 0xB8 bytes after the start of that structure</strong>. Embedded list entries point at each other, not at the structures that contain them. To reach the structure's other fields you step back by the offset of the links field.</p></details></section>
+<p><a href="/courses/memory-forensics/5">← Inside Volatility 3: layers, symbols, templates and automagic</a>  ·  <a href="/courses/memory-forensics/7">Know normal: the process tree, command lines and the PEB →</a></p>
+</main></div>
+  </body>
+</html>

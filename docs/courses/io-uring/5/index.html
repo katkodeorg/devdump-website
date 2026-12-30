@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Build it: an io_uring echo server, one completion at a time (io_uring: asynchronous I/O through shared rings, lesson 5) | DevDump</title>
+    <meta name="description" content="Lessons 2 to 4 gave the rules one at a time. Now they meet in one program: a TCP echo server that sends back every byte a client sends. It is the completion-based twin of the edge-triggered server in the epoll course's build lesson, and it is about 120 lines of C on liburing. A tiny example sets…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/io-uring/5" />
+    <meta property="og:title" content="Build it: an io_uring echo server, one completion at a time (io_uring: asynchronous I/O through shared rings, lesson 5)" />
+    <meta property="og:description" content="Lessons 2 to 4 gave the rules one at a time. Now they meet in one program: a TCP echo server that sends back every byte a client sends. It is the completion-based twin of the edge-triggered server in the epoll course's build lesson, and it is about 120 lines of C on liburing. A tiny example sets…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/io-uring/5" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/io-uring.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Build it: an io_uring echo server, one completion at a time","url":"https://devdump.katkode.com/courses/io-uring/5","isPartOf":{"@type":"Course","name":"io_uring: asynchronous I/O through shared rings","url":"https://devdump.katkode.com/courses/io-uring"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/io-uring.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/io-uring">io_uring: asynchronous I/O through shared rings</a> · lesson 5 of 9</p><h1>Build it: an io_uring echo server, one completion at a time</h1>
+<p>Lessons 2 to 4 gave the rules one at a time. Now they meet in one program: a TCP <strong>echo server</strong> that sends back every byte a client sends. It is the completion-based twin of the edge-triggered server in the epoll course's build lesson, and it is about 120 lines of C on liburing.</p>
+<p>A tiny example sets the goal. A client connects and sends <code>hello</code>. The server must accept, receive 5 bytes, send 5 bytes back, then wait for more. In epoll terms that was: wait for readable, then <code>read</code>. In io_uring terms it is three requests in a row: an accept, then a recv, then a send, each one submitted when the previous one's CQE arrives.</p>
+<p>Everything the kernel hands back is a CQE with a <code>user_data</code> tag, so the design starts with what that tag points to. Each connection gets one <code>struct req</code> on the heap: which step it is waiting for (<code>kind</code>), the socket, a 16 KiB buffer, and how many bytes of the current reply are already sent. Its address is the <code>user_data</code> of every request the connection submits.</p>
+<p>One rule keeps this simple: <strong>each connection has exactly one request in flight</strong>, either a recv or a send. That is not just tidiness. io_uring(7) warns that two outstanding recvs, or two outstanding sends, on one TCP socket may execute out of order, so one at a time per direction is the safe default (lesson 7 shows the features that relax it).</p>
+<figure><pre><code>#define BUF_SZ 16384
+enum kind { ACCEPT, RECV, SEND };
+
+struct req {              /* one per connection, plus one for accept */
+    enum kind kind;
+    int fd;
+    size_t len;           /* bytes in buf to echo */
+    size_t off;           /* bytes of them already sent */
+    int closing;          /* server-side close in progress */
+    char buf[BUF_SZ];
+};
+
+static struct io_uring ring;
+
+static struct io_uring_sqe *get_sqe(void) {
+    struct io_uring_sqe *sqe = io_uring_get_sqe(&amp;ring);
+    if (!sqe) {           /* SQ full: hand this batch over, retry */
+        io_uring_submit(&amp;ring);
+        sqe = io_uring_get_sqe(&amp;ring);
+    }
+    return sqe;
+}
+
+static void queue_recv(struct req *r) {
+    r-&gt;kind = RECV;
+    struct io_uring_sqe *sqe = get_sqe();
+    io_uring_prep_recv(sqe, r-&gt;fd, r-&gt;buf, BUF_SZ, 0);
+    io_uring_sqe_set_data(sqe, r);        /* user_data = &amp;state */
+}
+
+static void queue_send(struct req *r) {
+    r-&gt;kind = SEND;
+    struct io_uring_sqe *sqe = get_sqe();
+    io_uring_prep_send(sqe, r-&gt;fd, r-&gt;buf + r-&gt;off, r-&gt;len - r-&gt;off,
+                       MSG_NOSIGNAL);
+    io_uring_sqe_set_data(sqe, r);
+}
+
+static void close_conn(struct req *r) {
+    struct io_uring_sqe *sqe = get_sqe();
+    io_uring_prep_close(sqe, r-&gt;fd);
+    io_uring_sqe_set_data(sqe, NULL);     /* nothing to look up later */
+    free(r);              /* safe: its only request just completed */
+}
+/* queue_accept is the same shape with io_uring_prep_accept */</code></pre><figcaption>Part 1 of the server: state and the helpers that queue SQEs. MSG_NOSIGNAL makes a send to a closed peer fail with EPIPE instead of raising SIGPIPE. Linux only and not run here; the whole program was syntax-checked with clang against a stub of the liburing declarations.</figcaption></figure>
+<figure><p><strong>Animation: One connection's request state machine</strong></p><ol><li>The listener has one accept request. Its CQE carries the new socket in res; the handler allocates a req, queues a recv for it and re-arms the accept, because a plain accept completes once.</li><li>A recv CQE with res greater than 0 means res bytes are in buf. The handler queues a send of exactly those bytes on the same req.</li><li>A send can complete short: res smaller than what was asked. The req records the offset and sends the rest, still with only one request in flight.</li><li>When everything is sent, the req goes back to waiting in a recv. The loop recv, send, recv continues for the life of the connection.</li><li>A recv with res 0 means the peer closed; a negative res is an error. The handler queues a close and frees the req. That is safe only because the CQE just handled was the req's only request.</li></ol></figure>
+<figure><p><strong>Animation: Part 2, handle(): one CQE at a time</strong></p><ol><li>Iteration 1. The CQ holds one CQE: the accept, res = 5 (the new socket). A req for fd 5 is created and a recv queued; the accept is re-armed. Both SQEs go out in the next submit_and_wait.</li><li>Iteration 2. The client sent 10,000 bytes; the recv CQE has res = 10000. The req switches to SEND for all 10,000 bytes from offset 0.</li><li>Iteration 3. The send comes back short: res = 6144 (illustrative: the socket send buffer had room for 6,144 bytes). off becomes 6144, so the handler sends the remaining 3,856.</li><li>Iteration 4. res = 3856 brings off to 10,000, equal to len, so the reply is complete and the req goes back to RECV.</li><li>Iteration 5. The client closed: recv res = 0. close_conn queues an IORING_OP_CLOSE with user_data NULL and frees the req.</li><li>Iteration 6. The close's CQE has user_data NULL, so handle returns at once. Nothing anywhere still points at the freed req.</li></ol></figure>
+<section><p><strong>Predict:</strong> Iteration 3 above sent 6,144 of 10,000 bytes. What would go wrong if the handler treated every send CQE as the end of the reply?</p><details><summary>Answer</summary><p>The client would silently lose the last 3,856 bytes: the server would go back to RECV with them unsent. A send through io_uring has the same short-count rule as <code>send(2)</code> on a socket.</p>
+<p>There are two fixes. Re-submit the remainder, as <code>handle</code> does. Or pass <code>MSG_WAITALL</code>: the kernel's send path (<code>io_send</code> in <a href="https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/io_uring/net.c">io_uring/net.c</a>) then retries a partial send on a stream socket itself and posts one CQE with the total. The man page adds that linking a send needs <code>MSG_WAITALL</code>, because a short send is not an error without it.</p></details></section>
+<figure><pre><code>int main(void) {
+    int lfd = listen_on_loopback(9000);          /* socket, bind, listen */
+    struct io_uring_params p = { .flags = IORING_SETUP_CQSIZE,
+                                 .cq_entries = 4096 };
+    if (io_uring_queue_init_params(256, &amp;ring, &amp;p) &lt; 0) return 1;
+
+    struct req *acc = calloc(1, sizeof *acc);
+    acc-&gt;kind = ACCEPT;
+    acc-&gt;fd = lfd;
+    queue_accept(acc);
+
+    for (;;) {
+        int ret = io_uring_submit_and_wait(&amp;ring, 1);  /* 1 syscall */
+        if (ret &lt; 0 &amp;&amp; ret != -EINTR) break;
+        struct io_uring_cqe *cqe;
+        unsigned head, n = 0;
+        io_uring_for_each_cqe(&amp;ring, head, cqe) {      /* batch */
+            handle(cqe);                 /* may queue new SQEs */
+            n++;
+        }
+        io_uring_cq_advance(&amp;ring, n);   /* one store frees all n */
+    }
+    return 0;
+}</code></pre><figcaption>Part 3: the event loop. One io_uring_submit_and_wait per iteration submits everything the previous batch queued and waits for at least one CQE; one io_uring_cq_advance returns the whole batch. Not run here.</figcaption></figure>
+<p>Two details in <code>main</code> come straight from lesson 4. The CQ is sized with <code>IORING_SETUP_CQSIZE</code> to 4,096 entries: with one request per connection plus the accept, up to 4,095 connections can all complete at once without overflow. And <code>get_sqe</code> copes with a full SQ by submitting what it has, because the SQ limits a batch, not the number in flight.</p>
+<p>The loop handles every CQE in the batch before advancing the head once. While <code>handle</code> runs, it queues new SQEs; they are not submitted until the next <code>io_uring_submit_and_wait</code>, which is exactly the batching that lesson 3 promised.</p>
+<aside><strong>Warn:</strong> <p>Never reuse or free a request's state until its CQE has been seen. The kernel holds <code>user_data</code> and the buffer pointer until then. A <code>struct req</code> declared as a local variable, or a buffer reused for a second recv while the first is still pending, is the io_uring version of a use-after-free.</p></aside>
+<p><strong>Closing safely.</strong> The server above only frees a req when it handles that req's only CQE. A server that closes connections on its own initiative (an idle timeout, shutdown) has a recv pending at that moment, and that recv's CQE will still arrive carrying the req pointer.</p>
+<p>As lesson 4 explained, a plain <code>close</code> does not end requests that already hold the file. The fix is to cancel first with <code>io_uring_prep_cancel_fd(sqe, fd, IORING_ASYNC_CANCEL_ALL)</code>, mark the req as closing, and free it only when the pending request's own CQE arrives, as <code>-ECANCELED</code> or, if it won the race, with real data.</p>
+<figure><pre><code>/* Server-side close (idle timeout, shutdown) while a recv may be pending */
+static void start_close(struct req *r) {
+    r-&gt;closing = 1;
+    struct io_uring_sqe *sqe = get_sqe();
+    io_uring_prep_cancel_fd(sqe, r-&gt;fd, IORING_ASYNC_CANCEL_ALL);
+    io_uring_sqe_set_data(sqe, NULL);
+    /* do NOT free r yet: the recv's CQE still carries its pointer */
+}
+
+/* in handle(), before the switch: */
+    if (r-&gt;closing) {        /* -ECANCELED, or data that won the race */
+        close_conn(r);       /* now the last CQE for r has been seen */
+        return;
+    }</code></pre><figcaption>A server-initiated close: cancel by fd, then free on the last CQE. The cancel request posts its own CQE (here with user_data NULL), counting the requests it found. Not run here.</figcaption></figure>
+<p><strong>Counting system calls.</strong> On Linux, <code>strace -c -f ./server</code> prints a table of calls per syscall; run it against this server and the epoll server while a client echoes messages. It sees only <code>io_uring_enter</code>, never the recvs and sends inside the ring. The bars below are a simplified count, not a measurement (nothing was run here): per round in which N connections each echo one message.</p>
+<p>The epoll server does one <code>epoll_wait</code>, then for each connection a <code>read</code>, a second <code>read</code> that returns <code>EAGAIN</code> (edge-triggered loops read until then) and a <code>send</code>: $1 + 3N$. The io_uring server needs about two <code>io_uring_submit_and_wait</code> calls per round, one that submits the N sends and one that submits the N recvs, whatever N is.</p>
+<figure><p><strong>Animation: System calls per echo round (simplified count)</strong></p><ol><li>One active connection: epoll needs 1 + 3 = 4 calls, io_uring about 2. Simplified: assumes every send completes in one go and all clients send at the same moment.</li><li>8 connections echoing in the same round: 1 + 24 = 25 calls for epoll; io_uring still about 2, because each call carries 8 SQEs and returns 8 CQEs.</li><li>64 connections: 193 versus about 2. The work inside the kernel still grows with N; what disappears is the per-operation entry and exit.</li></ol></figure>
+<aside><strong>Key:</strong> <p>An io_uring server is a set of per-connection state machines driven by CQEs. The <code>user_data</code> pointer is the connection; every CQE must be handled to completion (re-submit the rest of a short send, re-arm a one-shot accept); and state may be freed only when no request still names it.</p></aside>
+<section><p><strong>Quiz:</strong> A refactor moves request state onto the stack: <code>void start_read(int fd) { struct req r = { .kind = RECV, .fd = fd }; queue_recv(&amp;r); io_uring_submit(&amp;ring); }</code>. The server works in a quick test with one client. What is wrong?</p><ol type="A"><li>Nothing: the kernel copies the struct into the SQE when queue_recv runs</li><li>The submit fails with -EFAULT because user_data must point to heap memory</li><li><code>r</code> dies when start_read returns, but the recv's CQE later hands back its address and the kernel writes into r.buf: a use-after-free that a quick test can miss</li><li>Only the buffer is a problem; the user_data pointer is fine because it is just a number</li></ol><details><summary>Answer</summary><p><strong><code>r</code> dies when start_read returns, but the recv's CQE later hands back its address and the kernel writes into r.buf: a use-after-free that a quick test can miss</strong>. The SQE copies <code>user_data</code> as a 64-bit number and the buffer address, not the memory behind them. When the recv completes, the kernel writes up to 16 KiB into a stack frame that may now belong to another function, and <code>handle</code> dereferences the stale pointer. With one idle client the frame may happen to survive, which is why the bug hides.</p></details></section>
+<section><p><strong>Quiz:</strong> The server decides to drop an idle client. It submits <code>io_uring_prep_cancel_fd</code> for that socket and immediately calls <code>free(r)</code>. What can happen next?</p><ol type="A"><li>The pending recv's CQE (-ECANCELED, or data that arrived first) still carries r's address, so handle() reads freed memory</li><li>Nothing: the cancel removes the pending recv's CQE from the ring</li><li>The cancel fails with -EBUSY until the struct is freed</li><li>The kernel closes the socket automatically, so freeing is safe</li></ol><details><summary>Answer</summary><p><strong>The pending recv's CQE (-ECANCELED, or data that arrived first) still carries r's address, so handle() reads freed memory</strong>. Cancellation is itself asynchronous. The cancelled request still posts a CQE, either <code>-ECANCELED</code> or a real result if it completed before the cancel found it, and that CQE has the original <code>user_data</code>. Free the state only when that last CQE has been handled.</p></details></section>
+<p><a href="/courses/io-uring/4">← Links, drains, timeouts and a CQ that never overflows</a>  ·  <a href="/courses/io-uring/6">Registered files and buffers, SQPOLL, and the security cost →</a></p>
+</main></div>
+  </body>
+</html>

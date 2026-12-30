@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Build it: emulate persistent memory and enumerate crash states (Persistent memory data structures: crash consistency per cache line, lesson 3) | DevDump</title>
+    <meta name="description" content="Every claim in the last lesson was a claim about which states a crash can leave. Take the list append: fill the node, flush, fence, swing head. We argued that 3 combinations of the two lines are reachable and none is broken. Arguing by hand works for 2 lines and 6 instructions. It does not work…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/persistent-memory-data-structures/3" />
+    <meta property="og:title" content="Build it: emulate persistent memory and enumerate crash states (Persistent memory data structures: crash consistency per cache line, lesson 3)" />
+    <meta property="og:description" content="Every claim in the last lesson was a claim about which states a crash can leave. Take the list append: fill the node, flush, fence, swing head. We argued that 3 combinations of the two lines are reachable and none is broken. Arguing by hand works for 2 lines and 6 instructions. It does not work…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/persistent-memory-data-structures/3" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/persistent-memory-data-structures.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Build it: emulate persistent memory and enumerate crash states","url":"https://devdump.katkode.com/courses/persistent-memory-data-structures/3","isPartOf":{"@type":"Course","name":"Persistent memory data structures: crash consistency per cache line","url":"https://devdump.katkode.com/courses/persistent-memory-data-structures"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/persistent-memory-data-structures.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/persistent-memory-data-structures">Persistent memory data structures: crash consistency per cache line</a> · lesson 3 of 9</p><h1>Build it: emulate persistent memory and enumerate crash states</h1>
+<p>Every claim in the last lesson was a claim about which states a crash can leave. Take the list append: fill the node, flush, fence, swing <code>head</code>. We argued that 3 combinations of the two lines are reachable and none is broken. Arguing by hand works for 2 lines and 6 instructions. It does not work for a B+tree split that touches 20 lines.</p>
+<p>So let a program do it. Write the operation as a list of events (store, clwb, sfence), pick a crash point after any event, and compute every state the medium could hold. Then run a recovery checker on each one. This lesson builds that simulator in about 70 lines of Python, needs no persistent memory, and then shows the real tools that do the same job for real programs.</p>
+<p>The model follows the rules of lessons 1 and 2, simplified to x86 with ADR:</p>
+<ul><li>A store changes only the cache. Each <strong>unit</strong> of memory may be written back at any moment, so after a crash each unit holds some <strong>prefix</strong> of its own store history: the first k stores to it, for some k.</li><li>Why a prefix: stores to one line take effect in program order, and a write-back copies the line's current contents.</li><li>A CLWB records how many stores its line had at that moment. A later SFENCE makes that count a <strong>lower bound</strong>: crashes after the fence must keep at least those stores.</li><li>The unit is either a 64-byte line (lines are written back whole) or an aligned 8-byte word, the only unit the hardware promises is failure-atomic. Running both shows which designs lean on the stronger assumption.</li></ul>
+<p>Units are independent of each other, so the reachable states are the product of each unit's allowed prefixes.</p>
+<figure><pre><code>def states(tr, p, unit):
+    &quot;&quot;&quot;Every media state a crash after event p can leave.&quot;&quot;&quot;
+    g = tr.line if unit == 'line' else 8   # failure-atomic unit
+    hist, pend, guar = {}, {}, {}
+    for e in tr.ev[:p]:
+        if e[0] == 'st':                   # split at unit edges
+            for u, a, d in split(e[1], e[2], g):
+                hist.setdefault(u, []).append((a, d))
+        elif e[0] == 'clwb':               # remember what it covers
+            for u in units_of_line(e[1], g, tr.line):
+                pend[u] = len(hist.get(u, []))
+        else:                              # sfence: now guaranteed
+            for u, k in pend.items():
+                guar[u] = max(guar.get(u, 0), k)
+            pend = {}
+    units = sorted(hist)
+    ranges = [range(guar.get(u, 0), len(hist[u]) + 1) for u in units]
+    for choice in itertools.product(*ranges):  # each unit: a prefix
+        m = bytearray(tr.init)
+        for u, k in zip(units, choice):
+            for a, d in hist[u][:k]:
+                m[a:a + len(d)] = d
+        yield bytes(m)</code></pre><figcaption>The heart of pmsim.py, written and run for this lesson (Python 3, no dependencies). split cuts a store at unit boundaries, so a misaligned or line-crossing store becomes two independent pieces. explore() calls this for every crash point and runs a checker on each state.</figcaption></figure>
+<figure><p><strong>Animation: Crashing after every event of the buggy list append</strong></p><ol><li>A crash before any event leaves the start state: 1 state, consistent. This is the quiz bug from lesson 2: flush the node, store head, flush head, one trailing fence.</li><li>After the first store, line 1 holds either nothing new or the key: 2 states. The node is half written, but head still points at the old list, so recovery is fine.</li><li>After both node stores, line 1 holds a prefix of length 0, 1 or 2: 3 states. The clwb adds a pending write-back but no guarantee yet, so the count stays at 3.</li><li>Now head is stored. Line 0 has 2 possible prefixes and line 1 still has 3, because no fence has run: 3 x 2 = 6 states. Two are broken: head points at a node whose key or next never arrived.</li><li>The sfence turns both pending write-backs into guarantees: only the final state remains. The bug lives entirely in the window before the fence, which is why testing only the end state never finds it.</li></ol></figure>
+<section><p><strong>Predict:</strong> Move the sfence so it sits right after <code>clwb(node)</code> (the correct order from lesson 2) and add one more <code>sfence()</code> at the end. How many distinct media states does the simulator report across all crash points, and how many are bad?</p><details><summary>Answer</summary><p><strong>4 states, 0 bad.</strong> Across the 8 crash points the simulator finds: the old list, the node half written, the node complete but unpublished, and the published list. The state &quot;head new, node garbage&quot; can no longer be built, because after the first fence line 1 must hold both node stores before line 0 changes at all.</p>
+<p>The same counts give the 4 versus 3 combinations of lesson 2 once a half-written node is counted as &quot;node not durable&quot;.</p></details></section>
+<figure><pre><code>list append: none           unit=line states=   6 bad=  2
+list append: fence-at-end   unit=line states=   6 bad=  2
+list append: correct        unit=line states=   4 bad=  0
+log append x3: unordered    unit=line states=  72 bad= 35
+log append x3: unordered    unit=word states=2048 bad=1463
+log append x3: ordered      unit=line states=  15 bad=  0
+log append x3: ordered      unit=word states=  25 bad=  0
+bucket x2: same-line, no fence  unit=line states=7  bad=0
+bucket x2: same-line, no fence  unit=word states=15 bad=6
+bucket x2: fenced               unit=word states=9  bad=0
+misaligned 8-byte store at +4   unit=word states=4  bad=2
+aligned 8-byte pointer store    unit=word states=2  bad=0
+16-byte handle, one store       unit=line states=2  bad=0
+16-byte handle, one store       unit=word states=4  bad=2
+8-byte store across a line      unit=line states=4  bad=2
+sorted leaf shift: fence-before-count  unit=line states=22 bad=19
+bitmap leaf insert: fenced      unit=line states=3  bad=0</code></pre><figcaption>Real output of experiments.py (trimmed and aligned; each run takes well under a second). The full file also covers the directory doubling of lesson 9 and the dirty read of lesson 6.</figcaption></figure>
+<p>Three results are worth reading slowly.</p>
+<ul><li><strong>Ordering, not flushing, is what matters.</strong> The unordered log flushes every line once at the end and still has 35 bad states out of 72; persisting each record before bumping the count leaves none.</li><li><strong>Same-line tricks depend on the model.</strong> Writing a bucket's slot and then its valid bit in the same line, with no fence, is safe if lines are written back whole (0 bad) and unsafe if only 8-byte words are atomic (6 bad). Some published designs rely on the stronger assumption; know when you do.</li><li><strong>Wider than 8 bytes tears.</strong> A 16-byte handle written by one SSE store, a misaligned 8-byte store, and an 8-byte store across a line all produce mixed old and new bytes. Only the aligned 8-byte store has 0 bad states in both models.</li></ul>
+<aside><strong>Warn:</strong> <p>The simulator is a model, not a proof about hardware. It assumes one thread, stores to one line taking effect in program order (true for x86 stores, not for every Arm store pair), no compiler reordering, and that a crash only loses cache contents. It also treats the persistence domain as ADR. Its value is that it is exhaustive within those rules, and small enough to read.</p></aside>
+<p>To run real code against a persistent memory programming model without Optane, Linux can <strong>emulate</strong> it: the <code>memmap=nn!ss</code> kernel parameter reserves a range of ordinary RAM (for example <code>memmap=4G!12G</code>, 4 GB starting at 12 GB), the kernel shows it as a <code>/dev/pmem0</code> device, and you put a DAX file system on it. Your program then uses <code>mmap</code>, MAP_SYNC, flushes and fences exactly as on real hardware.</p>
+<p>What you do not get is persistence or realistic speed. The range is DRAM, so its contents do not survive a power cycle, and Yang et al. found every emulation method they tried, including &quot;pretending DRAM is persistent&quot;, inaccurate for performance. Use emulation to test code paths, not to measure.</p>
+<figure><pre><code># kernel command line (GRUB), then reboot
+memmap=4G!12G
+
+# a /dev/pmem0 device appears; give it a DAX file system
+sudo mkfs.ext4 /dev/pmem0
+sudo mount -o dax /dev/pmem0 /pmem
+mount -v | grep /pmem    # the options must include dax</code></pre><figcaption>From the pmem.io guide to the memmap option. Not run: the commands need a Linux host with root access.</figcaption></figure>
+<p>For real programs, PMDK's toolchain has two tools.</p>
+<p><strong>pmemcheck</strong> is a Valgrind tool that tracks every store to registered persistent memory regions and checks for the store, flush, fence pattern. At exit it reports each store that was never made durable, with its state: DIRTY (never flushed) or FLUSHED (flushed but never fenced). PMDK's libraries register their mappings, flushes and fences with it automatically; hand-written code uses macros such as <code>VALGRIND_PMC_REGISTER_PMEM_MAPPING</code>, <code>VALGRIND_PMC_DO_FLUSH</code> and <code>VALGRIND_PMC_DO_FENCE</code>. Its manual warns that a clean report &quot;does NOT make your program fail-safe&quot;.</p>
+<p><strong>pmreorder</strong> takes a store log recorded by pmemcheck and replays it, reordering the stores between persistence barriers (a flush plus fence) and running a consistency checker you supply on every resulting file. Its engines range from <code>ReorderFull</code> (every permutation, expensive) to <code>ReorderPartial</code> and the accumulative engines. The checker is a program that returns 0 for a consistent file and 1 otherwise, which is exactly the role of <code>ll_ok</code> in our simulator.</p>
+<figure><pre><code># 1. record every store to persistent memory
+valgrind --tool=pmemcheck -q --log-stores=yes \
+    --print-summary=no --log-file=store_log.log \
+    --expect-fence-after-clflush=yes ./list_append /pmem/pool
+
+# 2. replay with reordering; check_list exits 0 if consistent
+python pmreorder.py -l store_log.log -r ReorderFull \
+    -o pmreorder_out.log -c prog -p ./check_list</code></pre><figcaption>Command shapes from the pmreorder man page. Not run: pmemcheck needs PMDK's modified Valgrind.</figcaption></figure>
+<aside><strong>Key:</strong> <p>Two different bugs need two different tools. A missing flush or fence at the end is visible in the final state, so pmemcheck reports it. A fence in the wrong place, like lesson 2's quiz bug, leaves a clean final state: only a tool that reorders stores inside the unsafe window and checks each result, pmreorder or the simulator above, catches it.</p></aside>
+<section><p><strong>Quiz:</strong> The code is <code>n-&gt;key = k; n-&gt;next = old; clwb(n); head = n; clwb(&amp;head); sfence();</code> (lesson 2's quiz bug) and the program exits normally. What do the two PMDK tools report?</p><ol type="A"><li>pmemcheck reports the head store as FLUSHED but not fenced; pmreorder finds nothing</li><li>Both report it: pmemcheck flags the store order and pmreorder flags the crash state</li><li>pmemcheck reports nothing, because every store was flushed and fenced by exit; pmreorder with ReorderFull and a list checker finds the head-before-node state</li><li>Neither can find it, because reordering tools only look at stores within one cache line</li></ol><details><summary>Answer</summary><p><strong>pmemcheck reports nothing, because every store was flushed and fenced by exit; pmreorder with ReorderFull and a list checker finds the head-before-node state</strong>. At exit every store has gone through flush and the final SFENCE, so pmemcheck has nothing to report. pmreorder replays the stores between barriers in reordered sequences; one of them persists head before the node, and the checker rejects it. That is the 6-state window in the codetrace above.</p></details></section>
+<section><p><strong>Quiz:</strong> A bucket stores a key-value slot and its 1-bit valid flag in the same 64-byte line, and the insert writes the slot then the flag with no fence between them. Which statement matches the simulator's results?</p><ol type="A"><li>It is unsafe in every model, because no fence separates the two stores</li><li>It is safe if a line is always written back whole, but not under the 8-byte guarantee the hardware documents, where the flag's word can persist without the slot's words</li><li>It is safe in every model, because stores to one line are ordered</li><li>It is safe only if the flag is written with a non-temporal store</li></ol><details><summary>Answer</summary><p><strong>It is safe if a line is always written back whole, but not under the 8-byte guarantee the hardware documents, where the flag's word can persist without the slot's words</strong>. With whole-line write-back, any persisted prefix that includes the flag includes the earlier slot stores: 0 bad states. If only aligned 8-byte words are atomic, each word is an independent unit and the flag's word can reach the media alone: 6 bad states. The designs in later lessons say which assumption they make.</p></details></section>
+<section><p><strong>Quiz:</strong> Trace: <code>st x</code> (line 0); <code>clwb(x)</code>; <code>st y</code> (line 1); <code>sfence()</code>. How many media states can a crash right after the sfence leave?</p><ol type="A"><li>1: the fence makes everything durable</li><li>4: the two lines are independent</li><li>3: x may still be lost</li><li>2: x is guaranteed, y may or may not have been written back</li></ol><details><summary>Answer</summary><p><strong>2: x is guaranteed, y may or may not have been written back</strong>. The sfence turns the pending write-back of line 0 into a guarantee, so x is always durable. y was never flushed: line 1 may or may not have been evicted, so 2 states. A fence orders and completes earlier flushes; it does not flush anything by itself.</p></details></section>
+<p><a href="/courses/persistent-memory-data-structures/2">← Flushes, fences and the order things become durable</a>  ·  <a href="/courses/persistent-memory-data-structures/4">Publishing an update with one 8-byte store →</a></p>
+</main></div>
+  </body>
+</html>

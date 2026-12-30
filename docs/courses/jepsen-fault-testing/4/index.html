@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Build it: break a toy replicated store and catch the bug (Jepsen-style fault testing: nemeses, histories and checkers, lesson 4) | DevDump</title>
+    <meta name="description" content="Time to assemble the parts. Jepsen's own on-ramp is Maelstrom, a workbench that runs your node program as local processes, routes their messages over a simulated network, drives them with Jepsen's clients and nemesis, and checks the history with Jepsen's checkers, so no cluster is needed.…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/jepsen-fault-testing/4" />
+    <meta property="og:title" content="Build it: break a toy replicated store and catch the bug (Jepsen-style fault testing: nemeses, histories and checkers, lesson 4)" />
+    <meta property="og:description" content="Time to assemble the parts. Jepsen's own on-ramp is Maelstrom, a workbench that runs your node program as local processes, routes their messages over a simulated network, drives them with Jepsen's clients and nemesis, and checks the history with Jepsen's checkers, so no cluster is needed.…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/jepsen-fault-testing/4" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/jepsen-fault-testing.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Build it: break a toy replicated store and catch the bug","url":"https://devdump.katkode.com/courses/jepsen-fault-testing/4","isPartOf":{"@type":"Course","name":"Jepsen-style fault testing: nemeses, histories and checkers","url":"https://devdump.katkode.com/courses/jepsen-fault-testing"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/jepsen-fault-testing.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/jepsen-fault-testing">Jepsen-style fault testing: nemeses, histories and checkers</a> · lesson 4 of 9</p><h1>Build it: break a toy replicated store and catch the bug</h1>
+<p>Time to assemble the parts. Jepsen's own on-ramp is <strong>Maelstrom</strong>, a workbench that runs your node program as local processes, routes their messages over a simulated network, drives them with Jepsen's clients and nemesis, and checks the history with Jepsen's checkers, so no cluster is needed. Maelstrom itself is a Clojure program on the Java virtual machine, and it was not run for this course. So this lesson shows Maelstrom code and commands labelled <em>not run here</em>, then runs the same experiment in a small Python harness whose output is real.</p>
+<p>Maelstrom's protocol is plain JSON lines. A node reads messages on standard input, writes messages to standard output and logs to standard error. Each message has <code>src</code>, <code>dest</code> and a <code>body</code>; a body has a <code>type</code>, an optional <code>msg_id</code>, and <code>in_reply_to</code> on replies. At start every node gets an <code>init</code> message with its <code>node_id</code> and the list <code>node_ids</code>, and must answer <code>init_ok</code>. The <code>lin-kv</code> workload then sends <code>read</code>, <code>write</code> and <code>cas</code> (with <code>from</code> and <code>to</code>) and expects <code>read_ok</code>, <code>write_ok</code> and <code>cas_ok</code>; cas returns error 20 if the key does not exist and 22 if <code>from</code> does not match.</p>
+<figure><pre><code>#!/usr/bin/env python3
+import json, sys
+node_id, kv, next_id = None, {}, 0
+
+def send(dest, body):
+    global next_id
+    next_id += 1
+    body[&quot;msg_id&quot;] = next_id
+    print(json.dumps({&quot;src&quot;: node_id, &quot;dest&quot;: dest, &quot;body&quot;: body}), flush=True)
+
+for line in sys.stdin:
+    msg = json.loads(line)
+    body = msg[&quot;body&quot;]
+    reply = {&quot;in_reply_to&quot;: body.get(&quot;msg_id&quot;)}
+    t = body[&quot;type&quot;]
+    if t == &quot;init&quot;:
+        node_id = body[&quot;node_id&quot;]
+        reply[&quot;type&quot;] = &quot;init_ok&quot;
+    elif t == &quot;read&quot;:
+        if body[&quot;key&quot;] in kv:
+            reply.update(type=&quot;read_ok&quot;, value=kv[body[&quot;key&quot;]])
+        else:
+            reply.update(type=&quot;error&quot;, code=20, text=&quot;key does not exist&quot;)
+    elif t == &quot;write&quot;:
+        kv[body[&quot;key&quot;]] = body[&quot;value&quot;]
+        reply[&quot;type&quot;] = &quot;write_ok&quot;
+    elif t == &quot;cas&quot;:
+        k = body[&quot;key&quot;]
+        if k not in kv:
+            reply.update(type=&quot;error&quot;, code=20, text=&quot;key does not exist&quot;)
+        elif kv[k] != body[&quot;from&quot;]:
+            reply.update(type=&quot;error&quot;, code=22, text=&quot;precondition failed&quot;)
+        else:
+            kv[k] = body[&quot;to&quot;]
+            reply[&quot;type&quot;] = &quot;cas_ok&quot;
+    send(msg[&quot;src&quot;], reply)</code></pre><figcaption>A complete lin-kv node that answers every request from its own dictionary. Not run under Maelstrom here; fed four hand-written messages (init, write 3, cas from 2 to 4, read) it printed init_ok, write_ok, error 22, and read_ok with value 3.</figcaption></figure>
+<p>The Maelstrom commands, not run here: <code>./maelstrom test -w lin-kv --bin node.py --node-count 1 --time-limit 10 --rate 10 --concurrency 2n</code> passes, because one node is one copy. Maelstrom's Raft chapter shows that the same single-node store fails with <code>--node-count 2</code>: the history contained a write of 2 followed by a read of 4, and each key's sub-history gets its own folder with a <code>linear.svg</code> plot of the impossible step. Adding <code>--nemesis partition</code> (or <code>kill</code>, <code>pause</code>) injects faults.</p>
+<section><p><strong>Predict:</strong> You run that node with <code>--node-count 3</code> and no nemesis at all. Will the lin-kv check pass?</p><details><summary>Answer</summary><p>No. Each node keeps an independent dictionary, so a write through n1 is invisible to a read through n2, and Maelstrom checks all operations on a key as if they hit one copy. No fault is needed: there is simply no replication. The Raft chapter makes this failure the starting point for building leader election and log replication.</p></details></section>
+<p>Maelstrom also makes lesson 2's labels part of the protocol. Its errors are <em>definite</em> (the operation certainly did not happen: 11 temporarily-unavailable, 14 abort, 20, 22) or <em>indefinite</em> (it may have happened: 0 timeout, 13 crash, and every custom code). The docs say never to return a definite error under indefinite conditions, and that when in doubt, indefinite is always safe. Maelstrom turns these into <code>:fail</code> and <code>:info</code> in the history.</p>
+<p>Now the version that runs here: a harness of about 460 lines of Python (sim.py, wgl.py, run.py, matrix.py), simplified from Raft. Three nodes elect one leader per term after 150 to 250 ms without hearing from one; the leader ships its whole map to followers and a write commits when 2 of 3 hold it. Links are first-in-first-out with 1 to 5 ms latency. Five client processes issue random reads, writes and cas over 8 keys and give up after 300 ms. Every other second (at 1 s, 3 s, 5 s and so on) the nemesis isolates the current leader for one second, or <em>pauses</em> it for 600 ms: the process freezes, alive but silent, as with <code>SIGSTOP</code> (lesson 5). Each run lasts 10 simulated seconds.</p>
+<p>The next four blocks are the harness's own code (comments edited, the driver's print cut to the columns shown): the clients, the network and nemesis, the store's request path, and the driver that calls the checker. Abridged: elections, heartbeats and replication rounds (one round is shown in lesson 6), and the checker itself, which is lesson 3's search run once per key.</p>
+<figure><pre><code># class Sim, part 1: clients, one operation at a time per process
+def client_next(self, c, process=None):
+    if self.now &gt; self.duration:
+        return
+    if process is None:
+        process = c
+    k = self.rng.randrange(self.keys)
+    f = self.rng.choice([&quot;read&quot;, &quot;read&quot;, &quot;write&quot;, &quot;cas&quot;])
+    v = None if f == &quot;read&quot; else self.rng.randrange(5)
+    if f == &quot;cas&quot;:
+        v = (self.rng.randrange(5), self.rng.randrange(5))
+    op = {&quot;process&quot;: process, &quot;f&quot;: f, &quot;key&quot;: k, &quot;value&quot;: v, &quot;type&quot;: None,
+          &quot;invoke&quot;: self.now, &quot;complete&quot;: None, &quot;client&quot;: c}
+    self.history.append(op)  # the invocation
+    node = self.rng.choice(NODES)
+    op[&quot;node&quot;] = node
+    self.send(&quot;c%d&quot; % c, node, {&quot;t&quot;: &quot;req&quot;, &quot;op&quot;: op, &quot;reply_to&quot;: &quot;c%d&quot; % c})
+    self.at(self.now + CLIENT_TIMEOUT, self.client_timeout, op)
+
+def client_reply(self, msg):  # completion: ok or fail
+    op = msg[&quot;op&quot;]
+    if op[&quot;type&quot;] is not None:
+        return
+    op[&quot;type&quot;] = msg[&quot;type&quot;]
+    op[&quot;complete&quot;] = self.now
+    if op[&quot;f&quot;] == &quot;read&quot; and msg[&quot;type&quot;] == &quot;ok&quot;:
+        op[&quot;value&quot;] = msg[&quot;value&quot;]
+    self.at(self.now + self.rng.uniform(5, 20), self.client_next,
+            op[&quot;client&quot;], op[&quot;process&quot;])
+
+def client_timeout(self, op):  # 300 ms with no reply
+    if op[&quot;type&quot;] is not None:
+        return
+    op[&quot;complete&quot;] = self.now
+    if op[&quot;f&quot;] == &quot;read&quot; or self.timeout_as == &quot;fail&quot;:
+        op[&quot;type&quot;] = &quot;fail&quot;
+        nxt = op[&quot;process&quot;]
+    else:
+        op[&quot;type&quot;] = &quot;info&quot;
+        nxt = op[&quot;process&quot;] + 100  # crashed: new process id
+    self.at(self.now + 5, self.client_next, op[&quot;client&quot;], nxt)</code></pre><figcaption>The clients (methods of class Sim). Each operation enters the history at invocation and is completed once: by the store's reply (ok or fail) or by the timeout, which records a read as fail and a write or cas as info, and gives the thread a new process id.</figcaption></figure>
+<figure><pre><code># class Sim, part 2: the network and the nemesis
+def send(self, src, dst, msg):
+    if (src, dst) in self.blocked:
+        return  # partitioned: dropped
+    lat = self.rng.uniform(1, 5)
+    t = max(self.now + lat, self.link_free.get((src, dst), 0))  # FIFO
+    self.link_free[(src, dst)] = t
+    if dst in self.nodes:
+        self.at(t, self.nodes[dst].deliver, src, msg)
+    else:
+        self.at(t, self.client_reply, msg)
+
+def nemesis_tick(self, i):  # first call at 1000 ms
+    if self.now &gt; self.duration:  # final generator: heal all
+        self.blocked.clear()
+        for n in self.nodes.values():
+            n.clock_offset = 0
+        return
+    if i % 2 == 0:  # start faults on the leader
+        victim = self.leader()
+        self.victim = victim
+        if &quot;partition&quot; in self.nemesis:
+            for o in NODES:
+                if o != victim:
+                    self.blocked |= {(victim, o), (o, victim)}
+        if &quot;clock&quot; in self.nemesis:
+            self.nodes[victim].clock_offset -= 400  # bump the clock back
+        if &quot;pause&quot; in self.nemesis:
+            self.nodes[victim].pause_until = self.now + 600
+    else:  # heal partitions
+        self.blocked.clear()
+    self.at(self.now + 1000, self.nemesis_tick, i + 1)
+
+# class Node: a paused node handles messages only after it resumes
+def deliver(self, src, msg):
+    if self.sim.now &lt; self.pause_until:
+        self.sim.at(self.pause_until, self.deliver, src, msg)
+        return
+    getattr(self, &quot;on_&quot; + msg[&quot;t&quot;])(src, msg)</code></pre><figcaption>The network and the nemesis (class Sim; deliver is on Node). A partition is a set of blocked links whose packets vanish, a pause defers every message until the node resumes, and the clock fault moves the leader's clock back 400 ms. After the run everything is healed.</figcaption></figure>
+<figure><pre><code># class Node: how a request is served (elections and replication not shown)
+def on_req(self, src, m):
+    op = m[&quot;op&quot;]
+    if self.sim.read_mode == &quot;local&quot; and op[&quot;f&quot;] == &quot;read&quot;:
+        return self.reply(m, &quot;ok&quot;, self.committed.get(op[&quot;key&quot;]))
+    if self.role != &quot;leader&quot;:
+        if self.leader and self.leader != self.name:
+            return self.sim.send(self.name, self.leader, m)  # forward
+        return self.reply(m, &quot;fail&quot;)  # definitely not applied
+    if op[&quot;f&quot;] == &quot;read&quot;:
+        if not self.ready:
+            return self.reply(m, &quot;fail&quot;)
+        if self.sim.read_mode == &quot;lease&quot;:
+            if self.clock() &lt; self.lease_until:
+                return self.reply(m, &quot;ok&quot;, self.committed.get(op[&quot;key&quot;]))
+            return self.reply(m, &quot;fail&quot;)
+        return self.start_round({&quot;kind&quot;: &quot;read&quot;, &quot;req&quot;: m})  # quorum read
+    self.pending.append(m)  # writes and cas: replicate
+    if self.inflight is None:
+        self.next_write()
+
+def next_write(self):  # one write in flight at a time
+    while self.pending and self.inflight is None:
+        m = self.pending.pop(0)
+        op = m[&quot;op&quot;]
+        cur = self.data.get(op[&quot;key&quot;])
+        if op[&quot;f&quot;] == &quot;cas&quot;:
+            if cur != op[&quot;value&quot;][0]:
+                self.reply(m, &quot;fail&quot;)  # precondition failed
+                continue
+            newv = op[&quot;value&quot;][1]
+        else:
+            newv = op[&quot;value&quot;]
+        self.data[op[&quot;key&quot;]] = newv
+        self.version = (self.term, self.version[1] + 1)
+        self.inflight = m
+        self.start_round({&quot;kind&quot;: &quot;write&quot;, &quot;req&quot;: m})  # ok once 2 of 3 ack</code></pre><figcaption>The store's request path (class Node). Three read modes: local answers from any node's copy, quorum confirms leadership with a majority round first, lease answers on the leader while its lease lasts (lesson 6). The store replies fail only when the operation certainly did not apply.</figcaption></figure>
+<figure><pre><code># run.py: one seeded run, then the checker
+def run(seed, mode, nem, timeout_as=&quot;info&quot;, duration=20_000, keys=4):
+    h = Sim(seed, mode, nem, timeout_as, duration, keys=keys).run()
+    for o in h:
+        if o[&quot;type&quot;] is None:                  # still pending at the end
+            o[&quot;type&quot;] = &quot;info&quot;; o[&quot;complete&quot;] = float(&quot;inf&quot;)
+    c = collections.Counter(o[&quot;type&quot;] for o in h)
+    r = check(h)        # wgl.py: lesson 3's search, once per key
+    return h, c, r
+
+# matrix.py: 10 seeds x 10 s per configuration
+for mode, nem, tas in CONFIGS:      # e.g. (&quot;quorum&quot;, (&quot;pause&quot;,), &quot;fail&quot;)
+    bad = badkeys = 0
+    for seed in range(10):
+        h, c, r = run(seed, mode, nem, tas, 10_000, keys=8)
+        bad += (r[&quot;valid&quot;] is False)
+        badkeys += len(r[&quot;bad_keys&quot;])
+    print(f&quot;{mode:6} {'+'.join(nem) or 'none':11} timeouts-as={tas}&quot;,
+          f&quot;invalid runs {f'{bad}/10':5} bad keys {badkeys}/80&quot;)</code></pre><figcaption>The driver (run.py, and the loop of matrix.py; CONFIGS lists nine configurations). Operations still pending at the end become info with no completion, then check, from wgl.py, splits the history by key and searches each key.</figcaption></figure>
+<figure><p><strong>Animation: Runs the checker rejects, out of 10 seeds</strong></p><ol><li>Local reads without faults: 0 of 10 runs rejected. Replication is fast enough that the bug never shows. With the leader partitioned every other second: 10 of 10 rejected, 56 of 80 keys bad.</li><li>The fix: reads go to the leader, which answers only after a majority confirms it still leads. Same partitions, 0 of 10 runs rejected; pausing the leader for 600 ms instead also passes.</li><li>Same correct store, same pauses, but the client now labels timed-out writes as fail: 9 of 10 runs rejected. Every one of those reports is a false alarm caused by the client, not the store.</li></ol></figure>
+<figure><pre><code>$ python3 matrix.py      # 10 seeds x 10 s simulated, 8 keys
+local  none        timeouts-as=info invalid runs 0/10  bad keys 0/80
+local  partition   timeouts-as=info invalid runs 10/10 bad keys 56/80
+quorum partition   timeouts-as=info invalid runs 0/10  bad keys 0/80
+quorum pause       timeouts-as=info invalid runs 0/10  bad keys 0/80
+quorum pause       timeouts-as=fail invalid runs 9/10  bad keys 17/80</code></pre><figcaption>Real output of the driver above: the first five of nine configurations (the other four are in lesson 6). The counts depend on every random draw, including those in the abridged code, so a rebuild reproduces the pattern, not these exact numbers.</figcaption></figure>
+<p>To read a failure, shrink it. A helper (not shown) binary-searches for the shortest prefix of a bad key's history that the same checker already rejects, then prints the operations around its end. Here, n2 had been leader in term 3 when the nemesis isolated it at 5000 ms; n1 and n3 elected a new leader and kept committing. One client process wrote 4 through n1, then read through n2 and got 0.</p>
+<figure><pre><code>$ python3 example.py local partition info 300
+False bad keys [0, 1, 2, 3, 5, 6]
+key 0 first failing prefix ends at 5558.0
+  p500  read  0       ok     5467.8   5474.8 via n2
+  p500  write 4       ok     5484.3   5503.9 via n1
+  p500  cas   (1, 3)  fail   5531.6   5538.0 via n3
+  p500  read  0       ok     5552.3   5558.0 via n2</code></pre><figcaption>Real output for seed 0. Columns: process, function, value, type, invoke ms, complete ms, node contacted. The failed cas did not happen and is ignored.</figcaption></figure>
+<figure><p><strong>Animation: The minimal stale read, from the harness's history</strong></p><ol><li>Time 0 here is 5460 ms into the run. n2, the term 3 leader, has been cut off since 5000 ms but still answers local reads. The client reads key 0 through n2 and gets 0.</li><li>The same process writes 4 through n1. The new leader on the majority side commits it and acknowledges at 43.9 ms.</li><li>Its next read goes to n2 again and returns 0. The write's point must lie before 43.9 ms and the read's after 92.3 ms, so the read must see 4. No legal order exists: a stale read.</li></ol></figure>
+<p>The false alarm has a cause you can name. With pauses and <code>timeout=fail</code>, one run's minimal failure was a write of 2 sent through n1 at 994.5 ms. The nemesis paused n1, the leader, at 1000 ms for 600 ms; the client gave up at 1294.5 ms and recorded <code>fail</code>. The replication message had already reached the followers, so the new leader's copy held 2, and a read at 1622.1 ms returned 2. The checker was told the write never happened, so it concludes that 2 came from nowhere.</p>
+<aside><strong>Key:</strong> <p>A test is only as trustworthy as its client. The same store passed 0 of 10 or failed 9 of 10 depending on one line in the timeout handler. Return fail only when you know nothing was applied; otherwise return info and let the checker consider both outcomes.</p></aside>
+<aside><strong>Tip:</strong> <p>Next steps outside this course: Maelstrom's chapter 6 builds a Raft-replicated lin-kv store step by step, and raft-paxos-consensus has its own build-it Raft lab. Seeded simulation of whole programs (one thread, one seed, replayable) is a separate technique covered in deterministic-simulation-testing; this harness only borrows the idea to make runs repeatable.</p></aside>
+<section><p><strong>Quiz:</strong> A Maelstrom node forwards a client's write to the leader, and the leader's reply never arrives before the node gives up. Which error should the node return to the client?</p><ol type="A"><li>11 temporarily-unavailable, because the leader could not be reached</li><li>0 timeout or 13 crash, because the leader may have applied the write</li><li>22 precondition-failed, because the write could not be confirmed</li><li>14 abort, because the operation did not finish</li></ol><details><summary>Answer</summary><p><strong>0 timeout or 13 crash, because the leader may have applied the write</strong>. The write was sent to the leader, so it may have been applied, and only an indefinite error is honest. 11, 14 and 22 are definite: they tell the checker the write certainly did not happen, which produces exactly the false alarms seen with timeout=fail.</p></details></section>
+<section><p><strong>Quiz:</strong> The toy store with local reads passed 10 of 10 runs without faults. What does that justify?</p><ol type="A"><li>Local reads are linearizable when the network is healthy</li><li>Nothing general: the bug needs a node to fall behind, and this schedule never made one fall behind long enough</li><li>The checker cannot detect stale reads</li><li>Partitions create the bug, so it is the nemesis that is wrong</li></ol><details><summary>Answer</summary><p><strong>Nothing general: the bug needs a node to fall behind, and this schedule never made one fall behind long enough</strong>. Local reads are unsafe by design; healthy runs just rarely expose it because replication finishes within a few milliseconds. The same code failed every run once the nemesis isolated a leader. A passing run only says this workload with these faults found nothing.</p></details></section>
+<p><a href="/courses/jepsen-fault-testing/3">← Checking linearizability: searching for a legal order</a>  ·  <a href="/courses/jepsen-fault-testing/5">The nemesis: partitions, crashes and pauses →</a></p>
+</main></div>
+  </body>
+</html>

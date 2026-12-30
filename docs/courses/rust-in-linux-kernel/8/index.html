@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>C calls Rust: a misc device from open() to ioctl() (Rust in the Linux kernel: safe abstractions over unsafe C, lesson 8) | DevDump</title>
+    <meta name="description" content="So far Rust called C. Most driver code runs the other way: the C core calls into the driver through tables of function pointers such as struct fileoperations (often called fops), which holds one pointer per file operation: open, read, release and so on. Recall from the system calls course that a…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/rust-in-linux-kernel/8" />
+    <meta property="og:title" content="C calls Rust: a misc device from open() to ioctl() (Rust in the Linux kernel: safe abstractions over unsafe C, lesson 8)" />
+    <meta property="og:description" content="So far Rust called C. Most driver code runs the other way: the C core calls into the driver through tables of function pointers such as struct fileoperations (often called fops), which holds one pointer per file operation: open, read, release and so on. Recall from the system calls course that a…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/rust-in-linux-kernel/8" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/rust-in-linux-kernel.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"C calls Rust: a misc device from open() to ioctl()","url":"https://devdump.katkode.com/courses/rust-in-linux-kernel/8","isPartOf":{"@type":"Course","name":"Rust in the Linux kernel: safe abstractions over unsafe C","url":"https://devdump.katkode.com/courses/rust-in-linux-kernel"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/rust-in-linux-kernel.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/rust-in-linux-kernel">Rust in the Linux kernel: safe abstractions over unsafe C</a> · lesson 8 of 10</p><h1>C calls Rust: a misc device from open() to ioctl()</h1>
+<p>So far Rust called C. Most driver code runs the other way: the C core calls <em>into</em> the driver through tables of function pointers such as <code>struct file_operations</code> (often called fops), which holds one pointer per file operation: open, read, release and so on. Recall from the system calls course that a system call traps into the kernel. <code>ioctl(fd, cmd, arg)</code> (input/output control) is the catch-all system call for device-specific commands: <code>fd</code> is an open file, <code>cmd</code> a number naming the command, <code>arg</code> its argument. The VFS (virtual file system, the layer that dispatches file system calls to the right driver) finds the file and calls its <code>unlocked_ioctl</code> pointer (named for no longer running under the old global big kernel lock).</p>
+<p>In Rust, a C vtable (short for virtual table, a table of function pointers like <code>file_operations</code>) becomes a trait marked <code>#[vtable]</code>.</p>
+<p><code>MiscDevice</code> is the abstraction for a misc device, Linux's simplest kind of character device: one <code>/dev</code> node registered under the shared misc major number, 10. The driver implements <code>open</code> (required) and any optional methods such as <code>read_iter</code> (its read handler) or <code>ioctl</code>. The macro generates a <code>HAS_*</code> constant per method, so methods the driver did not implement become NULL entries in the C table, as C expects. Their default bodies are <code>build_error!</code>, so accidentally calling one is a build failure, not a runtime surprise.</p>
+<figure><pre><code>const VTABLE: bindings::file_operations = bindings::file_operations {
+    open: Some(Self::open),
+    release: Some(Self::release),
+    read_iter: if T::HAS_READ_ITER { Some(Self::read_iter) } else { None },
+    unlocked_ioctl: if T::HAS_IOCTL { Some(Self::ioctl) } else { None },
+    // ...more optional entries...
+    owner: this_module::&lt;T::OwnerModule&gt;().as_ptr(),
+    ..pin_init::zeroed()
+};
+
+unsafe extern &quot;C&quot; fn open(inode: *mut bindings::inode, raw_file: *mut bindings::file) -&gt; c_int {
+    // ...generic_file_open, recover &amp;MiscDeviceRegistration&lt;T&gt; from private_data...
+    let ptr = match T::open(file, misc) {
+        Ok(ptr) =&gt; ptr,
+        Err(err) =&gt; return err.to_errno(),
+    };
+    // SAFETY: The open call of a file can access the private data.
+    unsafe { (*raw_file).private_data = ptr.into_foreign() };
+    0
+}</code></pre><figcaption>Excerpt of rust/kernel/miscdevice.rs, lightly trimmed. The abstraction, not the driver, contains every extern &quot;C&quot; function and every unsafe block.</figcaption></figure>
+<p>The <code>extern &quot;C&quot;</code> functions are <strong>trampolines</strong>: they receive raw C pointers, rebuild safe Rust views (<code>&amp;File</code>, the registration), call the driver's safe method, and convert the <code>Result</code> back to a C integer with <code>to_errno()</code>.</p>
+<p>The per-file state crosses the boundary through <code>ForeignOwnable</code>: <code>into_foreign()</code> turns an owned <code>Pin&lt;KBox&lt;T&gt;&gt;</code> into a <code>void *</code> for <code>file-&gt;private_data</code> (a spare pointer slot each open file gives its driver); callbacks such as <code>ioctl</code> use <code>borrow()</code>; only <code>release</code> calls <code>from_foreign()</code> to take ownership back, so the drop runs exactly once.</p>
+<figure><pre><code>pub unsafe trait ForeignOwnable: Sized {
+    type Borrowed&lt;'a&gt;;
+    type BorrowedMut&lt;'a&gt;;
+
+    /// Rust-owned to foreign-owned: a non-null void pointer.
+    fn into_foreign(self) -&gt; *mut c_void;
+
+    /// # Safety
+    /// `ptr` must come from a previous call to `into_foreign`,
+    /// and must not be passed to `from_foreign` more than once.
+    unsafe fn from_foreign(ptr: *mut c_void) -&gt; Self;
+
+    /// # Safety
+    /// `ptr` must come from `into_foreign`, and if it is ever
+    /// passed to `from_foreign`, that call must happen after
+    /// the lifetime 'a ends.
+    unsafe fn borrow&lt;'a&gt;(ptr: *mut c_void) -&gt; Self::Borrowed&lt;'a&gt;;
+
+    // ...plus FOREIGN_ALIGN, try_from_foreign and borrow_mut
+}</code></pre><figcaption>Trimmed from rust/kernel/types.rs. <code>into_foreign</code> is safe: it only gives ownership away. The two ways back are unsafe because the compiler cannot see that the pointer in private_data still holds exactly one owner.</figcaption></figure>
+<figure><p><strong>Animation: open, ioctl, close on /dev/rust-misc-device</strong></p><ol><li>open(): the misc core stores the struct miscdevice pointer in file-&gt;private_data and calls the fops open entry, which is Rust's extern &quot;C&quot; trampoline.</li><li>The trampoline calls the driver's safe open(). It returns the per-file state, a Pin&lt;KBox&lt;RustMiscDeviceFile&gt;&gt;, which into_foreign() turns into a raw pointer stored in private_data. Ownership now sits with the file.</li><li>ioctl GET_VALUE (0x80047c81): the trampoline only borrows private_data, so the per-file state stays owned by the file. The driver copies an i32 to user memory and returns Ok(0).</li><li>An unknown command (0x00007c00) hits the match's default arm: Err(ENOTTY), the errno meaning inappropriate ioctl for device. The trampoline returns err.to_errno() = -25; the C library turns that into -1 with errno 25.</li><li>close(): release calls from_foreign(private_data), taking ownership back. The KBox is dropped once, which runs PinnedDrop (the drop hook for pinned types) and then frees the memory.</li></ol></figure>
+<figure><pre><code class="language-latex">\text{cmd} = \text{dir}\cdot 2^{30} + \text{size}\cdot 2^{16} + \text{type}\cdot 2^{8} + \text{nr}</code></pre><figcaption>Bit layout from include/uapi/asm-generic/ioctl.h: 8 bit nr, 8 bit type, 14 bit size, 2 bit dir. The header shifts each field left by 30, 16 and 8 bits and ORs them; a left shift by k multiplies by 2 to the k, and the fields do not overlap, so that is this sum. Some architectures change the widths.</figcaption></figure>
+<figure><p><strong>Animation: Decoding the sample's ioctl numbers (asm-generic layout)</strong></p><ol><li>An ioctl command is a 32-bit number split into direction (2 bits), argument size (14 bits), type (8 bits) and number (8 bits), from the most significant end down.</li><li>_IOR('|', 0x81, i32) = 0x80047c81: direction 2 (read: kernel writes to user), size 4 bytes, type 0x7c (the '|' character), number 0x81. The driver reads size back with _IOC_SIZE(cmd).</li><li>_IOW('|', 0x82, i32) = 0x40047c82: direction 1 (write: user to kernel), same size and type.</li><li>_IO('|', 0x80) = 0x00007c80 carries no argument: direction 0, size 0. The userspace test's FAIL command _IO('|', 0) = 0x00007c00 matches no arm.</li></ol></figure>
+<figure><pre><code>fn ioctl(me: Pin&lt;&amp;RustMiscDeviceFile&gt;, _file: &amp;File, cmd: u32, arg: usize) -&gt; Result&lt;isize&gt; {
+    let arg = UserPtr::from_addr(arg);
+    let size = _IOC_SIZE(cmd);
+    match cmd {
+        RUST_MISC_DEV_GET_VALUE =&gt; me.get_value(UserSlice::new(arg, size).writer())?,
+        RUST_MISC_DEV_SET_VALUE =&gt; me.set_value(UserSlice::new(arg, size).reader())?,
+        RUST_MISC_DEV_HELLO =&gt; me.hello()?,
+        _ =&gt; return Err(ENOTTY),
+    };
+    Ok(0)
+}</code></pre><figcaption>The driver side, from samples/rust/rust_misc_device.rs (logging removed). User memory is reached only through UserSlice (a checked range of user-space memory) readers and writers, never by dereferencing arg.</figcaption></figure>
+<p>The ioctl above never dereferences <code>arg</code>. A <code>UserSlice</code> is an address plus a length in the calling process; turning it into a <code>UserSliceReader</code> or <code>UserSliceWriter</code> consumes it. Each read calls <code>copy_from_user()</code> underneath, which checks that the range lies in user space and returns <code>EFAULT</code> instead of faulting on a bad address.</p>
+<p>The reader also <em>advances</em>: after <code>read::&lt;u32&gt;()</code> its position moves 4 bytes on, so the same user bytes cannot be read twice by accident. That matters because user memory can change between two reads: another thread of the same process can rewrite it. Reading a value, checking it, and then reading it <em>again</em> to use it is a <strong>double fetch</strong>, a kind of TOCTOU (time-of-check to time-of-use) bug.</p>
+<figure><pre><code>/* Illustrative C double fetch (not from the kernel tree). */
+struct req { u32 len; u8 data[64]; };
+
+long set_req(struct req __user *u)
+{
+    struct req r;
+    u32 len;
+
+    if (get_user(len, &amp;u-&gt;len))           /* fetch 1 */
+        return -EFAULT;
+    if (len &gt; sizeof(r.data))             /* check  */
+        return -EINVAL;
+    if (copy_from_user(&amp;r, u, sizeof(r))) /* fetch 2: len read again */
+        return -EFAULT;
+    memcpy(dev_buf, r.data, r.len);       /* use: r.len may now be 4096 */
+    return 0;
+}</code></pre><figcaption>A second thread changes len between fetch 1 and fetch 2, so the check passes on 16 and the copy uses 4096. The fix is to use only the copy you checked, which is the habit UserSliceReader enforces.</figcaption></figure>
+<figure><pre><code>fn set_req(&amp;self, mut r: UserSliceReader) -&gt; Result {
+    let len = r.read::&lt;u32&gt;()? as usize;  // one fetch, into a kernel value
+    let mut data = [0u8; 64];
+    let dst = data.get_mut(..len).ok_or(EINVAL)?;  // check that copy
+    r.read_slice(dst)?;                   // the next bytes, not len again
+    // ...use len and dst only; the user's len is never read again...
+    Ok(())
+}</code></pre><figcaption>Illustrative Rust counterpart, written against the UserSliceReader API in rust/kernel/uaccess.rs. To read len a second time you would have to create a second reader on purpose (clone_reader), which reviewers can spot.</figcaption></figure>
+<figure><p><strong>Animation: A UserSliceReader only moves forward</strong></p><ol><li>Simplified: len is one 4-byte cell, each data cell one byte. The process passes a request with len 3 and data 7 8 9; the reader starts at index 0.</li><li>r.read::&lt;u32&gt;() copies len into a kernel variable with one copy_from_user and moves pos past it. Every later decision uses this copy.</li><li>Another user thread rewrites len to 4096. The kernel copy is still 3, and the reader cannot go back to index 0 to pick up the new value.</li><li>read_slice fills the 3 checked bytes from the current position. Bytes are read once each; a racing write could change their values, but never the length the kernel trusted.</li><li>Asking for more than remains in the slice, here 2 bytes when 1 is left, returns EFAULT before any copy, so a reader can never run past the range userspace passed in.</li></ol></figure>
+<aside><strong>Key:</strong> <p>Direction matters at the boundary: Rust calling C uses <code>to_result</code>/<code>from_err_ptr</code>; C calling Rust uses a trampoline that returns <code>err.to_errno()</code>. Ownership crossing the boundary goes through <code>into_foreign</code> once and <code>from_foreign</code> once.</p></aside>
+<section><p><strong>Quiz:</strong> The sample's ioctl returns <code>Err(ENOTTY)</code> for an unknown command. What does the userspace <code>ioctl()</code> call return?</p><ol type="A"><li>0, because the Rust error is swallowed by the trampoline</li><li>-25 directly as the return value</li><li>-1, with errno set to 25 (ENOTTY)</li><li>The process receives SIGSEGV</li></ol><details><summary>Answer</summary><p><strong>-1, with errno set to 25 (ENOTTY)</strong>. <code>ENOTTY</code> is 25. The trampoline returns <code>err.to_errno()</code> = -25 to the VFS (virtual file system, the layer that dispatched the call to the driver). The system call returns -25 to the C library, which stores 25 in <code>errno</code> and returns -1. The userspace test in the sample prints this with <code>perror</code>.</p></details></section>
+<section><p><strong>Quiz:</strong> A refactor changes the <code>ioctl</code> trampoline to call <code>from_foreign(private_data)</code> instead of <code>borrow(private_data)</code>. What happens on the first ioctl?</p><ol type="A"><li>Nothing changes; both just convert the pointer</li><li>The device state is dropped and freed at the end of the ioctl while the file still points to it, so the next call is a use-after-free</li><li>The compiler rejects it because <code>from_foreign</code> is safe</li><li>The mutex inside the device deadlocks</li></ol><details><summary>Answer</summary><p><strong>The device state is dropped and freed at the end of the ioctl while the file still points to it, so the next call is a use-after-free</strong>. <code>from_foreign</code> reclaims ownership, so the returned box is dropped when the trampoline returns. <code>private_data</code> still holds the old pointer, and the next ioctl or release touches freed memory. This is why the safety rules for <code>ForeignOwnable</code> live in unsafe code that abstraction reviewers check carefully.</p></details></section>
+<section><p><strong>Quiz:</strong> Code under review creates <code>UserSlice::new(arg, size).reader()</code> once to read and validate a header, then creates a second <code>UserSlice::new(arg, size).reader()</code> to read the whole request and use it. What is the problem?</p><ol type="A"><li>It is a double fetch: user memory can change between the two readers, so the validated header is not the one being used</li><li>Nothing: <code>copy_from_user</code> re-validates the data on every call</li><li>It cannot compile, because a <code>UserSlice</code> can only be created once per address</li><li>The second reader starts where the first one stopped, so it misses the header</li></ol><details><summary>Answer</summary><p><strong>It is a double fetch: user memory can change between the two readers, so the validated header is not the one being used</strong>. Each reader consumes its own UserSlice and advances independently, so the second one starts at the beginning again. <code>copy_from_user</code> checks the <em>address range</em>, not the contents. The uaccess.rs docs show exactly this pattern labelled as a TOCTOU bug and advise one UserSlice per user memory block.</p></details></section>
+<p><a href="/courses/rust-in-linux-kernel/7">← Intrusive lists, work items and condition variables</a>  ·  <a href="/courses/rust-in-linux-kernel/9">Real device drivers: probe, remove, Devres and Revocable →</a></p>
+</main></div>
+  </body>
+</html>

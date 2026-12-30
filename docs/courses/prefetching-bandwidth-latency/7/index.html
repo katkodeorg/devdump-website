@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Pointer-heavy code: batching and interleaving independent lookups (Prefetching, memory bandwidth versus latency, lesson 7) | DevDump</title>
+    <meta name="description" content="A pointer chase is latency-bound because each address comes out of the previous load. But real pointer-heavy code rarely does just one lookup. A database hash join probes a hash table once per row; an index join searches a sorted array once per key. Each probe is a short chain of dependent misses,…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/prefetching-bandwidth-latency/7" />
+    <meta property="og:title" content="Pointer-heavy code: batching and interleaving independent lookups (Prefetching, memory bandwidth versus latency, lesson 7)" />
+    <meta property="og:description" content="A pointer chase is latency-bound because each address comes out of the previous load. But real pointer-heavy code rarely does just one lookup. A database hash join probes a hash table once per row; an index join searches a sorted array once per key. Each probe is a short chain of dependent misses,…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/prefetching-bandwidth-latency/7" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/prefetching-bandwidth-latency.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Pointer-heavy code: batching and interleaving independent lookups","url":"https://devdump.katkode.com/courses/prefetching-bandwidth-latency/7","isPartOf":{"@type":"Course","name":"Prefetching, memory bandwidth versus latency","url":"https://devdump.katkode.com/courses/prefetching-bandwidth-latency"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/prefetching-bandwidth-latency.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/prefetching-bandwidth-latency">Prefetching, memory bandwidth versus latency</a> · lesson 7 of 8</p><h1>Pointer-heavy code: batching and interleaving independent lookups</h1>
+<p>A pointer chase is latency-bound because each address comes out of the previous load. But real pointer-heavy code rarely does just one lookup. A database hash join probes a hash table once per row; an index join searches a sorted array once per key. Each probe is a short chain of dependent misses, yet <em>different probes do not depend on each other</em>.</p>
+<p>Tiny example: four probes into a big hash table, each needing two dependent misses (the bucket, then the node it points to). Done one after another that is 8 misses in a row. Done together, the four bucket misses can overlap, then the four node misses: 2 miss times instead of 8. This lesson shows the three standard ways to get that overlap.</p>
+<figure><p><strong>Animation: Four probes, two dependent misses each (model, 80 ns per miss)</strong></p><ol><li>One probe at a time: bucket miss, then node miss, then the next probe. 8 misses in a row take 640 ns, 160 ns per probe (simplified: assumes the core does not overlap probes on its own).</li><li>Grouped: stage 1 hashes all four keys and prefetches the four buckets; stage 2 reads them and prefetches the four nodes. Each probe's two misses still run in order, but probes overlap: done at 166 ns.</li></ol></figure>
+<p><strong>Group prefetching</strong> comes from Chen, Ailamaki, Gibbons and Mowry (ICDE 2004), who found the standard GRACE hash join (the partition-then-join algorithm of disk-based databases: split both tables by hash into pieces that fit in memory, then join piece by piece) spending over 73% of its user time stalled on cache misses. Take $G$ probes at a time and split the probe code into <strong>stages</strong> at each dependent memory access. Each stage does its step for all $G$ probes and issues a prefetch for the next stage's address. In the paper's words, the dependent memory operations of one probe still run one after another, but those of different probes now overlap.</p>
+<p>The model: with $m$ dependent misses per probe and latency $L$, a group costs about $m$ miss times as long as $G$ misses fit in flight, so each probe costs about $mL/G$. Past the core's concurrency $C$, a stage needs more than one miss time and the cost per probe stops falling at $mL/C$.</p>
+<figure><pre><code class="language-latex">T_{\text{probe}}(G) \approx \max\!\left(\frac{mL}{G},\ \frac{mL}{C}\right)</code></pre><figcaption>Simplified model: ignores compute and the stall when one group ends and the next begins. m dependent misses per probe, latency L, C lines in flight.</figcaption></figure>
+<figure><p><strong>Animation: Model cost per probe versus group size</strong></p><ol><li>Model machine: 80 ns, 16 fill buffers, 2 misses per probe. G = 1 costs 160 ns; G = 8 costs 20 ns; from G = 16 the floor is 10 ns.</li><li>With the chain lab's numbers (113 ns, about 19 lines in flight) the model floor is 11.9 ns per probe. The measured probes below reach 6.9 ns, so C from one benchmark is an estimate, not a hard limit.</li></ol></figure>
+<figure><pre><code>struct node { uint64_t key, val, pad[6]; };       // 64 bytes
+uint32_t *bucket;      // 32M buckets: index of a node, 128 MB
+struct node *nodes;    // 4M nodes, 256 MB
+
+uint64_t grouped(const uint64_t *keys, size_t n, size_t G) {
+  uint64_t s = 0; uint32_t h[256], idx[256];
+  for (size_t i = 0; i &lt; n; i += G) {
+    for (size_t g = 0; g &lt; G; g++) {      // stage 1: hash, prefetch bucket
+      h[g] = hash(keys[i + g]); __builtin_prefetch(&amp;bucket[h[g]]);
+    }
+    for (size_t g = 0; g &lt; G; g++) {      // stage 2: read bucket, prefetch node
+      idx[g] = bucket[h[g]]; __builtin_prefetch(&amp;nodes[idx[g]]);
+    }
+    for (size_t g = 0; g &lt; G; g++)        // stage 3: use the node
+      s += work(nodes[idx[g]].val);
+  }
+  return s;
+}
+// naive: for (i...) s += work(nodes[bucket[hash(keys[i])]].val);
+// work(v): R rounds of v = (v * K) ^ (v &gt;&gt; 29), each needing the last</code></pre><figcaption>Group prefetching for a two-miss probe, adapted from the lab program measured below (which keeps the arrays in globals). hash() is a multiplicative hash; the program also times the naive loop and a chained variant.</figcaption></figure>
+<section><p><strong>Predict:</strong> Run on the same ARM processor over 4M probes (bucket array 128 MB, nodes 256 MB), with no extra work per probe (R = 0). The naive loop does one probe per iteration. Guess its ns per probe, and how much group prefetching with G = 64 improves it.</p><details><summary>Answer</summary><p><strong>Naive: 7.4 ns per probe</strong>. <strong>Grouped, G = 64: 6.9 ns</strong>. <strong>Almost no gain</strong> (median of 3, shared machine).</p>
+<p>7.4 ns for two misses means the naive loop already had about 30 misses in flight, more than the 19 the chain lab found: that 19 was an effective number for one loop, not a hardware maximum. The probes are independent and the loop body is tiny, so the out-of-order core runs ahead into later iterations and starts their misses by itself. Make the next key depend on the last result and the same loop takes 218 ns per probe: two misses back to back, the pure chase.</p></details></section>
+<p>So when does grouping pay? When the work per probe is large enough that the out-of-order window, the instructions the core can hold while waiting, fills up before it reaches the next probe's loads. Real probe code (comparing keys, following overflow chains, producing output rows) is like that; Chen et al. point to the hash join's dependencies, multiple code paths and randomness as what defeats simple prefetching.</p>
+<p>To model it, the lab adds 16 rounds of dependent multiply and xor per probe (R = 16). Now the naive loop takes 46 ns per probe and group prefetching recovers the overlap: 18 ns at G = 16 and 9.2 ns at G = 64, 5 times faster. G = 128 is slightly worse (9.5 ns), a hint of the cache pressure large groups cause.</p>
+<figure><p><strong>Animation: Measured ns per probe on the ARM processor (median of 3 runs)</strong></p><ol><li>No extra work (R = 0): the out-of-order core already overlaps independent probes, so grouping changes little, 7.4 to 6.9 ns.</li><li>16 rounds of dependent work per probe (R = 16): naive rises to 46 ns because the window fills with one probe's work. Grouping moves many probes' misses ahead of that work: 9.2 ns at G = 64.</li></ol></figure>
+<p>Group prefetching still stalls at every group boundary: the last stage of one group waits before the first misses of the next have started. Chen et al.'s second technique, <strong>software-pipelined prefetching</strong>, removes the boundary: every loop iteration runs a different stage for a different probe, a fixed distance apart (the prefetch-distance idea of the software prefetch lesson, applied per stage). In their hash-join study group prefetching was nonetheless 1 to 15% faster, because the join code was too complex to pipeline cleanly, and both schemes sped up the join phase 2.0 to 2.9 times over the baselines.</p>
+<p>Both techniques rewrite the code into stages, which is hard to maintain. Psaropoulos, Legler, May and Ailamaki (PVLDB 2017) keep the original code and <strong>interleave with coroutines</strong>: functions that can suspend and later resume where they stopped. Each lookup is a stackless C++ coroutine that issues a prefetch just before the access likely to miss, then suspends; a small scheduler resumes a group of lookups round-robin, so one lookup's miss is covered by the others' work. The same function runs non-interleaved when you pass <code>interleave = false</code>.</p>
+<p>Switching must be cheap: the paper asks for a few tens of cycles, where an OS thread switch takes several thousand. For binary searches over integer arrays larger than the last-level cache it measured speedups of 2.0 to 2.4 times for coroutines and 2.7 to 3.7 times for group prefetching, whose static schedule has the least overhead.</p>
+<figure><pre><code>// Pseudocode after Psaropoulos et al., Listing 5: binary search as a coroutine
+coroutine lookup(table, size, value, interleave) {
+  low = 0
+  while size / 2 &gt; 0:
+    half = size / 2; probe = low + half
+    if interleave:
+      prefetch(&amp;table[probe])
+      co_await suspend_always()     // let another lookup run meanwhile
+    if table[probe] &lt; value: low = probe
+    size -= half
+  co_return low
+}
+// Scheduler: start G lookups, then resume them round-robin;
+// when one finishes, store its result and start the next value.</code></pre><figcaption>Pseudocode, paraphrased from the paper. The prefetch and the suspension are the only additions to an ordinary binary search.</figcaption></figure>
+<p>Where batching cannot help: a single dependent chain, such as one linked-list walk or one tree descent, has nothing to interleave with; the batch must contain independent work. Bigger groups are not always better: once misses no longer stall, Psaropoulos et al. note that more streams can only hurt, through cache conflicts. A related trick for search is to change the layout instead: Khuong and Morin found that for large sorted arrays the fastest combination was the Eytzinger (breadth-first) layout with a branch-free search that explicitly prefetches a node's descendants; the <em>Branch prediction and branchless code</em> course covers it.</p>
+<aside><strong>Key:</strong> <p><strong>A pointer chase is slow only if it is alone.</strong> Find independent lookups, then overlap their misses: let the out-of-order core do it when the per-lookup code is short, group prefetching or software pipelining when it is not, coroutines when the code must stay readable. Check the gain by measuring; the core may already be doing it.</p></aside>
+<section><p><strong>Quiz:</strong> A batch of 8 lookups goes into a 4 GB hash table. Each lookup needs 2 dependent misses (bucket, then node), each 80 ns, and the core has 16 fill buffers. With group prefetching at G = 8, how many misses are in flight per stage and what is the model time per lookup?</p><ol type="A"><li>8 misses per stage; 2 x 80 ns per batch, so 20 ns per lookup</li><li>16 misses per stage; 10 ns per lookup</li><li>1 miss per stage; 160 ns per lookup</li><li>8 misses per stage; 80 ns per lookup</li></ol><details><summary>Answer</summary><p><strong>8 misses per stage; 2 x 80 ns per batch, so 20 ns per lookup</strong>. Each stage issues one miss per lookup, 8 in all, which fits in 16 fill buffers, so a stage costs one miss time. Two stages make 160 ns per batch, 20 ns per lookup, against 160 ns per lookup one at a time.</p></details></section>
+<section><p><strong>Quiz:</strong> You add group prefetching to a tight probe loop on a large out-of-order core and see no speedup at all. Which explanation fits best?</p><ol type="A"><li>Group prefetching only works on linked lists</li><li>The prefetches were compiled away because they cannot fault</li><li>The probes were already independent and the loop body small, so the core overlapped their misses itself</li><li>The hash table fits in L1</li></ol><details><summary>Answer</summary><p><strong>The probes were already independent and the loop body small, so the core overlapped their misses itself</strong>. That is the measured R = 0 case: the naive loop already had about 30 misses in flight. Grouping pays when per-probe work fills the out-of-order window, or when each probe depends on the last result and you can restructure so it does not.</p></details></section>
+<p><a href="/courses/prefetching-bandwidth-latency/6">← Software prefetch: distance, hints and the kernel's lesson</a>  ·  <a href="/courses/prefetching-bandwidth-latency/8">Bandwidth-bound code: count the bytes, skip the reads →</a></p>
+</main></div>
+  </body>
+</html>

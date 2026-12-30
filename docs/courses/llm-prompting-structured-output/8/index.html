@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Build a constrained decoder: schema to regex to token masks (LLM prompting and structured output: from prompts to masked logits, lesson 8) | DevDump</title>
+    <meta name="description" content="Lessons 6 and 7 described the machinery; now build it. The plan has four steps, each small: turn a schema into a regular expression, turn the regex into a character-level DFA (a deterministic finite automaton: the FSM of lesson 6, with exactly one next state per character), precompute which…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/llm-prompting-structured-output/8" />
+    <meta property="og:title" content="Build a constrained decoder: schema to regex to token masks (LLM prompting and structured output: from prompts to masked logits, lesson 8)" />
+    <meta property="og:description" content="Lessons 6 and 7 described the machinery; now build it. The plan has four steps, each small: turn a schema into a regular expression, turn the regex into a character-level DFA (a deterministic finite automaton: the FSM of lesson 6, with exactly one next state per character), precompute which…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/llm-prompting-structured-output/8" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/llm-prompting-structured-output.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Build a constrained decoder: schema to regex to token masks","url":"https://devdump.katkode.com/courses/llm-prompting-structured-output/8","isPartOf":{"@type":"Course","name":"LLM prompting and structured output: from prompts to masked logits","url":"https://devdump.katkode.com/courses/llm-prompting-structured-output"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/llm-prompting-structured-output.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/llm-prompting-structured-output">LLM prompting and structured output: from prompts to masked logits</a> · lesson 8 of 9</p><h1>Build a constrained decoder: schema to regex to token masks</h1>
+<p>Lessons 6 and 7 described the machinery; now build it. The plan has four steps, each small: turn a schema into a regular expression, turn the regex into a character-level DFA (a deterministic finite automaton: the FSM of lesson 6, with exactly one next state per character), precompute which vocabulary tokens each DFA state allows, and apply that as a mask inside a real model's generation loop. The schema is a two-field toy version of the triage contract, with a shorter category list: <code>urgent</code> (boolean) and <code>category</code> (one of <code>bug</code>, <code>billing</code>, <code>other</code>), both required.</p>
+<p><strong>Schema to regex.</strong> For a fixed-shape object, Outlines writes the properties in schema order, each as <code>&quot;name&quot;</code>, a colon and the value's pattern, with commas between them. A boolean becomes <code>(true|false)</code>, an enum becomes an alternation of its JSON-encoded values, and a string becomes a quoted-string pattern that excludes control characters. Between symbols it allows a bounded whitespace pattern, by default <code>[ ]?</code> (at most one space); its source explains that letting the model choose spaces and newlines freely <em>led to pathological behaviors, especially for small models</em> (recall lesson 4's endless whitespace).</p>
+<figure><pre><code># what Outlines-style compilation emits for
+# {&quot;urgent&quot;: boolean, &quot;category&quot;: enum [&quot;bug&quot;, &quot;billing&quot;, &quot;other&quot;]}, both required
+\{[ ]?&quot;urgent&quot;[ ]?:[ ]?(true|false)[ ]?,[ ]?&quot;category&quot;[ ]?:[ ]?(&quot;bug&quot;|&quot;billing&quot;|&quot;other&quot;)[ ]?\}</code></pre><figcaption>The regex for our two-field schema, following outlines-core's construction.</figcaption></figure>
+<figure><pre><code>from transformers import AutoTokenizer
+
+# The regex above as a list of pieces (literal, optional space, alternation)
+WS = (&quot;opt&quot;, &quot; &quot;)
+PIECES = [(&quot;lit&quot;, &quot;{&quot;), WS, (&quot;lit&quot;, '&quot;urgent&quot;'), WS, (&quot;lit&quot;, &quot;:&quot;), WS,
+          (&quot;alt&quot;, [&quot;true&quot;, &quot;false&quot;]), WS, (&quot;lit&quot;, &quot;,&quot;), WS,
+          (&quot;lit&quot;, '&quot;category&quot;'), WS, (&quot;lit&quot;, &quot;:&quot;), WS,
+          (&quot;alt&quot;, ['&quot;bug&quot;', '&quot;billing&quot;', '&quot;other&quot;']), WS, (&quot;lit&quot;, &quot;}&quot;)]
+# build_dfa: pieces to a character automaton with optional steps, then
+# merged into a DFA (about 30 lines in the full script). trans maps
+# (state, char) to state.
+trans, ACCEPT, N_STATES = build_dfa(PIECES)
+
+def walk(state, text):              # a token is a string: walk all its characters
+    for ch in text:
+        state = trans.get((state, ch))
+        if state is None:
+            return None             # the format dies somewhere inside this token
+    return state
+
+tok = AutoTokenizer.from_pretrained(&quot;gpt2&quot;)
+vocab = [tok.decode([i]) for i in range(len(tok))]     # 50,257 strings
+
+# The index from lesson 6: for every state, every token that survives, and
+# the state it leads to. Built once; decoding only does lookups.
+index = {s: {} for s in range(N_STATES)}
+for s in index:
+    for i, text in enumerate(vocab):
+        if text and (nxt := walk(s, text)) is not None:
+            index[s][i] = nxt</code></pre><figcaption>Steps 2 and 3: the DFA (helper omitted) and the state-to-token index over GPT-2's real vocabulary.</figcaption></figure>
+<section><p><strong>Predict:</strong> The index tries every one of GPT-2's 50,257 tokens from every one of the 56 DFA states, about 2.8 million walks. How many (state, token) pairs do you expect to survive?</p><details><summary>Answer</summary><p>Only 167 pairs survive. Most tokens die on their first character: from the start state only <code>{</code> and <code>{&quot;</code> survive. The most permissive state, where the boolean value begins, allows 17 tokens (<code>t</code>, <code>tr</code>, <code> true</code>, <code>fa</code>, <code> fals</code> and so on). So the whole index is tiny, and pure Python built it in 0.3 seconds for this toy. Real schemas give far larger automata: in JSONSchemaBench, Outlines' median grammar compilation time per dataset was 3.48 to 8.05 seconds (Llama-3.1-8B, 128k-token vocabulary).</p></details></section>
+<figure><pre><code>import torch
+from transformers import AutoModelForCausalLM, LogitsProcessor
+
+class FSMMask(LogitsProcessor):
+    def __init__(self, prompt_len):
+        self.prompt_len = prompt_len
+    def __call__(self, input_ids, scores):       # scores: (batch, vocab) logits
+        state = 0
+        for t in input_ids[0, self.prompt_len:].tolist():
+            state = index[state][t]              # replay the tokens generated so far
+        mask = torch.full_like(scores, float(&quot;-inf&quot;))
+        mask[0, list(index[state])] = 0          # allowed tokens keep their logit
+        if state in ACCEPT:
+            mask[0, tok.eos_token_id] = 0        # stop only when the JSON is complete
+        return scores + mask
+
+model = AutoModelForCausalLM.from_pretrained(&quot;gpt2&quot;).eval()
+prompt = 'Email: &quot;Checkout is down for every customer.&quot;\nTriage as JSON:'
+enc = tok(prompt, return_tensors=&quot;pt&quot;)
+L = enc.input_ids.shape[1]
+for name, procs in [(&quot;unconstrained&quot;, []), (&quot;constrained&quot;, [FSMMask(L)])]:
+    out = model.generate(**enc, max_new_tokens=40, do_sample=False,
+                         logits_processor=procs, pad_token_id=tok.eos_token_id)
+    print(name, repr(tok.decode(out[0, L:])))</code></pre><figcaption>Step 4: the mask as a Hugging Face LogitsProcessor, which receives the token ids so far and the next-token scores and returns modified scores.</figcaption></figure>
+<figure><pre><code>DFA states: 56, vocab: 50257, index built in 0.3 s
+unconstrained '\nThe following is a list of all the JSON values that are available
+  for the checkout process.\nThe following is a list of all the JSON values that
+  are available for the checkout process.\nThe'
+constrained '{ &quot;urgent&quot;: true, &quot;category&quot;: &quot;other&quot; }&lt;|endoftext|&gt;'</code></pre><figcaption>Real output: GPT-2 (124M parameters), greedy decoding, transformers 5.24.1, CPU.</figcaption></figure>
+<p>Unconstrained, GPT-2 (a small 2019 model that was never trained to follow instructions) does what lesson 4 predicted: it continues the text as prose, and loops. Its most probable first token is a newline at 0.317; the token <code>{</code> has probability 0.0001. With the mask, <code>{</code> is one of only two legal first tokens, and every later step stays inside the format until EOS becomes legal in the accept state. The JSON is valid. It is also wrong: <em>other</em> for a checkout outage. The mask decides what is possible, the model still decides what is likely, and this model knows little.</p>
+<figure><p><strong>Animation: The constrained decode, token by token</strong></p><ol><li>All 23 generated tokens (_ marks a leading space) and, under each, how many of the 50,257 tokens the index allowed in the state where it was picked.</li><li>Three steps were forced, with exactly one legal token: 'y' to finish 'category', 'r' to finish 'other', and EOS at the end. An engine can skip the model call for such steps.</li><li>The value of urgent: 17 legal tokens, from 't' and 'fa' to ' true' and ' false'. The model picked ' true'. The only real decisions in the format are here and at the category value.</li><li>The category value: 11 legal tokens covering bug, billing and other. The model chose 'o' and then had to spell 'other' as 'o', 'the', 'r'.</li><li>'urgent' came out as 'u', 'r', 'g', 'ent': GPT-2 has no token 'urgent' without a leading space, so the mask forces an odd split the model rarely saw in training. Lesson 9 returns to this.</li></ol></figure>
+<figure><p><strong>Animation: Inside FSMMask at three steps</strong></p><ol><li>Step 1. Nothing generated yet, so the state is 0 (the start). The index allows 2 tokens; every other logit becomes minus infinity, including the newline the model preferred.</li><li>Step 8. Replaying the 7 tokens so far walks the DFA to the state after '{ &quot;urgent&quot;:'. 17 tokens are allowed; greedy decoding takes the best of them.</li><li>Step 23. The replay ends in the accept state after the closing brace. No vocabulary token is allowed there, but the ACCEPT check unmasks EOS, so generation stops.</li></ol></figure>
+<aside><strong>Tip:</strong> <p>This toy replays the generated tokens on every step, which is quadratic in output length. Real engines keep the current state between steps and advance it by one lookup, and they store each state's allowed set as a bitmask over the vocabulary instead of a Python dict.</p></aside>
+<p><strong>What real engines support.</strong> Production engines take a JSON Schema (or a regex or grammar) directly. vLLM, for example, accepts a regex, a choice list, a JSON Schema or a grammar through its structured outputs parameters. Real schemas use features our toy ignores: nested objects, arrays with length bounds, string patterns, references and recursion. JSONSchemaBench (Geng et al., 2025) ran six engines over about 10,000 real-world schemas and measured <em>empirical coverage</em>: the share of schemas for which the engine produced output that actually validated.</p>
+<figure><pre><code>from vllm import LLM, SamplingParams
+from vllm.sampling_params import StructuredOutputsParams
+
+llm = LLM(model=&quot;&lt;any local model&gt;&quot;)
+params = SamplingParams(
+    structured_outputs=StructuredOutputsParams(
+        regex=r'\{&quot;ok&quot;:(true|false)\}'),
+    max_tokens=20,
+)
+out = llm.generate(&quot;Is the service up? Answer as JSON.&quot;, params)
+print(out[0].outputs[0].text)</code></pre><figcaption>vLLM offline inference (the model runs inside your Python script, not behind a server) with a regex constraint. Other options include choice, json (a JSON Schema) and grammar; the default backend setting, auto, picks an engine per request.</figcaption></figure>
+<figure><p><strong>Animation: JSONSchemaBench: empirical coverage by engine (Llama-3.2-1B)</strong></p><ol><li>GlaiveAI, simple function-calling schemas. Everyone does well, and even the unconstrained model (LM only, 0.90) is close. From Geng et al., Table 4 (Llama-3.2-1B); engine versions from early 2025.</li><li>GitHub Easy: real schemas from public repositories. Coverage spreads out: Guidance 0.86, Outlines 0.59, below the unconstrained 0.65.</li><li>GitHub Hard: no engine reaches half. Outlines drops to 0.03, mostly from timeouts: the paper reports features such as minItems, maxItems and enum often taking 40 seconds to 10 minutes to process.</li><li>Kubernetes schemas: XGrammar falls to 0.07 while Guidance reaches 0.91. Rankings change by schema family, so test the engine on your schemas.</li></ol></figure>
+<aside><strong>Warn:</strong> <p><em>Supports JSON Schema</em> is not a yes/no property. Each engine implements a subset, some features compile slowly enough to time out, and the numbers above describe early-2025 versions that have since changed. Run your own schemas through your engine (and your provider's validator) before relying on a guarantee.</p></aside>
+<aside><strong>Key:</strong> <p>A constrained decoder is four small pieces: schema to regex, regex to DFA, a per-state index of allowed tokens built once, and a logits processor that looks up the current state and masks everything else. The mask guarantees the shape; the model still chooses the content.</p></aside>
+<section><p><strong>Quiz:</strong> In the accept state after the closing brace, the index allows no vocabulary token. What happens if you delete the two lines in FSMMask that unmask EOS when state is in ACCEPT?</p><ol type="A"><li>Nothing: generate() stops by itself once the JSON is complete</li><li>Every logit becomes minus infinity, so no token is legal: greedy argmax returns an arbitrary id (0) and the next replay fails, and sampling gets NaN probabilities</li><li>The model writes whitespace until max_new_tokens, as in lesson 4's JSON mode warning</li><li>The mask falls back to the unconstrained logits</li></ol><details><summary>Answer</summary><p><strong>Every logit becomes minus infinity, so no token is legal: greedy argmax returns an arbitrary id (0) and the next replay fails, and sampling gets NaN probabilities</strong>. The mask is added to the scores, so with no allowed entry every score is minus infinity. torch.argmax of an all minus infinity row returns index 0, which the index cannot replay, and softmax of it is NaN. A decoder must make EOS legal exactly in accept states; that is also what stops it cleanly. Whitespace is not in this regex after the brace.</p></details></section>
+<section><p><strong>Quiz:</strong> In the state just before the closing quote of &quot;other&quot;, the index allows two tokens: '&quot;' and '&quot;}' (quote then brace in one token). What does the index do with a token that crosses from one grammar symbol into the next like this?</p><ol type="A"><li>Rejects it, because tokens must align with grammar symbols</li><li>Allows it only if a space follows</li><li>Splits it into two tokens before sampling</li><li>Allows it, because it walks each character through the DFA: the quote closes the string, the brace closes the object, and the token leads straight to the accept state</li></ol><details><summary>Answer</summary><p><strong>Allows it, because it walks each character through the DFA: the quote closes the string, the brace closes the object, and the token leads straight to the accept state</strong>. The DFA works on characters, so a token is legal if all its characters survive, however many symbols it spans. That is why the build walks every token string from every state: the token '&quot;:' in lesson 6 and '&quot;}' here are ordinary entries in the index.</p></details></section>
+<p><a href="/courses/llm-prompting-structured-output/7">← From regex to JSON Schema: grammars, stacks and real engines</a>  ·  <a href="/courses/llm-prompting-structured-output/9">Validation, retries and the pitfalls of strict formats →</a></p>
+</main></div>
+  </body>
+</html>

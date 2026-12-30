@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Write PQ from scratch in numpy, then check it against Faiss (Product quantization (PQ), lesson 4) | DevDump</title>
+    <meta name="description" content="You can now write the whole method yourself. The surprise is how little code it takes: about 30 lines of numpy for training, encoding and ADC search. Writing it shows the one fact that explains every fast PQ scanner: scoring a code is a gather (read one table entry per slice, chosen by the code)…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/product-quantization/4" />
+    <meta property="og:title" content="Write PQ from scratch in numpy, then check it against Faiss (Product quantization (PQ), lesson 4)" />
+    <meta property="og:description" content="You can now write the whole method yourself. The surprise is how little code it takes: about 30 lines of numpy for training, encoding and ADC search. Writing it shows the one fact that explains every fast PQ scanner: scoring a code is a gather (read one table entry per slice, chosen by the code)…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/product-quantization/4" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/product-quantization.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Write PQ from scratch in numpy, then check it against Faiss","url":"https://devdump.katkode.com/courses/product-quantization/4","isPartOf":{"@type":"Course","name":"Product quantization (PQ)","url":"https://devdump.katkode.com/courses/product-quantization"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/product-quantization.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/product-quantization">Product quantization (PQ)</a> · lesson 4 of 10</p><h1>Write PQ from scratch in numpy, then check it against Faiss</h1>
+<p>You can now write the whole method yourself. The surprise is how little code it takes: about 30 lines of numpy for training, encoding and ADC search. Writing it shows the one fact that explains every fast PQ scanner: scoring a code is a <strong>gather</strong> (read one table entry per slice, chosen by the code) followed by a <strong>sum</strong>. No vector arithmetic touches the database at search time.</p>
+<figure><pre><code>import numpy as np
+
+def kmeans(x, k, iters=20, seed=0):
+    rng = np.random.default_rng(seed)
+    c = x[rng.choice(len(x), k, replace=False)].copy()
+    for _ in range(iters):
+        d = (x**2).sum(1)[:, None] - 2 * x @ c.T + (c**2).sum(1)[None]
+        a = d.argmin(1)
+        for i in range(k):
+            pts = x[a == i]
+            if len(pts): c[i] = pts.mean(0)
+    return c
+
+def train(xt, m, ks=256):
+    D = xt.shape[1]; ds = D // m
+    return np.stack([kmeans(xt[:, j*ds:(j+1)*ds], ks) for j in range(m)])
+
+def encode(cb, x):
+    m, ks, ds = cb.shape
+    codes = np.empty((len(x), m), dtype=np.uint8)
+    for j in range(m):
+        s = x[:, j*ds:(j+1)*ds]
+        d = ((s[:, None, :] - cb[j][None]) ** 2).sum(-1)
+        codes[:, j] = d.argmin(1)
+    return codes
+
+def adc_search(cb, codes, q, k=10):
+    m, ks, ds = cb.shape
+    lut = ((q.reshape(m, 1, ds) - cb) ** 2).sum(-1)    # m x ks table
+    est = lut[np.arange(m), codes].sum(1)             # gather + sum
+    top = np.argpartition(est, k)[:k]
+    return top[np.argsort(est[top])]</code></pre><figcaption>pq_numpy.py, the code we ran. train is m independent k-means runs (20 Lloyd iterations, random starting centroids); encode is an argmin per slice; adc_search builds the m x ks table and scores every code at once.</figcaption></figure>
+<p>Read <code>adc_search</code> line by line. <code>q.reshape(m, 1, ds) - cb</code> broadcasts the query's $m$ slices against all $k^<em>$ centroids of the matching codebook, so the table has shape $m \times k^</em>$. <code>lut[np.arange(m), codes]</code> is numpy fancy indexing: for every database row it picks entry <code>codes[i, j]</code> from row <code>j</code>, giving an $n \times m$ array of looked-up numbers. Summing each row gives the $n$ ADC estimates. <code>np.argpartition</code> finds the $k$ smallest without sorting all $n$, then only those $k$ are sorted.</p>
+<figure><p><strong>Animation: The vectorized ADC scan on lesson 3's toy</strong></p><ol><li>Same toy as lesson 3: the four codebooks, three stored codes and query x. Nothing about the database is a float vector any more.</li><li>One broadcast builds the 4 x 4 table: row j holds the squared distances from the query's slice j to the 4 centroids of codebook j.</li><li>The gather: row i of g holds the 4 table entries chosen by code i. y2's row is 0.20, 0.34, 0.05, 1.25.</li><li>Sum each row: 10.22, 12.95 and 1.84, the same ADC estimates lesson 3 added up by hand.</li><li>argpartition keeps the 2 smallest without a full sort, then those 2 are ordered: y2 first, then y0.</li></ol></figure>
+<p>Now real data. We ran <code>pq_numpy.py</code> on SIFT10K, the 10,000-vector SIFT benchmark from the previous course: codebooks trained on its 25,000-vector learning set, 100 queries, exhaustive search, recall@10 measured as the overlap between the returned 10 and the true 10 (the previous course's metric). Then we ran Faiss <code>IndexPQ</code> with the same $m$ and $k^<em> = 256$, and measured SDC both ways, using a $k^</em> \times k^*$ centroid-to-centroid table per slice.</p>
+<figure><p><strong>Animation: Our numpy PQ vs Faiss IndexPQ on SIFT10K (recall@10, %)</strong></p><ol><li>ADC. Numpy: 56.8, 70.9 and 82.8 percent for 8, 16 and 32-byte codes. Faiss (the previous course's numbers): 58.8, 72.1 and 84.1.</li><li>SDC on the same codes. Numpy 45.6, 64.5, 77.3; Faiss 46.7, 66.3, 78.5. Quantizing the query costs 5 to 12 points here, most with the shortest codes.</li></ol></figure>
+<p>Our version lands about 1 to 2 points below Faiss at every size. That gap is the size you expect from k-means details: Faiss runs 25 iterations by default (we ran 20) and starts from a different random draw of training points. Our reconstruction MSE on the base set was 11,193 for 16 bytes against 11,168 for Faiss, almost the same codebooks.</p>
+<p>The SDC rows are lesson 3's argument measured on real data: lesson 3's toy ranking swap becomes a 6-point recall loss at 16 bytes.</p>
+<section><p><strong>Predict:</strong> Train the 16-byte numpy PQ on only 300 learning vectors instead of 25,000, with $k^* = 256$. Faiss would print a warning. How much recall@10 do you expect to lose?</p><details><summary>Answer</summary><p>Less than you might fear, but it is still a mistake. With 300 vectors, k-means starts from 256 of them, so almost every centroid is one training point. Recall@10 fell from 70.9 to <strong>67.6</strong> percent (with 2,000 vectors it was 70.6). Faiss on the same 300 vectors prints <code>WARNING clustering 300 points to 256 centroids: please provide at least 9984 training points</code>, which is 39 x 256. This is one run on one dataset; data that drifts away from a small training sample can lose more.</p></details></section>
+<section><p><strong>Quiz:</strong> A colleague's from-scratch PQ16 gets 0.0 percent recall@10 on SIFT10K while Faiss gets 72.1 on the same data. Which bug fits that number best?</p><ol type="A"><li>They train on 2,000 instead of 25,000 vectors</li><li>They encode database vectors with their slices in a different order than the codebooks were trained on</li><li>They score with SDC instead of ADC</li><li>They skip the square root when computing distances</li></ol><details><summary>Answer</summary><p><strong>They encode database vectors with their slices in a different order than the codebooks were trained on</strong>. We tried it: reversing the slice order at encoding time gave exactly 0.0 percent, because every slice is matched against a codebook learned on other dimensions. Training on 2,000 vectors cost 0.3 points (70.6 vs 70.9), SDC about 6 points (64.5), and the square root never changes a ranking.</p></details></section>
+<aside><strong>Key:</strong> <p>ADC is a gather plus a sum: <code>lut[np.arange(m), codes].sum(1)</code>. Once that clicks, every fast PQ kernel is the same loop made cheaper: smaller tables (lesson 7), fewer codes scanned (lesson 5) or better codes (lessons 6 and 9).</p></aside>
+<p><a href="/courses/product-quantization/3">← Distances from codes: lookup tables, SDC and ADC</a>  ·  <a href="/courses/product-quantization/5">IVFADC: inverted lists with residual codes →</a></p>
+</main></div>
+  </body>
+</html>
