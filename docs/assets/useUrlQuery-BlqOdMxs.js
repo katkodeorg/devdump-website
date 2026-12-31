@@ -1,1 +1,0 @@
-import{ac as u,r}from"./index-DnIue_R9.js";function f(c="q"){const{search:e}=u(),t=()=>new URLSearchParams(e).get(c),[o,s]=r.useState(()=>t()||"");return r.useEffect(()=>{const a=t();a!=null&&s(a)},[e]),[o,s]}export{f as u};
