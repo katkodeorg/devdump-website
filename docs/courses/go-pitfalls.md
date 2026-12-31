@@ -68,7 +68,7 @@ $ go vet .
 
 This course is about that class of bug: code that compiles, reads correctly and passes a happy-path test, but is wrong because of how Go actually evaluates it. Each lesson shows code of the kind an assistant writes, asks you to find the problem, explains the rule in the [language specification](https://go.dev/ref/spec) or standard library docs that causes it, and shows the fix and the tool (if any) that would have caught it. The language-independent habits (invented APIs, swallowed errors, tests that test nothing) are in the course *Reviewing AI-generated code: the bugs that look right*; this one is Go specifics.
 
-**Zero values.** Go never leaves a variable uninitialized. The [spec](https://go.dev/ref/spec#The_zero_value) says a variable with no explicit initial value gets its type's zero value: `false` for booleans, `0` for numbers, `""` for strings, and `nil` for pointers, functions, interfaces, slices, channels and maps. [Effective Go](https://go.dev/doc/effective_go#allocation_new) encourages designs where the zero value is ready to use. The catch is that the six nil kinds behave very differently when you use them, so a forgotten initialization fails in six different ways:
+**Zero values.** Go never leaves a variable uninitialized. The [spec](https://go.dev/ref/spec#The_zero_value) says a variable with no explicit initial value gets its type's zero value: `false` for booleans, `0` for numbers, `""` for strings, and `nil` for pointers, functions, interfaces, slices, channels and maps. [Effective Go](https://go.dev/doc/effective_go#allocation_new) encourages designs where the zero value is ready to use. The catch is that the nil kinds behave very differently when you use them, so a forgotten initialization fails in different ways:
 
 **Animation: What each zero value does when you use it**
 1. Every type has a zero value. Numbers and strings are simply usable. The last five columns are all nil, yet each nil kind has its own rules.
@@ -109,7 +109,7 @@ D. m["k"] = 1 for a nil map m
 
 ## Lesson 2: Shadowing with := : the error that never leaves the block
 
-Start with three lines. `x := 1`, then inside an `if` block `x := 2`, then after the block `fmt.Println(x)`. It prints 1. The inner `:=` did not change `x`; it declared a second, unrelated variable that happens to share the name and lives only inside the block. The outer `x` is said to be **shadowed** inside that block: the inner declaration hides it there.
+Start with three lines. `x := 1`, then inside an `if` block `x := 2` (used there), then after the block `fmt.Println(x)`. It prints 1. The inner `:=` did not change `x`; it declared a second, unrelated variable that happens to share the name and lives only inside the block. The outer `x` is said to be **shadowed** inside that block: the inner declaration hides it there.
 
 The [spec](https://go.dev/ref/spec#Declarations_and_scope) allows this on purpose: "An identifier declared in a block may be redeclared in an inner block." The rule for `:=` ([short variable declarations](https://go.dev/ref/spec#Short_variable_declarations)) is the part to memorise: `:=` may *reuse* an existing variable only if it was declared "earlier in the same block ... with the same type, and at least one of the non-blank variables is new". In any inner block, `:=` always makes new variables.
 
@@ -304,7 +304,7 @@ The reason is how interface values are built. The [Go FAQ](https://go.dev/doc/fa
 
 **Animation: An interface is a (type, value) pair**
 1. var err error: both words are empty. This is the only nil interface, so err == nil is true.
-2. return verr, where verr is a *ValidationError that was never set: the value word is a nil pointer, but the type word now says *ValidationError.
+2. return verr, where verr is a `*ValidationError` that was never set: the value word is a nil pointer, but the type word now says `*ValidationError`.
 3. err == nil compares both words with an empty interface. The type word differs, so the answer is false even though the pointer inside is nil.
 4. The fix returns a literal nil on success, so both words stay empty and the caller's check works.
 
@@ -404,7 +404,7 @@ B. The if body is skipped, because the pointer is nil
 C. The if body runs, because err holds a typed nil *NotFound
 D. It panics at the assignment
 
-*Answer:* C. The if body runs, because err holds a typed nil *NotFound. Assigning the *NotFound result to an error variable stores (T=*NotFound, V=nil). That interface is not nil, so the check succeeds. Declare find's result as error and return a literal nil.
+*Answer:* C. The if body runs, because err holds a typed nil *NotFound. Assigning the `*NotFound` result to an error variable stores (T=`*NotFound`, V=nil). That interface is not nil, so the check succeeds. Declare find's result as error and return a literal nil.
 
 **Quiz:** A config value is read as v := cfg["port"] from a map[string]any filled by encoding/json. Which line is safe?
 A. port, ok := v.(int)
@@ -583,7 +583,7 @@ B. var t *TimeoutError; errors.As(err, &t)
 C. var t *TimeoutError; errors.As(err, t)
 D. errors.As(err, TimeoutError{})
 
-*Answer:* B. var t *TimeoutError; errors.As(err, &t). The chain holds a *TimeoutError, so the target must point to a *TimeoutError variable. A target of type *TimeoutError (the address of a value) panics because TimeoutError does not implement error; passing t itself hands As a nil pointer; TimeoutError{} is not a pointer at all. go vet's errorsas flags all three.
+*Answer:* B. var t *TimeoutError; errors.As(err, &t). The chain holds a `*TimeoutError`, so the target must point to a `*TimeoutError` variable. A target of type `*TimeoutError` (the address of a value) panics because TimeoutError does not implement error; passing t itself hands As a nil pointer; TimeoutError{} is not a pointer at all. go vet's errorsas flags all three.
 
 ## Lesson 5: Slices share arrays: append aliasing and the three-index slice
 
@@ -1175,7 +1175,7 @@ $ go run .
 ```
 *Name is gone from the JSON and from the printed value. The struct marshals as a bare timestamp.*
 
-The fix is a named field: `At time.Time `json:"at"``. The same promotion turns a struct that embeds an `error` into an error, one that embeds `sync.Mutex` into a type whose `Lock` and `Unlock` are part of its public API, and one that embeds a type with `String()` into something `fmt` prints by that method.
+The fix is a named field, `At time.Time`, with the tag `json:"at"`. The same promotion turns a struct that embeds an `error` into an error, one that embeds `sync.Mutex` into a type whose `Lock` and `Unlock` are part of its public API, and one that embeds a type with `String()` into something `fmt` prints by that method.
 
 **A String method that calls itself.** `fmt` prints any value that has a `String() string` method by calling it. Inside `String`, formatting the receiver with `%v` or `%s` therefore calls `String` again:
 
@@ -1201,7 +1201,7 @@ $ go vet .
 # [example.com/stringer]
 ./main.go:8:9: fmt.Sprintf format %v with arg l causes recursive (example.com/stringer.Level).String method call
 ```
-*The stack grows until the runtime gives up (the limit on this 64-bit machine is 1 GB). go vet's printf check sees the recursion; fix with fmt.Sprintf("level-%d", int(l)).*
+*The stack grows until the runtime gives up (the default limit on 64-bit systems is 1 GB). go vet's printf check sees the recursion; fix with fmt.Sprintf("level-%d", int(l)).*
 
 **iota enums whose zero value is a real state.** In a `const` block, `iota` is "the index of the respective ConstSpec in that constant declaration, starting at zero" ([spec](https://go.dev/ref/spec#Iota)). Lesson 1 showed that every missing value is the zero value. Put the two together and a forgotten field, an old client, or a NULL column mapped to 0 all mean the *first* constant:
 
@@ -1433,7 +1433,7 @@ GET /items/42 -> 200 item "42"
 4. A godebug line in go.mod (Go 1.23 and later) overrides one setting: httpmuxgo121=0 gives a go 1.21 module the new ServeMux while everything else stays as before.
 5. Settings are eventually removed. Go 1.27 deleted asynctimerchan, so time channels are synchronous for every go line; code that depended on the old timers changes when the toolchain is upgraded.
 
-**Overriding one setting.** Since Go 1.23 a `godebug` block in go.mod sets defaults directly. The [go.mod reference](https://go.dev/doc/modules/gomod-ref#godebug) says these "override any toolchain defaults, and are overridden by explicit //go:debug lines in main packages", and that they "only apply for builds of main packages and test binaries in the current module. They have no effect when a module is used as a dependency." That last sentence matters for libraries: a library's go.mod cannot choose the behaviour its users get. The same module as above, still `go 1.21`, with one line added:
+**Overriding one setting.** Since Go 1.23 a `godebug` block in go.mod sets defaults directly. The [go.mod reference](https://go.dev/doc/modules/gomod-ref#godebug) says these "override any toolchain defaults, and are overridden by explicit //go:debug lines in main packages", and that they "only apply for builds of main packages and test binaries in the current module. They have no effect when a module is used as a dependency." That last sentence matters for libraries: a library's go.mod cannot choose the behaviour its users get. Loop variables are the exception: they follow each module's own go line, while GODEBUG defaults come from the main module's go line. The same module as above, still `go 1.21`, with one line added:
 
 ```
 // go.mod
@@ -1834,7 +1834,7 @@ panic: boom
 
 `defer recover()` fails too (second program above): there recover is the deferred call itself, not called *by* a deferred function. The working shape is always `defer func() { if r := recover(); r != nil { ... } }()`.
 
-A design note for review: Go's convention is that expected failures are `error` values and panics mean bugs. A library that recovers every panic and turns it into an ordinary error hides those bugs. Recover at boundaries (a request, a job, a worker goroutine), log with the stack, and keep the failure visible.
+A design note for review: Go's convention is that expected failures are `error` values and panics mean bugs. A library that recovers every panic and turns it into an ordinary error hides those bugs. Recover at boundaries (a request, a job, a worker goroutine), log with the stack, and keep the failure visible. No recover can stop a fatal runtime error such as concurrent map writes, a stack overflow, running out of memory or "all goroutines are asleep": those end the process.
 
 **The guard `if r := recover(); r != nil` has a hole in old modules.** Before Go 1.21, `panic(nil)` made `recover()` return nil, so this guard treated a panic as "nothing happened" and the function returned normally. Since Go 1.21, recover returns a `*runtime.PanicNilError` ([runtime docs](https://pkg.go.dev/runtime#PanicNilError)), but only in modules whose go line is 1.21 or later; lesson 10 runs both cases. The usual source is `panic(err)` with an `err` that happens to be nil.
 
@@ -2602,7 +2602,7 @@ Two everyday shapes of the same rule:
 - Middleware that sets `Cache-Control` or CORS headers *after* calling `next.ServeHTTP`. The handler has usually written already, so the headers never leave the server. Set them before calling `next`.
 - A handler streams its body in several `Write` or `fmt.Fprintf` calls, hits an error half-way, and then calls `w.WriteHeader(500)`. The first write already sent 200, so the client sees a truncated 200. Build the body in a buffer first, then write status and body. (`json.NewEncoder(w).Encode(v)` marshals the whole value before writing, so a marshaling error writes nothing.)
 
-No vet check or staticcheck rule reports a missing `return`. The review rule: every `http.Error`, `http.Redirect` or `WriteHeader` on an error path is followed by `return`. (In tests, note that `httptest.ResponseRecorder` records the header map as it is at the end, so a test can show the later Content-Type that a real client never receives.)
+No vet check or staticcheck rule reports a missing `return`. The review rule: every `http.Error`, `http.Redirect` or `WriteHeader` on an error path is followed by `return`. (In tests, read headers with `rec.Result().Header`, which is snapshotted at the first write; `rec.Header()` is the live map and can show a later Content-Type that a real client never receives.)
 
 **Header names are canonicalised.** `Header` is a `map[string][]string`, but `Set`, `Add` and `Get` rewrite the key with [CanonicalHeaderKey](https://pkg.go.dev/net/http#CanonicalHeaderKey), which "converts the first letter and any letter following a hyphen to upper case; the rest are converted to lowercase". [Header.Get](https://pkg.go.dev/net/http#Header.Get) "assumes that all keys are stored in canonical form". Indexing the map directly with a lowercase name, a habit from languages whose header objects are case-insensitive, finds nothing:
 
@@ -2701,7 +2701,7 @@ Three more client rules from the same docs:
 
 - "Clients should be reused instead of created as needed. Clients are safe for concurrent use by multiple goroutines." A new `Client` or `Transport` per request throws away pooled connections.
 - Pass the caller's context with `http.NewRequestWithContext`, so a cancelled request stops its outgoing calls (golangci-lint `noctx` finds requests without one).
-- A hand-written retry that resends the same `*http.Request` can lose its body, because the first attempt consumed it: on Go 1.24.2 a second `Do` with a body from a custom `io.Reader` sent 0 bytes. The client rewinds a body only when `Request.GetBody` is set, which `NewRequest` does "for common standard library body types" (a `strings.Reader` body was resent intact). Build a new request per attempt.
+- A hand-written retry that resends the same `*http.Request` can lose its body, because the first attempt consumed it: on Go 1.24.2 a second `Do` with a body from a custom `io.Reader` sent 0 bytes. The client rewinds a body only when `Request.GetBody` is set, which `NewRequest` does for `*bytes.Buffer`, `*bytes.Reader` and `*strings.Reader` bodies (a `strings.Reader` body was resent intact). Build a new request per attempt.
 
 **Reading a body by hand.** The [io.Reader contract](https://pkg.go.dev/io#Reader) allows a `Read` to return data *and* an error in the same call: "Callers should always process the n > 0 bytes returned before considering the error err." A loop that checks `err` first drops the final chunk:
 
@@ -2860,7 +2860,7 @@ wrapped == ErrNoRows: false  errors.Is: true
 *The users table has nick NULL for ana. The comparison at the end is lesson 4 again: a repository layer that wraps errors breaks every == sql.ErrNoRows check above it.*
 
 - [Row.Scan](https://pkg.go.dev/database/sql#Row.Scan): "If no row matches the query, Scan returns ErrNoRows." Map it to "not found" with `errors.Is`, and do not do the opposite either: `if err != nil && err != sql.ErrNoRows` followed by use of the zero-valued struct treats a missing row as found. The same doc adds a silent case: "If more than one row matches the query, Scan uses the first row and discards the rest."
-- For NULL, scan into [sql.NullString](https://pkg.go.dev/database/sql#NullString) (`Valid` is false for NULL), the generic [sql.Null[T]](https://pkg.go.dev/database/sql#Null) added in Go 1.22, or a pointer such as `*string`, which stays nil. `COALESCE(nick, '')` in SQL also works, but then NULL and empty string become the same value; decide whether that is acceptable.
+- For NULL, scan into [sql.NullString](https://pkg.go.dev/database/sql#NullString) (`Valid` is false for NULL), the generic [`sql.Null[T]`](https://pkg.go.dev/database/sql#Null) added in Go 1.22, or a pointer such as `*string`, which stays nil. `COALESCE(nick, '')` in SQL also works, but then NULL and empty string become the same value; decide whether that is acceptable.
 
 **Transactions.** The [Tx docs](https://pkg.go.dev/database/sql#Tx): "A transaction must end with a call to Tx.Commit or Tx.Rollback." Until then it holds its connection. The [transactions tutorial](https://go.dev/doc/database/execute-transactions) adds two rules generated code breaks: "take care not to call the non-transaction sql.DB methods directly, too, as those will execute outside the transaction, giving your code an inconsistent view of the state of the database or even causing deadlocks", and "Do not use transaction-related SQL statements such as BEGIN and COMMIT directly". Here is the deadlock, with a pool of one connection to make it certain:
 
@@ -3007,7 +3007,7 @@ constant: true
 variables: false 0.30000000000000004
 cents: 28  rounded: 29
 ```
-*The values 1e20, +Inf and NaN are outside int64. On this arm64 machine the results saturate and NaN gives 0; the spec makes them implementation-dependent, so other platforms may print something else.*
+*The values 1e20, +Inf and NaN are outside int64. On arm64 the results saturate and NaN gives 0; the spec makes them implementation-dependent, so other platforms may print something else.*
 
 Three rules from that run. First, float-to-integer conversion truncates toward zero. Second, the spec: "In all non-constant conversions involving floating-point or complex values, if the result type cannot represent the value the conversion succeeds but the result value is implementation-dependent." Never convert unchecked floats from input (JSON numbers, divisions) to integers. Third, the constant line printed `true` because "Constant expressions are always evaluated exactly" ([constant expressions](https://go.dev/ref/spec#Constant_expressions)): `0.1 + 0.2` as an untyped constant is exactly 0.3. The same arithmetic on `float64` variables is not, so a unit test written with constants can pass while the real code, using variables, fails.
 
@@ -3324,7 +3324,7 @@ $ go vet .
 ```
 *March 8, 2026 is the day US daylight saving time starts, so New York is at UTC-4 by 09:30. February 2026 has 28 days, so January 31 plus one month normalises to March 3.*
 
-**Truncate(24 * time.Hour) is not local midnight.** Daily reports group events by day with `t.Truncate(24 * time.Hour)`. The [docs](https://pkg.go.dev/time#Time.Truncate): "Truncate operates on the time as an absolute duration since the zero time; it does not operate on the presentation form of the time." The days it produces start at UTC midnight, which is 19:00 the previous evening in New York in winter. Adding 24 hours across a daylight saving change has the mirror problem: one calendar day is 23 or 25 hours long there, and `AddDate(0, 0, 1)` is what keeps the wall-clock time:
+**`Truncate(24 * time.Hour)` is not local midnight.** Daily reports group events by day with `t.Truncate(24 * time.Hour)`. The [docs](https://pkg.go.dev/time#Time.Truncate): "Truncate operates on the time as an absolute duration since the zero time; it does not operate on the presentation form of the time." The days it produces start at UTC midnight, which is 19:00 the previous evening in New York in winter. Adding 24 hours across a daylight saving change has the mirror problem: one calendar day is 23 or 25 hours long there, and `AddDate(0, 0, 1)` is what keeps the wall-clock time:
 
 ```
 func main() {
@@ -3614,7 +3614,7 @@ Generated code usually arrives with generated tests, and a green `go test` is th
 
 **Predict:** Sum([]int{1, 2, 3}) returns 3 and Sum([]int{4, 5}) returns 4. How many of the checks in the test file below fail?
 
-*Answer:* Often none. The example is compiled but never run, the logged check only prints, and the asynchronous check reports after its test has already passed. What happens to that late report depends on scheduling: in 14 of 20 runs on this machine `go test` printed `ok`; a later batch of 20 gave 9 `ok`, 9 panics and 2 package FAILs with TestSumAsync still marked PASS. Either failure looks like a flaky test rather than a broken `Sum`.
+*Answer:* Often none. The example is compiled but never run, the logged check only prints, and the asynchronous check reports after its test has already passed. What happens to that late report depends on scheduling: in 14 of 20 runs `go test` printed `ok`; a later batch of 20 gave 9 `ok`, 9 panics and 2 package FAILs with TestSumAsync still marked PASS. Either failure looks like a flaky test rather than a broken `Sum`.
 
 ```
 // Sum returns the sum of xs.
@@ -3822,7 +3822,7 @@ func TotalCents(ctx context.Context, ids []string, budget int) (int, error) {
 
 *Answer:* 1. `ctx, _ = context.WithTimeout(...)`: cancel discarded (lesson 16; vet's lostcancel).
 2. `wg.Add(1)` inside the goroutine: Wait can return early, close(results) runs, and a late send panics with send on closed channel (lesson 14).
-3. Errors are dropped with a bare `return`: an unknown id silently lowers the total (lesson 1's zero-value theme).
+3. Errors are dropped with a bare `return`: an unknown id silently lowers the total (lesson 4, errors that turn into success).
 4. `int(p * 100)` truncates: 0.29 becomes 28 cents (lesson 19).
 5. Early `return` on over-budget leaves senders blocked on an unbuffered channel: leaked goroutines (lesson 13).
 6. The closer goroutine also leaks when the loop exits early, because Wait never returns.
@@ -3856,7 +3856,7 @@ $ go vet .
 1. Line 3: the cancel function is thrown away. go vet is the only tool that complained about this function.
 2. Line 8: Add runs inside the goroutine. In the first run, Wait saw zero, results was closed, and a sender panicked: "send on closed channel".
 3. Lines 11 to 13: the error for id x is dropped. The caller gets a total and nil instead of "unknown id x".
-4. Line 14: int(0.29*100) is 28, int(0.57*100) is 56, int(1.15*100) is 114. 28+56+114+10 = 208, not 211.
+4. Line 14: `int(0.29*100)` is 28, `int(0.57*100)` is 56, `int(1.15*100)` is 114. 28+56+114+10 = 208, not 211.
 5. Lines 21 and 22: over budget, the function returns while other goroutines are still sending on the unbuffered channel. They block forever; the closer at line 17 waits forever too.
 
 ```
@@ -3905,34 +3905,34 @@ goroutines left: 1
 ```
 *Add before go, a buffer for every sender, errors carried with results, rounding, and defer cancel(). go vet and go run -race are clean. The over-budget total differs between runs because results arrive in a different order.*
 
-One limitation of the fix: carrying money as float dollars is itself the root problem, and `math.Round` only repairs this case. The better change is to make `fetchPrice` return integer cents. For a production version, `golang.org/x/sync/errgroup` (outside the standard library) bundles WaitGroup, first-error and context cancellation.
+One limitation of the fix: carrying money as float dollars is itself the root problem, and `math.Round` only repairs this case. The fix also gives up the early stop: `wg.Wait()` lets every fetch finish before the budget is checked. To stop early, keep a closer goroutine (`go func() { wg.Wait(); close(results) }()`) and range without waiting; on over budget the deferred `cancel()` stops the remaining fetches, and the buffer means no sender blocks. The better change is to make `fetchPrice` return integer cents. For a production version, `golang.org/x/sync/errgroup` (outside the standard library) bundles WaitGroup, first-error and context cancellation.
 
 **Checklist, part 1: language semantics.**
-- `:=` inside `if`/`for`/closures: does it shadow an outer `err` or package variable? Does a goroutine assign to a shared `err`? (lesson 2)
-- Interface results: any pointer variable returned where a literal `nil` was meant? Single-result type assertions on outside data? (3)
-- Errors: `%w` where callers test the error, `errors.Is`/`As` instead of `==`, no `==` on error types holding slices or maps, no `return nil` after `err != nil`, no `return nil, nil`. (4)
-- Slices: appends to shared or caller-owned slices, `make` with a length followed by `append`, variadic `f(s...)` writing its argument, stored sub-slices of big buffers, range variables modified, results of `append`/`slices.Delete` used. (5, 6)
-- Maps: anything depending on iteration order, values modified without write-back, float keys. (7)
-- Methods: value receivers that modify, struct copies sharing maps and slices, embedded types promoting MarshalJSON or String, pointer-receiver MarshalJSON, enums whose zero value is a real state. (8)
+- `:=` inside `if`, `for` or closures: does it shadow an outer `err` or package variable? Does a goroutine assign to a shared `err` (lesson 2)?
+- Interface results: any pointer variable returned where a literal `nil` was meant? Single-result type assertions on outside data (3)?
+- Errors: `%w` where callers test the error, `errors.Is` or `errors.As` instead of `==`, no `==` on error types holding slices or maps, no `return nil` after `err != nil`, no `return nil, nil` (4).
+- Slices: appends to shared or caller-owned slices, `make` with a length followed by `append`, variadic `f(s...)` writing its argument, stored sub-slices of big buffers, range variables modified, results of `append` and `slices.Delete` used (5, 6).
+- Maps: anything depending on iteration order, values modified without write-back, float keys (7).
+- Methods: value receivers that modify, struct copies sharing maps and slices, embedded types promoting MarshalJSON or String, pointer-receiver MarshalJSON, enums whose zero value is a real state (8).
 
 **Checklist, part 2: versions, control flow and concurrency.**
-- go.mod read first: the `go` line and any `godebug` lines decide loop variables, `panic(nil)`, ServeMux patterns, `rand.Seed` and (before Go 1.27) timers. Results used before their error is checked. APIs newer or older than the go line. (9, 10)
-- `defer`: arguments evaluated early, defers inside loops, writer flush and Close errors, `os.Exit`/`log.Fatal` skipping cleanup. (11)
-- Every goroutine has its own recover if it can panic, and an exit path on timeouts, errors and early returns. (12, 13)
-- Channels closed only by the sender, once; `wg.Add` before `go`; no copied mutexes or WaitGroups; no nested locking; `select` case order gives no priority; `break` inside `select` only leaves the select. (14)
-- Every shared variable has a happens-before edge: channel, lock, Once or atomic. No flag polling, no double-checked locking. (15)
-- `defer cancel()` for every derived context; request contexts not used for work that outlives the request, not replaced by Background, and not shadowed by `errgroup.WithContext`. (16)
+- go.mod read first: the `go` line and any `godebug` lines decide loop variables, `panic(nil)`, ServeMux patterns, `rand.Seed` and (before Go 1.27) timers. Results used before their error is checked. APIs newer or older than the go line (9, 10).
+- `defer`: arguments evaluated early, defers inside loops, writer flush and Close errors, `os.Exit` or `log.Fatal` skipping cleanup (11).
+- Every goroutine has its own recover if it can panic, and an exit path on timeouts, errors and early returns (12, 13).
+- Channels closed only by the sender, once; `wg.Add` before `go`; no copied mutexes or WaitGroups; no nested locking; `select` case order gives no priority; `break` inside `select` only leaves the select (14).
+- Every shared variable has a happens-before edge: channel, lock, Once or atomic. No flag polling, no double-checked locking (15).
+- `defer cancel()` for every derived context; request contexts not used for work that outlives the request, not replaced by Background, and not shadowed by `errgroup.WithContext` (16).
 
 **Checklist, part 3: libraries and tests.**
-- net/http: `return` after every `http.Error`; headers set before the first write; `err` checked before `defer resp.Body.Close()`; status code checked; one reused Client with a Timeout; server timeouts set. (17)
-- database/sql: `defer rows.Close()` and `rows.Err()`; `errors.Is(err, sql.ErrNoRows)`; nullable columns scanned into Null types or pointers; `defer tx.Rollback()` and every statement on `tx`. (18)
-- Tests: Examples with `// Output:`, `Errorf` not `Logf`, goroutines waited for, CI running `go vet ./...` and `-race -count=1`. (23)
+- net/http: `return` after every `http.Error`; headers set before the first write; `err` checked before `defer resp.Body.Close()`; status code checked; one reused Client with a Timeout; server timeouts set (17).
+- database/sql: `defer rows.Close()` and `rows.Err()`; `errors.Is(err, sql.ErrNoRows)`; nullable columns scanned into Null types or pointers; `defer tx.Rollback()` and every statement on `tx` (18).
+- Tests: Examples with `// Output:`, `Errorf` not `Logf`, goroutines waited for, CI running `go vet ./...` and `-race -count=1` (23).
 
 **Checklist, part 4: data at the edges.**
-- Narrowing integer conversions, signed `%`, float-to-int truncation and range, base-0 parsing, money in floats. (19)
-- Byte versus rune lengths and cuts, `TrimLeft` with a prefix, `Split` of empty input, `string(int)`, `Scanner` errors and its 64 KiB limit, stored `Scanner.Bytes`. (20)
-- Durations from integers, Time equality and map keys, Parse without a zone, month arithmetic, `Truncate` for local days, ignored `LoadLocation` errors. (21)
-- JSON: unexported or mistagged fields, omitempty on structs, unknown keys, numbers into `any`, nil slices as null, reused decode targets, ignored Unmarshal errors, trailing data, and which package (v1 or v2) is imported. (22)
+- Narrowing integer conversions, signed `%`, float-to-int truncation and range, base-0 parsing, money in floats (19).
+- Byte versus rune lengths and cuts, `TrimLeft` with a prefix, `Split` of empty input, `string(int)`, `Scanner` errors and its 64 KiB limit, stored `Scanner.Bytes` (20).
+- Durations from integers, Time equality and map keys, Parse without a zone, month arithmetic, `Truncate` for local days, ignored `LoadLocation` errors (21).
+- JSON: unexported or mistagged fields, omitempty on structs, unknown keys, numbers into `any`, nil slices as null, reused decode targets, ignored Unmarshal errors, trailing data, and which package (v1 or v2) is imported (22).
 
 > **key:** Automate what you can: `go vet ./...` and `go test -race -count=1 ./...` in CI (plain `go test` runs only a vet subset), plus staticcheck or golangci-lint. Then review by asking, for each line, what Go actually does with it: which variable `:=` binds, what a slice header shares, when a deferred argument is evaluated, how each goroutine ends, and what edge orders each shared write before its reads.
 

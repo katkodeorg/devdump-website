@@ -23,7 +23,7 @@ Prerequisites: [Rust ownership and borrowing: memory safety without free() or a 
 
 Here is a function an assistant might write when asked for "the average response time". It compiles with no warnings, Clippy (Rust's official linter) has nothing to say, and the obvious test, `average_ms(&[120, 80, 100])`, prints 100.
 
-All programs in this course were compiled with **rustc 1.90.0, edition 2024**, on a 64-bit Apple Silicon Mac. A *debug* build means plain `rustc` or `cargo run`; a *release* build means `rustc -O` or `cargo run --release`. Every output shown was copied from a real run. From Rust 1.91 a panic message also prints the thread ID, as in `thread 'main' (85829733) panicked at`; otherwise the messages were the same when we reran them on 1.99.1.
+All programs in this course were compiled with **rustc 1.90.0, edition 2024**, for 64-bit macOS on Arm (aarch64-apple-darwin). A *debug* build means plain `rustc` or `cargo run`; a *release* build means `rustc -O` or `cargo run --release`. Every output shown was copied from a real run. From Rust 1.91 a panic message also prints the thread ID, as in `thread 'main' (85829733) panicked at`; otherwise the messages were the same when we reran them on 1.99.1.
 
 ```
 /// Average response time in milliseconds.
@@ -350,11 +350,11 @@ B. `for i in 0..v.len() { if v[i] > v[i + 1] ... }`
 C. `for i in 1..v.len() - 1` with the same body
 D. `for i in 0..(v.len() - 1) as isize as usize`
 
-*Answer:* A. `for i in 0..v.len().saturating_sub(1)` with the same body. saturating_sub(1) gives 0 for an empty vector, so the loop runs zero times, and v.len() - 1 iterations otherwise. Option two indexes v[len] on the last iteration. Option three still underflows on empty input. Option four underflows before the casts happen. `v.windows(2).all(|w| w[0] <= w[1])` is the idiomatic version.
+*Answer:* A. `for i in 0..v.len().saturating_sub(1)` with the same body. saturating_sub(1) gives 0 for an empty vector, so the loop runs zero times, and v.len() - 1 iterations otherwise. Option B indexes v[len] on the last iteration. Option C still underflows on empty input. Option D underflows before the casts happen. `v.windows(2).all(|w| w[0] <= w[1])` is the idiomatic version.
 
 ## Lesson 5: Strings are UTF-8 bytes: len, slicing and case mapping
 
-A Rust `String` or `&str` is a sequence of bytes that is guaranteed to be valid **UTF-8**, the encoding in which each Unicode character (a *code point*, Rust's `char`) takes 1 to 4 bytes. ASCII letters take 1 byte; "ë" takes 2; "東" takes 3.
+A Rust `String` or `&str` is a sequence of bytes that is guaranteed to be valid **UTF-8**, the encoding in which each Unicode character (a *Unicode scalar value*: a code point that is not a surrogate; Rust's `char`) takes 1 to 4 bytes. ASCII letters take 1 byte; "ë" takes 2; "東" takes 3.
 
 The [str docs](https://doc.rust-lang.org/std/primitive.str.html) are explicit that `len()` is "in bytes, not chars or graphemes". Slicing with `&s[a..b]` also uses byte offsets, and it panics if either offset falls inside a character. Code written and tested with ASCII names works perfectly until the first user called Zoë.
 
@@ -489,7 +489,7 @@ m.get("b")                         ok: None
 
 Each panicking call has a non-panicking sibling that returns `Option` or `Result`: `get` for indexing, `HashMap::get` for `map[key]`, `split_at_checked` for `split_at`, `Duration::try_from_secs_f64` for `from_secs_f64`, `checked_div` for division. Indexing a `HashMap` with `[]` is easy to miss because it looks like a lookup; the [HashMap docs](https://doc.rust-lang.org/std/collections/struct.HashMap.html) state that it panics if the key is not present.
 
-What happens after a panic depends on where it happens:
+What happens after a panic depends on where it happens.
 
 ```
 Vec::with_capacity(4) then v[0] = 1     PANIC: index out of bounds: the len is 0 but the index is 0
@@ -784,7 +784,7 @@ B. `match m.lock().unwrap().pop() { Some(x) => slow_io(x), None => {} }`
 C. `let x = m.lock().unwrap().pop(); if let Some(x) = x { slow_io(x) }`
 D. `while let Some(x) = m.lock().unwrap().pop() { slow_io(x) }`
 
-*Answer:* C. `let x = m.lock().unwrap().pop(); if let Some(x) = x { slow_io(x) }`. In option three the guard is a temporary of the `let` statement and is dropped at its semicolon. In `if let` the scrutinee temporaries live through the consequent body (the 2024 change only moved the drop before `else`), the `match` keeps them to the end of the match, and `while let` keeps them through each loop body.
+*Answer:* C. `let x = m.lock().unwrap().pop(); if let Some(x) = x { slow_io(x) }`. In option C the guard is a temporary of the `let` statement and is dropped at its semicolon. In `if let` the scrutinee temporaries live through the consequent body (the 2024 change only moved the drop before `else`), the `match` keeps them to the end of the match, and `while let` keeps them through each loop body.
 
 **Quiz:** Why did `let _ = log.lock().unwrap();` fail to compile in our test?
 A. The deny-by-default let_underscore_lock lint: `_` drops the guard at once, so the lock would not be held
@@ -1087,7 +1087,7 @@ B. Between 0 and 16 bytes were filled; n says how many, and 0 means end of file 
 C. Either all 16 bytes were filled or the call returned an UnexpectedEof error
 D. The header is complete unless the file is shorter than 16 bytes, in which case read pads it with zeros
 
-*Answer:* B. Between 0 and 16 bytes were filled; n says how many, and 0 means end of file (or an empty buffer). Read::read may return fewer bytes than the buffer holds even before end of file, and Ok(0) means end of input. Option three describes read_exact, which is the method this code wanted. The zeros in a short read are just whatever the buffer held before.
+*Answer:* B. Between 0 and 16 bytes were filled; n says how many, and 0 means end of file (or an empty buffer). Read::read may return fewer bytes than the buffer holds even before end of file, and Ok(0) means end of input. Option C describes read_exact, which is the method this code wanted. The zeros in a short read are just whatever the buffer held before.
 
 **Quiz:** `path` turns out to be a directory, and `File::open(path)` succeeded. Which loop over `BufReader::new(f).lines()` ends and **reports** the problem to the caller?
 A. `for l in lines.flatten() { .. }`
@@ -1213,7 +1213,7 @@ overflow when adding duration to instant
 ```
 *Debug and release printed the same (rustc 1.90.0). Clock skew between hosts has the same effect as a clock stepped back.*
 
-[SystemTime](https://doc.rust-lang.org/std/time/struct.SystemTime.html) is the wall clock, and its docs say it "is not monotonic": a later event can have an earlier timestamp. `duration_since` returns `Err` in that case, and the docs add: "To measure elapsed time reliably, use Instant instead." So `SystemTime::now().duration_since(t).unwrap()` is a panic that waits for the first clock correction or the first timestamp from another machine. Use `Instant` for timeouts and latencies, `SystemTime` for timestamps, and handle the `Err`.
+[SystemTime](https://doc.rust-lang.org/std/time/struct.SystemTime.html) is the wall clock, and its docs say it "is not monotonic": a later event can have an earlier timestamp. `duration_since` then returns `Err`; the docs say `Instant` "can be used to measure elapsed time without this risk of failure". So `SystemTime::now().duration_since(t).unwrap()` is a panic that waits for the first clock correction or the first timestamp from another machine. Use `Instant` for timeouts and latencies, `SystemTime` for timestamps, and handle the `Err`.
 
 [Instant](https://doc.rust-lang.org/std/time/struct.Instant.html) has its own trap: adding a duration "may panic if the resulting point in time cannot be represented", so `Duration::MAX` as "never" panics. Model "no deadline" as `Option<Instant>` or use `checked_add`. Finally, `as_secs` drops the fraction (1.999 s is 1), so `d.as_secs() * 1000` is not milliseconds; use `as_millis()`, which returns `u128`, or `as_secs_f64()`. Time zones and calendar math are covered in the dates lesson of *Reviewing AI-generated code: the bugs that look right*.
 
@@ -1326,7 +1326,7 @@ D. `cfg.map_or(load_default(), |c| c)`
 
 ## Lesson 15: Floats, NaN and sort comparators that break the rules
 
-`f64` follows IEEE 754, the floating-point standard, which includes a special value **NaN** (not a number) for results like 0.0 / 0.0. NaN compares false with everything, including itself. That is why `f64` implements `PartialOrd` (comparison may have no answer) but not `Ord` (comparison always has an answer), and why `v.sort()` does not compile on a `Vec<f64>`.
+`f64` follows IEEE 754, the floating-point standard, which includes a special value **NaN** (not a number) for results like 0.0 / 0.0. Every ordered comparison and `==` with NaN is false, even against itself (`!=` is true). That is why `f64` implements `PartialOrd` (comparison may have no answer) but not `Ord` (comparison always has an answer), and why `v.sort()` does not compile on a `Vec<f64>`.
 
 The usual workaround, `v.sort_by(|a, b| a.partial_cmp(b).unwrap())`, appears in a huge amount of generated code. `partial_cmp` returns `None` when either side is NaN.
 
@@ -1542,14 +1542,14 @@ fn main() {
     bus.emit("login");
 }
 ```
-*A handler that subscribes another handler: perfectly reasonable in an event system.*
+*A handler that subscribes another handler: perfectly reasonable in an event system. Imports omitted.*
 
 **Predict:** What does `bus.emit("login")` do?
 
 *Answer:* ```
 got login
 
-thread 'main' panicked at l15_bus.rs:11:23:
+thread 'main' panicked at l17_bus.rs:11:23:
 RefCell already borrowed
 ```
 
@@ -1803,7 +1803,7 @@ D. Because the threads use Arc instead of references
 
 ## Lesson 20: Async review: lazy futures, lost panics and accidental sequencing
 
-Async Rust has its own course, *Async runtimes (Tokio) and coroutines* (not a prerequisite here), which covers how futures are polled, why a std mutex must not be held across `.await`, why blocking calls stall a worker, and why `select!` can cancel a future halfway. This lesson needs only three terms. **Tokio** is a widely used async runtime: a library that runs many async tasks on a few threads. `.await` pauses the current task until a future finishes. `tokio::spawn` hands a future to the runtime as an independent task and returns a `JoinHandle` for its result. This lesson adds the async bugs that show up most in generated code and that compile with at most a warning. Examples use Tokio 1.54.1.
+Async Rust has its own course, *Async runtimes (Tokio) and coroutines* (not a prerequisite here), which covers how futures are polled, why a std mutex must not be held across `.await`, why blocking calls stall a worker, and why `select!` can cancel a future halfway. This lesson needs only three terms. **Tokio** is a widely used async runtime: a library that runs many async tasks on a few threads. `.await` pauses the current task until a future finishes. `tokio::spawn` hands a future to the runtime as an independent task and returns a `JoinHandle` for its result. This lesson adds the async bugs that show up most in generated code and that compile with at most a warning. Examples use Tokio 1.55.1.
 
 The root fact: calling an `async fn` does not run it. It returns a **future**, a value describing the work, and nothing happens until something polls it, usually by `.await` or by handing it to `tokio::spawn`.
 
@@ -2064,7 +2064,7 @@ D. No: `\d` is not supported by the regex crate, so it returns Err
 
 *C and Rust: from malloc and free to ownership and unsafe* and *Secure code review* both teach the core rule for `unsafe`: an unsafe block is **sound** only if no safe caller can make it break its preconditions, and each block should carry a `// SAFETY:` comment saying why. This lesson adds three patterns that assistants produce when asked to make Rust "faster" or "just compile", all of which **pass their unit tests** natively.
 
-The tool that finds them is **Miri**, an interpreter for Rust's mid-level IR that its [README](https://github.com/rust-lang/miri) describes as an undefined behavior detection tool: it detects out-of-bounds accesses, use after free, invalid use of uninitialized data, aliasing violations and data races in the code paths a test actually executes. We ran `cargo +nightly miri test` with the nightly toolchain from 2026-10-27; it is a rustup component (`rustup +nightly component add miri`).
+The tool that finds them is **Miri**, an interpreter for Rust's mid-level intermediate representation (MIR), which its [README](https://github.com/rust-lang/miri) describes as an undefined behavior detection tool. It detects out-of-bounds accesses, use after free, invalid use of uninitialized data, aliasing violations and data races in the code paths a test actually executes. We ran `cargo +nightly miri test` with the nightly toolchain from 2026-10-27; it is a rustup component (`rustup +nightly component add miri`).
 
 ```
 /// Read `n` bytes from a source into a fresh buffer (fast path: skip zeroing).
@@ -2139,7 +2139,7 @@ let v = unsafe { *(packet.as_ptr().add(1) as *const u32) };
 extern "C" fn on_value(x: i32) -> i32 { if x < 0 { panic!("negative value") } x }
 // panic in a function that cannot unwind (abort, exit 134, even inside catch_unwind)
 ```
-*rustc 1.90.0 on Apple Silicon. Outputs condensed to one comment per build.*
+*rustc 1.90.0, aarch64-apple-darwin. Outputs condensed to one comment per build.*
 
 At the C boundary, debug builds catch some undefined behavior; release builds hide it. [CString::as_ptr](https://doc.rust-lang.org/std/ffi/struct.CString.html#method.as_ptr) warns that the pointer "does not carry any lifetime information": the temporary is freed at the end of the statement (lesson 9), and rustc's `dangling_pointers_from_temporaries` lint warns. Bind the `CString` to a variable. [from_raw_parts](https://doc.rust-lang.org/std/slice/fn.from_raw_parts.html) requires a pointer that is "non-null and aligned even for zero-length slices", so map `NULL` to an empty slice yourself. Unaligned reads need `ptr::read_unaligned`.
 
@@ -2310,31 +2310,31 @@ Then the questions only a human can answer, grouped by what to search the diff f
 4. Most bugs here need an unusual input. If the diff has no test with an empty input, a maximum value or a non-ASCII string, ask for one.
 5. Unsafe changes get a Miri run of tests that reach their edge cases. Only then approve.
 
-**Numbers.** Every `+ - * << pow sum` on input, counters or time: what happens at the maximum, and in release? Atomic counters wrap in every build. (lesson 2) Every `as` between numeric types: can it truncate, change sign or round? (lesson 3) Every `len() - 1`, `a - b` on usize or Duration: what if the right side is bigger? `%` on signed values: should it be `rem_euclid`? `a / b * c` on integers: should the multiplication come first? `n..0`: should it be `(0..n).rev()`? (lesson 4)
+**Numbers.** Every `+ - * << pow sum` on input, counters or time: what happens at the maximum, and in release? Atomic counters wrap in every build (lesson 2). Every `as` between numeric types: can it truncate, change sign or round (lesson 3)? Every `len() - 1`, `a - b` on usize or Duration: what if the right side is bigger? `%` on signed values: should it be `rem_euclid`? `a / b * c` on integers: should the multiplication come first? `n..0`: should it be `(0..n).rev()` (lesson 4)?
 
-**Text.** Every `&s[a..b]`, `truncate` or `find` offset, and `len()` used as a character count; `parse` on untrimmed input, `is_numeric` for ASCII formats, float parses without `is_finite`. (lesson 5)
+**Text.** Every `&s[a..b]`, `truncate` or `find` offset, and `len()` used as a character count; `parse` on untrimmed input, `is_numeric` for ASCII formats, float parses without `is_finite` (lesson 5).
 
-**Panics.** Every `unwrap`, `expect`, `[i]`, `map[k]`, `chunks`, `split_at`, `/`, `copy_from_slice`, `clamp`, indexing after `with_capacity`, and unbounded recursion: can the argument come from outside? Where does the panic go? (lessons 6 and 7)
+**Panics.** Every `unwrap`, `expect`, `[i]`, `map[k]`, `chunks`, `split_at`, `/`, `copy_from_slice`, `clamp`, indexing after `with_capacity`, and unbounded recursion: can the argument come from outside? Where does the panic go (lessons 6 and 7)?
 
-**Control flow.** Lowercase names in match patterns; `_ =>` on enums the project owns. (lesson 8)
+**Control flow.** Lowercase names in match patterns; `_ =>` on enums the project owns (lesson 8).
 
-**Locks and drops.** A `lock()` or `borrow()` inside a `match`, `if let` or `while let` header; the `edition` in Cargo.toml; a Drop that joins or flushes while still owning a sender; `process::exit` with buffered output. (lessons 9, 10 and 17)
+**Locks and drops.** A `lock()` or `borrow()` inside a `match`, `if let` or `while let` header; the `edition` in Cargo.toml; a Drop that joins or flushes while still owning a sender; `process::exit` with buffered output (lessons 9, 10 and 17).
 
-**Errors and iterators.** `let _ =`, `.ok()`, `filter_map(Result::ok)`, `unwrap_or_default`, `zip` over inputs that should match, `take_while` on a shared iterator, `filter` before `enumerate`, `chunks_exact` without `remainder`, `dedup` without sort, `collect` into a map with duplicate keys. (lessons 11 and 14)
+**Errors and iterators.** `let _ =`, `.ok()`, `filter_map(Result::ok)`, `unwrap_or_default`, `zip` over inputs that should match, `take_while` on a shared iterator, `filter` before `enumerate`, `chunks_exact` without `remainder`, `dedup` without sort, `collect` into a map with duplicate keys (lessons 11 and 14).
 
-**Ordering and hashing.** `partial_cmp(..).unwrap()` or `unwrap_or(Equal)`; `== f64::NAN`; manual `PartialEq` with derived `Hash`; derived `Ord` on fields in the wrong order; `min()` over `Option`; output built by iterating a HashMap. (lessons 15 and 16)
+**Ordering and hashing.** `partial_cmp(..).unwrap()` or `unwrap_or(Equal)`; `== f64::NAN`; manual `PartialEq` with derived `Hash`; derived `Ord` on fields in the wrong order; `min()` over `Option`; output built by iterating a HashMap (lessons 15 and 16).
 
-**Concurrency and async.** The same mutex locked twice in one function; two locks without a global order; `if` around `Condvar::wait`; un-awaited futures, dropped JoinHandles, awaits in loops; `block_on` in sync helpers; timeouts around `spawn_blocking`. (lessons 19 and 20)
+**Concurrency and async.** The same mutex locked twice in one function; two locks without a global order; `if` around `Condvar::wait`; un-awaited futures, dropped JoinHandles, awaits in loops; `block_on` in sync helpers; timeouts around `spawn_blocking` (lessons 19 and 20).
 
-**Unsafe.** A SAFETY comment per block, `set_len`, raw-pointer `&mut`, `unsafe impl Send/Sync`, `as_ptr()` on a temporary `CString`, raw slices from C pointers, and Miri. (lesson 22)
+**Unsafe.** A SAFETY comment per block, `set_len`, raw-pointer `&mut`, `unsafe impl Send/Sync`, `as_ptr()` on a temporary `CString`, raw slices from C pointers, and Miri (lesson 22).
 
-**I/O and the OS.** `read_line` without `clear` and `trim_end`; `.read(` or `.write(` whose count is ignored; `lines().flatten()`; `OpenOptions` with `create` but no `truncate`; `from_mode(644)`; `fs::write` for files that must not tear; unsorted `read_dir`. `Path::join` on outside input and `extension()` for `.tar.gz`; `.output()?` without `status.success()`; a `Child` never waited on; `println!` in a CLI that may be piped; `env::args()` for file names; `SystemTime` differences with `unwrap`, `Instant + Duration::MAX`, `as_secs() * 1000`. (lessons 12 and 13)
+**I/O and the OS.** `read_line` without `clear` and `trim_end`; `.read(` or `.write(` whose count is ignored; `lines().flatten()`; `OpenOptions` with `create` but no `truncate`; `from_mode(644)`; `fs::write` for files that must not tear; unsorted `read_dir`. `Path::join` on outside input and `extension()` for `.tar.gz`; `.output()?` without `status.success()`; a `Child` never waited on; `println!` in a CLI that may be piped; `env::args()` for file names; `SystemTime` differences with `unwrap`, `Instant + Duration::MAX`, `as_secs() * 1000` (lessons 12 and 13).
 
-**Copies.** `.clone()`, `.cloned()` or `.to_vec()` followed by mutation; `move` closures that update a captured counter; `if let Some(mut x) = self.field`; `..Default::default()` in config constructors. (lesson 18)
+**Copies.** `.clone()`, `.cloned()` or `.to_vec()` followed by mutation; `move` closures that update a captured counter; `if let Some(mut x) = self.field`; `..Default::default()` in config constructors (lesson 18).
 
-**Crates.** serde input types without `deny_unknown_fields`, or with `rename_all` plus container `default`, or `untagged`; `send().await?` without `error_for_status` and clients without a timeout; `begin()` without `commit()`; `is_match` validators without `^` and `$`; `tempdir()?.path()`. (lesson 21)
+**Crates.** serde input types without `deny_unknown_fields`, or with `rename_all` plus container `default`, or `untagged`; `send().await?` without `error_for_status` and clients without a timeout; `begin()` without `commit()`; `is_match` validators without `^` and `$`; `tempdir()?.path()` (lesson 21).
 
-**Tests.** `#[should_panic]` without `expected`; checks or side effects inside `debug_assert!`; tests that set environment variables or change directory; a suite that only passes with `--test-threads=1`; `#[tokio::test]` on a concurrency test. (lesson 23)
+**Tests.** `#[should_panic]` without `expected`; checks or side effects inside `debug_assert!`; tests that set environment variables or change directory; a suite that only passes with `--test-threads=1`; `#[tokio::test]` on a concurrency test (lesson 23).
 
 Then run the tests in the configurations where these bugs show up: `cargo test` and `cargo test --release`, a multi-threaded runtime for async concurrency tests, and `-- --test-threads=1` only as a diagnostic: if it changes the result, tests share state. For a module that matters, [cargo-mutants](https://mutants.rs/) shows which changes the tests fail to notice.
 

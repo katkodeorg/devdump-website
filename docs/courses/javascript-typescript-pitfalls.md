@@ -73,7 +73,7 @@ Loose equality `==` has its own algorithm, [IsLooselyEqual](https://tc39.es/ecma
 **Animation: Tracing [] == false through IsLooselyEqual**
 1. Simplified from the spec (BigInt and legacy browser steps left out). We evaluate [] == false: an empty array against a boolean.
 2. The types differ (object versus boolean), so == does not reduce to ===.
-3. A boolean operand is converted to a number before anything else: ToNumber(false) is 0. Recurse with [] and 0.
+3. A boolean operand is converted to a number before the object is converted: ToNumber(false) is 0. Recurse with [] and 0.
 4. Object against primitive: ToPrimitive([]). valueOf returns the array itself (not a primitive), so toString runs and gives the empty string.
 5. String against number: ToNumber("") is 0, because an empty or all-whitespace string converts to zero.
 6. Same type now, so the answer is 0 === 0: true. An empty array is truthy in an if, yet it loosely equals false.
@@ -253,7 +253,7 @@ Most decimal fractions have no exact binary form, the way 1/3 has no exact decim
 The 52 stored fraction bits plus an implicit leading 1 give 53 bits of precision. Every integer up to $2^{53}$ fits exactly; above it, the gap between neighbouring doubles is 2, then 4, and so on. The spec's note on [Number.MAX_SAFE_INTEGER](https://tc39.es/ecma262/#sec-number.max_safe_integer) gives the example directly: 9007199254740992 and 9007199254740993 evaluate to the same Number.
 
 $$
-2^{53} \le x < 2^{54} \;\Rightarrow\; \text{gap} = 2^{(53+1)-53} = 2
+2^{53} \le x < 2^{54} \;\Rightarrow\; \text{gap} = 2^{54-53} = 2
 $$
 *Each power-of-two band of doubles holds 2^52 evenly spaced values, so the spacing doubles with every band.*
 
@@ -439,7 +439,7 @@ TypeError: Reduce of empty array with no initial value
 
 Each of those lines is a pattern assistants produce:
 
-- `map(parseInt)`: map passes `(element, index, array)`, so parseInt receives the index as its *radix*. Radix 0 means "decide", radix 1 is invalid (NaN), radix 2 reads "10" as 2. MDN's [map page](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array/map) uses this exact example.
+- `map(parseInt)`: map passes `(element, index, array)`, so parseInt receives the index as its *radix*. Radix 0 means "decide", radix 1 is invalid (NaN), radix 2 reads "10" as 2. MDN's [map page](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array/map) shows the same trap with `["1", "2", "3"]`.
 - `fill([])` evaluates `[]` once and puts the same array in every slot.
 - `new Array(3)` has *holes*, not undefined values, and map skips holes.
 - `reduce` with no initial value throws on an empty array.
@@ -1160,7 +1160,7 @@ false undefined
 ```
 *Also shown: ^ and $ match only at string edges without the m flag, . skips newlines without the s flag, and RegExp.escape is missing on Node.js 22.*
 
-The spec's [RegExpBuiltinExec](https://tc39.es/ecma262/#sec-regexpbuiltinexec) reads `lastIndex` but resets it to 0 unless the g or y (sticky) flag is set, and MDN's [test page](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/RegExp/test) calls such regexes stateful. A g flag on a regex used only for yes or no checks is always a bug. `new RegExp(userText)` treats the text as a pattern, so "1+1" means "one or more 1s, then 1". [RegExp.escape](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/RegExp/escape) fixes that; MDN marks it Baseline 2025 in browsers, but the output shows it is not in Node.js 22. The [Node.js 24.0.0 release notes](https://nodejs.org/en/blog/release/v24.0.0) list it as new, so check which Node.js line a project targets before relying on it. Catastrophic backtracking (ReDoS) is covered in *JavaScript and Node.js security*.
+The spec's [RegExpBuiltinExec](https://tc39.es/ecma262/#sec-regexpbuiltinexec) ignores `lastIndex` (it starts at 0) unless the g or y (sticky) flag is set, and MDN's [test page](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/RegExp/test) calls such regexes stateful. A g flag on a regex used only for yes or no checks is always a bug. `new RegExp(userText)` treats the text as a pattern, so "1+1" means "one or more 1s, then 1". [RegExp.escape](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/RegExp/escape) fixes that; MDN marks it Baseline 2025 in browsers, but the output shows it is not in Node.js 22. The [Node.js 24.0.0 release notes](https://nodejs.org/en/blog/release/v24.0.0) list it as new, so check which Node.js line a project targets before relying on it. Catastrophic backtracking (ReDoS) is covered in *JavaScript and Node.js security*.
 
 > **key:** For strings ask: what unit does this limit count, and can a cut land inside a pair? For regexes ask: does it carry a g or y flag while being reused, which flags change ^, $ and dot, and is user text being used as a pattern or as a replacement template?
 
@@ -1252,7 +1252,7 @@ Sun Mar 09 2025 12:00:00 GMT-0400 (Eastern Daylight Time)
 
 Review rules that follow from the model: store and compare instants (UTC milliseconds or ISO strings with `Z`); keep calendar dates such as birthdays as plain `YYYY-MM-DD` strings rather than Dates; do calendar arithmetic with calendar methods, not multiples of 86,400,000; and format for a user with `Intl.DateTimeFormat` and an explicit `timeZone`. The newer [Temporal](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Temporal) API separates these concepts properly; MDN lists it as Baseline 2026 in browsers, but it is not available in Node.js 22 (`typeof Temporal` is `"undefined"` there). The [Node.js 26.0.0 release notes](https://nodejs.org/en/blog/release/v26.0.0) enable Temporal by default, and Node.js 26 became an LTS line in October 2026.
 
-> **warn:** Date tests usually pass on the author's laptop and fail in CI or production, which run in UTC or another zone. Ask for tests run with a fixed `TZ` west of UTC and across a DST change. Also check comparisons: two Dates are never `==` or `===` to each other, even for the same instant (the lesson on comparing objects explains why); compare `getTime()`.
+> **warn:** Date tests usually pass on the developer's laptop and fail in CI or production, which run in UTC or another zone. Ask for tests run with a fixed `TZ` west of UTC and across a DST change. Also check comparisons: two Dates are never `==` or `===` to each other, even for the same instant (the lesson on comparing objects explains why); compare `getTime()`.
 
 **Quiz:** A form sends `"2025-07-04"` and the server (in UTC) stores `new Date(input)`. A browser in Los Angeles shows it with `toLocaleDateString()`. What date does the user see?
 A. 7/3/2025
@@ -1546,7 +1546,7 @@ sequential ms: 511
 [ 1, 2, 3, 4, 5 ]
 parallel ms: 101
 ```
-*Real timings on this machine; the shape matters, not the exact milliseconds.*
+*Real timings from one run; the shape matters, not the exact milliseconds.*
 
 **Animation: Sequential awaits versus Promise.all, and a failing all**
 1. Sequential: each await waits for the previous request, so five independent 100 ms calls take 500 ms. Simplified model with equal latencies.
@@ -2119,7 +2119,7 @@ pbkdf2Sync returned at 73 ms
 timer due at 10 ms ran at 76 ms
 async pbkdf2 finished at 150 ms
 ```
-*Timings from this machine. While pbkdf2Sync ran, the 10 ms timer, and every other request, waited. The async version ran on libuv's thread pool and left the loop free.*
+*Timings from one run. While pbkdf2Sync ran, the 10 ms timer, and every other request, waited. The async version ran on libuv's thread pool and left the loop free.*
 
 The official guide [Don't Block the Event Loop](https://nodejs.org/en/learn/asynchronous-work/dont-block-the-event-loop) is direct: "In a server, you should not use the following synchronous APIs", listing `crypto.pbkdf2Sync`, `crypto.randomFillSync`, `zlib.inflateSync` and `zlib.deflateSync`, synchronous file system calls, and `execSync`/`spawnSync`. It warns that JSON.parse and JSON.stringify "can take surprisingly long" for large input: its 50 MB example took 0.7 s to stringify and 1.3 s to parse, and every other client waits for that long. Use the async APIs, cap request body sizes (`express.json({ limit })`), and move heavy CPU work to a worker thread. The guide's ReDoS section belongs to the course *JavaScript and Node.js security*.
 
@@ -2220,7 +2220,7 @@ try { console.log(first.name); } catch (e) { console.log((e as Error).message); 
 
 $ tsc --strict --target es2022 --module commonjs bang.ts; echo "exit code $?"
 exit code 0
-$ tsc --strict --noUncheckedIndexedAccess --noEmit bang.ts; echo "exit code $?"
+$ tsc --strict --noUncheckedIndexedAccess --noEmit --target es2022 bang.ts; echo "exit code $?"
 bang.ts(9,19): error TS18048: 'first' is possibly 'undefined'.
 exit code 2
 $ node bang.js

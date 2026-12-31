@@ -160,7 +160,7 @@ D. Use `dict.fromkeys(cfg1)`
 
 Here is a function that adds items to a shopping cart, with an empty cart as the default. The first call returns `['apple']`. The second call, for what should be a new customer, returns `['apple', 'pear']`.
 
-The [function definition rules](https://docs.python.org/3/reference/compound_stmts.html#function-definitions) are explicit: "Default parameter values are evaluated from left to right when the function definition is executed. This means that the expression is evaluated once, when the function is defined, and that the same pre-computed value is used for each call." A `def` statement is executed at import time; it builds a function object and stores the default values on it, in `__defaults__`.
+The [function definition rules](https://docs.python.org/3/reference/compound_stmts.html#function-definitions) are explicit: "Default parameter values are evaluated from left to right when the function definition is executed. This means that the expression is evaluated once, when the function is defined, and that the same pre-computed value is used for each call." A module-level `def` statement is executed at import time (a nested `def` runs each time its enclosing function does); it builds a function object and stores the default values on it, in `__defaults__`.
 
 ```
 def add_item(item, cart=[]):
@@ -523,7 +523,7 @@ D. `def f(total=total): return total`
 
 ## Lesson 5: is versus ==: identity, caches and NaN
 
-`==` asks whether two objects have equal *values* (it calls `__eq__`). `is` asks whether they are the *same object* (same identity). The [comparisons reference](https://docs.python.org/3/reference/expressions.html#is-not) defines `x is y` as true if and only if x and y are the same object. For `None`, `True`, `False` and other singletons the two agree, which is why `if x is None` is correct. For numbers and strings they do not.
+`==` asks whether two objects have equal *values* (it calls `__eq__`). `is` asks whether they are the *same object* (same identity). The [comparisons reference](https://docs.python.org/3/reference/expressions.html#is-not) defines `x is y` as true if and only if x and y are the same object. For `None` and other singletons, `is` is the right test because identity cannot be overridden, while `==` calls the class's `__eq__`, which NumPy arrays and ORM columns redefine; that is why `if x is None` is correct. For numbers and strings `is` is the wrong test.
 
 Generated code sometimes uses `is` as a "fast" equality check. It often passes tests because CPython reuses objects for some values. The [C API docs for PyLong_FromLong](https://docs.python.org/3/c-api/long.html#c.PyLong_FromLong) describe this as a CPython implementation detail: an array of preallocated int objects, so creating an int in that range returns the existing object.
 
@@ -2269,7 +2269,7 @@ closing + with: 2 | Cannot operate on a closed database.
 ```
 *The uncommitted row vanished, the with block committed but left con2 open (ResourceWarning under -X dev), and closing() plus the connection's own with does both.*
 
-**Calls with no timeout wait forever.** `subprocess.run` has `timeout=None`; new sockets have no timeout ([socket docs](https://docs.python.org/3/library/socket.html#socket.getdefaulttimeout): "When the socket module is first imported, the default is None"); and the requests docs say "By default, requests do not time out unless a timeout value is set explicitly" ([requests timeouts](https://requests.readthedocs.io/en/latest/user/advanced/#timeouts)). A request to make a timeout required was declined ([requests issue 3070](https://github.com/psf/requests/issues/3070)), so every call needs one. Those timeouts apply per connect or read, not to the whole call, so a total deadline still needs a monotonic clock (lesson 16).
+**Calls with no timeout wait forever.** `subprocess.run` has `timeout=None`; new sockets have no timeout ([socket docs](https://docs.python.org/3/library/socket.html#socket.getdefaulttimeout): "When the socket module is first imported, the default is None"); and the requests docs say "By default, requests do not time out unless a timeout value is set explicitly" ([requests timeouts](https://requests.readthedocs.io/en/latest/user/advanced/#timeouts)). A request to make a timeout required was closed without a change ([requests issue 3070](https://github.com/psf/requests/issues/3070)), so every call needs one. Those timeouts apply per connect or read, not to the whole call, so a total deadline still needs a monotonic clock (lesson 16).
 
 **subprocess hides failures by default.** The [subprocess docs](https://docs.python.org/3/library/subprocess.html) raise CalledProcessError for a non-zero exit only "If check is true", and check defaults to False. With `shell=True` and a list on POSIX, "the first item specifies the command string, and any additional items will be treated as additional arguments to the shell itself". And `Popen.wait()` "will deadlock when using stdout=PIPE" once the child fills the pipe; use `communicate()`.
 
@@ -2420,7 +2420,7 @@ None
 None
 -0.0 hours
 ```
-*On a New York machine, utcnow().timestamp() is 5 hours off. On a UTC server (most CI) the bug is invisible: the difference is 0.*
+*On a New York machine, utcnow().timestamp() is 5 hours off (4 in summer). On a UTC server (most CI) the bug is invisible: the difference is 0.*
 
 Mixing the two kinds fails in different ways. Ordering a naive against an aware datetime raises TypeError, and "naive and aware datetime objects are never equal", so `==` silently returns False. A cache-expiry check written with `datetime.now()` against a timestamp parsed with `+00:00` either crashes or never matches.
 
@@ -2584,7 +2584,7 @@ Why only sometimes? CPython asks a running thread to drop the GIL every *switch 
 3. A resumes with its stale local copy and writes 101. Two deposits happened; the balance went up by one.
 4. With a Lock around read, check and write, B blocks until A has written. The sequence becomes one critical section.
 
-Even `self.value += 1`, which looks like one operation, compiles to several bytecodes: load the attribute, add, store the attribute. Whether a switch can land between them is a detail of the current interpreter, not a guarantee.
+Even `self.value += 1`, which looks like one operation, compiles to several bytecodes: load the attribute, add, store the attribute. Whether a switch can land between them is a detail of the current interpreter, not a guarantee. On the default build a bare `+=` loop rarely shows the race in a test, which is why a passing test proves nothing; on the free-threaded build the same loop can lose updates.
 
 ```
 import dis
@@ -2642,7 +2642,7 @@ expected 800000 got 800000
 ```
 *With threading.Lock held across the whole read-check-write, every run is exact.*
 
-The GIL is also becoming optional. [PEP 703](https://peps.python.org/pep-0703/) added a free-threaded build (3.13, experimental), and [PEP 779](https://peps.python.org/pep-0779/) made it officially supported, though still optional, in 3.14. The [free-threading HOWTO](https://docs.python.org/3/howto/free-threading-python.html) says built-in types like dict, list and set use internal locks to behave similarly to the GIL, and still recommends `threading.Lock` over relying on them. Code that was only safe by accident gets more chances to fail there. (This machine has the default build only, so the free-threaded build was not run here.)
+The GIL is also becoming optional. [PEP 703](https://peps.python.org/pep-0703/) added a free-threaded build (3.13, experimental), and [PEP 779](https://peps.python.org/pep-0779/) made it officially supported, though still optional, in 3.14. The [free-threading HOWTO](https://docs.python.org/3/howto/free-threading-python.html) says built-in types like dict, list and set use internal locks to behave similarly to the GIL, and still recommends `threading.Lock` over relying on them. Code that was only safe by accident gets more chances to fail there. (Only the default build was run for this lesson; the free-threaded build is not shown.)
 
 A one-character bug: `Thread(target=work())` calls `work` immediately, in the calling thread, and passes its return value (usually None) as the target. The [Thread docs](https://docs.python.org/3/library/threading.html#threading.Thread) say target "Defaults to None, meaning nothing is called", so the thread starts, does nothing and exits without an error. The same slip appears as `Timer(5, f())`, `executor.submit(f())` and `asyncio.to_thread(f())`.
 
@@ -2680,10 +2680,10 @@ D. `results.append(item)` on a shared list
 **Quiz:** A test runs the deposit code once and gets the right total. What does that show?
 A. That the code is thread-safe
 B. That the GIL prevents the race
-C. Very little: lost updates depend on when switches happen, and in our runs two of three were correct
+C. Very little: lost updates depend on when switches happen, and in the lesson's runs two of three were correct
 D. That the switch interval is too long to matter
 
-*Answer:* C. Very little: lost updates depend on when switches happen, and in our runs two of three were correct. The race is timing-dependent. Correct results in some runs are expected. Reason about which steps must be atomic instead of trusting a passing run.
+*Answer:* C. Very little: lost updates depend on when switches happen, and in the lesson's runs two of three were correct. The race is timing-dependent. Correct results in some runs are expected. Reason about which steps must be atomic instead of trusting a passing run.
 
 ## Lesson 18: Processes: start methods, pickling and the main guard
 
@@ -2906,7 +2906,7 @@ awaiting:  0.20 s
 ```
 *Debug mode names each task that held the loop for about 0.2 s. Output shortened as marked.*
 
-Fixes: use the async version of the library (an async HTTP client, `asyncio.sleep`), or move blocking work to a thread with [`asyncio.to_thread`](https://docs.python.org/3/library/asyncio-task.html#asyncio.to_thread) or to a process pool for CPU-bound work. With the GIL only one thread runs Python bytecode at a time, so `to_thread` keeps the loop responsive but does not make CPU-bound pure-Python code faster.
+Fixes: use the async version of the library (an async HTTP client such as `httpx.AsyncClient` or `aiohttp`, `asyncio.sleep`), or move blocking work to a thread with [`asyncio.to_thread`](https://docs.python.org/3/library/asyncio-task.html#asyncio.to_thread) or to a process pool for CPU-bound work. With the GIL only one thread runs Python bytecode at a time, so `to_thread` keeps the loop responsive but does not make CPU-bound pure-Python code faster.
 
 > **warn:** `loop = asyncio.get_event_loop()` at module level or in synchronous code is still common in generated examples. Since 3.14 it raises RuntimeError when there is no current event loop ([event loop docs](https://docs.python.org/3/library/asyncio-eventloop.html#asyncio.get_event_loop)); 3.12 and 3.13 only warned. Use `asyncio.run(main())`, and `asyncio.get_running_loop()` inside coroutines (lesson 22 has the version table).
 
@@ -3234,7 +3234,7 @@ except A, B: (PEP 758)    Error Error Error ok    ok
 t'...' (PEP 750)          Error Error Error ok    ok    
 lazy import (PEP 810)     Error Error Error Error ok
 ```
-*Real compile results from CPython 3.11 to 3.15 on this machine. A SyntaxError fails the whole module at import, not just the function that uses it.*
+*Real compile results from CPython 3.11 to 3.15. A SyntaxError fails the whole module at import, not just the function that uses it.*
 
 **Animation: What appeared and what broke, 3.11 to 3.15**
 1. Top row: syntax and APIs added in each release. Bottom row: removals and behaviour changes. A model's training data mixes all of these versions.
@@ -3437,7 +3437,7 @@ TypeError: missing a required argument: 'timeout'
 3. create_autospec copies the real class's attributes and signatures. fetch_json does not exist, so the call fails in the test, where it should.
 4. Signatures are checked too: c.fetch(url) without timeout raises TypeError against the spec, but succeeds against a plain Mock.
 
-**Assertion typos.** A misspelled assertion method is just another auto-created attribute: it returns a Mock and checks nothing. The mock docs say that by default "accessing any attribute whose name starts with assert, assret, asert, aseert or assrt will raise an AttributeError" (since 3.5), and 3.12 also rejects common names without the `assert_` prefix, such as `called_once_with` ([cpython issue 100690](https://github.com/python/cpython/issues/100690)). Names outside those lists still pass silently, and `assert m.save.called` passes for any call with any arguments.
+**Assertion typos.** A misspelled assertion method is just another auto-created attribute: it returns a Mock and checks nothing. The mock docs say that by default "accessing any attribute whose name starts with assert, assret, asert, aseert or assrt will raise an AttributeError", and 3.12 also rejects common names without the `assert_` prefix, such as `called_once_with` ([cpython issue 100690](https://github.com/python/cpython/issues/100690)). Names outside those lists still pass silently, and `assert m.save.called` passes for any call with any arguments.
 
 This is old: a 2015 Yelp engineering post ([assert_called_once: Threat or Menace](https://engineeringblog.yelp.com/2015/02/assert_called_once-threat-or-menace.html)) shows a test calling `assert_called_once()`, which mock did not have then, and passing whatever the code did.
 
@@ -3735,7 +3735,7 @@ $ ruff check --select B,F,E722,W605,ISC,RUF,PLW,PLE,YTT,PGH,PT,DTZ,ASYNC,S101,S1
 Found 24 errors.
 [*] 3 fixable with `--fix` (3 unsafe fixes available with `--fix --unsafe-fixes`).
 ```
-*One Ruff selection that covers many of the static checks in this course, run over the folder of lint examples from earlier lessons, with --statistics for a count per rule. Pair it with python -X dev -W error -bb in CI on the oldest and newest supported Python.*
+*One Ruff selection that covers many of the static checks in this course, run over the lint examples from earlier lessons plus two more files, with --statistics for a count per rule. Pair it with python -X dev -W error -bb in CI on the oldest and newest supported Python.*
 
 > **tip:** Security bug classes are reviewed in other courses: eval, pickle and yaml.load in *Secure code review: spot the bug in Python, Go, JS, C and Rust*, and injection in *Injection: when data becomes code*. The language-independent habits (invented APIs, swallowed errors, tests that test nothing) are in *Reviewing AI-generated code: the bugs that look right*.
 

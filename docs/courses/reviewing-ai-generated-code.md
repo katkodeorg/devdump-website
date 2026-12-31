@@ -583,7 +583,7 @@ fmt.Printf("user=%+v err=%v\n", u, err)
 
 **Predict:** A generated nightly backup runs `subprocess.run("pg_dump shop | gzip > shop.sql.gz", shell=True)` and logs "backup ok" unless an exception is raised. Tonight the database is unreachable. What does `run` return, and what is in the file?
 
-*Answer:* It returns a `CompletedProcess` with `returncode` 0, no exception is raised, and the log says "backup ok". The file holds 20 bytes: gzip's header around empty input. Run on this machine with PostgreSQL stopped:
+*Answer:* It returns a `CompletedProcess` with `returncode` 0, no exception is raised, and the log says "backup ok". The file holds 20 bytes: gzip's header around empty input. Run with PostgreSQL stopped:
 
 ```
 pg_dump: error: connection to server on socket "/tmp/.s.PGSQL.5432" failed: No such file or directory
@@ -1015,7 +1015,7 @@ $ python3 -c 'from decimal import Decimal; print(Decimal(1.005))'
 
 *Answer:* The loop prints `0.9999999999999999`, as does the same loop in Node 22. Each `+=` rounds, and the ten small errors add up. The built-in `sum()` changed in Python 3.12: per its [documentation](https://docs.python.org/3/library/functions.html#sum), "Summation of floats switched to an algorithm that gives higher accuracy and better commutativity on most builds" (a compensated summation that carries the lost low bits along). So the *same* expression gives different answers on Python 3.11 and 3.12, and a test that passes on one can fail on the other. `math.fsum` has always tracked the lost digits.
 
-Large integers are the other float trap, and they hit JSON in particular. A JavaScript `number` represents every integer exactly only up to $2^{53} - 1$ = 9007199254740991, [`Number.MAX_SAFE_INTEGER`](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Number/MAX_SAFE_INTEGER). Beyond it, consecutive integers collapse together. 64-bit database ids and some snowflake-style ids exceed it. The JSON standard, [RFC 8259](https://www.rfc-editor.org/rfc/rfc8259), sets the same limit for every language: integers in the range `[-(2**53)+1, (2**53)-1]` are the ones it calls interoperable.
+Large integers are the other float trap, and they hit JSON in particular. A JavaScript `number` represents every integer exactly only up to $2^{53} - 1$ = 9007199254740991, [`Number.MAX_SAFE_INTEGER`](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Number/MAX_SAFE_INTEGER). Beyond it, consecutive integers collapse together. 64-bit database ids and some snowflake-style ids exceed it. The JSON standard, [RFC 8259](https://www.rfc-editor.org/rfc/rfc8259), sets no limit, but it calls only integers in the range `[-(2**53)+1, (2**53)-1]` interoperable, because so many parsers use doubles.
 
 ```
 $ node -e 'console.log(JSON.parse("{\"id\": 9007199254740993}").id)'
@@ -1147,7 +1147,7 @@ B. `long ms = (long) (30 * 24 * 60 * 60 * 1000);`
 C. `int ms = 30 * 24 * 60 * 60 * 1000L;`
 D. `long ms = 30L * 24 * 60 * 60 * 1000;`
 
-*Answer:* D. `long ms = 30L * 24 * 60 * 60 * 1000;`. Making the first operand long makes every multiplication long. Casting the finished int product to long (option 2) widens a value that has already wrapped. Option 3 computes a long and then fails to compile, because a long cannot be assigned to an int without a cast.
+*Answer:* D. `long ms = 30L * 24 * 60 * 60 * 1000;`. Making the first operand long makes every multiplication long. Casting the finished int product to long (option B) widens a value that has already wrapped. Option C computes a long and then fails to compile, because a long cannot be assigned to an int without a cast.
 
 ## Lesson 11: Dates, time zones and the clock that jumps
 
@@ -1218,7 +1218,7 @@ for name in ("time", "monotonic", "perf_counter"):
 ```
 *Use an adjustable clock for timestamps people read, a monotonic clock for timeouts, rate limits and measurements.*
 
-**A real clock step.** On 1 January 2017 a leap second was added at midnight UTC, and Cloudflare's DNS resolver started failing for some customers. The [postmortem](https://blog.cloudflare.com/how-and-why-the-leap-second-affected-cloudflare-dns/) names the root cause as "the belief that time cannot go backwards": code assumed the difference between two `time.Now()` readings would be at worst zero. Across the leap second it was negative, the value was fed to Go's `rand.Int63n`, and "rand.Int63n promptly panics if its argument is negative". Go 1.9 then changed the standard library: "The time package now transparently tracks monotonic time in each Time value, making computing durations between two Time values a safe operation in the presence of wall clock adjustments" ([release notes](https://go.dev/doc/go1.9)). Calendar arithmetic (leap days, month ends, week years) is the next lesson.
+**A real clock step.** On 1 January 2017 a leap second was added at midnight UTC, and Cloudflare's DNS software, RRDNS, started failing for some customers. The [postmortem](https://blog.cloudflare.com/how-and-why-the-leap-second-affected-cloudflare-dns/) names the root cause as "the belief that time cannot go backwards": code assumed the difference between two `time.Now()` readings would be at worst zero. Across the leap second it was negative, the value was fed to Go's `rand.Int63n`, and "rand.Int63n promptly panics if its argument is negative". Go 1.9 then changed the standard library: "The time package now transparently tracks monotonic time in each Time value, making computing durations between two Time values a safe operation in the presence of wall clock adjustments" ([release notes](https://go.dev/doc/go1.9)). Calendar arithmetic (leap days, month ends, week years) is the next lesson.
 
 > **key:** Store and compute instants in UTC; convert to a zone only to display or to do calendar arithmetic on purpose. Measure durations with a monotonic clock. Treat any naive datetime, any date string without an offset and any `Date(y, m, d)` in a diff as a question.
 
@@ -1450,7 +1450,7 @@ A generated fix often adds anchors, `^[0-9]+$`, and that is still wrong in Pytho
 **Animation: Where $ may match in admin plus a newline**
 1. A user name with a trailing newline, as it might arrive from a form or a line read from a file. Six characters; NL is the newline.
 2. ^[a-z]+ consumes a, d, m, i, n. Matching now stands at position 5, just before the newline.
-3. Python's $ matches at the end of the string or just before a newline at the end. Position 5 qualifies, so ^[a-z]+$ accepts the name with its newline.
+3. Python's `$` matches at the end of the string or just before a newline at the end. Position 5 qualifies, so `^[a-z]+$` accepts the name with its newline.
 4. fullmatch, or the end-of-string anchor added in Python 3.14, demands position 6. The newline is not in [a-z], so both reject it.
 
 ```
@@ -1516,7 +1516,7 @@ B. `re.match(r"^\d+$", s)`
 C. `s.isdigit()`
 D. `re.fullmatch(r"[0-9]+", s)`
 
-*Answer:* D. `re.fullmatch(r"[0-9]+", s)`. fullmatch requires the whole string, so the newline and the letters fail, and [0-9] lists only ASCII digits. Option 1 accepts all three bad inputs: it matches a prefix, and `\d` includes Unicode digits. Option 2 accepts the trailing newline and the Arabic-Indic digits. isdigit() is true for Unicode digits too.
+*Answer:* D. `re.fullmatch(r"[0-9]+", s)`. fullmatch requires the whole string, so the newline and the letters fail, and [0-9] lists only ASCII digits. Option A accepts all three bad inputs: it matches a prefix, and `\d` includes Unicode digits. Option B accepts the trailing newline and the Arabic-Indic digits. isdigit() is true for Unicode digits too.
 
 ## Lesson 15: Mutation, aliasing and ordering in collections
 
@@ -1597,7 +1597,7 @@ B. `return [u for u in users if u["active"]]`
 C. `for i in range(len(users)): if not users[i]["active"]: del users[i]`
 D. `users.sort(key=lambda u: u["active"]); return users`
 
-*Answer:* B. `return [u for u in users if u["active"]]`. The comprehension builds a new list and does not mutate the argument. Option 1 is correct but still mutates the caller's list. Option 3 skips items the same way and then raises IndexError as the list shrinks. Option 4 reorders and removes nothing.
+*Answer:* B. `return [u for u in users if u["active"]]`. The comprehension builds a new list and does not mutate the argument. Option A is correct but still mutates the caller's list. Option C skips items the same way and then raises IndexError as the list shrinks. Option D reorders and removes nothing.
 
 ## Lesson 16: Equality, identity, hashing and comparators
 
@@ -1696,7 +1696,7 @@ System.out.println((a == b) + " " + (c == d) + " " + c.equals(d));
 ```
 *Python 3.15 and OpenJDK 27. In Java, == on boxed Integers compares references; it happens to work for small values only.*
 
-The last line is **boxed identity**. `Integer` is an object, and `==` on objects compares references. The [Java Language Specification, 5.1.7](https://docs.oracle.com/javase/specs/jls/se27/html/jls-5.html#jls-5.1.7) guarantees that boxing an integer "in the range -128 to 127 inclusive" yields the same object each time, so `==` works in every test with small ids and fails at 128. Use `equals` or compare unboxed `int` values. Python's `is` on numbers and strings is the same trap; *Python pitfalls from the inside* shows it.
+The last line is **boxed identity**. `Integer` is an object, and `==` on objects compares references. The [Java Language Specification, 5.1.7](https://docs.oracle.com/javase/specs/jls/se27/html/jls-5.html#jls-5.1.7) guarantees that boxing an integer "in the range -128 to 127 inclusive" yields the same object each time, so `==` works in every test with small ids and fails at 128 with default settings. Use `equals` or compare unboxed `int` values. Python's `is` on numbers and strings is the same trap; *Python pitfalls from the inside* shows it.
 
 > **warn:** Flag comparators that return a boolean or subtract fixed-width integers; arrays or objects used as Set or Map keys in JavaScript; `__eq__` without `__hash__` and `equals` without `hashCode`; mutable fields in keys; `==` on boxed numbers in Java and `is` on values in Python; and `indexOf` where NaN can occur.
 
@@ -1706,7 +1706,7 @@ B. `(a, b) => a < b ? -1 : a > b ? 1 : 0`
 C. `(a, b) => (a > b ? 1 : 0)`
 D. `(a, b) => String(a).localeCompare(String(b))`
 
-*Answer:* B. `(a, b) => a < b ? -1 : a > b ? 1 : 0`. It returns negative, positive or zero and is anti-symmetric. Options 1 and 3 never return a negative value, so V8 leaves arrays unsorted. Option 4 is well-formed but compares the numbers as text, so 10 sorts before 9. `a - b` also works for finite JavaScript numbers; it is fixed-width integer languages where subtraction overflows.
+*Answer:* B. `(a, b) => a < b ? -1 : a > b ? 1 : 0`. It returns negative, positive or zero and is anti-symmetric. Options A and C never return a negative value, so V8 leaves arrays unsorted. Option D is well-formed but compares the numbers as text, so 10 sorts before 9. `a - b` also works for finite JavaScript numbers; it is fixed-width integer languages where subtraction overflows.
 
 ## Lesson 17: Closures and late binding: capturing the variable, not the value
 
@@ -1795,7 +1795,7 @@ $ npx eslint@9 --no-config-lookup --rule '{"no-loop-func": "error"}' handlers.mj
 
 The generator case is in [PEP 289](https://peps.python.org/pep-0289/): "Only the outermost for-expression is evaluated immediately, the other expressions are deferred until the generator is run." The filter `x in allowed` runs late and sees the new set. Python's mutable default argument (a default list created once and shared across calls) is the mirror image, evaluated too *early*; *Python pitfalls from the inside* covers it.
 
-The tools: Ruff's [B023](https://docs.astral.sh/ruff/rules/function-uses-loop-variable/) and ESLint's [no-loop-func](https://eslint.org/docs/latest/rules/no-loop-func) flag closures over loop variables. Go's `go vet` has a [loopclosure](https://pkg.go.dev/golang.org/x/tools/go/analysis/passes/loopclosure) pass, but it "reports references only in the last statement" of a loop body that starts a goroutine or defers, so it said nothing about `&az` above. For Go, the review check is the `go` line in go.mod, plus any code copied from a newer module into an older one.
+The tools: Ruff's [B023](https://docs.astral.sh/ruff/rules/function-uses-loop-variable/) and ESLint's [no-loop-func](https://eslint.org/docs/latest/rules/no-loop-func) flag closures over loop variables. Go's `go vet` has a [loopclosure](https://pkg.go.dev/golang.org/x/tools/go/analysis/passes/loopclosure) pass, but it only checks closures started by `go` or `defer`, and "reports references only in the last statement" of the loop body. Taking an address with `&az` is not a closure, so it said nothing. For Go, the review check is the `go` line in go.mod, plus any code copied from a newer module into an older one.
 
 > **key:** A function or pointer created inside a loop sees the loop variable, not a snapshot. Ask what value it will read *when it runs*. In Go, check the `go` version in go.mod before trusting per-iteration semantics; in JavaScript, `let` not `var`; in Python, bind with a default argument or `functools.partial`.
 
@@ -1805,7 +1805,7 @@ B. Per-iteration, because the 1.24 compiler is used
 C. It fails to compile under 1.24
 D. Per-iteration only when built with -race
 
-*Answer:* A. Per-loop: one shared v, because the module declares go 1.21. The Go team made the change per module: the new semantics apply only to packages in modules whose go.mod says go 1.22 or later. Our run with toolchain 1.24.2 and go 1.21 printed c.example three times. Raising the go line changes the meaning of existing loops, which is the intended fix.
+*Answer:* A. Per-loop: one shared v, because the module declares go 1.21. The Go team made the change per module: the new semantics apply only to packages in modules whose go.mod says go 1.22 or later. A run with toolchain 1.24.2 and go 1.21 printed c.example three times. Raising the go line changes the meaning of existing loops, which is the intended fix.
 
 ## Lesson 18: Shared state: check-then-act and lost updates
 
@@ -1829,7 +1829,7 @@ console.log(results.map((r) => r.status), "balance =", db.balance);
 // Node 22 output:
 // [ 'fulfilled', 'fulfilled' ] balance = 20
 ```
-*Two withdrawals of 80 from a balance of 100 both succeed, and the balance shows 20. 160 left; 80 was recorded.*
+*Two withdrawals of 80 from a balance of 100 both succeed, and the balance shows 20. 160 was paid out; the balance records only 80.*
 
 **Predict:** Where exactly can the second withdraw run in between the first one's read and write?
 
@@ -2001,7 +2001,7 @@ def dedupe_fixed(ids):
 # n=20,000  list:   1819.1 ms   set:  1.14 ms
 # n=40,000  list:   7424.8 ms   set:  1.78 ms
 ```
-*Measured on a laptop busy with other work, so absolute times are inflated. The ratios are the point: 4x the input, 16x the time for the list.*
+*Measured under heavy background load, so absolute times are inflated. The ratios are the point: 4x the input, 16x the time for the list.*
 
 The [Python time complexity page](https://docs.python.org/3.15/library/time-complexity.html) gives the costs: `x in list` is O(n), so a loop that does it n times is O(n²) (quadratic: double the input, four times the work). `x in set` is O(1) on average, because a set finds the bucket by hash; the same page notes the worst case is O(n) when every key collides. Two more list operations hide the same cost: `insert(0, x)` and `pop(0)` shift every element (use `collections.deque`), and building a string with `+=` in a loop: "building a string by concatenating many pieces in a loop is quadratic in the total length" (use `"".join`).
 
@@ -2150,7 +2150,7 @@ B. `perms & FLAG_ADMIN != 0`
 C. `perms & (FLAG_ADMIN != 0)`
 D. `!perms & FLAG_ADMIN`
 
-*Answer:* A. `(perms & FLAG_ADMIN) != 0`. Parentheses force the bitwise AND first in every language. Option 2 is parsed as perms & (FLAG_ADMIN != 0), which is perms & 1 in C and JavaScript: it tests the lowest bit, not the admin bit. Option 4 applies ! (or not) to perms first.
+*Answer:* A. `(perms & FLAG_ADMIN) != 0`. Parentheses force the bitwise AND first in every language. Option B is parsed as perms & (FLAG_ADMIN != 0), which is perms & 1 in C and JavaScript: it tests the lowest bit, not the admin bit. Option D applies ! (or not) to perms first.
 
 ## Lesson 22: Tests that pass while the code is wrong
 
@@ -2212,7 +2212,7 @@ The reviewer's tests are two lines each: `assertEqual(apply_discount(100), 90.0)
 3. The second column is the bug the generated code actually had. Only tests written from the spec at the boundary value 100 fail on it.
 4. The spec boundary test kills all four mutants; the mail test adds a check on behaviour the boundary test cannot see. Two short tests beat four long ones.
 
-Python's `unittest.mock` does catch one family of mock mistakes. The [Mock documentation](https://docs.python.org/3/library/unittest.mock.html#unittest.mock.Mock) says that accessing an attribute whose name starts with `assert`, `assret`, `asert`, `aseert` or `assrt` raises `AttributeError`, so a misspelled `assert_called_once_wiht` fails loudly. In the [CPython source](https://github.com/python/cpython/blob/main/Lib/unittest/mock.py) a deny list extends this to assertion names missing their `assert_` prefix, such as `called_once_with`; on Python 3.15 that also raised `AttributeError` in our run. Nothing catches `assert mailer.send`, because reading a Mock attribute is legal and always truthy.
+Python's `unittest.mock` does catch one family of mock mistakes. The [Mock documentation](https://docs.python.org/3/library/unittest.mock.html#unittest.mock.Mock) says that accessing an attribute whose name starts with `assert`, `assret`, `asert`, `aseert` or `assrt` raises `AttributeError`, so a misspelled `assert_called_once_wiht` fails loudly. In the [CPython source](https://github.com/python/cpython/blob/main/Lib/unittest/mock.py) a deny list extends this to assertion names missing their `assert_` prefix, such as `called_once_with`; on Python 3.15 that also raised `AttributeError` in a test run. Nothing catches `assert mailer.send`, because reading a Mock attribute is legal and always truthy.
 
 Other signs of a hollow test: no assertion at all (it passes if nothing raises), an assertion only on a count or a type, mocking the very function under test, catching the exception the test should expect, and snapshots regenerated from the current (buggy) output. How to write the test that proves a fix is covered in *CI pipelines and test suites: from red checks to reliable tests*.
 
@@ -2367,7 +2367,7 @@ cargo clippy                            # unused_io_amount fails the build on a 
 # Checks named from docs only, not run here: SpotBugs RV_RETURN_VALUE_IGNORED_BAD_PRACTICE (6);
 # Error Prone MisusedWeekYear, MisusedDayOfYear (12), StringSplitter, StringCaseLocaleUsage (14)
 ```
-*What each tool did and did not catch in our runs. A silent tool is not a clean bill of health.*
+*What each tool did and did not catch in these runs. A silent tool is not a clean bill of health.*
 
 Two observations from running these. First, the tools disagree on what they see: `go vet` and `javac -Xlint:all` said nothing about the integer bugs in lesson 10, and `tsc --strict` passed the cast in lesson 7. Static tools check the code as written; they cannot know the requirement. Second, the runtime tools only see paths that run: the race detector found the race because the program actually ran the increments concurrently, and the async forEach bug surfaced only because one save failed. That is why passes 1, 2 and 7 come first and last.
 

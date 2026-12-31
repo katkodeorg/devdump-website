@@ -39,7 +39,7 @@ System.out.println(sameUser(4242, 4242));
 ```
 *The same method, the same kind of input, two different answers. Nothing warns at compile time.*
 
-To see why, separate Java's two families of types. A **primitive** type (`int`, `long`, `double`, `boolean` and four more) holds the value itself. A **reference** type (any class, such as `Integer` or `String`) holds a *reference*, a pointer-like handle to an object on the heap. The Java Language Specification ([JLS, section 15.21.3](https://docs.oracle.com/javase/specs/jls/se27/html/jls-15.html#jls-15.21.3)) says that when both operands of `==` are references, the result is true only if they "both refer to the same object or array". It compares *identity*, not contents.
+To see why, separate Java's two families of types. A **primitive** type (`int`, `long`, `double`, `boolean` and four more) holds the value itself. A **reference** type (any class, such as `Integer` or `String`) holds a *reference*, a pointer-like handle to an object on the heap. The Java Language Specification (JLS), in [section 15.21.3](https://docs.oracle.com/javase/specs/jls/se27/html/jls-15.html#jls-15.21.3), says that when both operands of `==` are references, the result is true only if they "both refer to the same object or array". It compares *identity*, not contents.
 
 Passing the `int` 42 where an `Integer` is expected is **boxing**: the compiler wraps the primitive in a wrapper object. The bytecode, disassembled with `javap -c` (the JDK's class-file disassembler), shows how: javac turns every boxing into a call to `Integer.valueOf`, and `a == b` into `if_acmpne`, an instruction that compares two references.
 
@@ -84,6 +84,7 @@ The [JLS, section 3.10.5](https://docs.oracle.com/javase/specs/jls/se27/html/jls
 > **warn:** `==` on wrappers and strings passes exactly the tests that generated code tends to come with: small numbers and string literals. Review every `==` or `!=` whose operands are `Integer`, `Long`, `Short`, `Character`, `String` or any other class, and ask whether identity is really what is meant.
 
 The fixes are short:
+
 - Compare contents with `a.equals(b)`, or `Objects.equals(a, b)` when either side may be null.
 - Use a primitive (`int`, `long`) when null is not a meaningful value: then `==` compares values.
 - Enums are the safe exception. Each enum constant exists once, and the [JLS, section 8.9.1](https://docs.oracle.com/javase/specs/jls/se27/html/jls-8.html#jls-8.9.1) says `==` may be used in place of `equals` when one side is known to be an enum constant.
@@ -296,7 +297,7 @@ System.out.println(k1);
 
 Records have two more gaps. A record is shallowly immutable: its fields are final, but a `List` component can still be changed through the reference the caller kept, which changes the record's `hashCode` while it sits in a set. Copy in a compact constructor with `List.copyOf`. And the [Record.hashCode Javadoc](https://docs.oracle.com/en/java/javase/27/docs/api/java.base/java/lang/Record.html#hashCode%28%29) says the precise algorithm "is unspecified and is subject to change", so record and enum hash codes do not belong in anything persisted, such as a shard or partition number.
 
-Hand-written classes have the classic **overload** mistake: `public boolean equals(Point p)` declares a new method instead of overriding `equals(Object)`, and `HashSet` never calls it. An `@Override` annotation turns that into a compile error; Error Prone's `MissingOverride` flags its absence. For JPA entities and Lombok's generated `equals`, see lesson 22.
+Hand-written classes have the classic **overload** mistake: `public boolean equals(Point p)` declares a new method instead of overriding `equals(Object)`, and `HashSet` never calls it. An `@Override` annotation turns that into a compile error, and Error Prone's `NonOverridingEquals` flags the overload. For JPA entities and Lombok's generated `equals`, see lesson 22.
 
 ```
 record Order(String id, List<String> items) {}
@@ -452,7 +453,7 @@ catch (ArithmeticException e) { System.out.println(e); }
 ```
 *The true value 2,592,000,000 is above Integer.MAX_VALUE (2,147,483,647), so it wraps by 2^32 to -1,702,967,296.*
 
-The [JLS, section 15.17.1](https://docs.oracle.com/javase/specs/jls/se27/html/jls-15.html#jls-15.17.1) defines the wrap precisely: "If an integer multiplication overflows, then the result is the low-order bits of the mathematical product as represented in some sufficiently large two's-complement format." **Two's complement** is the encoding where the top bit has weight $-2^{31}$, so dropping bits beyond 32 is the same as subtracting multiples of $2^{32}$. Unlike C, this is fully defined behavior; it is simply wrong for the program. The `Math.*Exact` methods (`addExact`, `multiplyExact`, `toIntExact`) throw instead of wrapping.
+The [JLS, section 15.17.1](https://docs.oracle.com/javase/specs/jls/se27/html/jls-15.html#jls-15.17.1) defines the wrap precisely: "If an integer multiplication overflows, then the result is the low-order bits of the mathematical product as represented in some sufficiently large two's-complement format." **Two's complement** is the encoding where the top bit has weight $-2^{31}$, so dropping bits beyond 32 is the same as subtracting multiples of $2^{32}$. Unlike signed overflow in C, this is fully defined behavior; it is simply wrong for the program. The `Math.*Exact` methods (`addExact`, `multiplyExact`, `toIntExact`) throw instead of wrapping.
 
 **Animation: TTL in milliseconds: long math vs int math**
 1. One day is 86,400,000 ms. Up to 24 days the int result and the long result are the same line.
@@ -461,6 +462,7 @@ The [JLS, section 15.17.1](https://docs.oracle.com/javase/specs/jls/se27/html/jl
 4. Around 50 days the int value climbs back through zero and becomes positive but wrong, so a sign check would not catch every case.
 
 Three more integer rules that generated code gets wrong:
+
 - **Math.abs can be negative.** The [Math.abs Javadoc](https://docs.oracle.com/en/java/javase/27/docs/api/java.base/java/lang/Math.html#abs%28int%29) says that for `Integer.MIN_VALUE` "the result is that same value, which is negative", because +2147483648 does not fit. A string's `hashCode` can be `MIN_VALUE`.
 - **% keeps the sign of the dividend.** The [JLS, section 15.17.3](https://docs.oracle.com/javase/specs/jls/se27/html/jls-15.html#jls-15.17.3): "the result of the remainder operation can be negative only if the dividend is negative". So `hash % n` can be a negative array index. `Math.floorMod` returns a result with the sign of the divisor.
 - **Shift distances are masked.** For an `int`, the [JLS, section 15.19](https://docs.oracle.com/javase/specs/jls/se27/html/jls-15.html#jls-15.19) uses only "the five lowest-order bits" of the distance, so `1 << 32` is `1 << 0`.
@@ -492,7 +494,7 @@ System.out.println((lo + hi) / 2 + " " + (lo + (hi - lo) / 2) + " " + ((lo + hi)
 
 The compound assignments compile without a cast because the [JLS, section 15.26.2](https://docs.oracle.com/javase/specs/jls/se27/html/jls-15.html#jls-15.26.2) defines `E1 op= E2` as `E1 = (T) ((E1) op (E2))`: a hidden narrowing cast to the type of the left side. `total = total + 2.9` would be a compile error; `total += 2.9` silently drops the fraction. Integer division also truncates toward zero, so `-7 / 2` is -3, not -4.
 
-javac can flag some of this. With `-Xlint:lossy-conversions` (in the javac manual since JDK 20, and part of `-Xlint:all`; the [javac manual](https://docs.oracle.com/en/java/javase/27/docs/specs/man/javac.html) describes it as warning "about possible lossy conversions in compound assignment and bit shift operations") OpenJDK 27 prints:
+javac can flag some of this. With `-Xlint:lossy-conversions` (in the javac manual since JDK 20, and part of `-Xlint:all`; `javac --help-lint` describes it as warning "about possible lossy conversions in compound assignment and bit shift operations") OpenJDK 27 prints:
 
 ```
 $ javac -Xlint:all Ints.java
@@ -610,6 +612,7 @@ System.out.println(lo + (hi - lo) / 2);
 3. With a smaller lo the wrap starts later, which is why searches over small arrays never show it. The curves agree until the sum crosses 2^31.
 
 Four more that generated code produces with confidence:
+
 - **`Double.MIN_VALUE` is not the most negative double.** The [Double Javadoc](https://docs.oracle.com/en/java/javase/27/docs/api/java.base/java/lang/Double.html#MIN_VALUE) defines it as "the smallest positive nonzero value of type double". Seeding a maximum search with it returns 4.9E-324 for all-negative data. `Integer.MIN_VALUE`, by contrast, really is the most negative `int`, which is why the mistake looks natural. Use `Double.NEGATIVE_INFINITY` or the first element.
 - **Integer division before widening.** `double avg = sum / count` divides two `int`s first, so 7 / 2 is 3, then widens 3 to 3.0. `done / total * 100` is 0 until `done == total`.
 - **`Arrays.fill(grid, new int[n])`** stores one row object in every slot, so writing `grid[0][0]` changes every row.
@@ -805,10 +808,12 @@ System.out.println("Hello NAME".replace("NAME", user));
 *A CSV row with empty trailing columns loses them; "." matches every character; "|" is an empty alternation that splits between characters.*
 
 Two more facts that depend on the machine or the version:
+
 - **Default charset.** Up to JDK 17, `getBytes()`, `new String(bytes)` and `FileReader` without a charset used the platform encoding. [JEP 400](https://openjdk.org/jeps/400), delivered in JDK 18, made UTF-8 the default. With `-Dfile.encoding=COMPAT` the old behavior returns: on our machine with `LANG=C`, `"café".getBytes().length` printed 4 (US-ASCII, the é replaced) instead of 5. Pass a `Charset` explicitly anyway.
 - **length() counts UTF-16 code units.** A flag emoji built from two regional indicators has `length()` 4 and 2 code points. For what that means for truncation and validation, see *Encodings, parsers and Unicode attacks*.
 
 Four smaller text traps, all from input that looks ordinary:
+
 - [String.trim](https://docs.oracle.com/en/java/javase/27/docs/api/java.base/java/lang/String.html#trim%28%29) removes only characters "less than or equal to 'U+0020'", and `strip()` uses `Character.isWhitespace`, which excludes the non-breaking space U+00A0. Text pasted from a web page keeps its NBSP through both.
 - `Integer.parseInt` and `Character.isDigit` accept digits from other scripts, such as Arabic-Indic digits, while the regex `\d` means "[0-9] if UNICODE_CHARACTER_CLASS is not set" ([Pattern Javadoc](https://docs.oracle.com/en/java/javase/27/docs/api/java.base/java/util/regex/Pattern.html)). A validator and a parser can disagree about the same string.
 - `String.matches` must match the *whole* string; `Matcher.find` searches inside it.
@@ -850,7 +855,7 @@ D. At midnight UTC on every Sunday
 
 A scheduler reads its zone from a config file and builds it with `TimeZone.getTimeZone(zoneName)`. Someone writes "America/San_Francisco", which sounds right but is not a zone in the tz database (the city used for US Pacific time is Los Angeles). There is no exception. The [TimeZone.getTimeZone Javadoc](https://docs.oracle.com/en/java/javase/27/docs/api/java.base/java/util/TimeZone.html#getTimeZone%28java.lang.String%29) says it returns "the specified TimeZone, or the GMT zone if the given ID cannot be understood", so every job now runs eight hours early (seven in summer), and only in production, where the config differs.
 
-Lesson 8 covered date *formatting*. This lesson is about *time arithmetic*: zones, daylight saving time, parsing that silently corrects invalid dates, and clocks.
+Lesson 8 covered date *formatting*. This lesson is about *time arithmetic*: zones, daylight saving time (DST), parsing that silently corrects invalid dates, and clocks.
 
 ```
 TimeZone tz = TimeZone.getTimeZone("America/San_Francisco");
@@ -869,6 +874,7 @@ System.out.println(ZoneId.of("America/Los_Angeles"));
 Three-letter IDs are a related trap. The TimeZone Javadoc says IDs such as "PST" are supported only for compatibility and "their use is deprecated because the same abbreviation is often used for multiple time zones (for example, "CST" could be U.S. "Central Standard Time" and "China Standard Time")". Use region IDs such as `America/Chicago`.
 
 To reason about the rest you need the three main java.time types:
+
 - An **Instant** is a point on the timeline, counted from 1970-01-01T00:00Z. It has no zone and no calendar.
 - A **LocalDateTime** is a wall-clock reading ("2026-03-08 02:30") with no zone. It does not identify an instant until you say where.
 - A **ZonedDateTime** is a wall-clock reading plus a zone's rules, which give the **offset** from UTC at that moment. In New York the offset is -05:00 in winter and -04:00 in summer. The change in March skips an hour of wall-clock time (a **gap**) and the change in November repeats one (an **overlap**).
@@ -935,10 +941,12 @@ catch (DateTimeParseException e) { System.out.println(e.getMessage()); }
 *February 31 is silently corrected under SMART; STRICT with yyyy fails even for February 28; STRICT with uuuu behaves like a validator.*
 
 The rest are about units and clocks:
+
 - **Month arithmetic clamps.** `2024-01-31.plusMonths(1)` is 2024-02-29, and adding another month gives 03-29, while `plusMonths(2)` gives 03-31. Month steps do not compose.
 - **Truncating getters.** `Duration.ofMinutes(90).toHours()` is 1, and `Period.ofMonths(1).getDays()` is 0, not 30.
 
 Clocks and units have their own rules:
+
 - **Elapsed time needs `System.nanoTime`.** The [System Javadoc](https://docs.oracle.com/en/java/javase/27/docs/api/java.base/java/lang/System.html#nanoTime%28%29) says it "can only be used to measure elapsed time and is not related to any other notion of system or wall-clock time", and tells you to compare `System.nanoTime() - startTime >= timeoutNanos` rather than `System.nanoTime() >= startTime + timeoutNanos` "because of the possibility of numerical overflow". `currentTimeMillis` follows the OS clock, which can be stepped.
 - **Epoch units.** Passing milliseconds to `Instant.ofEpochSecond` lands in the year 55840.
 - **The default zone.** `LocalDate.now()` uses the JVM's default zone, which on a server is whatever the host or container is configured with. Inject a [Clock](https://docs.oracle.com/en/java/javase/27/docs/api/java.base/java/time/Clock.html), whose stated purpose is "to allow alternate clocks to be plugged in".
@@ -1014,6 +1022,7 @@ The ArrayList Javadoc warns about exactly this: fail-fast iterators "throw Concu
 The exception name misleads: it has nothing to do with threads here. One thread modified the list through a path the iterator did not know about.
 
 The second family is **views**: objects that look like independent lists but share storage with something else.
+
 - [Arrays.asList](https://docs.oracle.com/en/java/javase/27/docs/api/java.base/java/util/Arrays.html#asList%28T...%29) returns "a fixed-size list backed by the specified array": `set` writes through to the array and `add` throws `UnsupportedOperationException`. Given an `int[]`, it returns a `List<int[]>` of size 1, because generics cannot hold primitives.
 - `Collections.unmodifiableList` returns "an unmodifiable view": you cannot change it, but changes to the original show through. `List.copyOf` makes a real copy.
 - `subList` is a view of a range; a structural change to the parent invalidates it.
@@ -1145,7 +1154,7 @@ D. At the first place a caller uses an element as a User, with ClassCastExceptio
 
 ## Lesson 12: The Java memory model: visibility needs happens-before
 
-A background worker loops until another thread clears a flag. The code is four lines long, has no data structure to corrupt, and an assistant will write it without a second thought. On OpenJDK 27 the worker never stops.
+A background worker loops until another thread clears a flag. The code is four lines long, has no data structure to corrupt, and an assistant will write it without a second thought. In our runs on OpenJDK 27 the worker never stopped.
 
 ```
 public class StopFlag {
@@ -1189,6 +1198,7 @@ Our worker races with `main` on `running`. With no happens-before edge, the JIT 
 4. The volatile write by main happens-before every later volatile read of running, so the next load sees false and the loop exits.
 
 The JLS lists the edges you can rely on ([section 17.4.5](https://docs.oracle.com/javase/specs/jls/se27/html/jls-17.html#jls-17.4.5)):
+
 - "An unlock on a monitor happens-before every subsequent lock on that monitor" (`synchronized` blocks on the same object).
 - "A write to a volatile field happens-before every subsequent read of that field."
 - "A call to `start()` on a thread happens-before any actions in the started thread."
@@ -1396,10 +1406,12 @@ D. The JVM detects the shared monitor and silently creates two separate locks
 *Answer:* C. Their critical sections exclude each other, and if one library holds LOCK while waiting for something the other library needs, the two can deadlock. String literals are interned (JLS 3.10.5), so both fields refer to one String object and both libraries synchronize on the same monitor. They serialize each other for no reason, and nested locking across them can deadlock. Use a dedicated `private final Object lock = new Object()`. SpotBugs reports this as `DL_SYNCHRONIZATION_ON_SHARED_CONSTANT`.
 
 Explicit locks and waiting have their own rules:
+
 - **Release in `finally`, right after locking.** The [Lock Javadoc](https://docs.oracle.com/en/java/javase/27/docs/api/java.base/java/util/concurrent/locks/Lock.html) gives the idiom `l.lock(); try { ... } finally { l.unlock(); }`. A `lock()` inside the `try`, or code between `lock()` and `try`, can leave the lock held forever after an exception.
 - **`wait` belongs in a loop.** The [Object Javadoc](https://docs.oracle.com/en/java/javase/27/docs/api/java.base/java/lang/Object.html#wait%28long,int%29) says "A thread can wake up without being notified, interrupted, or timing out, a so-called spurious wakeup", and that applications must guard against it by testing the condition and waiting again. `if (!ready) wait();` is a bug; `while (!ready) wait();` is the pattern. Better still, use a `BlockingQueue` or `CountDownLatch`.
 
 Three more rules from the same family:
+
 - **No upgrades.** The [ReentrantReadWriteLock Javadoc](https://docs.oracle.com/en/java/javase/27/docs/api/java.base/java/util/concurrent/locks/ReentrantReadWriteLock.html): "upgrading from a read lock to the write lock is not possible". A thread that holds the read lock and calls `writeLock().lock()` waits for itself.
 - **`volatile int[]` makes only the reference volatile**, not the elements. Use `AtomicIntegerArray`.
 - **`thread.run()` runs the task on the calling thread.** Only `start()` creates a thread.
@@ -1474,11 +1486,12 @@ pool.execute(() -> { throw new IllegalStateException("job failed"); });
 1. A task throws. Where the exception goes depends only on how the task was handed to the pool.
 2. With submit, the pool catches the exception and stores it in the Future as the task's outcome.
 3. If some caller calls get(), the exception comes back wrapped in ExecutionException. If no one does, it is gone.
-4. With execute, the exception kills that worker's task and the thread's uncaught exception handler prints it. Loud, but nothing in the code reacts to it.
+4. With execute, the exception kills that worker thread (the pool replaces it) and the thread's uncaught exception handler prints it. Loud, but nothing in the code reacts to it.
 
 Interrupts are the other channel that gets dropped. `Thread.interrupt()` is Java's cooperative cancellation request. The [Thread.interrupt Javadoc](https://docs.oracle.com/en/java/javase/27/docs/api/java.base/java/lang/Thread.html#interrupt%28%29) says that if the thread is blocked in `wait`, `join` or `sleep`, "its interrupted status will be cleared and it will receive an InterruptedException". So a `catch (InterruptedException e) {}` erases the only record that someone asked the thread to stop. Lesson 17 shows the code; the rule is to rethrow, or call `Thread.currentThread().interrupt()` to restore the status.
 
 **Virtual threads** ([JEP 444](https://openjdk.org/jeps/444), final in JDK 21) change two pieces of advice that generated code often copies from older material:
+
 - Pooling. JEP 444 says virtual threads "are cheap and plentiful, and thus should never be pooled: A new virtual thread should be created for every application task." Use `Executors.newVirtualThreadPerTaskExecutor()`, and limit concurrency to a resource with a `Semaphore`, not with a small pool.
 - Pinning. In JDK 21 to 23, a virtual thread that blocked inside `synchronized` stayed **pinned** to its carrier (platform) thread, and the advice was to switch to `ReentrantLock`. [JEP 491](https://openjdk.org/jeps/491), delivered in JDK 24, removed that case, eliminating "nearly all cases of virtual threads being pinned". Pinning still happens when native code calls back into Java code that blocks, and when a virtual thread blocks while loading a class or inside a class initializer.
 
@@ -1578,6 +1591,7 @@ D. 4: the unbounded queue accepts every task, so the pool never grows past core 
 `CompletableFuture` has its own defaults. The [CompletableFuture Javadoc](https://docs.oracle.com/en/java/javase/27/docs/api/java.base/java/util/concurrent/CompletableFuture.html) says "All async methods without an explicit Executor argument ... are performed using the ForkJoinPool.commonPool()". That pool is shared by the whole JVM, including parallel streams, and is sized from the CPU count: on our run limited to 2 processors its parallelism was 1. (Up to JDK 24 the Javadoc made an exception: with a parallelism below 2, each async task got a new thread instead.) The [ForkJoinPool Javadoc](https://docs.oracle.com/en/java/javase/27/docs/api/java.base/java/util/concurrent/ForkJoinPool.html) warns that its compensation for blocked threads is not guaranteed "in the face of blocked I/O or other unmanaged synchronization". So `supplyAsync(() -> httpCall())` without an executor lets a few slow calls stall every other user of the pool.
 
 Two more surprises sit in the same class:
+
 - Dependent stages see a wrapper. The [CompletionStage Javadoc](https://docs.oracle.com/en/java/javase/27/docs/api/java.base/java/util/concurrent/CompletionStage.html) says that when a stage fails, dependent stages "complete exceptionally as well, with a CompletionException holding the exception as its cause". An `instanceof` check in `exceptionally` on the original type then fails.
 - `cancel(true)` does not stop the work: for `mayInterruptIfRunning` the Javadoc says "this value has no effect in this implementation because interrupts are not used to control processing."
 
@@ -1702,6 +1716,7 @@ t.start(); t.interrupt(); t.join();
 *The thread was asked to stop, and after this method returns nothing remembers it. Shutdown hangs or a pool cannot cancel its tasks.*
 
 Errors also disappear in logging and in ignored return values:
+
 - SLF4J uses `{}` placeholders and `String.format` uses `%s`; mixing them prints the placeholder literally. The [SLF4J FAQ](https://www.slf4j.org/faq.html) says that if the last argument "is an exception, then it will be interpreted as an exception instead of an additional unused object parameter", so pass the exception itself, last. Logging `e.getMessage()` drops the stack trace, and `throw new RuntimeException(e.getMessage())` drops the cause; use `new RuntimeException("context", e)`.
 - Methods on immutable types return a new value: `s.trim();` and `total.add(x);` on their own do nothing.
 - Old file APIs report failure as a boolean. [File.renameTo](https://docs.oracle.com/en/java/javase/27/docs/api/java.base/java/io/File.html#renameTo%28java.io.File%29) says "The return value should always be checked", and `delete` and `mkdirs` also return false instead of throwing. `java.nio.file.Files` methods throw an exception that says why.
@@ -1801,6 +1816,7 @@ System.out.println(m + " " + audit);
 The [count() API note](https://docs.oracle.com/en/java/javase/27/docs/api/java.base/java/util/stream/Stream.html#count%28%29) describes this optimization with a `peek(System.out::println).count()` example, which prints nothing. The note is new in the Java 9 documentation; Java 8's `count()` has none. So `peek` is for debugging, and any side effect that matters (auditing, metrics, writes) belongs in `forEach` or in ordinary code.
 
 Three more rules:
+
 - **Single use.** The Stream Javadoc: "A stream should be operated on (invoking an intermediate or terminal stream operation) only once." Reusing one throws `IllegalStateException: stream has already been operated upon or closed`.
 - **Parallel side effects.** `IntStream.range(0, 10_000).parallel().forEach(out::add)` into an `ArrayList` gave sizes 6455, 8582, 2507, 6833 and 8105 in five runs. Collect instead: `.boxed().toList()` returned 10000. See the stream package notes on [side effects](https://docs.oracle.com/en/java/javase/27/docs/api/java.base/java/util/stream/package-summary.html#SideEffects).
 - **Optional.orElse is eager.** Java evaluates method arguments before the call, so `opt.orElse(expensiveDefault())` always runs `expensiveDefault()`; `orElseGet(Streams::expensiveDefault)` runs it only when empty.
@@ -1885,7 +1901,7 @@ new Label3("Hi");
 
 The [JLS, section 12.5](https://docs.oracle.com/javase/specs/jls/se27/html/jls-12.html#jls-12.5) gives the procedure: allocate the object with every field at its default value, run the constructor's prologue, call the superclass constructor, then run this class's field initializers, then the rest of the constructor body. Method calls are dynamically dispatched even during construction, so `Widget()` calls `Label2.render()` while `text` is still null. JLS Example 12.5-2 shows the same thing with a field `three` that prints 0.
 
-[JEP 513: Flexible Constructor Bodies](https://openjdk.org/jeps/513), final in JDK 25, allows statements, including assignments to the class's own fields, before `super(...)`. That is `Label3`. On older JDKs the fix is not to call overridable methods from a constructor at all (make them `private`, `static` or `final`, or use a factory method).
+[JEP 513: Flexible Constructor Bodies](https://openjdk.org/jeps/513), final in JDK 25, allows statements, including assignments to the class's own fields that have no initializer, before `super(...)`. That is `Label3`. On older JDKs the fix is not to call overridable methods from a constructor at all (make them `private`, `static` or `final`, or use a factory method).
 
 **Animation: new Label("..."): the order fields are filled in**
 1. Step 1: memory for a Label is allocated and every field holds its default value.
@@ -1937,7 +1953,7 @@ for (int i = 0; i < 2; i++) {
 // java.lang.ExceptionInInitializerError: null
 // java.lang.NoClassDefFoundError: Could not initialize class Extra$Rates
 ```
-*Only the first error carries the cause (getCause() is the IllegalStateException). The second says nothing about rates.csv.*
+*Only the first error's message points at the cause (getCause() is the IllegalStateException). The second's message says nothing about rates.csv; since JDK 18 its cause chain still names it, so log the full stack trace.*
 
 > **warn:** In constructors, look for calls to overridable methods, listener registration (`bus.register(this)`), starting threads, and storing `this` in a static field: each lets code see a half-built object. In static initializers, look for a static instance created above other static fields it depends on.
 
@@ -1996,6 +2012,7 @@ D. Only Files.readString(), because file APIs are platform-specific
 *Answer:* A. Only Stream.toList(), which was added in Java 16. `isBlank` and `Files.readString` exist since Java 11; `Stream.toList` was added in 16. With `-source/-target` javac links against JDK 21's library, so the call compiles and throws `NoSuchMethodError` on Java 11. `--release 11` would have rejected it at compile time.
 
 Removed and restricted APIs fail in other ways:
+
 - **Removed modules.** [JEP 320](https://openjdk.org/jeps/320) removed the Java EE and CORBA modules in JDK 11, including JAXB (`java.xml.bind`). Generated code still reaches for `javax.xml.bind.DatatypeConverter.printHexBinary`; use `HexFormat` (JDK 17) or `java.util.Base64` (JDK 8).
 - **Strong encapsulation.** Since [JEP 403](https://openjdk.org/jeps/403) (JDK 17) one option can no longer reopen JDK internals, so `setAccessible(true)` on a private JDK field throws `InaccessibleObjectException`.
 - **Removed methods.** `Thread.stop()` is gone from the JDK 26 and 27 API. Finalization is deprecated for removal ([JEP 421](https://openjdk.org/jeps/421), JDK 18); use try-with-resources or `Cleaner`.
@@ -2175,6 +2192,7 @@ public String greet(String user) throws InterruptedException {
 *The failed email is only a log line. The self-call ran on main. Two requests for different users shared one field, and alice was greeted as bob.*
 
 Two framework defaults round this out:
+
 - **Open session in view.** Spring Boot's [application properties](https://docs.spring.io/spring-boot/appendix/application-properties/index.html) list `spring.jpa.open-in-view` with default `true`: it "Binds a JPA EntityManager to the thread for the entire processing of the request". Lazy associations then load during view rendering, which hides the `LazyInitializationException` that lesson 22 describes and moves queries out of the transaction.
 - **Boot 3 migration.** The [Spring Boot 3.0 migration guide](https://github.com/spring-projects/spring-boot/wiki/Spring-Boot-3.0-Migration-Guide) moves Jakarta EE APIs from `javax` to `jakarta` packages and requires Java 17. Generated code that mixes `javax.persistence` or `javax.validation` imports into a Boot 3 project is mixing two API generations, which lesson 20 is about.
 
@@ -2248,7 +2266,7 @@ Lombok adds its own defaults to entities. Per the [Lombok docs](https://projectl
 
 JSON mappers decide number types when the target type does not. Gson's [troubleshooting guide](https://github.com/google/gson/blob/main/Troubleshooting.md) says "When parsing a JSON number as Object, Gson will by default always return a double". So in a `Map<String, Object>`, `3` becomes `3.0`, a cast to `Integer` throws, and an id above $2^{53}$ loses digits. The same guide explains that for a class without a no-argument constructor Gson creates the object "without invoking the constructor and without running any initializers", so field defaults are missing, and that "Due to legacy reasons Gson performs parsing by default in lenient mode".
 
-Jackson 2.x makes different choices. Its `DeserializationFeature` source documents `FAIL_ON_NULL_FOR_PRIMITIVES` as disabled by default: a JSON null into an `int` gives 0, "same defaulting as what JVM uses", and, from 2.19 on, the source adds that it "will be changed to enabled in 3.0". `USE_BIG_DECIMAL_FOR_FLOATS` is off, so untyped decimals become `Double`. `FAIL_ON_UNKNOWN_PROPERTIES` is on.
+Jackson 2.x makes different choices. Its `DeserializationFeature` source documents `FAIL_ON_NULL_FOR_PRIMITIVES` as disabled by default: a JSON null into an `int` gives 0, "same defaulting as what JVM uses", and, from 2.19 on, the source adds that it "will be changed to enabled in 3.0". `USE_BIG_DECIMAL_FOR_FLOATS` is off, so untyped decimals become `Double`. `FAIL_ON_UNKNOWN_PROPERTIES` is on (Spring Boot's auto-configured mapper turns it off).
 
 ```
 Map<String, Object> m = gson.fromJson("{\"count\": 3, \"id\": 12345678901234567}",
@@ -2290,7 +2308,7 @@ An assistant adds `PaymentServiceSpec.java` with ten careful test methods to a M
 
 Generated tests fail in two ways that both look like success: they are never executed, or they execute and assert nothing. Neither shows up as a red build, so a reviewer has to look for them.
 
-Maven runs unit tests with the Surefire plugin, which selects classes by file name. The [Surefire documentation](https://maven.apache.org/surefire/maven-surefire-plugin/examples/inclusion-exclusion.html) says that by default it includes "**/Test*.java", "**/*Test.java", "**/*Tests.java" and "**/*TestCase.java". `PaymentServiceSpec` matches none of them. `PaymentServiceIT` follows the naming convention of Failsafe, the separate plugin for integration tests, so `mvn test` skips it too.
+Maven runs unit tests with the Surefire plugin, which selects classes by file name. The [Surefire documentation](https://maven.apache.org/surefire/maven-surefire-plugin/examples/inclusion-exclusion.html) says that by default it includes `**/Test*.java`, `**/*Test.java`, `**/*Tests.java` and `**/*TestCase.java`. `PaymentServiceSpec` matches none of them. `PaymentServiceIT` follows the naming convention of Failsafe, the separate plugin for integration tests, so `mvn test` skips it too.
 
 Surefire's `failIfNoTests` parameter would catch a run with no tests at all, but the [test goal reference](https://maven.apache.org/surefire/maven-surefire-plugin/test-mojo.html) lists its default as false. Even when it is set, it does not notice one missing class among many. The reliable check is the test count in the report: it should go up when a diff adds tests.
 
@@ -2325,6 +2343,7 @@ class OrderRepositoryTest {
 *Answer:* `savesOrder` runs, because its `@Test` is Jupiter's. `setUp` never runs: `@Before` is a JUnit 4 annotation, and the migration tips say it no longer exists in Jupiter. So `repo` is null and the test throws `NullPointerException`. That one at least fails. Had `setUp` only reset shared state, the test would pass while testing leftovers from an earlier test. The fix is `org.junit.jupiter.api.BeforeEach`.
 
 Tests that run can still check nothing:
+
 - **Assertions with no matcher.** In AssertJ, `assertThat(x)` only builds an assertion object; nothing is checked until you call `isEqualTo` or another method on it. Mockito's `verify(mock);` without a method call is the same mistake (Error Prone `MockitoUsage`).
 - **Expected exceptions without `fail()`.** `try { call(); } catch (Ex e) { }` passes whether or not `call()` throws (Error Prone `MissingFail`). Use `assertThrows` around exactly one call.
 - **The `assert` keyword.** Java assertions "are disabled by default", says the [Oracle assertions guide](https://docs.oracle.com/javase/8/docs/technotes/guides/language/assert.html), which also says "Do not use assertions for argument checking in public methods". The [JLS, section 14.10](https://docs.oracle.com/javase/specs/jls/se27/html/jls-14.html#jls-14.10) adds that when an assertion is disabled, its execution "has no effect whatsoever". Surefire turns them on for tests (`enableAssertions` defaults to true), so a validation written with `assert` passes its tests and does nothing in production.
@@ -2370,12 +2389,13 @@ The bugs in this course share a shape: the code is idiomatic, compiles cleanly, 
 For the language-independent part (invented APIs, swallowed errors, weak tests), see *Reviewing AI-generated code: the bugs that look right*. For security classes such as injection and deserialization, see *Secure code review: spot the bug in Python, Go, JS, C and Rust* and *Injection: when data becomes code*.
 
 **Animation: How the bugs in this course showed up when we ran them**
-1. Every example in this course was compiled with javac -Xlint:all and run on OpenJDK 27. Sort the bugs by how they announced themselves.
-2. The compiler warned about four kinds: lossy compound assignments and shifts, equals without hashCode, raw and unchecked operations, and finally blocks that cannot complete normally.
+1. Every runnable example in this course was compiled with javac -Xlint:all and run on OpenJDK 27. Sort the bugs by how they announced themselves.
+2. The compiler warned about a handful: lossy compound assignments and shifts, equals without hashCode, raw and unchecked operations, finally blocks that cannot complete normally, and synchronizing on a boxed value.
 3. Some threw, but only on the right input: a null map value, a list with many ties, a duplicate key, a division that does not terminate. Typical test data misses them.
 4. The rest produced wrong answers with no signal from javac or the JVM. A reviewer who knows the rule, or a bug-pattern checker such as Error Prone, has to catch these.
 
 **Values and equality**
+
 1. `==` or `!=` between `Integer`, `Long`, `String` or other objects: should it be `equals` or `Objects.equals`? (lesson 1)
 2. Wrapper types that can be null flowing into `int` contexts, especially `cond ? wrapper : 0` and `int x = map.get(k)`. (lesson 2)
 3. Keys passed to `get`, `remove`, `contains` whose static type differs from the element type; `list.remove(int)` on a `List<Integer>`. (lesson 2)
@@ -2383,15 +2403,18 @@ For the language-independent part (invented APIs, swallowed errors, weak tests),
 5. Comparators using subtraction or never returning 0; `compareTo` inconsistent with `equals` in sorted collections. (lesson 4)
 
 **Numbers, text and time**
+
 6. `int` products widened after the fact; `Math.abs` on hashes; `%` building indexes; computed shift distances; narrowing compound assignments. (lesson 5)
 7. `double` for money; `new BigDecimal(double)`; `BigDecimal.equals`; `divide` without a rounding mode; the rounding rule. (lesson 7)
 8. `YYYY`, `DD`, lowercase `mm`; case conversion and `String.format` without a `Locale`; `split` and `replaceAll` with non-regex intent; missing charsets. (lesson 8)
 
 **Collections and types**
+
 9. Removing inside for-each; `Arrays.asList`, `subList` and unmodifiable views treated as copies; `List.of` with nulls. (lesson 10)
 10. Unchecked casts, raw types and `@SuppressWarnings("unchecked")`. (lesson 11)
 
 **Concurrency and control flow**
+
 11. Every variable shared between threads: name its happens-before edge. Plain `boolean` flags, lazy singletons, objects published through plain fields. (lesson 12)
 12. `count++` on shared fields; get-then-put on concurrent maps; `computeIfAbsent` that recurses; shared `SimpleDateFormat`. (lesson 13)
 13. Futures nobody reads; swallowed `InterruptedException`; pooled virtual threads; pinning advice from before JDK 24. (lesson 15)
@@ -2400,18 +2423,21 @@ For the language-independent part (invented APIs, swallowed errors, weak tests),
 16. Overridable calls or `this` leaks in constructors; static fields that depend on later static fields. (lesson 19)
 
 **Bits, time, locks and pools**
+
 17. Bytes widened into `int` (`toHexString(b)`, `(byte) in.read()`); a single `read(buf)` assumed to fill the buffer; `(low + high) / 2`; `Double.MIN_VALUE` as a seed; `int / int` assigned to a `double`. (lesson 6)
 18. `TimeZone.getTimeZone` on a config string; three-letter zone IDs; `plusHours(24)` where a calendar day was meant, or the reverse; `ofPattern` used to validate input; `now()` without a `Clock`; `currentTimeMillis` for timeouts; epoch numbers without a unit. (lesson 9)
 19. Nested locks without one global order; `synchronized` on boxed values or string literals; `lock()` not followed by `try`; `wait` outside `while`; `release()` in a `finally` whose acquire may have failed. (lesson 14)
 20. Periodic tasks without a catch-all; `ThreadPoolExecutor` with an unbounded queue; `supplyAsync` around blocking calls without an executor; `instanceof` in `exceptionally`; `ThreadLocal` or MDC values never removed. (lesson 16)
 
 **Versions, frameworks and tests**
+
 21. `-source/-target` without `--release`; APIs newer than the oldest runtime; invented methods; `javax.xml.bind`, `setAccessible` on JDK classes, `new URL(...)`; switches on a nullable selector and enum switch statements without all cases. (lesson 20)
 22. Spring `@Transactional`, `@Async` or `@Cacheable` methods called through `this`; checked exceptions out of `@Transactional` without `rollbackFor`; `@Async void`; request state in singleton bean fields. (lesson 21)
 23. `rs.getInt` on nullable columns; `@Enumerated` without `EnumType.STRING`; loops over EAGER or LAZY associations; Lombok `@Data` or `@Builder` on entities; untyped JSON numbers, nulls into primitives and mapper defaults that differ between Jackson 2 and 3. (lesson 22)
 24. Test classes Surefire will not pick up; JUnit 4 and Jupiter imports mixed; `assertThat` without a matcher; `assert` used for validation; tests tied to locale, zone or hash order. (lesson 23)
 
 **Errors and runtime**
+
 25. Exceptions logged as `e.getMessage()` or rethrown without the cause; ignored results from immutable types and `File` methods; child processes whose output is never read; HTTP calls without timeouts. (lesson 17)
 26. Container memory: the [java manual](https://docs.oracle.com/en/java/javase/27/docs/specs/man/java.html) gives `-XX:MaxRAMPercentage` a default of 25 percent of the memory available to the JVM, so a container JVM without heap settings uses a quarter of its limit for heap. Choose the percentage on purpose, and remember the heap is not the JVM's only memory (metaspace and thread stacks have their own options).
 27. Performance claims based on a hand-written timing loop: warm-up and dead-code elimination by the JIT make such numbers unreliable. Ask for a [JMH](https://github.com/openjdk/jmh) benchmark.
@@ -2441,7 +2467,7 @@ D. A non-volatile boolean stop flag
 
 *Answer:* C. int total = 0; total += price * 1.08;. The `lossy-conversions` lint flags an implicit narrowing cast from `double` to `int` in a compound assignment, as in lesson 5. None of the other three produces a warning: they compile cleanly and need a reviewer or a targeted test.
 
-**Quiz:** An assistant replaced a `HashMap` with a `ConcurrentHashMap` to fix "ConcurrentModificationException in production" in a counter map updated by many threads with `map.put(k, map.get(k) + 1)`. What should the review say?
+**Quiz:** An assistant replaced a `HashMap` with a `ConcurrentHashMap` to fix lost counts and an occasional `ConcurrentModificationException` from a stats endpoint that iterates a counter map updated by many threads with `map.put(k, map.get(k) + 1)`. What should the review say?
 A. Approve: ConcurrentHashMap makes the update atomic
 B. Approve, but also make the map field volatile
 C. The crash is gone but updates are still lost, and get can return null for new keys; use merge(k, 1, Integer::sum)

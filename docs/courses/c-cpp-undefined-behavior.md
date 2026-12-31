@@ -57,7 +57,7 @@ table.c:5:13: runtime error: index 4 out of bounds for type 'int[4]'
 ```
 *Real output on arm64 macOS; table_main.c just prints exists_in_table(42). The sanitizer run then aborts with an ASan global-buffer-overflow report (omitted), so it prints no result.*
 
-Why may GCC return 1? Do the case analysis the optimizer does. In passes 0 to 3 the function either finds `v` and returns 1, or moves on. If it reaches pass 4, it reads `table[4]`, which is UB. A program without UB never gets there, so the compiler may assume every call returns 1 in the first four passes, and "return 1" is the cheapest code with that behavior. cppreference uses this exact function on its [undefined behavior page](https://en.cppreference.com/w/cpp/language/ub#UB_and_optimization).
+Why may GCC return 1? Do the case analysis the optimizer does. In passes 0 to 3 the function either finds `v` and returns 1, or moves on. If it reaches pass 4, it reads `table[4]`, which is UB. A program without UB never gets there, so the compiler may assume every call returns 1 in the first four passes, and "return 1" is the cheapest code with that behavior. cppreference uses essentially this function on its [undefined behavior page](https://en.cppreference.com/w/cpp/language/ub#UB_and_optimization).
 
 The lesson for review: the compiler does not "do what the hardware does" with your bug. It reasons backwards from the assumption that the bug cannot happen.
 
@@ -182,7 +182,7 @@ int main(void) {
 ```
 *promo2.c with its real output*
 
-**Byte assembly.** `p[0] << 24` is the standard way assistants write a big-endian load, and in C it is UB whenever `p[0] >= 0x80`: the promoted `int` value $128 \times 2^{24} = 2^{31}$ is not representable ([C shift operators](https://en.cppreference.com/w/c/language/operator_arithmetic#Shift_operators)). Since C++20 the same line is defined, so code copied between the two languages changes status. The fix is to convert first: `(uint32_t)p[0] << 24`.
+**Byte assembly.** `p[0] << 24` is the standard way assistants write a big-endian load, and in C it is UB whenever `p[0] >= 0x80`: the promoted `int` value $128 \times 2^{24} = 2^{31}$ is not representable ([C shift operators](https://en.cppreference.com/w/c/language/operator_arithmetic#Shift_operators)). In C++ the same line is defined (since C++14 for this case, and every signed shift since C++20), so code copied between the two languages changes status. The fix is to convert first: `(uint32_t)p[0] << 24`.
 
 **Complement.** `~flags` promotes `flags` to `int` first, so `~0xFF` is $-256$, never 0. gcc-16 warns with `-Wextra` ("promoted bitwise complement of an unsigned value is always nonzero"); clang 21 printed nothing under `-Wall -Wextra`. Compare with `(uint8_t)~flags == 0`.
 
@@ -245,7 +245,7 @@ B. Wrong byte order: big-endian loads need >> instead of <<
 C. UB when buf[0] >= 0x80 in C, because buf[0] is promoted to int; cast it to uint32_t before shifting
 D. Only a problem on big-endian CPUs
 
-*Answer:* C. UB when buf[0] >= 0x80 in C, because buf[0] is promoted to int; cast it to uint32_t before shifting. buf[0] promotes to int, and 0x80 << 24 equals 2 to the 31, which int cannot represent; C makes that UB. C++20 defines it, but this is C. The byte order of the expression is correct and independent of the CPU, because it uses arithmetic, not memory layout.
+*Answer:* C. UB when buf[0] >= 0x80 in C, because buf[0] is promoted to int; cast it to uint32_t before shifting. buf[0] promotes to int, and 0x80 << 24 equals 2 to the 31, which int cannot represent; C makes that UB. C++ defines it (since C++14), but this is C. The byte order of the expression is correct and independent of the CPU, because it uses arithmetic, not memory layout.
 
 ## Lesson 3: Signed overflow in loops, division and abs
 
@@ -339,9 +339,9 @@ divide.c:13:37: runtime error: negation of -2147483648 cannot be represented in 
 
 So the same source silently returns a wrong answer on one CPU and crashes on another. A server that parses two numbers from a request and divides them can be crashed with this input on x86-64.
 
-**abs.** `abs(INT_MIN)` is UB too: "the behavior is undefined if the result cannot be represented by the return type" ([cppreference abs](https://en.cppreference.com/w/c/numeric/math/abs)). Code that does `abs(x) % n` to get a non-negative index, a common generated idiom, still gets a negative index for INT_MIN. Convert to unsigned first: `(unsigned)x % n`, or reject INT_MIN explicitly.
+**abs.** `abs(INT_MIN)` is UB too: "the behavior is undefined if the result cannot be represented by the return type" ([cppreference abs](https://en.cppreference.com/w/c/numeric/math/abs)). Code that does `abs(x) % n` to get a non-negative index, a common generated idiom, is undefined for INT_MIN, and in practice can still give a negative index. Convert to unsigned first: `(unsigned)x % n`, or reject INT_MIN explicitly.
 
-> **warn:** Misconception: "-fwrapv makes signed overflow safe." It makes wrapping defined, per GCC's manual ("signed arithmetic overflow of addition, subtraction and multiplication wraps around"), so the optimizer stops exploiting it. It does not fix the code: with -fwrapv, count_upto(INT_MAX) hung under gcc-16 -O2 but returned 1 under clang -O2 (an endless side-effect-free loop is still UB in C, lesson 14), and abs(INT_MIN) is still negative. Wrapping is rarely the answer the code wanted.
+> **warn:** Misconception: "-fwrapv makes signed overflow safe." It makes wrapping defined, per GCC's manual ("signed arithmetic overflow of addition, subtraction and multiplication wraps around"), so the optimizer stops exploiting it. It does not fix the code: with -fwrapv, count_upto(INT_MAX) hung under gcc-16 -O2 but returned 1 under clang -O2 (C may assume a side-effect-free loop terminates, lesson 14), and abs(INT_MIN) is still negative. Wrapping is rarely the answer the code wanted.
 
 > **key:** Every signed `+`, `-`, `*`, unary minus, `/` and `%` has a UB input. For each one in a review, ask which input reaches the boundary: INT_MAX in a `<=` loop, INT_MIN with -1, INT_MIN in abs or negation.
 
@@ -402,7 +402,7 @@ $ gcc-16 -std=c23 -Wall ckd.c -o c && ./c
 ckd_add: overflow=1 sum=-2147483648
 alloc_grid(1<<31, 1<<31) = 0x0
 ```
-*Both compilers on this machine ship stdckdint.h*
+*Both compilers used here ship stdckdint.h*
 
 **Animation: alloc_grid with 2^31 rows and 2^31 columns**
 1. rows and cols are each 2^31. A 64-bit size_t can hold up to 2^64 - 1.
@@ -619,7 +619,7 @@ int main(void) {
 ```
 *argorder.c: -Wall output from both compilers*
 
-**Argument order is still unspecified in C++17.** Each argument is evaluated completely before the next (no interleaving), but in any order ([rule 14](https://en.cppreference.com/w/cpp/language/eval_order#Rules)). On this machine both compilers went left to right for every call tried, including a C++ version with `std::string` arguments and `std::make_pair(next_id(), next_id())`. That proves nothing: cppreference's own example says "all 6 permutations of output are allowed" for `z(a(), b(), c())`. Code like `make_pair(next_id(), next_id())` or `printf("%d %d", read(), read())` is a latent bug, and no warning flag catches it in general because the calls touch different objects.
+**Argument order is still unspecified in C++17.** Each argument is evaluated completely before the next (no interleaving), but in any order ([rule 14](https://en.cppreference.com/w/cpp/language/eval_order#Rules)). In these runs both compilers went left to right for every call tried, including a C++ version with `std::string` arguments and `std::make_pair(next_id(), next_id())`. That proves nothing: cppreference's own example says "all 6 permutations of output are allowed" for `z(a(), b(), c())`. Code like `make_pair(next_id(), next_id())` or `printf("%d %d", read(), read())` is a latent bug, and no warning flag catches it in general because the calls touch different objects.
 
 > **warn:** Misconception: "C++ evaluates left to right." Associativity (how `a + b + c` is grouped) is not evaluation order. As of C++17 only specific operators order their operands: `<<` and `>>`, `=` and compound assignment (right first), subscript, `.*` and `->*`, the called function before its arguments, plus `&&`, `||`, comma and `?:`, which were always ordered.
 
@@ -841,7 +841,7 @@ int main(void) {
 ```
 *alias.c with real results. At -O2 both compilers return the 1.0f they stored, ignoring the integer store.*
 
-So no default warning and no shipping sanitizer catches it here. Clang has an experimental [TypeSanitizer](https://clang.llvm.org/docs/TypeSanitizer.html) (`-fsanitize=type`) for exactly this, but the Apple toolchain on this machine could not link it. Review is the defense: any cast between pointer types other than to `char *`/`unsigned char *` needs a reason. The portable fix is `memcpy` (or `memset` for zeroing).
+So no default warning and no shipping sanitizer catches it here. Clang has an experimental [TypeSanitizer](https://clang.llvm.org/docs/TypeSanitizer.html) (`-fsanitize=type`) for exactly this, but the Apple toolchain used here could not link it. Review is the defense: any cast between pointer types other than to `char *`/`unsigned char *` needs a reason. The portable fix is `memcpy` (or `memset` for zeroing).
 
 **Const objects.** Casting away `const` is allowed; *modifying* an object that was defined `const` is not: "Modifying a const object through a non-const access path ... results in undefined behavior" ([cppreference const_cast](https://en.cppreference.com/w/cpp/language/const_cast)). C has the same rule for a cast like `(int *)&limit`.
 
@@ -904,9 +904,9 @@ B. `scale(buf, buf, 2.0f, n)` to scale in place
 C. `scale(buf + n, buf, 2.0f, n)` with a buffer of 2n floats
 D. `scale(dst, src, 2.0f, 0)`
 
-*Answer:* B. `scale(buf, buf, 2.0f, n)` to scale in place. In place, `out[i]` and `in[i]` are the same object, modified through out and read through in: exactly what restrict forbids. Option 3 uses two halves of one array that never overlap, which is fine. With n = 0 nothing is accessed, so there is nothing to violate.
+*Answer:* B. `scale(buf, buf, 2.0f, n)` to scale in place. In place, `out[i]` and `in[i]` are the same object, modified through out and read through in: exactly what restrict forbids. Option C uses two halves of one array that never overlap, which is fine. With n = 0 nothing is accessed, so there is nothing to violate.
 
-**Quiz:** Which tool reported the integer store into a float object in alias.c on this machine?
+**Quiz:** Which tool reported the integer store into a float object in alias.c in this lesson's runs?
 A. UBSan (`-fsanitize=undefined`)
 B. ASan (`-fsanitize=address`)
 C. clang `-Wall -Wextra`
@@ -1056,7 +1056,7 @@ B. std::string s = make_user().get_name();  (get_name returns const std::string&
 C. const std::string &s = make_user().get_name();
 D. for (char c : make_user().get_name()) {}
 
-*Answer:* C. const std::string &s = make_user().get_name();. Option 3 binds to a reference returned by a member function called on a temporary; the temporary dies at the semicolon. Option 1 is direct member access, which extends the temporary. Option 2 copies before the temporary dies. Option 4 is a range-for initializer, extended since C++23.
+*Answer:* C. const std::string &s = make_user().get_name();. Option C binds to a reference returned by a member function called on a temporary; the temporary dies at the semicolon. Option A is direct member access, which extends the temporary. Option B copies before the temporary dies. Option D is a range-for initializer, extended since C++23.
 
 **Quiz:** `std::string_view name() const { return first_ + " " + last_; }` What is wrong?
 A. Nothing: string_view can hold any string
@@ -1090,7 +1090,7 @@ int main() {
 
 **Predict:** What does the first `printf` print, and what does the standard promise about it?
 
-*Answer:* Both libc++ (clang) and libstdc++ (g++) printed `logged: '' (size 0)` and `ids.size() after move = 0`. That emptiness is what these implementations do, not a guarantee: "all standard library objects that have been moved from are placed in a valid but unspecified state, meaning the object's class invariants hold (so functions without preconditions, such as the assignment operator, can be safely used on the object after it was moved from)" ([cppreference std::move](https://en.cppreference.com/w/cpp/utility/move)). Reading `line` is a logic bug; calling a function with a precondition, such as `front()`, on it can be UB.
+*Answer:* Both libc++ (clang) and libstdc++ (g++) printed `logged: '' (size 0)` and `ids.size() after move = 0`. For `line`, that emptiness is what these implementations do, not a guarantee: "all standard library objects that have been moved from are placed in a valid but unspecified state, meaning the object's class invariants hold (so functions without preconditions, such as the assignment operator, can be safely used on the object after it was moved from)" ([cppreference std::move](https://en.cppreference.com/w/cpp/utility/move)). Reading `line` is a logic bug; calling a function with a precondition, such as `front()`, on it can be UB.
 
 ```
 $ clang++ -std=c++20 -Wall -Wextra moved.cpp      # no warning
@@ -1261,7 +1261,7 @@ int main() {
 
 `string_view::data()` "returns a pointer to a buffer that is not necessarily null-terminated", and passing it to a function that takes only a `const char*` "is typically a mistake" ([cppreference](https://en.cppreference.com/w/cpp/string/basic_string_view/data)). Here the view stops at `.csv` but `printf` (or `fopen`) reads to the terminator of the underlying string, so the wrong file is named. When the view covers a buffer with no terminator at all, the read runs past the end. Before converting a `std::string` parameter to `std::string_view`, check every use of `.data()` and `.c_str()` downstream.
 
-> **warn:** Misconception: "after a move the object is empty." The standard library promises only a valid but unspecified state, and user-defined types promise whatever their authors wrote. After `std::move(x)`, the only safe next steps for `x` are assigning a new value or destroying it.
+> **warn:** Misconception: "after a move the object is empty." The standard library promises only a valid but unspecified state, and user-defined types promise whatever their authors wrote. After `std::move(x)`, the safe next steps for `x` are assigning a new value, destroying it, or calling functions with no preconditions such as `clear()` or `size()`; never rely on its contents.
 
 > **key:** For C++ object code, ask: is anything used after `std::move`? Is any class object cleared or copied with `memset`/`memcpy`? Does a class with a destructor that frees memory also define or delete copying? Is a polymorphic object copied by value? Does a call named remove, `operator[]` or `data()` do what the name suggests?
 
@@ -1379,7 +1379,7 @@ Other containers have other rules; cppreference keeps one [table](https://en.cpp
 
 Fixes: loop by index over the original count (`for (size_t i = 0, n = q.size(); i < n; ++i)`) and copy what you need before `push_back`; collect new items in a second vector and append after the loop; use `it = v.erase(it)` without `++it` on that path; or, simplest, C++20 `std::erase_if(v, pred)`.
 
-> **tip:** libstdc++ is GCC's C++ standard library; libc++ is LLVM's, the one Apple clang uses. Run tests once with `-D_GLIBCXX_DEBUG` (libstdc++) and once with `-fsanitize=address`. On this machine libc++'s debug hardening mode did not flag the push_back case: its documentation says iterator checks need bounded iterators enabled in the library ABI ([libc++ hardening](https://libcxx.llvm.org/Hardening.html)).
+> **tip:** libstdc++ is GCC's C++ standard library; libc++ is LLVM's, the one Apple clang uses. Run tests once with `-D_GLIBCXX_DEBUG` (libstdc++) and once with `-fsanitize=address`. In these runs libc++'s debug hardening mode did not flag the push_back case: its documentation says iterator checks need bounded iterators enabled in the library ABI ([libc++ hardening](https://libcxx.llvm.org/Hardening.html)).
 
 > **warn:** Misconception: "`v.reserve(n)` first makes it safe." Only if the reserved capacity is never exceeded, a fact a later edit can silently break. And the range-for still stops at the old end(), so newly added items are never visited.
 
@@ -1638,7 +1638,7 @@ int main() {
 3. GCC passes the byte through as 2, and computes !b as b XOR 1, a shortcut that is right only for 0 and 1. 2 XOR 1 = 3, which is true.
 4. Both compilers were entitled to their shortcuts: loading a bool whose byte is not 0 or 1 is UB, so neither result is wrong.
 
-The same applies to enums with a fixed set of values loaded from outside (`-fsanitize=enum` checks loads outside the enum's representable range). The fixes are boring and reliable:
+In C++ the same applies to an unscoped enum without a fixed underlying type loaded from outside (`-fsanitize=enum` checks its range); a fixed underlying type, as every `enum class` has, allows any value of that type, as does C. The fixes are boring and reliable:
 
 - Decode external bytes through `unsigned char` and convert explicitly: `f.urgent = wire[0] != 0;`, or reject values other than 0 and 1.
 - Initialize every local at its declaration. In test builds, Clang's `-ftrivial-auto-var-init=pattern` fills locals with a repeated byte (0xAA here), so clang -O2 compiled `pick(0)` to return 0xaaaaaaaaaaaaaaaa, an obviously wrong value. GCC's version (byte 0xFE) does not help here: its manual says GCC still optimizes as if the variable were uninitialized, and gcc-16 -O2 kept `return 42`.
@@ -1646,9 +1646,9 @@ The same applies to enums with a fixed set of values loaded from outside (`-fsan
 
 Leaking uninitialized memory to an attacker is a security topic, covered in Memory safety bugs: overflows, use-after-free and friends.
 
-> **warn:** Misconception: "uninitialized locals are zero in debug builds, so it is fine." Whatever the stack held is what you get, and the optimizer may skip the read entirely, as `pick` showed. Even C++26 only promises *some* value, not a useful one: g++-16 -std=c++26 -O2 still compiled `pick` to `return 42`.
+> **warn:** Misconception: "uninitialized locals are zero in debug builds, so it is fine." Whatever the stack held is what you get (taking the address does not make the read safe), and the optimizer may skip the read entirely, as `pick` showed. C++26 makes the read an erroneous value instead of UB, but GCC's manual says GCC still optimizes as if the variable were uninitialized, so g++-16 -std=c++26 -O2 still compiled `pick` to `return 42`. Initialize.
 
-> **key:** A read of an uninitialized local (C, and C++ before C++26) or of a bool or enum holding an impossible bit pattern is UB, and compilers really do return constants or contradictory truth values. Initialize at declaration and validate bytes before they become bools or enums.
+> **key:** A read of an uninitialized local (C, and C++ before C++26) or of a bool (or, in C++, an enum) holding an impossible bit pattern is UB, and compilers really do return constants or contradictory truth values. Initialize at declaration and validate bytes before they become bools or enums.
 
 **Quiz:** In C++26, what does reading an uninitialized `int` local give?
 A. Undefined behavior, as before
@@ -1732,11 +1732,11 @@ C++26 adopted [P2809R3](https://www.open-std.org/jtc1/sc22/wg21/docs/papers/2024
 
 Where it bites in real code: a spin-wait on a plain variable (lesson 16), a polling loop on a hardware register read without `volatile`, or a "retry until it works" loop whose only effect is computing a value.
 
-> **warn:** Misconception: "an infinite loop is always a hang, never a wrong answer." In C++ (and in C with a non-constant condition) a side-effect-free loop that never ends is UB, and the observed result can be a wrong value or skipped code.
+> **warn:** Misconception: "an infinite loop is always a hang, never a wrong answer." In C++ a side-effect-free loop that never ends is UB, and C lets the compiler assume such a loop ends when its condition is not a constant expression; the observed result can be a wrong value or skipped code.
 
 > **key:** If a loop is meant to wait or run forever, it must do something observable each time around: an atomic load, a volatile access for hardware registers, I/O, or a call to yield or a blocking function. Otherwise C++ compilers may assume it ends.
 
-**Quiz:** Which of these may a C++23 compiler assume terminates (and therefore remove if its results are unused)?
+**Quiz:** Which of these may a C++23 or C++26 compiler assume terminates (and therefore remove if its results are unused)?
 A. while (!flag.load()) {}   with std::atomic<bool> flag
 B. while (true) { std::puts("tick"); }
 C. for (unsigned x = seed; x != 1; x = step(x)) {}   where step is pure arithmetic
@@ -1975,7 +1975,7 @@ So the compiler may optimize `worker` as if no other thread touches `stop`. GCC 
 1. The worker starts and reads stop once. With no atomics, the compiler may keep that value in a register for the whole loop.
 2. main sleeps 100 ms and stores true. The store reaches memory.
 3. The worker never reads memory again, so it never sees the store. This is the gcc-16 -O2 hang.
-4. With std::atomic<bool>, every iteration performs an atomic load, which must eventually see main's store, and is also a forward-progress step.
+4. With std::atomic<bool>, every iteration performs an atomic load, which should eventually see main's store, and is also a forward-progress step.
 
 ThreadSanitizer (TSan) finds races at run time by tracking happens-before between memory accesses. Clang's documentation lists Darwin arm64 among supported platforms and gives a typical slowdown of 5x to 15x and memory overhead of 5x to 10x ([ThreadSanitizer](https://clang.llvm.org/docs/ThreadSanitizer.html)). It must see the racing accesses, so build at -O0 or -O1 with `-g`; at -O1, clang had already deleted the loop and TSan saw nothing to report.
 
@@ -1993,7 +1993,7 @@ WARNING: ThreadSanitizer: data race (pid=54703)
 ```
 *Library frames trimmed*
 
-The fix is one type: `std::atomic<bool> stop{false};`. With it both compilers stop the worker at -O2 (`worker stopped, n > 0`) and TSan reports nothing. Which memory order to use, and when `relaxed` is enough, is the subject of Memory ordering (acquire/release, seq_cst) and the C++/Rust model.
+The fix is one type: `std::atomic<bool> stop{false};` (in C, `atomic_bool` from `<stdatomic.h>`). With it both compilers stop the worker at -O2 (`worker stopped, n > 0`) and TSan reports nothing. Which memory order to use, and when `relaxed` is enough, is the subject of Memory ordering (acquire/release, seq_cst) and the C++/Rust model.
 
 Other races generated code writes: a shared counter incremented with `++` from several threads (lost updates), lazy initialization written as `if (!p) p = make();`, and a "done" flag set after filling a result that another thread then reads without synchronization.
 
@@ -2109,7 +2109,7 @@ std::string consumer_fixed() {
 3. Spurious wakeup. The queue is empty and nobody notified, yet wait returns. The generated consumer goes on to jobs.front() on an empty queue: undefined behavior.
 4. With a predicate, wait checks !jobs.empty() under the lock before sleeping and after every wakeup. The early job is taken at once; a spurious wakeup just goes back to sleep.
 
-The predicate overload is equivalent to `while (!pred()) wait(lock);`, which handles both failures: the state (the queue) is checked under the mutex, so a notification sent early is not needed, and a spurious return re-checks and sleeps again. The rule for review is that every `wait` names the condition it waits for, and the producer changes that state while holding the same mutex ([CP.42](https://isocpp.github.io/CppCoreGuidelines/CppCoreGuidelines#rconc-wait)). clang-tidy has `bugprone-spuriously-wake-up-functions` for this, but it stayed silent on cvqueue.cpp with libc++ on this machine, so do not rely on it.
+The predicate overload is equivalent to `while (!pred()) wait(lock);`, which handles both failures: the state (the queue) is checked under the mutex, so a notification sent early is not needed, and a spurious return re-checks and sleeps again. The rule for review is that every `wait` names the condition it waits for, and the producer changes that state while holding the same mutex ([CP.42](https://isocpp.github.io/CppCoreGuidelines/CppCoreGuidelines#rconc-wait)). clang-tidy has `bugprone-spuriously-wake-up-functions` for this, but it stayed silent on cvqueue.cpp with libc++ in these runs, so do not rely on it.
 
 Hand-written *double-checked locking* (test a flag, lock, test again, initialize) is another pattern to replace on sight: "Do not write your own double-checked locking for initialization" ([CP.110](https://isocpp.github.io/CppCoreGuidelines/CppCoreGuidelines#rconc-double)). A function-local static (lesson 12) or `std::call_once` does it correctly; Memory ordering explains why the hand-written version needs atomics.
 
@@ -2166,7 +2166,7 @@ Fixes: `strftime` with a caller-owned buffer, and the reentrant POSIX variants (
 
 > **warn:** Misconception: "`shared_ptr` is thread-safe." Its reference count is. But "if multiple threads of execution access the same shared_ptr object without synchronization and any of those accesses uses a non-const member function of shared_ptr then a data race will occur" ([cppreference](https://en.cppreference.com/w/cpp/memory/shared_ptr)), and the object it points to has no protection at all.
 
-> **key:** For threaded C and C++: every `std::thread` is joined on every path (use `std::jthread`); no `detach` with references to locals; every condition-variable wait has a predicate checked under the mutex; futures from `std::async` are kept; no `strtok`, `localtime`, `asctime`, `rand` or `setenv` once threads are running.
+> **key:** For threaded C and C++: every `std::thread` is joined on every path (use `std::jthread`; in C, `pthread_join` on every path); no `detach` with references to locals; every condition-variable wait has a predicate checked under the mutex; futures from `std::async` are kept; no `strtok`, `localtime`, `asctime`, `rand` or `setenv` once threads are running.
 
 **Quiz:** `printf("%s %s", asctime(localtime(&a)), asctime(localtime(&b)));` prints the same time twice even in a single-threaded program. Why?
 A. localtime converts both values to the local time zone first
@@ -2273,7 +2273,7 @@ int main(void) {
 
 `3 - INT_MIN` overflows, the comparator reports the wrong sign, and the result is not sorted. Write `return (x > y) - (x < y);`, which yields -1, 0 or 1 without arithmetic on the values.
 
-**ctype functions.** `isalpha(ch)` and friends take an `int`, and "the behavior is undefined if the value of ch is not representable as unsigned char and is not equal to EOF" ([isalpha](https://en.cppreference.com/w/c/string/byte/isalpha)). Where plain `char` is signed (lesson 2), every byte from 0x80 up is negative. On this machine both versions below counted 3 letters, so tests pass, and the code is still wrong everywhere.
+**ctype functions.** `isalpha(ch)` and friends take an `int`, and "the behavior is undefined if the value of ch is not representable as unsigned char and is not equal to EOF" ([isalpha](https://en.cppreference.com/w/c/string/byte/isalpha)). Where plain `char` is signed (lesson 2), every byte from 0x80 up is negative. In these runs both versions below counted 3 letters, so tests pass, and the code is still undefined wherever char is signed.
 
 ```
 #include <ctype.h>
@@ -2349,7 +2349,7 @@ B. [](double a, double b) { return a <= b; }
 C. [](double a, double b) { return std::isnan(a) ? false : std::isnan(b) ? true : a < b; }
 D. [](double a, double b) { return a - b; }
 
-*Answer:* C. [](double a, double b) { return std::isnan(a) ? false : std::isnan(b) ? true : a < b; }. Plain a < b is irreflexive, but with NaN, "neither less" no longer behaves as an equivalence (1 ~ NaN and NaN ~ 2, yet 1 < 2), which breaks rule 4. Option 3 orders every NaN after all numbers and treats NaNs as equivalent. <= is not irreflexive, and a - b converts to bool, true for any unequal pair.
+*Answer:* C. [](double a, double b) { return std::isnan(a) ? false : std::isnan(b) ? true : a < b; }. Plain a < b is irreflexive, but with NaN, "neither less" no longer behaves as an equivalence (1 ~ NaN and NaN ~ 2, yet 1 < 2), which breaks rule 4. Option C orders every NaN after all numbers and treats NaNs as equivalent. <= is not irreflexive, and a - b converts to bool, true for any unequal pair.
 
 **Quiz:** `if (isupper(name[0]))` with `char name[]` holding UTF-8 text. What should a reviewer ask for?
 A. Nothing; isupper handles any char
@@ -2448,9 +2448,9 @@ int main() {
 ```
 *fromchars.cpp: stoi needs the pos check; from_chars reports ptr and ec*
 
-**Locale.** `strtod` and `atof` use the decimal point "as determined by the current C locale" ([cppreference strtof](https://en.cppreference.com/w/c/string/byte/strtof)). Programs start in the "C" locale, so parsing works until someone adds `setlocale(LC_ALL, "")` or a specific locale to get translated messages. On this Mac, `atof("3.14")` printed `before: 3.14` and then, after `setlocale(LC_ALL, "de_DE.UTF-8")`, `after:  3`: the German locale's decimal separator is a comma, so parsing stopped at the dot. Config and protocol parsers should use `from_chars` or a locale-independent parser.
+**Locale.** `strtod` and `atof` use the decimal point "as determined by the current C locale" ([cppreference strtof](https://en.cppreference.com/w/c/string/byte/strtof)). Programs start in the "C" locale, so parsing works until someone adds `setlocale(LC_ALL, "")` or a specific locale to get translated messages. On macOS, `atof("3.14")` printed `before: 3.14` and then, after `setlocale(LC_ALL, "de_DE.UTF-8")`, `after:  3`: the German locale's decimal separator is a comma, so parsing stopped at the dot. Config and protocol parsers should use `from_chars` or a locale-independent parser.
 
-**Reading characters.** `getchar` and `fgetc` return "the obtained character as an unsigned char converted to an int" or `EOF` on failure ([cppreference fgetc](https://en.cppreference.com/w/c/io/fgetc)). The `int` return type is what makes room for one extra value, EOF (-1), beside the 256 byte values.
+**Reading characters.** `getchar` and `fgetc` return "the obtained character as an unsigned char converted to an int" or `EOF` on failure ([cppreference fgetc](https://en.cppreference.com/w/c/io/fgetc)). The `int` return type is what makes room for one extra value, EOF (a negative value, -1 in practice), beside the 256 byte values.
 
 ```
 #include <stdio.h>
@@ -2566,7 +2566,7 @@ D. It depends on the caller's array size
 
 ## Lesson 20: Floating point: out-of-range conversions and -ffast-math
 
-Converting seconds to milliseconds looks harmless: multiply by 1000, cast to `int`. For a duration of 3,000,000 seconds (about 35 days) the result, $3 \times 10^9$, does not fit in an `int`. Integer-to-integer conversions to a smaller signed type are merely implementation-defined, so many programmers assume a float-to-int cast is just as tame. It is not.
+Converting seconds to milliseconds looks harmless: multiply by 1000, cast to `int`. For a duration of 3,000,000 seconds (about 35 days) the result, $3 \times 10^9$, does not fit in an `int`. Integer-to-integer conversions to a smaller signed type are merely implementation-defined (and fully defined since C++20), so many programmers assume a float-to-int cast is just as tame. It is not.
 
 ```
 #include <math.h>
@@ -2677,7 +2677,7 @@ int main(int, char **argv) {
 
 Clang can warn, but only sometimes: for `__builtin_isnan(x)` under `-ffast-math` it printed "use of NaN is undefined behavior due to the currently enabled floating-point options [-Wnan-infinity-disabled]" and compiled the function to `mov w0, #0`. It printed nothing for the `std::isnan` program above, and both compilers folded `x != x` to 0 as well. Interestingly, the C version calling the macro `isnan` from macOS's `math.h` kept its check: whether the filter survives depends on how the library implements it, which is not something to rely on.
 
-One more standard-versus-practice gap: floating-point division by zero is UB in the C and C++ standards, but Clang defines it as IEEE 754 does (an infinity or NaN), which is why `float-divide-by-zero` is not in `-fsanitize=undefined`.
+One more standard-versus-practice gap: floating-point division by zero is UB in the C++ standard, and in C unless the implementation follows C's IEEE annex (Annex F), but Clang defines it as IEEE 754 does (an infinity or NaN), which is why `float-divide-by-zero` is not in `-fsanitize=undefined`.
 
 > **warn:** Misconception: "-ffast-math only makes results slightly less precise." It also lets the compiler assume no NaN or infinity ever occurs, so every isnan, isinf and `x != x` check may become a constant.
 
@@ -2760,7 +2760,7 @@ The fix compares *sizes*, which are plain integers: `len <= (size_t)(end - buf)`
 Related rules reviewers should know:
 
 - A loop that walks backwards with `for (p = end - 1; p >= begin; --p)` computes `begin - 1` on its last step, which is UB; cppreference notes that "executing p-1 when p points at the first element of an array is undefined behavior". Count with an index or test before decrementing.
-- In C, `<`, `<=`, `>`, `>=` between pointers to different objects is UB ([comparison operators](https://en.cppreference.com/w/c/language/operator_comparison#Relational_operators)), so "is this pointer inside that buffer?" checks need care.
+- In C, `<`, `<=`, `>`, `>=` between pointers to different objects is UB ([comparison operators](https://en.cppreference.com/w/c/language/operator_comparison#Relational_operators)); in C++ the result is only unspecified, and `std::less` gives a total order. Either way "is this pointer inside that buffer?" checks need care.
 - GCC's `-fwrapv-pointer` exists, but its manual says it exists "because of the Linux Kernel's view of what C is" and advises: "Do not use this option but rather write conforming C" ([GCC code gen options](https://gcc.gnu.org/onlinedocs/gcc/Code-Gen-Options.html)).
 
 How attackers use bad length checks is covered in Memory safety bugs: overflows, use-after-free and friends.
@@ -2775,7 +2775,7 @@ B. if (n > (size_t)(end - p)) fail();
 C. if ((uintptr_t)p + n > (uintptr_t)end) fail();
 D. if (p + n - end > 0) fail();
 
-*Answer:* B. if (n > (size_t)(end - p)) fail();. Option 2 compares integers that are always valid. Options 1 and 4 form p + n before checking, which is UB when it leaves the buffer. Option 3 avoids pointer UB, but the integer addition can wrap for huge n and pass the check.
+*Answer:* B. if (n > (size_t)(end - p)) fail();. Option B compares integers that are always valid. Options A and D form p + n before checking, which is UB when it leaves the buffer. Option C avoids pointer UB, but the integer addition can wrap for huge n and pass the check.
 
 **Quiz:** Why is `for (int *p = a + n - 1; p >= a; --p)` a problem even though it never dereferences a out of range?
 A. p >= a compares pointers to different objects
@@ -2870,7 +2870,7 @@ int *make_counts(size_t n) {
 ```
 *mallocbug.c: gcc -fanalyzer flagged it, the clang analyzer did not*
 
-**Null with length zero.** An empty buffer is often represented as `{NULL, 0}`, and then passed to `memcpy` or `memcmp` with length 0. Through C23 that is UB: "The behavior is undefined if either dest or src is an invalid or null pointer", with no exception for a zero count ([cppreference memcpy](https://en.cppreference.com/w/c/string/byte/memcpy)). Compilers can exploit it through the `nonnull` attributes C library headers put on these functions: per the proposal that fixes this, GCC "does respect nonnull attributes on declarations, and will optimize based on them", while Clang deliberately ignores them ([N3322](https://open-std.org/JTC1/sc22/wg14/www/docs/n3322.pdf)). WG14 adopted N3322, for the next C standard (C2y); GCC 15 lists it as implemented on the compiler side, with C library headers still to follow ([GCC 15 changes](https://gcc.gnu.org/gcc-15/changes.html)). On this machine gcc-16 and clang both kept a `dest == NULL` test placed after a `memcpy`, and `buf_equal` on two empty buffers returned 1 with and without UBSan.
+**Null with length zero.** An empty buffer is often represented as `{NULL, 0}`, and then passed to `memcpy` or `memcmp` with length 0. Through C23 that is UB: "The behavior is undefined if either dest or src is an invalid or null pointer", with no exception for a zero count ([cppreference memcpy](https://en.cppreference.com/w/c/string/byte/memcpy)). Compilers can exploit it through the `nonnull` attributes C library headers put on these functions: per the proposal that fixes this, GCC "does respect nonnull attributes on declarations, and will optimize based on them", while Clang deliberately ignores them ([N3322](https://open-std.org/JTC1/sc22/wg14/www/docs/n3322.pdf)). WG14 adopted N3322, for the next C standard (C2y); GCC 15 lists it as implemented on the compiler side, with C library headers still to follow ([GCC 15 changes](https://gcc.gnu.org/gcc-15/changes.html)). In these runs gcc-16 and clang both kept a `dest == NULL` test placed after a `memcpy`, and `buf_equal` on two empty buffers returned 1 with and without UBSan.
 
 ```
 #include <stdio.h>
@@ -2935,7 +2935,7 @@ B. home becomes an empty string
 C. std::string throws std::invalid_argument
 D. Undefined behavior: the deleted overload only catches the nullptr literal, not a null char pointer at run time
 
-*Answer:* D. Undefined behavior: the deleted overload only catches the nullptr literal, not a null char pointer at run time. getenv returns a const char*, so overload resolution picks the const char* constructor, which requires a valid string. A null value there is undefined: libc++ crashed with SIGSEGV and libstdc++ threw logic_error, both implementation choices. Check the pointer first.
+*Answer:* D. Undefined behavior: the deleted overload only catches the nullptr literal, not a null char pointer at run time. getenv returns a `const char*`, so overload resolution picks the `const char*` constructor, which requires a valid string. A null value there is undefined: libc++ crashed with SIGSEGV and libstdc++ threw logic_error, both implementation choices. Check the pointer first.
 
 ## Lesson 23: The toolkit: constexpr tests, sanitizers, debug libraries, warnings
 
@@ -3159,11 +3159,11 @@ D. size() is evaluated only once
 
 **Quiz:** Which review comment is about unspecified behavior, not undefined behavior?
 A. a[i] = i++; in a C file
-B. int8_t x = 200; checked later with x > 100
+B. int8_t x = 200; in a C file, checked later with x > 100
 C. while (!ready) {} with a plain bool ready set by another thread
 D. printf("%d %d", next(), next()); depending on output order
 
-*Answer:* D. printf("%d %d", next(), next()); depending on output order. Argument evaluation order is unspecified: both calls run, in some order. a[i] = i++ is UB in C; the data race is UB. int8_t x = 200 is an out-of-range conversion to a signed type, which is implementation-defined (GCC and Clang wrap it to -56), and x > 100 is then false.
+*Answer:* D. printf("%d %d", next(), next()); depending on output order. Argument evaluation order is unspecified: both calls run, in some order. a[i] = i++ is UB in C; the data race is UB. int8_t x = 200 is an out-of-range conversion to a signed type, which is implementation-defined in C (GCC and Clang wrap it to -56; C++20 defines it as -56), and x > 100 is then false.
 
 ## Sources
 

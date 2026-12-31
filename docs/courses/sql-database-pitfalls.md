@@ -82,7 +82,7 @@ How often does generated SQL go wrong this way? Research benchmarks give a rough
 
 These are benchmarks, not your code base, but the direction is consistent: the errors that remain run fine, and a model asked to check them misses about one in four.
 
-Everything here was run, and every output is copied from a real run: PostgreSQL 17.11 (a throwaway database), the SQLite 3.51.0 command-line shell, Python 3.15.2 with its bundled SQLite 3.54.1, SQLAlchemy 2.1.10, and for later lessons node-postgres 8.23.1, pgjdbc 42.7.15, Go's database/sql with pgx 5.14.1, psycopg 3.3.11, Django 5.2.20, SQLFluff 4.6.1 and Squawk 2.77.0. PostgreSQL 18 and 19 (released November 2026) are newer; when a behavior changed between versions, the lesson says so. Claims cite the official manuals: the [PostgreSQL 17 documentation](https://www.postgresql.org/docs/17/index.html), the [SQLite documentation](https://www.sqlite.org/docs.html) and the ORM and Python docs.
+Everything here was run, and every output is copied from a real run: PostgreSQL 17.11 (a throwaway database), the SQLite 3.51.0 command-line shell, Python 3.15.2 with its bundled SQLite 3.54.1, SQLAlchemy 2.1.10, and for later lessons node-postgres 8.23.1, pgjdbc 42.7.15, Go's database/sql with pgx 5.14.1, psycopg 3.3.11, Django 5.2.20, SQLFluff 4.6.1 and Squawk 2.77.0. PostgreSQL 18 (2025) and 19 (released November 2026) are newer; when a behavior changed between versions, the lesson says so. Claims cite the official manuals: the [PostgreSQL 17 documentation](https://www.postgresql.org/docs/17/index.html), the [SQLite documentation](https://www.sqlite.org/docs.html) and the ORM and Python docs.
 
 Security bugs are out of scope. SQL injection and parameterised queries belong to *Injection: when data becomes code*; this course assumes queries are already parameterised and asks whether they compute the right thing. The general habits of reviewing generated code (check invented APIs, edge cases, swallowed errors) come from *Reviewing AI-generated code: the bugs that look right*.
 
@@ -469,7 +469,7 @@ SELECT sum(stars) AS sum_empty, count(*) AS count_empty FROM reviews WHERE produ
 -----------+-------------
     (null) |           0
 ```
-*PostgreSQL 17.11. bo 'has 1 order' with count(*). avg (4.0) and sum/count(*) (2.67) disagree because they divide by different counts.*
+*PostgreSQL 17.11. bo 'has 1 order' with `count(*)`. avg (4.0) and `sum/count(*)` (2.67) disagree because they divide by different counts.*
 
 **Predict:** Application code does `balance = row['total'] + 100` where `total` comes from `SELECT sum(amount) AS total FROM payments WHERE user_id = %s`. What happens for a user with no payments?
 
@@ -530,7 +530,7 @@ INSERT INTO subs2 (user_id, plan) VALUES (NULL, 'team');
 ERROR:  duplicate key value violates unique constraint "subs2_user_id_plan_key"
 DETAIL:  Key (user_id, plan)=(null, team) already exists.
 ```
-*PostgreSQL 17.11. Available from PostgreSQL 15; on older versions use a partial unique index such as UNIQUE (plan) WHERE user_id IS NULL.*
+*PostgreSQL 17.11. Available from PostgreSQL 15; on older versions use a partial unique index such as CREATE UNIQUE INDEX ON subs (plan) WHERE user_id IS NULL.*
 
 **Animation: Which inserts does the unique index reject?**
 1. The index holds (7, pro). A new (7, pro) is compared with =: both columns are equal, so the insert is rejected.
@@ -672,7 +672,7 @@ SELECT ... WHERE id < 4 ORDER BY id DESC LIMIT 3;  -- page2_keyset: 3,2,1
 
 **Keyset pagination** (also called seek or cursor pagination) passes the last sort key of the previous page and asks for rows after it: `WHERE (price, id) > (:last_price, :last_id) ORDER BY price, id LIMIT 10`. It needs a unique sort key, it never repeats or skips rows because of inserts before the cursor, and it can use an index to start at the right place. OFFSET, by contrast, still computes and throws away every skipped row; the LIMIT docs note that "a large OFFSET might be inefficient".
 
-> **warn:** Review flags: LIMIT or OFFSET without ORDER BY; ORDER BY on a non-unique column (created_at, score, name, price) with LIMIT; ORM `.first()` or `LIMIT 1` without an ordering; tests that compare query results as ordered lists without the query having an ORDER BY.
+> **warn:** Review flags: LIMIT or OFFSET without ORDER BY; ORDER BY on a non-unique column (created_at, score, name, price) with LIMIT; SQLAlchemy `.first()`, Django slicing or `LIMIT 1` without an ordering; tests that compare query results as ordered lists without the query having an ORDER BY.
 
 > **key:** Order exists only where ORDER BY creates it, and only as far as the sort key is unique. Every paginated or LIMITed query needs a unique tie-breaker, usually the primary key, as its last ORDER BY column.
 
@@ -936,7 +936,7 @@ SELECT 1.005::float8 * 100 AS cents;
 3. 3.5 is a tie too, and half to even sends it up to 4. Banker's rounding avoids a systematic upward bias, but it surprises anyone who expected 2.5 to give 3.
 4. Negative ties on numeric also round away from zero: -2.5 becomes -3. Same SQL function, two rules, chosen by the argument's type.
 
-Those four results are from PostgreSQL 17.11 on this machine. The [math function table](https://www.postgresql.org/docs/17/functions-math.html#FUNCTIONS-MATH-FUNC-TABLE) documents both rules: for numeric, "ties are broken by rounding away from zero"; for double precision, "the tie-breaking behavior is platform dependent, but round to nearest even is the most common rule". A column that changes from numeric to float8 during a refactor changes how every invoice rounds.
+Those four results are from one PostgreSQL 17.11 build. The [math function table](https://www.postgresql.org/docs/17/functions-math.html#FUNCTIONS-MATH-FUNC-TABLE) documents both rules: for numeric, "ties are broken by rounding away from zero"; for double precision, "the tie-breaking behavior is platform dependent, but round to nearest even is the most common rule". A column that changes from numeric to float8 during a refactor changes how every invoice rounds.
 
 Declared scale also rounds. A `numeric(5,2)` column rounds `12.345` to `12.35` on the way in, and `1234.5` does not fit at all: `ERROR: numeric field overflow` with `DETAIL: A field with precision 5, scale 2 must round to an absolute value less than 10^3.` The [numeric docs](https://www.postgresql.org/docs/17/datatype-numeric.html#DATATYPE-NUMERIC-DECIMAL) describe both steps.
 
@@ -984,7 +984,7 @@ D. round(2.5)
 
 ## Lesson 11: Types that bend: SQLite affinity, quirks and PostgreSQL casts
 
-PostgreSQL checks types strictly: a value is converted to the column type by a registered assignment cast ([value storage rules](https://www.postgresql.org/docs/17/typeconv-query.html)) or the statement fails. Those casts can still surprise: in our run, inserting the integer 4.6 into an `int` column stored 5, and 1001 into a `text` column stored '1001', while 'lots' into `int` failed. SQLite bends much further. Assistants often prototype on SQLite (it is built into Python) and deploy on PostgreSQL, or the reverse, so knowing where SQLite bends is part of reviewing either.
+PostgreSQL checks types strictly: a value is converted to the column type by a registered assignment cast ([value storage rules](https://www.postgresql.org/docs/17/typeconv-query.html)) or the statement fails. Those casts can still surprise: in our run, inserting the number 4.6 into an `int` column stored 5, and 1001 into a `text` column stored '1001', while 'lots' into `int` failed. SQLite bends much further. Assistants often prototype on SQLite (it is built into Python) and deploy on PostgreSQL, or the reverse, so knowing where SQLite bends is part of reviewing either.
 
 SQLite stores every value with its own **storage class**: NULL, INTEGER, REAL, TEXT or BLOB. A column's declared type only gives it an **affinity**, a preference that SQLite applies when it can convert a value without losing information. The [datatypes page](https://www.sqlite.org/datatype3.html#type_affinity) describes this flexible typing; `typeof(x)` shows what was actually stored.
 
@@ -2065,7 +2065,7 @@ SQLAlchemy's [relationship loading guide](https://docs.sqlalchemy.org/en/21/orm/
 
 **Animation: Lazy loading versus select IN loading**
 1. Lazy (the default): one query for the authors.
-2. Then each access to a.books issues another query, inside the loop. Three of the fifty are drawn here.
+2. Then each access to a.books issues another query, inside the loop. Two of the fifty are drawn here.
 3. selectinload: the authors query, then one query for all their books. The loop runs on data already in memory.
 
 You can make N+1 fail loudly in tests instead of hunting for it. SQLAlchemy's `raiseload()` option (or `lazy="raise"` on the relationship) raises an error when a lazy load would happen; the guide recommends it for [preventing unwanted lazy loads](https://docs.sqlalchemy.org/en/21/orm/queryguide/relationships.html#preventing-unwanted-lazy-loads-using-raiseload). Our run of the same loop with `raiseload(Author.books)` printed `InvalidRequestError: 'Author.books' is not available due to lazy='raise'`. Counting statements per request in a test, as the hook above does, catches regressions too.
@@ -2091,7 +2091,7 @@ UPDATE items SET stock=(items.stock - ?) WHERE items.id = ? AND items.stock > ? 
 
 `item.stock -= 1` reads naturally, but the ORM can only send what Python computed: `SET stock=4`. Two concurrent requests both send 4. Django documents the same issue and its fix in [Avoiding race conditions using F()](https://docs.djangoproject.com/en/5.2/ref/models/expressions/#avoiding-race-conditions-using-f): with `F("stock") - 1`, the database rather than Python updates the field's value, which avoids the race. The other lesson 16 fixes have ORM forms as well: `with_for_update()` in SQLAlchemy and `select_for_update()` in Django for row locks, and version counters for optimistic locking.
 
-Other ORM patterns worth a second look: loading a whole table and filtering in Python (`[u for u in User.objects.all() if u.active]`); `len(query.all())` instead of a COUNT; `.first()` without `order_by` (lesson 7); and `save()` calls inside loops, each one its own UPDATE.
+Other ORM patterns worth a second look: loading a whole table and filtering in Python (`[u for u in User.objects.all() if u.active]`); `len(query.all())` instead of a COUNT; SQLAlchemy `.first()` without `order_by` (lesson 7); and `save()` calls inside loops, each one its own UPDATE.
 
 ORMs also have fast paths that skip the model code you reviewed. Django's [QuerySet reference](https://docs.djangoproject.com/en/5.2/ref/models/querysets/#update) says `update()` "does not call any save() methods on your models, nor does it emit the pre_save or post_save signals"; `bulk_create()` skips save() and signals too. Audit logs, cache invalidation or derived fields kept in `save()` silently stop. The same page warns that `select_for_update()` in autocommit mode raises TransactionManagementError, but that inside Django's `TestCase` (which wraps each test in a transaction) it "will (perhaps unexpectedly) pass", so the test suite cannot catch the missing `atomic()`.
 
@@ -2147,6 +2147,7 @@ A Node.js dashboard counts rows and adds one. Predict what `n + 1` prints.
 const r = await c.query(`SELECT count(*) AS n, sum(x) AS s, 9.95::numeric AS price,
   9007199254740993::bigint AS big, timestamp '2026-06-01 12:00' AS naive
   FROM (VALUES (1),(2)) t(x)`);
+const row = r.rows[0];
 for (const k of Object.keys(row)) console.log(k, typeof row[k], JSON.stringify(row[k]));
 
 n string "2"
@@ -2230,7 +2231,7 @@ B. Yes: n is the string '2', '2' + 1 is '21', and '21' > 10 compares as the numb
 C. No: comparing a string with a number is always false
 D. It throws a TypeError
 
-*Answer:* B. Yes: n is the string '2', '2' + 1 is '21', and '21' > 10 compares as the number 21. count(*) returns bigint and node-postgres returns int8 as a string. + concatenates to '21', and > converts '21' to the number 21, which is greater than 10. Parse explicitly (Number or BigInt, after checking the range) or cast in SQL with count(*)::int.
+*Answer:* B. Yes: n is the string '2', '2' + 1 is '21', and '21' > 10 compares as the number 21. `count(*)` returns bigint and node-postgres returns int8 as a string. + concatenates to '21', and > converts '21' to the number 21, which is greater than 10. Parse explicitly (Number or BigInt, after checking the range) or cast in SQL with `count(*)::int`.
 
 **Quiz:** A Java service reads `int qty = rs.getInt("qty")` and qty is NULL for back-ordered items. What happens?
 A. A NullPointerException
@@ -2312,7 +2313,7 @@ B. An index on lower(email), or storing emails already lowercased
 C. Changing it to `email ILIKE :input`
 D. Adding ORDER BY email
 
-*Answer:* B. An index on lower(email), or storing emails already lowercased. The index on email cannot serve lower(email). Either create an expression index on lower(email) (unique, if case-insensitive uniqueness is wanted) or normalize on write. ILIKE cannot use a plain B-tree index either.
+*Answer:* B. An index on lower(email), or storing emails already lowercased. The index on email cannot serve lower(email). Either create an expression index on lower(email) (unique, if case-insensitive uniqueness is wanted) or normalize on write. ILIKE usually cannot use a plain B-tree index either.
 
 ## Lesson 23: Migrations an assistant writes: lock queues, rewrites, invalid indexes
 
@@ -2387,7 +2388,7 @@ WHERE indrelid = 'big'::regclass;
 CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS big_v_u ON big (v);   -- the retry
 NOTICE:  relation "big_v_u" already exists, skipping
 ```
-*PostgreSQL 17.11. The re-run migration succeeds without building anything: the invalid index stays, enforces nothing and slows every write. Drop it (DROP INDEX CONCURRENTLY) and fix the data before retrying.*
+*PostgreSQL 17.11. The re-run migration succeeds without building anything: the invalid index stays and is never used for queries; depending on where the build failed, writes may still maintain it. Drop it (DROP INDEX CONCURRENTLY) and fix the data before retrying.*
 
 Constraints have the same scan-under-lock problem. Adding a CHECK or FOREIGN KEY normally checks every existing row while holding its lock. With `NOT VALID`, new rows are checked at once (in our run the next bad insert failed) and `ALTER TABLE ... VALIDATE CONSTRAINT` checks old rows later under a weaker lock; ours failed on the one orphan row, as it should. Also, per the [constraints chapter](https://www.postgresql.org/docs/17/ddl-constraints.html#DDL-CONSTRAINTS-FK), "the declaration of a foreign key constraint does not automatically create an index on the referencing columns"; our `child` table had only `child_pkey`. Deleting a parent row then scans the child table.
 
@@ -2428,10 +2429,10 @@ D. The new column needs an index; create it CONCURRENTLY first
 **Quiz:** A first `CREATE UNIQUE INDEX CONCURRENTLY idx ON users (email)` failed on a duplicate. The retry uses `CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS idx ON users (email)` and succeeds. What state is the index in?
 A. Valid and enforcing uniqueness
 B. Dropped automatically by the failed build
-C. Invalid: the retry skipped it, so it enforces nothing but still slows every write
+C. Invalid: the retry skipped it, so it is never used and guarantees nothing
 D. Valid but not used for queries until ANALYZE runs
 
-*Answer:* C. Invalid: the retry skipped it, so it enforces nothing but still slows every write. A failed concurrent build leaves an invalid index behind. IF NOT EXISTS sees the name and skips the build with a NOTICE. Check pg_index.indisvalid after concurrent builds, drop invalid indexes, fix the duplicates, then rebuild.
+*Answer:* C. Invalid: the retry skipped it, so it is never used and guarantees nothing. A failed concurrent build leaves an invalid index behind. IF NOT EXISTS sees the name and skips the build with a NOTICE. Check pg_index.indisvalid after concurrent builds, drop invalid indexes, fix the duplicates, then rebuild.
 
 ## Lesson 24: The SQL review checklist
 
