@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>C library contracts, part 2: parsing, EOF, realloc and sizeof (C and C++ undefined behavior: what the standard lets the optimizer do, lesson 19) | DevDump</title>
+    <meta name="description" content="Lesson 18 covered comparators, ctype, memcpy and printf. This lesson covers the C library calls that generated code uses most for input handling: turning text into numbers, reading until end of file, growing buffers, and a few one-character mistakes that compilers catch only if you read their…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/c-cpp-undefined-behavior/19" />
+    <meta property="og:title" content="C library contracts, part 2: parsing, EOF, realloc and sizeof (C and C++ undefined behavior: what the standard lets the optimizer do, lesson 19)" />
+    <meta property="og:description" content="Lesson 18 covered comparators, ctype, memcpy and printf. This lesson covers the C library calls that generated code uses most for input handling: turning text into numbers, reading until end of file, growing buffers, and a few one-character mistakes that compilers catch only if you read their…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/c-cpp-undefined-behavior/19" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/c-cpp-undefined-behavior.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"C library contracts, part 2: parsing, EOF, realloc and sizeof","url":"https://devdump.katkode.com/courses/c-cpp-undefined-behavior/19","isPartOf":{"@type":"Course","name":"C and C++ undefined behavior: what the standard lets the optimizer do","url":"https://devdump.katkode.com/courses/c-cpp-undefined-behavior"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/c-cpp-undefined-behavior.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/c-cpp-undefined-behavior">C and C++ undefined behavior: what the standard lets the optimizer do</a> · lesson 19 of 24</p><h1>C library contracts, part 2: parsing, EOF, realloc and sizeof</h1>
+<p>Lesson 18 covered comparators, ctype, <code>memcpy</code> and <code>printf</code>. This lesson covers the C library calls that generated code uses most for input handling: turning text into numbers, reading until end of file, growing buffers, and a few one-character mistakes that compilers catch only if you read their warnings.</p>
+<p>First, a port number from a config file. The generated version is one line, <code>return atoi(s);</code>. The reviewed version uses <code>strtol</code> and checks everything <code>strtol</code> reports.</p>
+<figure><pre><code>#include &lt;errno.h&gt;
+#include &lt;limits.h&gt;
+#include &lt;stdio.h&gt;
+#include &lt;stdlib.h&gt;
+int parse_port_atoi(const char *s) { return atoi(s); }
+/* returns -1 on any error */
+int parse_port(const char *s) {
+    char *end;
+    errno = 0;
+    long v = strtol(s, &amp;end, 10);
+    if (end == s || *end != '\0') return -1;   /* no digits, or trailing junk */
+    if (errno == ERANGE || v &lt; 1 || v &gt; 65535) return -1;
+    return (int)v;
+}
+int main(void) {
+    const char *in[] = {&quot;8080&quot;, &quot;&quot;, &quot;80abc&quot;, &quot;70000&quot;, &quot;99999999999999999999&quot;, &quot;-1&quot;};
+    for (int i = 0; i &lt; 6; i++)
+        printf(&quot;%-22s atoi=%-11d parse_port=%d\n&quot;, in[i], parse_port_atoi(in[i]), parse_port(in[i]));
+}</code></pre><figcaption>parseport.c</figcaption></figure>
+<section><p><strong>Predict:</strong> For the inputs <code>&quot;8080&quot;</code>, <code>&quot;&quot;</code>, <code>&quot;80abc&quot;</code>, <code>&quot;70000&quot;</code>, <code>&quot;99999999999999999999&quot;</code> and <code>&quot;-1&quot;</code>, which ones does <code>atoi</code> handle correctly?</p><details><summary>Answer</summary><p>Only <code>&quot;8080&quot;</code>. <code>atoi</code> returned 0 for the empty string (indistinguishable from a real 0), 80 for <code>&quot;80abc&quot;</code> (it stops at the first non-digit and says nothing), 70000 and -1 (valid ints, invalid ports), and -1 for the 20-digit number. That last one is not a documented error value: &quot;If the value of the result cannot be represented, i.e. the converted value falls out of range of the corresponding return type, the behavior is undefined&quot; (<a href="https://en.cppreference.com/w/c/string/byte/atoi">cppreference atoi</a>). This libc happened to return -1. <code>parse_port</code> rejected all five bad inputs.</p></details></section>
+<figure><p><strong>Animation: Six inputs: what atoi and parse_port returned</strong></p><ol><li>atoi gives a plausible number for every input. Only the first is right; the empty string becomes port 0 and &quot;80abc&quot; becomes port 80, with no error anywhere.</li><li>The 20-digit input overflows long. For atoi that is undefined behavior; this libc returned -1. strtol instead returns LONG_MAX and sets errno to ERANGE.</li><li>parse_port checks four things: end == s (no digits), *end != 0 (trailing junk), errno == ERANGE (overflow) and the port range. Every bad input becomes -1.</li></ol></figure>
+<figure><pre><code>$ clang -O2 -Wall -Wextra parseport.c -o pp &amp;&amp; ./pp      # gcc-16: same table
+8080                   atoi=8080        parse_port=8080
+                       atoi=0           parse_port=-1
+80abc                  atoi=80          parse_port=-1
+70000                  atoi=70000       parse_port=-1
+99999999999999999999   atoi=-1          parse_port=-1
+-1                     atoi=-1          parse_port=-1
+$ clang-tidy -checks='-*,cert-err34-c' parseport.c
+parseport.c:5:45: warning: 'atoi' used to convert a string to an integer value, but
+function will not report conversion errors; consider using 'strtol' instead [cert-err34-c]</code></pre><figcaption>Real output; neither compiler warned about atoi</figcaption></figure>
+<p>The <code>strtol</code> contract: on overflow it returns <code>LONG_MAX</code> or <code>LONG_MIN</code> and sets <code>errno</code> to <code>ERANGE</code>; &quot;If no conversion can be performed, 0 is returned&quot; (<a href="https://en.cppreference.com/w/c/string/byte/strtol">cppreference strtol</a>). It never clears <code>errno</code>, so set <code>errno = 0</code> first, and pass an end pointer, because only the end pointer distinguishes &quot;0&quot; from &quot;no digits&quot; and &quot;80&quot; from &quot;80abc&quot;. A check of <code>errno</code> alone misses both.</p>
+<p>In C++, <code>std::stoi</code> throws on no digits and on overflow but still accepts <code>&quot;80abc&quot;</code> as 80 unless you check its <code>pos</code> output (<a href="https://en.cppreference.com/w/cpp/string/basic_string/stol">cppreference stoi</a>). C++17 <code>std::from_chars</code> is &quot;locale-independent, non-allocating, and non-throwing&quot; and reports where it stopped (<a href="https://en.cppreference.com/w/cpp/utility/from_chars">cppreference from_chars</a>).</p>
+<figure><pre><code>#include &lt;charconv&gt;
+#include &lt;cstdio&gt;
+#include &lt;string&gt;
+#include &lt;string_view&gt;
+
+int parse_port(std::string_view s) {             // -1 on any error
+    int v = 0;
+    auto [ptr, ec] = std::from_chars(s.data(), s.data() + s.size(), v);
+    if (ec != std::errc{} || ptr != s.data() + s.size() || v &lt; 1 || v &gt; 65535) return -1;
+    return v;
+}
+
+int main() {
+    for (const char *s : {&quot;8080&quot;, &quot;80abc&quot;, &quot;99999999999999999999&quot;}) {
+        std::size_t pos = 0;
+        int stoi_val = -2;
+        try { stoi_val = std::stoi(s, &amp;pos); } catch (const std::exception &amp;e) { std::printf(&quot;%-22s stoi threw %s\n&quot;, s, e.what()); }
+        if (stoi_val != -2) std::printf(&quot;%-22s stoi=%d (pos %zu)\n&quot;, s, stoi_val, pos);
+        std::printf(&quot;%-22s from_chars parse_port=%d\n&quot;, s, parse_port(s));
+    }
+}
+
+/* clang++ -std=c++20 (g++-16 identical except the message &quot;stoi&quot;):
+8080                   stoi=8080 (pos 4)
+8080                   from_chars parse_port=8080
+80abc                  stoi=80 (pos 2)
+80abc                  from_chars parse_port=-1
+99999999999999999999   stoi threw stoi: out of range
+99999999999999999999   from_chars parse_port=-1 */</code></pre><figcaption>fromchars.cpp: stoi needs the pos check; from_chars reports ptr and ec</figcaption></figure>
+<p><strong>Locale.</strong> <code>strtod</code> and <code>atof</code> use the decimal point &quot;as determined by the current C locale&quot; (<a href="https://en.cppreference.com/w/c/string/byte/strtof">cppreference strtof</a>). Programs start in the &quot;C&quot; locale, so parsing works until someone adds <code>setlocale(LC_ALL, &quot;&quot;)</code> or a specific locale to get translated messages. On this Mac, <code>atof(&quot;3.14&quot;)</code> printed <code>before: 3.14</code> and then, after <code>setlocale(LC_ALL, &quot;de_DE.UTF-8&quot;)</code>, <code>after:  3</code>: the German locale's decimal separator is a comma, so parsing stopped at the dot. Config and protocol parsers should use <code>from_chars</code> or a locale-independent parser.</p>
+<p><strong>Reading characters.</strong> <code>getchar</code> and <code>fgetc</code> return &quot;the obtained character as an unsigned char converted to an int&quot; or <code>EOF</code> on failure (<a href="https://en.cppreference.com/w/c/io/fgetc">cppreference fgetc</a>). The <code>int</code> return type is what makes room for one extra value, EOF (-1), beside the 256 byte values.</p>
+<figure><pre><code>#include &lt;stdio.h&gt;
+int main(void) {             /* count bytes on stdin */
+    char c; long n = 0;
+    while ((c = getchar()) != EOF)
+        n++;
+    printf(&quot;%ld bytes\n&quot;, n);
+}
+
+/* $ printf 'ab\377cd' | ./count        (5 bytes; the third is 0xFF)
+   clang -O2:   2 bytes            gcc-16 -O2:   2 bytes
+   -Wall -Wextra: no warning from either compiler
+   clang -funsigned-char (char is unsigned on ARM64 Linux, lesson 2):
+   warning: result of comparison of constant -1 with expression of type 'char' is
+   always true [-Wtautological-constant-out-of-range-compare]           */</code></pre><figcaption>getc.c: char c instead of int c</figcaption></figure>
+<p>Where <code>char</code> is signed (macOS, x86-64 Linux), the byte 0xFF stored into <code>c</code> becomes -1 and compares equal to <code>EOF</code>, so the count stops at 2. Where <code>char</code> is unsigned, <code>c</code> can never equal -1 and the loop never ends; only then does clang warn. Declare <code>int c</code>.</p>
+<p><strong><code>while (!feof(f))</code></strong> is the other classic. End of file is only reported <em>after</em> a read has failed, so the loop body runs once more than there are lines. With input <code>alpha</code> and <code>beta</code> on two lines, the generated loop printed <code>line 1: alpha</code>, <code>line 2: beta</code>, <code>line 3: beta</code>: the third <code>fgets</code> failed, left the buffer unchanged, and the code printed it again (<a href="https://en.cppreference.com/w/c/io/feof">cppreference feof</a>). Loop on the read itself: <code>while (fgets(line, sizeof line, f) != NULL)</code>.</p>
+<figure><pre><code>#include &lt;stdio.h&gt;
+#include &lt;stdlib.h&gt;
+
+struct vec { int *data; size_t len, cap; };
+
+/* generated: v-&gt;data = realloc(v-&gt;data, ...) loses the block if realloc fails */
+int push(struct vec *v, int x) {
+    if (v-&gt;len == v-&gt;cap) {
+        size_t ncap = v-&gt;cap ? v-&gt;cap * 2 : 8;
+        int *p = realloc(v-&gt;data, ncap * sizeof *p);   /* keep the old pointer */
+        if (p == NULL) return -1;                       /* v-&gt;data is still valid */
+        v-&gt;data = p;
+        v-&gt;cap = ncap;
+    }
+    v-&gt;data[v-&gt;len++] = x;
+    return 0;
+}
+
+int main(void) {
+    struct vec v = {0};
+    for (int i = 0; i &lt; 20; i++)
+        if (push(&amp;v, i * i) != 0) return 1;
+    printf(&quot;len=%zu cap=%zu last=%d\n&quot;, v.len, v.cap, v.data[v.len - 1]);
+    free(v.data);
+}
+
+/* clang -O2 -Wall -Wextra grow.c -o gr &amp;&amp; ./gr
+   len=20 cap=32 last=361 */</code></pre><figcaption>grow.c: the realloc pattern that survives failure</figcaption></figure>
+<p><strong><code>realloc</code>.</strong> &quot;If there is not enough memory, the old memory block is not freed and null pointer is returned&quot; (<a href="https://en.cppreference.com/w/c/memory/realloc">cppreference realloc</a>), so the generated one-liner <code>v-&gt;data = realloc(v-&gt;data, n)</code> overwrites the only pointer to a block that is still allocated: a leak, plus a NULL <code>data</code> with a non-zero <code>len</code>. Assign to a temporary, as <code>grow.c</code> does. A size of 0 is worse than it looks: it was implementation-defined and deprecated in C17, and is undefined since C23 (same page).</p>
+<p><strong><code>strncpy</code> and <code>snprintf</code>.</strong> If <code>strncpy</code> hits its limit first, &quot;the resulting character array is not null-terminated&quot; (<a href="https://en.cppreference.com/w/c/string/byte/strncpy">cppreference strncpy</a>). <code>snprintf</code> returns the length it <em>would</em> have written, so <code>pos += snprintf(buf + pos, size - pos, ...)</code> can move <code>pos</code> past <code>size</code> (<a href="https://en.cppreference.com/w/c/io/fprintf">fprintf family</a>). Both turn into the overflows taught in Memory safety bugs.</p>
+<figure><pre><code>/* sizeofparam.c */
+void reset(int counts[16]) { memset(counts, 0, sizeof(counts)); }
+/* clang: warning: sizeof on array function parameter will return size of 'int *'
+          instead of 'int[16]' [-Wsizeof-array-argument]
+   gcc-16: warning: 'sizeof' on array function parameter 'counts' will return size
+          of 'int *' [-Wsizeof-array-argument]
+   result: counts[2] = 7, counts[15] = 7     (only 8 bytes were cleared) */
+
+/* absll.c */
+long long distance(long long a, long long b) { return abs(a - b); }
+/* distance(0, 5000000000) printed 705032704
+   clang (default): warning: absolute value function 'abs' given an argument of type
+          'long long' but has parameter of type 'int' which may cause truncation of
+          value [-Wabsolute-value]          gcc-16: the same warning, with -Wextra */
+
+/* strcmp.c */
+int is_admin(const char *role) { return role == &quot;admin&quot;; }
+/* is_admin(&quot;admin&quot;) = 1, is_admin(buf holding &quot;admin&quot;) = 0
+   clang (default): result of comparison against a string literal is unspecified
+   gcc-16 -Wall:    comparison with string literal results in unspecified behavior */</code></pre><figcaption>Three one-character bugs, real output. All were warned about; all compiled.</figcaption></figure>
+<p>A parameter declared as <code>int counts[16]</code> is adjusted to <code>int *</code>, so <code>sizeof</code> gives the pointer size (<a href="https://en.cppreference.com/w/c/language/sizeof">cppreference sizeof</a>); pass the length separately. <code>abs</code> takes <code>int</code>; use <code>llabs</code> in C or <code>std::abs</code> in C++ (<a href="https://en.cppreference.com/w/c/numeric/math/abs">abs</a>). <code>==</code> on two <code>char *</code> compares addresses; use <code>strcmp</code>.</p>
+<aside><strong>Warn:</strong> <p>Misconception: &quot;<code>atoi</code> is fine for trusted input.&quot; Config files, environment variables and command-line arguments are typed by people. <code>atoi</code> cannot report an error, accepts trailing junk, and has undefined behavior on overflow. Use <code>strtol</code> with all four checks, or <code>from_chars</code> in C++.</p></aside>
+<aside><strong>Key:</strong> <p>For C input code check: <code>strtol</code> with <code>errno = 0</code>, an end pointer and a range check (never <code>atoi</code>); <code>int</code> for <code>getchar</code> results; loops on <code>fgets(...) != NULL</code>, never <code>!feof</code>; <code>realloc</code> into a temporary, never with size 0; explicit terminators after <code>strncpy</code>; <code>snprintf</code> results checked against the buffer size; no <code>sizeof</code> on array parameters.</p></aside>
+<section><p><strong>Quiz:</strong> <code>errno = 0; long v = strtol(s, &amp;end, 10); if (errno != 0) return -1; return (int)v;</code> Which input still gets through as a wrong value?</p><ol type="A"><li>&quot;99999999999999999999&quot;, because errno is only set for negative numbers</li><li>&quot;8080&quot;</li><li>&quot;-5&quot;, because strtol rejects negative numbers</li><li>&quot;80abc&quot; (returns 80) and &quot;&quot; (returns 0), because errno stays 0 for both</li></ol><details><summary>Answer</summary><p><strong>&quot;80abc&quot; (returns 80) and &quot;&quot; (returns 0), because errno stays 0 for both</strong>. strtol sets errno only on overflow. No digits gives 0 with errno untouched, and trailing junk is simply left unparsed, so both pass this check. The missing tests are <code>end == s</code> and <code>*end != '\0'</code>, plus a range check before the (int) cast.</p></details></section>
+<section><p><strong>Quiz:</strong> What does C23 say about <code>p = realloc(p, 0);</code>?</p><ol type="A"><li>It frees p and returns NULL on every implementation</li><li>The behavior is undefined</li><li>It returns p unchanged</li><li>It is implementation-defined, and implementations must document it</li></ol><details><summary>Answer</summary><p><strong>The behavior is undefined</strong>. Zero-size realloc was implementation-defined (and deprecated in C17); implementations really differed, some freeing and returning NULL, some returning a new pointer. C23 made it undefined. Call free(p) when you mean free.</p></details></section>
+<section><p><strong>Quiz:</strong> <code>void reset(int counts[16]) { memset(counts, 0, sizeof(counts)); }</code> on a 64-bit target. How many bytes are cleared?</p><ol type="A"><li>8, the size of an int pointer</li><li>64, the size of 16 ints</li><li>16</li><li>It depends on the caller's array size</li></ol><details><summary>Answer</summary><p><strong>8, the size of an int pointer</strong>. An array parameter is adjusted to a pointer, so sizeof(counts) is sizeof(int *), 8 bytes here: two ints. In the test, counts[2] and counts[15] were still 7 after reset. Both compilers warned by default. Pass the element count as a separate parameter.</p></details></section>
+<p><a href="/courses/c-cpp-undefined-behavior/18">← Library preconditions: comparators, ctype, memcpy, printf</a>  ·  <a href="/courses/c-cpp-undefined-behavior/20">Floating point: out-of-range conversions and -ffast-math →</a></p>
+</main></div>
+  </body>
+</html>

@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Paths, processes, arguments and clocks: where the OS disagrees (Rust pitfalls the borrow checker does not catch, lesson 13) | DevDump</title>
+    <meta name="description" content="The standard library wraps operating system concepts in friendly types: Path, Command, std::env::args, SystemTime. Each wrapper keeps the OS semantics, and those are not always the ones the method name suggests. Generated code tends to use each wrapper in its happy-path sense. Take a small…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/rust-logic-pitfalls/13" />
+    <meta property="og:title" content="Paths, processes, arguments and clocks: where the OS disagrees (Rust pitfalls the borrow checker does not catch, lesson 13)" />
+    <meta property="og:description" content="The standard library wraps operating system concepts in friendly types: Path, Command, std::env::args, SystemTime. Each wrapper keeps the OS semantics, and those are not always the ones the method name suggests. Generated code tends to use each wrapper in its happy-path sense. Take a small…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/rust-logic-pitfalls/13" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/rust-logic-pitfalls.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Paths, processes, arguments and clocks: where the OS disagrees","url":"https://devdump.katkode.com/courses/rust-logic-pitfalls/13","isPartOf":{"@type":"Course","name":"Rust pitfalls the borrow checker does not catch","url":"https://devdump.katkode.com/courses/rust-logic-pitfalls"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/rust-logic-pitfalls.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/rust-logic-pitfalls">Rust pitfalls the borrow checker does not catch</a> · lesson 13 of 24</p><h1>Paths, processes, arguments and clocks: where the OS disagrees</h1>
+<p>The standard library wraps operating system concepts in friendly types: <code>Path</code>, <code>Command</code>, <code>std::env::args</code>, <code>SystemTime</code>. Each wrapper keeps the OS semantics, and those are not always the ones the method name suggests. Generated code tends to use each wrapper in its happy-path sense.</p>
+<p>Take a small &quot;archive uploads&quot; tool. It joins a user-supplied file name onto an upload directory and picks a handler by file extension.</p>
+<figure><pre><code>use std::path::Path;
+
+fn main() {
+    let base = Path::new(&quot;/srv/uploads&quot;);
+    for name in [&quot;report.pdf&quot;, &quot;/etc/passwd&quot;] {
+        println!(&quot;join({name:?}) = {:?}&quot;, base.join(name));
+    }
+    for f in [&quot;archive.tar.gz&quot;, &quot;.bashrc&quot;, &quot;notes.&quot;] {
+        let p = Path::new(f);
+        println!(&quot;{f:?}: extension = {:?}, file_stem = {:?}&quot;, p.extension(), p.file_stem());
+    }
+    println!(&quot;{}&quot;, Path::new(&quot;/srv/uploads/a&quot;).starts_with(&quot;/srv/up&quot;));
+}</code></pre><figcaption>The extension decides between the gzip handler and a plain copy.</figcaption></figure>
+<section><p><strong>Predict:</strong> What does <code>base.join(&quot;/etc/passwd&quot;)</code> return? What is the extension of <code>archive.tar.gz</code>, and does <code>.bashrc</code> have one?</p><details><summary>Answer</summary><pre><code>join(&quot;report.pdf&quot;) = &quot;/srv/uploads/report.pdf&quot;
+join(&quot;/etc/passwd&quot;) = &quot;/etc/passwd&quot;
+&quot;archive.tar.gz&quot;: extension = Some(&quot;gz&quot;), file_stem = Some(&quot;archive.tar&quot;)
+&quot;.bashrc&quot;: extension = None, file_stem = Some(&quot;.bashrc&quot;)
+&quot;notes.&quot;: extension = Some(&quot;&quot;), file_stem = Some(&quot;notes&quot;)
+false</code></pre>
+<p>Joining an absolute path <strong>replaces</strong> the base. The extension is only the text after the last dot, a name that starts with its only dot has none, and <code>starts_with</code> compares whole path components, so <code>/srv/uploads/a</code> does not start with <code>/srv/up</code>.</p></details></section>
+<p>Each result is in the <a href="https://doc.rust-lang.org/std/path/struct.Path.html#method.join">Path docs</a>: for <code>join</code>, &quot;If path is absolute, it replaces the current path&quot; (Windows adds rules for prefixes like <code>C:</code>). <code>extension</code> and <code>file_stem</code> split at the final dot; <code>starts_with</code> &quot;Only considers whole path components to match&quot;. <code>join</code> also keeps <code>..</code> components as they are, so <code>/srv/uploads/../../etc</code> still passes a <code>starts_with(&quot;/srv/uploads&quot;)</code> check. Turning that into an attack, and the canonicalize-then-check defense, is taught in <em>Secure code review: spot the bug in Python, Go, JS, C and Rust</em>; here the point is that the code is wrong even for honest input.</p>
+<p>Clippy's <code>join_absolute_paths</code> (suspicious, warn) catches only a literal argument such as <code>.join(&quot;/tmp/x&quot;)</code>; a name from a request is invisible to it. Compare multi-part extensions on the whole file name (<code>name.ends_with(&quot;.tar.gz&quot;)</code>) instead of <code>extension()</code>.</p>
+<figure><pre><code>// &quot;Copy the backup; ? handles errors.&quot;
+let out = Command::new(&quot;cp&quot;).args([&quot;no-such-backup.tar&quot;, &quot;/tmp/&quot;]).output()?;
+println!(&quot;output() returned Ok; status = {}, success = {}&quot;, out.status, out.status.success());
+println!(&quot;stderr: {}&quot;, String::from_utf8_lossy(&amp;out.stderr).trim());
+
+match Command::new(&quot;ls -l&quot;).output() {
+    Ok(_) =&gt; println!(&quot;ran&quot;),
+    Err(e) =&gt; println!(&quot;Command::new(\&quot;ls -l\&quot;): {e}&quot;),
+}
+
+let child = Command::new(&quot;true&quot;).spawn()?;    // never waited on
+let pid = child.id();
+drop(child);
+thread::sleep(Duration::from_millis(200));
+// then print the output of: ps -o pid=,stat=,comm= -p &lt;pid&gt;
+
+output() returned Ok; status = exit status: 1, success = false
+stderr: cp: no-such-backup.tar: No such file or directory
+Command::new(&quot;ls -l&quot;): No such file or directory (os error 2)
+ps after drop: 32619 Z    &lt;defunct&gt;</code></pre><figcaption>macOS, rustc 1.90.0. Z in the ps output is a zombie: a finished process whose exit status nobody collected.</figcaption></figure>
+<p>The <a href="https://doc.rust-lang.org/std/process/struct.Command.html#method.output">Command docs</a> are explicit: <code>output</code> &quot;does not return an error if the child runs and then exits unsuccessfully, or is terminated by a signal. In those cases it still returns Ok&quot;. The <code>?</code> only covers failing to start the program. Check <code>out.status.success()</code> and put <code>stderr</code> in the error. <code>status()</code> behaves the same way.</p>
+<p><code>Command::new(&quot;ls -l&quot;)</code> &quot;will try to search for ls -l literally&quot;: pass each argument with <code>arg</code> or <code>args</code>. And <a href="https://doc.rust-lang.org/std/process/struct.Child.html">Child</a> has no destructor that waits: &quot;There is no implementation of Drop for child processes&quot;, and the library does not wait &quot;not even if the Child is dropped&quot;. Keep the handle and call <code>wait()</code> or <code>try_wait()</code>. Clippy's <code>zombie_processes</code> (suspicious, warn) caught <code>let _child = Command::new(&quot;worker&quot;).spawn().unwrap();</code> in our run, but not the same line written with <code>?</code>. Building a command line from user input is command injection, covered in <em>Injection: when data becomes code</em>.</p>
+<figure><pre><code>$ ./report | head -1                 # prints 100,000 lines with println!
+line 0
+
+thread 'main' panicked at library/std/src/io/stdio.rs:1165:9:
+failed printing to stdout: Broken pipe (os error 32)
+$ echo ${PIPESTATUS[0]}
+101
+
+$ ./files report.txt 
+  </body>
+</html>
+caf\xe9.txt'   # collects std::env::args() into Vec&lt;String&gt;
+thread 'main' panicked at library/std/src/env.rs:879:51:
+called `Result::unwrap()` on an `Err` value: &quot;caf\xE9.txt&quot;
+$ echo $?
+101</code></pre><figcaption>Two command-line tools run the way users run them: piped into head, and given a file name that is not valid UTF-8 (byte E9 is é in Latin-1). The backtrace hint lines are omitted.</figcaption></figure>
+<p>Both panics are documented. <a href="https://doc.rust-lang.org/std/macro.println.html">println!</a>: &quot;Panics if writing to io::stdout fails.&quot; Rust programs ignore the SIGPIPE signal, so when <code>head</code> exits the next write fails with <code>BrokenPipe</code> and the tool dies with status 101, where a C tool would end quietly (<a href="https://github.com/rust-lang/rust/issues/46016">rust-lang/rust#46016</a> has tracked this since 2017). A CLI should write with <code>writeln!(out, ..)</code> on a locked stdout and treat <code>ErrorKind::BrokenPipe</code> as a normal exit. <a href="https://doc.rust-lang.org/std/env/fn.args.html">env::args</a> &quot;will panic during iteration if any argument to the process is not valid Unicode&quot;; file names are not guaranteed to be Unicode on Unix, so use <code>args_os</code> and <code>PathBuf</code>. And <code>print!</code> without a newline may sit in the buffer: call <code>io::stdout().flush()</code> after a prompt.</p>
+<p>The last OS concept is time. A computer has two clocks, and code that mixes them up works until the wall clock is corrected.</p>
+<figure><p><strong>Animation: Wall clock versus monotonic clock during one request</strong></p><ol><li>A request starts at real time 2 s. Both clocks are read: Instant (monotonic) and SystemTime, which reads 12:00:02.</li><li>At 4 s, time synchronization (NTP) or an operator steps the wall clock back 5 s. The monotonic clock is not affected.</li><li>The request ends at 6 s. start.elapsed() on the Instant is 4 s, the right answer.</li><li>The wall clock now reads 12:00:01, earlier than the start. now.duration_since(start) returns Err, and the .unwrap() on it panics.</li></ol></figure>
+<figure><pre><code>// A job record written by a host whose clock runs 5 s ahead of ours.
+let created_at = SystemTime::now() + Duration::from_secs(5);
+println!(&quot;duration_since: {:?}&quot;, SystemTime::now().duration_since(created_at));
+
+let d = Duration::from_millis(1999);
+println!(&quot;as_secs = {}, as_millis = {}, as_secs_f64 = {}&quot;, d.as_secs(), d.as_millis(), d.as_secs_f64());
+
+let never = Duration::MAX;                          // &quot;no timeout&quot;
+println!(&quot;checked_add: {:?}&quot;, Instant::now().checked_add(never));
+let deadline = Instant::now() + never;
+
+duration_since: Err(SystemTimeError(5s))
+as_secs = 1, as_millis = 1999, as_secs_f64 = 1.999
+checked_add: None
+
+thread 'main' panicked at library/std/src/time.rs:430:33:
+overflow when adding duration to instant</code></pre><figcaption>Debug and release printed the same (rustc 1.90.0). Clock skew between hosts has the same effect as a clock stepped back.</figcaption></figure>
+<p><a href="https://doc.rust-lang.org/std/time/struct.SystemTime.html">SystemTime</a> is the wall clock, and its docs say it &quot;is not monotonic&quot;: a later event can have an earlier timestamp. <code>duration_since</code> returns <code>Err</code> in that case, and the docs add: &quot;To measure elapsed time reliably, use Instant instead.&quot; So <code>SystemTime::now().duration_since(t).unwrap()</code> is a panic that waits for the first clock correction or the first timestamp from another machine. Use <code>Instant</code> for timeouts and latencies, <code>SystemTime</code> for timestamps, and handle the <code>Err</code>.</p>
+<p><a href="https://doc.rust-lang.org/std/time/struct.Instant.html">Instant</a> has its own trap: adding a duration &quot;may panic if the resulting point in time cannot be represented&quot;, so <code>Duration::MAX</code> as &quot;never&quot; panics. Model &quot;no deadline&quot; as <code>Option&lt;Instant&gt;</code> or use <code>checked_add</code>. Finally, <code>as_secs</code> drops the fraction (1.999 s is 1), so <code>d.as_secs() * 1000</code> is not milliseconds; use <code>as_millis()</code>, which returns <code>u128</code>, or <code>as_secs_f64()</code>. Time zones and calendar math are covered in the dates lesson of <em>Reviewing AI-generated code: the bugs that look right</em>.</p>
+<aside><strong>Tip:</strong> <p>Review rule: for every <code>join</code> on outside input, <code>extension()</code>, <code>Command</code> call, <code>println!</code> in a CLI, <code>env::args()</code> and <code>SystemTime</code> subtraction, ask what the OS does in the unhappy case. A path can be absolute, a command can fail with status 1, a pipe can close, a file name can be invalid UTF-8, and the wall clock can go backwards.</p></aside>
+<section><p><strong>Quiz:</strong> What does <code>Path::new(&quot;/srv/uploads&quot;).join(&quot;/etc/cron.d/job&quot;)</code> return on Linux?</p><ol type="A"><li><code>/srv/uploads/etc/cron.d/job</code></li><li><code>/etc/cron.d/job</code></li><li>An Err, because joining an absolute path is invalid</li><li><code>/srv/uploads//etc/cron.d/job</code></li></ol><details><summary>Answer</summary><p><strong><code>/etc/cron.d/job</code></strong>. Path::join documents that an absolute argument replaces the current path. The upload directory is gone and nothing reports it. Reject absolute paths and parent-directory components before joining.</p></details></section>
+<section><p><strong>Quiz:</strong> <code>Command::new(&quot;git&quot;).args([&quot;push&quot;, &quot;origin&quot;, &quot;main&quot;]).output()?</code> returned <code>Ok(out)</code>. What do you know?</p><ol type="A"><li>The push succeeded, because a failed git command makes output() return Err</li><li>The push succeeded unless out.stderr is non-empty</li><li>Only that git started and exited; out.status.success() says whether the push worked</li><li>Nothing: output() returns Ok before the child exits</li></ol><details><summary>Answer</summary><p><strong>Only that git started and exited; out.status.success() says whether the push worked</strong>. output() returns Err only when the child cannot be started or waited on. A git that exits with status 1 still gives Ok. Many tools print warnings to stderr on success, so stderr is not the signal either. output() waits for the child to exit before returning.</p></details></section>
+<section><p><strong>Quiz:</strong> A handler logs how long each request took. Which code is correct even if the server's clock is adjusted during the request?</p><ol type="A"><li><code>let t = Instant::now(); ..; log(t.elapsed())</code></li><li><code>let t = SystemTime::now(); ..; log(t.elapsed().unwrap())</code></li><li><code>let t = SystemTime::now(); ..; log(SystemTime::now().duration_since(t).unwrap())</code></li><li><code>let t = SystemTime::now(); ..; log(SystemTime::now().duration_since(t).unwrap_or(Duration::MAX))</code></li></ol><details><summary>Answer</summary><p><strong><code>let t = Instant::now(); ..; log(t.elapsed())</code></strong>. Instant is monotonic, so elapsed() measures real elapsed time. The SystemTime versions read the wall clock, which can step backwards: two of them panic on the Err, and the last one logs a nonsense duration.</p></details></section>
+<p><a href="/courses/rust-logic-pitfalls/12">← File and socket I/O: short reads, kept newlines and endless loops</a>  ·  <a href="/courses/rust-logic-pitfalls/14">Lazy iterators, eager arguments and silent truncation →</a></p>
+</main></div>
+  </body>
+</html>

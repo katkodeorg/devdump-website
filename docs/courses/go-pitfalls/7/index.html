@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Maps: random order, copied values and NaN keys (Go pitfalls: nil interfaces, slice aliasing, goroutine leaks, lesson 7) | DevDump</title>
+    <meta name="description" content="Build a query string by ranging over a map of parameters, call it four times on the same map, and you get up to four different strings. The spec is explicit: &quot;The iteration order over maps is not specified and is not guaranteed to be the same from one iteration to the next.&quot; The Go blog's maps…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/go-pitfalls/7" />
+    <meta property="og:title" content="Maps: random order, copied values and NaN keys (Go pitfalls: nil interfaces, slice aliasing, goroutine leaks, lesson 7)" />
+    <meta property="og:description" content="Build a query string by ranging over a map of parameters, call it four times on the same map, and you get up to four different strings. The spec is explicit: &quot;The iteration order over maps is not specified and is not guaranteed to be the same from one iteration to the next.&quot; The Go blog's maps…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/go-pitfalls/7" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/go-pitfalls.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Maps: random order, copied values and NaN keys","url":"https://devdump.katkode.com/courses/go-pitfalls/7","isPartOf":{"@type":"Course","name":"Go pitfalls: nil interfaces, slice aliasing, goroutine leaks","url":"https://devdump.katkode.com/courses/go-pitfalls"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/go-pitfalls.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/go-pitfalls">Go pitfalls: nil interfaces, slice aliasing, goroutine leaks</a> · lesson 7 of 24</p><h1>Maps: random order, copied values and NaN keys</h1>
+<p>Build a query string by ranging over a map of parameters, call it four times on the same map, and you get up to four different strings. The <a href="https://go.dev/ref/spec#For_range">spec</a> is explicit: &quot;The iteration order over maps is not specified and is not guaranteed to be the same from one iteration to the next.&quot; The Go blog's <a href="https://go.dev/blog/maps">maps article</a> adds: &quot;If you require a stable iteration order you must maintain a separate data structure that specifies that order.&quot;</p>
+<figure><pre><code>// queryString builds &quot;k=v&amp;k=v&quot; from a map of parameters.
+func queryString(params map[string]string) string {
+	var parts []string
+	for k, v := range params {
+		parts = append(parts, k+&quot;=&quot;+v)
+	}
+	return strings.Join(parts, &quot;&amp;&quot;)
+}
+
+func main() {
+	p := map[string]string{&quot;a&quot;: &quot;1&quot;, &quot;b&quot;: &quot;2&quot;, &quot;c&quot;: &quot;3&quot;, &quot;d&quot;: &quot;4&quot;}
+	for i := 0; i &lt; 4; i++ {
+		fmt.Println(queryString(p))
+	}
+	fmt.Println(p) // fmt sorts map keys when printing
+}
+
+$ go run .
+a=1&amp;b=2&amp;c=3&amp;d=4
+b=2&amp;c=3&amp;d=4&amp;a=1
+b=2&amp;c=3&amp;d=4&amp;a=1
+d=4&amp;a=1&amp;b=2&amp;c=3
+map[a:1 b:2 c:3 d:4]</code></pre><figcaption>The last line looks ordered because fmt sorts map keys when printing. A test that prints the map hides the problem.</figcaption></figure>
+<figure><p><strong>Animation: Four ranges over the same map</strong></p><ol><li>Call 1 happened to come out in key order. A test written against this output passes once.</li><li>Calls 2 and 3 started at a different key. Same map, same program, different string.</li><li>Call 4 started elsewhere again. Any signature, cache key or golden file computed from this string is unstable.</li><li>Fix: collect the keys, sort them (slices.Sorted(maps.Keys(m)) since Go 1.23, or sort.Strings), then build the string. url.Values.Encode already sorts by key.</li></ol></figure>
+<p>Where order matters in practice: HMAC or cache keys built from a map, generated SQL column lists, &quot;first match wins&quot; rules stored in a map, and test assertions on joined output. The <a href="https://pkg.go.dev/fmt">fmt docs</a> say maps &quot;are printed in a consistent order, sorted by the values of the keys&quot;, and <a href="https://pkg.go.dev/net/url#Values.Encode">net/url</a> <code>Values.Encode</code> returns pairs &quot;sorted by key&quot;, so both are safe; your own loops are not.</p>
+<p><strong>Changing a map while ranging</strong> is allowed, with weak guarantees. The same spec paragraph: an entry removed before it is reached &quot;will not be produced&quot;, but an entry created during iteration &quot;may be produced during the iteration or may be skipped&quot;. A loop that adds derived keys while ranging may or may not process them, differently on each run.</p>
+<p><strong>Map elements are not addressable.</strong> The spec's list of <a href="https://go.dev/ref/spec#Address_operators">addressable operands</a> (variables, pointer indirections, slice indexing, fields of addressable structs, indexing of addressable arrays) does not include map index expressions, so you cannot take <code>&amp;m[k]</code> or assign to a field of a struct stored in a map. The compiler rejects the direct form, so generated code reaches for a copy, and then forgets to store it back:</p>
+<figure><pre><code>package main
+
+type Session struct{ Visits int }
+
+func main() {
+	sessions := map[string]Session{}
+	sessions[&quot;s1&quot;].Visits++
+}
+
+$ go run .
+# example.com/mapassign
+./main.go:7:2: cannot assign to struct field sessions[&quot;s1&quot;].Visits in map
+
+// the workaround that compiles:
+func main() {
+	sessions := map[string]Session{&quot;s1&quot;: {}}
+
+	// sessions[&quot;s1&quot;].Visits++ does not compile, so the code reads a copy:
+	s := sessions[&quot;s1&quot;]
+	s.Visits++
+	fmt.Println(sessions[&quot;s1&quot;].Visits) // the map still holds the old value
+
+	sessions[&quot;s1&quot;] = s // write the copy back
+	fmt.Println(sessions[&quot;s1&quot;].Visits)
+}
+
+$ go run .
+0
+1</code></pre></figure>
+<p>The read gives you a copy of the struct (lesson 6's rule again). Either write it back with <code>m[k] = s</code>, or store pointers (<code>map[string]*Session</code>), which makes <code>m[k].Visits++</code> legal but means every reader shares the same struct, so concurrent access now needs a lock.</p>
+<p><strong>NaN keys</strong> are the niche case. A map finds keys with <code>==</code>, and IEEE 754 says NaN is not equal to anything, including itself. So every insert under a NaN key makes a new entry, no lookup ever finds one, and <code>delete(m, k)</code> with a NaN <code>k</code> removes nothing. Float keys come from data (a <code>0.0/0.0</code> average, a parsed <code>&quot;NaN&quot;</code> string) more often than you would think:</p>
+<figure><pre><code>func main() {
+	counts := map[float64]int{}
+	for _, x := range []float64{1.5, math.NaN(), math.NaN()} {
+		counts[x]++
+	}
+	fmt.Println(len(counts), counts)
+	_, ok := counts[math.NaN()]
+	fmt.Println(&quot;lookup NaN:&quot;, ok)
+	for k := range counts {
+		delete(counts, k)
+	}
+	fmt.Println(&quot;after delete loop:&quot;, len(counts))
+	clear(counts)
+	fmt.Println(&quot;after clear:&quot;, len(counts))
+}
+
+$ go run .
+3 map[NaN:1 NaN:1 1.5:1]
+lookup NaN: false
+after delete loop: 2
+after clear: 0</code></pre><figcaption>clear (Go 1.21) &quot;deletes all entries, resulting in an empty map&quot;, including NaN keys that delete cannot reach.</figcaption></figure>
+<p>Two notes for context. Since <a href="https://go.dev/doc/go1.24">Go 1.24</a> the runtime's maps are Swiss tables (<em>Hash table internals: hashing, open addressing, Robin Hood and Swiss tables</em> explains the design); none of the rules above changed. And maps are not safe for concurrent use without a lock: an unsynchronised write is detected as <code>fatal error: concurrent map writes</code>, covered in <em>Secure code review: spot the bug in Python, Go, JS, C and Rust</em>.</p>
+<aside><strong>Key:</strong> <p>Never depend on map iteration order: sort the keys. Map values are copies; write them back or store pointers. Float map keys need a plan for NaN, and <code>clear</code> is the only way to drop NaN entries.</p></aside>
+<section><p><strong>Quiz:</strong> A function computes an HMAC over strings.Join of &quot;k=v&quot; pairs built by ranging over a map[string]string. Tests pass. What is the risk?</p><ol type="A"><li>None: Go maps iterate in insertion order</li><li>The HMAC leaks the key order</li><li>Signatures differ between calls for the same parameters, so verification fails intermittently</li><li>It panics for maps with more than 8 entries</li></ol><details><summary>Answer</summary><p><strong>Signatures differ between calls for the same parameters, so verification fails intermittently</strong>. Iteration order is unspecified and varies run to run. Sort the keys (or use url.Values.Encode) before building the signed string. The test probably passed on a one-key map or on a lucky order.</p></details></section>
+<section><p><strong>Quiz:</strong> counts := map[string]Stats{}; s := counts[k]; s.N++. What else is needed for counts[k].N to change?</p><ol type="A"><li>counts[k] = s</li><li>Nothing, s refers to the map element</li><li>&amp;counts[k] instead of counts[k]</li><li>A sync.Mutex</li></ol><details><summary>Answer</summary><p><strong>counts[k] = s</strong>. s is a copy of the stored struct. Assign it back with counts[k] = s. &amp;counts[k] does not compile because map elements are not addressable.</p></details></section>
+<p><a href="/courses/go-pitfalls/6">← Range copies, retained arrays and slices.Delete</a>  ·  <a href="/courses/go-pitfalls/8">Methods and embedding: value receivers, shallow copies, promotion →</a></p>
+</main></div>
+  </body>
+</html>

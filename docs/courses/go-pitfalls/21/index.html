@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Time: Duration units, monotonic clocks and Parse in UTC (Go pitfalls: nil interfaces, slice aliasing, goroutine leaks, lesson 21) | DevDump</title>
+    <meta name="description" content="time.Duration is an integer. The time docs define it as the elapsed time &quot;as an int64 nanosecond count&quot;. Untyped constants convert implicitly, so 5 time.Second is five seconds. A variable does not: time.Duration(cfg.TimeoutSeconds) is five nanoseconds, a timeout that expires before any network…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/go-pitfalls/21" />
+    <meta property="og:title" content="Time: Duration units, monotonic clocks and Parse in UTC (Go pitfalls: nil interfaces, slice aliasing, goroutine leaks, lesson 21)" />
+    <meta property="og:description" content="time.Duration is an integer. The time docs define it as the elapsed time &quot;as an int64 nanosecond count&quot;. Untyped constants convert implicitly, so 5 time.Second is five seconds. A variable does not: time.Duration(cfg.TimeoutSeconds) is five nanoseconds, a timeout that expires before any network…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/go-pitfalls/21" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/go-pitfalls.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Time: Duration units, monotonic clocks and Parse in UTC","url":"https://devdump.katkode.com/courses/go-pitfalls/21","isPartOf":{"@type":"Course","name":"Go pitfalls: nil interfaces, slice aliasing, goroutine leaks","url":"https://devdump.katkode.com/courses/go-pitfalls"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/go-pitfalls.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/go-pitfalls">Go pitfalls: nil interfaces, slice aliasing, goroutine leaks</a> · lesson 21 of 24</p><h1>Time: Duration units, monotonic clocks and Parse in UTC</h1>
+<p><code>time.Duration</code> is an integer. The <a href="https://pkg.go.dev/time#Duration">time docs</a> define it as the elapsed time &quot;as an int64 nanosecond count&quot;. Untyped constants convert implicitly, so <code>5 * time.Second</code> is five seconds. A variable does not: <code>time.Duration(cfg.TimeoutSeconds)</code> is five <em>nanoseconds</em>, a timeout that expires before any network call returns. And because a Duration is an integer, multiplying two durations compiles:</p>
+<figure><pre><code>
+type Config struct {
+	TimeoutSeconds int
+}
+
+func main() {
+	cfg := Config{TimeoutSeconds: 5}
+	d1 := time.Duration(cfg.TimeoutSeconds)               // 5 nanoseconds
+	d2 := time.Duration(cfg.TimeoutSeconds) * time.Second // 5 seconds
+	fmt.Println(d1, d2)
+	fmt.Println(5*time.Second == time.Duration(5)*time.Second)
+	retry := 2 * time.Second * time.Second // Duration * Duration compiles
+	fmt.Println(retry)
+}
+
+$ go run .
+5ns 5s
+true
+555555h33m20s</code></pre><figcaption>The last line is 2 seconds times 1,000,000,000: a 2e18 ns &quot;retry delay&quot; of about 63 years.</figcaption></figure>
+<p><strong>Comparing times.</strong> A <code>time.Time</code> can carry a monotonic clock reading (used for measuring elapsed time) besides the wall-clock reading, and it always carries a location. <code>==</code> compares all of that. The <a href="https://pkg.go.dev/time#Time">docs</a>: &quot;In general, prefer t.Equal(u) to t == u, since t.Equal uses the most accurate comparison available and correctly handles the case when only one of its arguments has a monotonic clock reading.&quot; The same paragraph says Time values should not be used as map keys unless every value has the same Location and the monotonic reading has been stripped with <code>t.Round(0)</code>.</p>
+<figure><p><strong>Animation: Same instant, different Time values</strong></p><ol><li>Simplified view of what a Time carries: a wall-clock instant (A), an optional monotonic reading, and a location. t2 is the same instant with the monotonic reading stripped.</li><li>t1 == t2 is false: the monotonic parts differ. t1.Equal(t2) is true: same instant.</li><li>12:00 UTC and 17:30 IST are the same instant. == is false because the locations differ, Equal is true, and a map keyed by Time treats them as different keys.</li></ol></figure>
+<figure><pre><code>func main() {
+	t1 := time.Now()
+	t2 := t1.Round(0) // same instant, monotonic clock reading stripped
+	fmt.Println(&quot;==:&quot;, t1 == t2, &quot; Equal:&quot;, t1.Equal(t2))
+
+	utc := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
+	ist := utc.In(time.FixedZone(&quot;IST&quot;, 5*3600+1800))
+	fmt.Println(&quot;==:&quot;, utc == ist, &quot; Equal:&quot;, utc.Equal(ist))
+
+	seen := map[time.Time]bool{utc: true}
+	fmt.Println(&quot;map lookup by same instant:&quot;, seen[ist])
+}
+
+$ go run .
+==: false  Equal: true
+==: false  Equal: true
+map lookup by same instant: false</code></pre></figure>
+<p><strong>Parsing.</strong> <code>time.Parse</code> uses a reference-time layout, <code>2006-01-02 15:04:05</code>, not <code>YYYY-MM-DD</code>. Two traps follow. The <a href="https://pkg.go.dev/time#Parse">Parse docs</a>: &quot;In the absence of a time zone indicator, Parse returns a time in UTC.&quot; A booking time typed in New York and parsed with <code>Parse</code> is off by New York's UTC offset (four hours in summer, five in winter); <code>ParseInLocation</code> interprets it in the zone you name. And a swapped layout (<code>2006-02-01</code>) parses without error into the wrong date, which <code>go vet</code>'s <code>timeformat</code> analyzer catches.</p>
+<p><strong>Calendar arithmetic normalises.</strong> The <a href="https://pkg.go.dev/time#Time.AddDate">AddDate docs</a>: &quot;adding one month to October 31 yields December 1, the normalized form for November 31&quot;. &quot;Next billing date = AddDate(0, 1, 0)&quot; skips February for anyone who signed up on January 31.</p>
+<figure><pre><code>func main() {
+	// A booking form sends local wall-clock time without an offset.
+	t, _ := time.Parse(&quot;2006-01-02 15:04&quot;, &quot;2026-03-08 09:30&quot;)
+	fmt.Println(t, t.Location())
+
+	ny, _ := time.LoadLocation(&quot;America/New_York&quot;)
+	t2, _ := time.ParseInLocation(&quot;2006-01-02 15:04&quot;, &quot;2026-03-08 09:30&quot;, ny)
+	fmt.Println(t2, &quot; difference:&quot;, t.Sub(t2))
+
+	jan31 := time.Date(2026, 1, 31, 0, 0, 0, 0, time.UTC)
+	fmt.Println(&quot;Jan 31 + 1 month:&quot;, jan31.AddDate(0, 1, 0).Format(&quot;2006-01-02&quot;))
+
+	// Layout typo: month and day swapped
+	d, err := time.Parse(&quot;2006-02-01&quot;, &quot;2026-03-04&quot;)
+	fmt.Println(d.Format(&quot;January 2&quot;), err)
+}
+
+$ go run .
+2026-03-08 09:30:00 +0000 UTC UTC
+2026-03-08 09:30:00 -0400 EDT  difference: -4h0m0s
+Jan 31 + 1 month: 2026-03-03
+April 3 &lt;nil&gt;
+
+$ go vet .
+# example.com/timeparse
+# [example.com/timeparse]
+./main.go:21:24: 2006-02-01 should be 2006-01-02</code></pre><figcaption>March 8, 2026 is the day US daylight saving time starts, so New York is at UTC-4 by 09:30. February 2026 has 28 days, so January 31 plus one month normalises to March 3.</figcaption></figure>
+<p>**Truncate(24 <em> time.Hour) is not local midnight.</em>* Daily reports group events by day with <code>t.Truncate(24 * time.Hour)</code>. The <a href="https://pkg.go.dev/time#Time.Truncate">docs</a>: &quot;Truncate operates on the time as an absolute duration since the zero time; it does not operate on the presentation form of the time.&quot; The days it produces start at UTC midnight, which is 19:00 the previous evening in New York in winter. Adding 24 hours across a daylight saving change has the mirror problem: one calendar day is 23 or 25 hours long there, and <code>AddDate(0, 0, 1)</code> is what keeps the wall-clock time:</p>
+<figure><pre><code>func main() {
+	ny, err := time.LoadLocation(&quot;America/New_York&quot;)
+	if err != nil {
+		panic(err)
+	}
+	t := time.Date(2026, 12, 31, 15, 0, 0, 0, ny)
+	fmt.Println(&quot;Truncate(24h):&quot;, t.Truncate(24*time.Hour))
+	y, m, d := t.Date()
+	fmt.Println(&quot;local midnight:&quot;, time.Date(y, m, d, 0, 0, 0, 0, ny))
+
+	noon := time.Date(2026, 3, 7, 12, 0, 0, 0, ny) // DST starts 2026-03-08
+	fmt.Println(&quot;Add(24h):     &quot;, noon.Add(24*time.Hour))
+	fmt.Println(&quot;AddDate(0,0,1):&quot;, noon.AddDate(0, 0, 1))
+}
+
+$ go run .
+Truncate(24h): 2026-12-30 19:00:00 -0500 EST
+local midnight: 2026-12-31 00:00:00 -0500 EST
+Add(24h):      2026-03-08 13:00:00 -0400 EDT
+AddDate(0,0,1): 2026-03-08 12:00:00 -0400 EDT</code></pre><figcaption>Build local day boundaries with time.Date(y, m, d, 0, 0, 0, 0, loc). US daylight saving time started on March 8, 2026, so noon plus 24 hours is 13:00 local time.</figcaption></figure>
+<p><strong>An ignored LoadLocation error.</strong> <a href="https://pkg.go.dev/time#LoadLocation">LoadLocation</a> returns an error for an unknown name and a nil <code>*Location</code>. A nil Location prints as <code>UTC</code>, so logs look plausible, and <a href="https://pkg.go.dev/time#Time.In">In</a> &quot;panics if loc is nil&quot;. Valid names fail too in minimal containers without a time zone database: LoadLocation looks in <code>ZONEINFO</code>, the system directory, <code>$GOROOT/lib/time/zoneinfo.zip</code> and &quot;the time/tzdata package, if it was imported&quot;, so a scratch or distroless image needs tzdata or <code>import _ &quot;time/tzdata&quot;</code>.</p>
+<figure><pre><code>func main() {
+	loc, err := time.LoadLocation(&quot;America/New_Yrok&quot;) // typo
+	fmt.Printf(&quot;loc=%v err=%v\n&quot;, loc, err)
+	fmt.Println(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC).In(loc))
+}
+
+$ go run .
+loc=UTC err=unknown time zone America/New_Yrok
+panic: time: missing Location in call to Time.In
+...</code></pre><figcaption>The typo is in the zone name. Handle the error at startup, where a bad configuration can stop the program before it serves traffic.</figcaption></figure>
+<aside><strong>Key:</strong> <p>Convert integer config to Duration by multiplying by a unit (<code>time.Duration(n) * time.Second</code>). Compare times with <code>Equal</code>, normalise before using them as keys, parse local input with <code>ParseInLocation</code>, and decide explicitly what &quot;one month later&quot; means at month ends.</p></aside>
+<section><p><strong>Quiz:</strong> cfg.RetryMs is an int set to 250. Which expression is a 250 ms delay?</p><ol type="A"><li>time.Duration(cfg.RetryMs)</li><li>time.Duration(cfg.RetryMs) * time.Millisecond</li><li>cfg.RetryMs * time.Millisecond</li><li>time.Millisecond / time.Duration(cfg.RetryMs)</li></ol><details><summary>Answer</summary><p><strong>time.Duration(cfg.RetryMs) * time.Millisecond</strong>. A Duration counts nanoseconds, so the conversion alone gives 250 ns. cfg.RetryMs * time.Millisecond does not compile (int times Duration). Multiply the converted count by the unit.</p></details></section>
+<section><p><strong>Quiz:</strong> A cache uses map[time.Time]Report keyed by the hour. Entries computed by one service in UTC and looked up by another in local time are never found. Why?</p><ol type="A"><li>time.Time cannot be a map key</li><li>Maps cannot hold structs</li><li>Hours are rounded differently</li><li>Map keys compare with ==, which includes the Location (and any monotonic reading), so the same instant in two zones is two keys</li></ol><details><summary>Answer</summary><p><strong>Map keys compare with ==, which includes the Location (and any monotonic reading), so the same instant in two zones is two keys</strong>. The time docs warn about exactly this. Normalise keys with t.UTC().Round(0), or key by t.Unix().</p></details></section>
+<p><a href="/courses/go-pitfalls/20">← Strings are bytes: slicing, runes, Trim and Split</a>  ·  <a href="/courses/go-pitfalls/22">encoding/json: silent field loss, float64 numbers and null →</a></p>
+</main></div>
+  </body>
+</html>

@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>ORM traps: N+1 queries and read-modify-write in disguise (SQL pitfalls: NULL logic, isolation anomalies, casts and ORM traps, lesson 20) | DevDump</title>
+    <meta name="description" content="An ORM (object-relational mapper) such as SQLAlchemy or the Django ORM maps rows to objects and writes the SQL for you. That hides the SQL from the reviewer too. Two patterns account for most ORM bugs in generated code: loops that issue one query per object, and attribute updates that are really…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/sql-database-pitfalls/20" />
+    <meta property="og:title" content="ORM traps: N+1 queries and read-modify-write in disguise (SQL pitfalls: NULL logic, isolation anomalies, casts and ORM traps, lesson 20)" />
+    <meta property="og:description" content="An ORM (object-relational mapper) such as SQLAlchemy or the Django ORM maps rows to objects and writes the SQL for you. That hides the SQL from the reviewer too. Two patterns account for most ORM bugs in generated code: loops that issue one query per object, and attribute updates that are really…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/sql-database-pitfalls/20" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/sql-database-pitfalls.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"ORM traps: N+1 queries and read-modify-write in disguise","url":"https://devdump.katkode.com/courses/sql-database-pitfalls/20","isPartOf":{"@type":"Course","name":"SQL pitfalls: NULL logic, isolation anomalies, casts and ORM traps","url":"https://devdump.katkode.com/courses/sql-database-pitfalls"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/sql-database-pitfalls.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/sql-database-pitfalls">SQL pitfalls: NULL logic, isolation anomalies, casts and ORM traps</a> · lesson 20 of 24</p><h1>ORM traps: N+1 queries and read-modify-write in disguise</h1>
+<p>An <strong>ORM</strong> (object-relational mapper) such as SQLAlchemy or the Django ORM maps rows to objects and writes the SQL for you. That hides the SQL from the reviewer too. Two patterns account for most ORM bugs in generated code: loops that issue one query per object, and attribute updates that are really read-modify-write.</p>
+<p>The model below has 50 authors with 3 books each. The loop sums the books, and it looks like one query.</p>
+<figure><pre><code>class Author(Base):
+    __tablename__ = &quot;authors&quot;
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str]
+    books: Mapped[list[&quot;Book&quot;]] = relationship(back_populates=&quot;author&quot;)
+# Book has id, title, author_id (foreign key) and author
+
+statements = []
+event.listen(engine, &quot;before_cursor_execute&quot;,
+             lambda conn, cur, sql, *a: statements.append(sql))
+
+def report(label, stmt):
+    statements.clear()
+    with Session(engine) as s:
+        total = sum(len(a.books) for a in s.scalars(stmt))   # looks like one query
+    print(f&quot;{label}: {total} books, {len(statements)} SQL statements&quot;)
+
+report(&quot;lazy (default)&quot;, select(Author))
+report(&quot;selectinload&quot;, select(Author).options(selectinload(Author.books)))
+
+# output (Python 3.15.2, SQLAlchemy 2.1.10, SQLite in memory):
+lazy (default): 150 books, 51 SQL statements
+selectinload: 150 books, 2 SQL statements</code></pre><figcaption>A cursor-execute event hook counts the SQL the ORM actually sends. Same result, 51 statements versus 2.</figcaption></figure>
+<p>SQLAlchemy's <a href="https://docs.sqlalchemy.org/en/21/orm/queryguide/relationships.html#lazy-loading">relationship loading guide</a> says that &quot;by default, all inter-object relationships are lazy loading&quot;: the attribute holds a trigger that issues a SELECT the first time it is accessed. One query fetched the 50 authors, then <code>a.books</code> fired one more query per author. The guide calls this &quot;the N plus one problem&quot;: for N objects, accessing their lazy-loaded attributes emits N+1 SELECT statements. On a laptop with SQLite each query takes microseconds and nobody notices; against a database 1 ms away, a page with 1,000 rows spends a second on round trips.</p>
+<p><code>selectinload</code> is one of SQLAlchemy's eager loaders. Its second query fetched every author's books at once, with a WHERE clause our script printed as <code>books.author_id IN (?, ?, ?, ...)</code>. Django's equivalents are <code>select_related()</code> (a join, for foreign keys) and <code>prefetch_related()</code> (a separate query per relation), described in its <a href="https://docs.djangoproject.com/en/5.2/ref/models/querysets/#prefetch-related">QuerySet reference</a>.</p>
+<figure><p><strong>Animation: Lazy loading versus select IN loading</strong></p><ol><li>Lazy (the default): one query for the authors.</li><li>Then each access to a.books issues another query, inside the loop. Three of the fifty are drawn here.</li><li>selectinload: the authors query, then one query for all their books. The loop runs on data already in memory.</li></ol></figure>
+<p>You can make N+1 fail loudly in tests instead of hunting for it. SQLAlchemy's <code>raiseload()</code> option (or <code>lazy=&quot;raise&quot;</code> on the relationship) raises an error when a lazy load would happen; the guide recommends it for <a href="https://docs.sqlalchemy.org/en/21/orm/queryguide/relationships.html#preventing-unwanted-lazy-loads-using-raiseload">preventing unwanted lazy loads</a>. Our run of the same loop with <code>raiseload(Author.books)</code> printed <code>InvalidRequestError: 'Author.books' is not available due to lazy='raise'</code>. Counting statements per request in a test, as the hook above does, catches regressions too.</p>
+<p>The second trap: updating through attributes.</p>
+<figure><pre><code>with Session(engine) as s:          # the version an assistant usually writes
+    item = s.get(Item, 7)
+    item.stock -= 1
+    s.commit()
+with Session(engine) as s:          # the atomic version
+    s.execute(update(Item).where(Item.id == 7, Item.stock &gt; 0)
+                          .values(stock=Item.stock - 1))
+    s.commit()
+
+# SQL captured by the event hook (SQLAlchemy 2.1.10):
+SELECT items.id, items.stock  FROM items  WHERE items.id = ? (7,)
+UPDATE items SET stock=? WHERE items.id = ? (4, 7)
+UPDATE items SET stock=(items.stock - ?) WHERE items.id = ? AND items.stock &gt; ? (1, 7, 0)</code></pre><figcaption>The attribute version sends the literal 4, computed in Python from the value it read: exactly lesson 16's lost update. The update() version does the arithmetic in SQL.</figcaption></figure>
+<p><code>item.stock -= 1</code> reads naturally, but the ORM can only send what Python computed: <code>SET stock=4</code>. Two concurrent requests both send 4. Django documents the same issue and its fix in <a href="https://docs.djangoproject.com/en/5.2/ref/models/expressions/#avoiding-race-conditions-using-f">Avoiding race conditions using F()</a>: with <code>F(&quot;stock&quot;) - 1</code>, the database rather than Python updates the field's value, which avoids the race. The other lesson 16 fixes have ORM forms as well: <code>with_for_update()</code> in SQLAlchemy and <code>select_for_update()</code> in Django for row locks, and version counters for optimistic locking.</p>
+<p>Other ORM patterns worth a second look: loading a whole table and filtering in Python (<code>[u for u in User.objects.all() if u.active]</code>); <code>len(query.all())</code> instead of a COUNT; <code>.first()</code> without <code>order_by</code> (lesson 7); and <code>save()</code> calls inside loops, each one its own UPDATE.</p>
+<p>ORMs also have fast paths that skip the model code you reviewed. Django's <a href="https://docs.djangoproject.com/en/5.2/ref/models/querysets/#update">QuerySet reference</a> says <code>update()</code> &quot;does not call any save() methods on your models, nor does it emit the pre_save or post_save signals&quot;; <code>bulk_create()</code> skips save() and signals too. Audit logs, cache invalidation or derived fields kept in <code>save()</code> silently stop. The same page warns that <code>select_for_update()</code> in autocommit mode raises TransactionManagementError, but that inside Django's <code>TestCase</code> (which wraps each test in a transaction) it &quot;will (perhaps unexpectedly) pass&quot;, so the test suite cannot catch the missing <code>atomic()</code>.</p>
+<p>SQLAlchemy's asyncio extension adds its own rule: <a href="https://docs.sqlalchemy.org/en/21/orm/extensions/asyncio.html">lazy loading</a> cannot run implicitly under asyncio, and &quot;A single instance of AsyncSession is not safe for use in multiple, concurrent tasks&quot;, which rules out <code>asyncio.gather()</code> over one session.</p>
+<figure><pre><code># Django 5.2.20 on PostgreSQL 17.11; Order.save() and a post_save receiver print
+create():
+  post_save signal for order 1
+  save() called for order 1
+bulk_create() of 2 orders:
+filter().update():
+  3 rows updated, no save(), no signal
+select_for_update() outside atomic():
+  TransactionManagementError: select_for_update cannot be used outside of a transaction.
+  inside atomic(): locked 1 row
+
+# SQLAlchemy 2.1.10 AsyncSession (aiosqlite): a.books accessed after s.get()
+StatementError: (sqlalchemy.exc.MissingGreenlet) greenlet_spawn has not been called;
+can't call await_() here. Was IO attempted in an unexpected place?
+with selectinload: 1 book</code></pre><figcaption>bulk_create() and update() printed nothing: no save(), no signals. In async code the lazy load fails instead of quietly issuing N+1 queries; eager loading with selectinload is the fix.</figcaption></figure>
+<aside><strong>Warn:</strong> <p>Review flags: relationship attributes accessed inside a loop over query results without an eager-loading option; <code>obj.field += n</code> or <code>obj.field = obj.field - n</code> followed by save or commit on shared counters, balances or stock; Python-side filtering of a query result that could be a WHERE clause; logic in save() or signals that update() and bulk_create() bypass; select_for_update() tested only under TestCase; lazy relationships or one shared session in asyncio code.</p></aside>
+<aside><strong>Key:</strong> <p>Read ORM code as the SQL it will emit. Turn on statement logging or counting in tests, eager-load relationships you iterate over, and express shared-state updates in SQL (update() or F()) instead of through Python attributes.</p></aside>
+<section><p><strong>Quiz:</strong> A Django template loops over 200 orders and prints <code>order.customer.name</code>. Customer is a ForeignKey and the view uses <code>Order.objects.all()</code>. Roughly how many queries run?</p><ol type="A"><li>1</li><li>2</li><li>201</li><li>400</li></ol><details><summary>Answer</summary><p><strong>201</strong>. One query for the orders, then one lazy query per order to fetch its customer: 201. <code>Order.objects.select_related('customer')</code> makes it a single joined query.</p></details></section>
+<section><p><strong>Quiz:</strong> Which SQLAlchemy code stops a 'likes' counter from losing increments under concurrency?</p><ol type="A"><li><code>post.likes += 1; session.commit()</code></li><li><code>post.likes = post.likes + 1; session.flush(); session.commit()</code></li><li><code>session.execute(update(Post).where(Post.id == pid).values(likes=Post.likes + 1))</code></li><li>Reloading the post with <code>session.refresh(post)</code> before <code>post.likes += 1</code></li></ol><details><summary>Answer</summary><p><strong><code>session.execute(update(Post).where(Post.id == pid).values(likes=Post.likes + 1))</code></strong>. Only the update() form sends <code>likes = likes + 1</code> to the database, which applies it to the current row. The others compute the new number in Python from a value that may be stale, even right after a refresh.</p></details></section>
+<p><a href="/courses/sql-database-pitfalls/19">← Transactions meet the network: side effects, pools, timeouts, replicas</a>  ·  <a href="/courses/sql-database-pitfalls/21">Driver boundaries: what NULL, numbers and times become in your code →</a></p>
+</main></div>
+  </body>
+</html>

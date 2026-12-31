@@ -1,0 +1,237 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Channels, WaitGroups and mutexes: rules the compiler does not check (Go pitfalls: nil interfaces, slice aliasing, goroutine leaks, lesson 14) | DevDump</title>
+    <meta name="description" content="Channels have three states: nil, open and closed. Each operation behaves differently in each state, and only some of the outcomes are errors you would notice. From the spec: &quot;A send on a closed channel proceeds by causing a run-time panic. A send on a nil channel blocks forever.&quot; From receive…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/go-pitfalls/14" />
+    <meta property="og:title" content="Channels, WaitGroups and mutexes: rules the compiler does not check (Go pitfalls: nil interfaces, slice aliasing, goroutine leaks, lesson 14)" />
+    <meta property="og:description" content="Channels have three states: nil, open and closed. Each operation behaves differently in each state, and only some of the outcomes are errors you would notice. From the spec: &quot;A send on a closed channel proceeds by causing a run-time panic. A send on a nil channel blocks forever.&quot; From receive…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/go-pitfalls/14" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/go-pitfalls.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Channels, WaitGroups and mutexes: rules the compiler does not check","url":"https://devdump.katkode.com/courses/go-pitfalls/14","isPartOf":{"@type":"Course","name":"Go pitfalls: nil interfaces, slice aliasing, goroutine leaks","url":"https://devdump.katkode.com/courses/go-pitfalls"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/go-pitfalls.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/go-pitfalls">Go pitfalls: nil interfaces, slice aliasing, goroutine leaks</a> · lesson 14 of 24</p><h1>Channels, WaitGroups and mutexes: rules the compiler does not check</h1>
+<p>Channels have three states: nil, open and closed. Each operation behaves differently in each state, and only some of the outcomes are errors you would notice. From the <a href="https://go.dev/ref/spec#Send_statements">spec</a>: &quot;A send on a closed channel proceeds by causing a run-time panic. A send on a nil channel blocks forever.&quot; From <a href="https://go.dev/ref/spec#Receive_operator">receive operations</a>: &quot;Receiving from a nil channel blocks forever. A receive operation on a closed channel can always proceed immediately, yielding the element type's zero value after any previously sent values have been received.&quot;</p>
+<p>Two more rules generated loops get wrong. A <code>break</code> inside a <code>select</code> (or <code>switch</code>) leaves only that statement, not the enclosing <code>for</code> (<a href="https://go.dev/ref/spec#Break_statements">spec</a>); use a labelled break or <code>return</code>. And when several cases are ready, <code>select</code> picks one &quot;via a uniform pseudo-random selection&quot; (<a href="https://go.dev/ref/spec#Select_statements">spec</a>), so listing <code>ctx.Done()</code> first gives it no priority.</p>
+<figure><pre><code>func main() {
+	ch := make(chan int, 1)
+	ch &lt;- 7
+	close(ch)
+	v, ok := &lt;-ch
+	fmt.Println(&quot;buffered value after close:&quot;, v, ok)
+	v, ok = &lt;-ch
+	fmt.Println(&quot;drained closed channel:  &quot;, v, ok)
+
+	try(&quot;send on closed channel&quot;, func() { ch &lt;- 1 })
+	try(&quot;close closed channel&quot;, func() { close(ch) })
+	var nilch chan int
+	try(&quot;close nil channel&quot;, func() { close(nilch) })
+	select {
+	case &lt;-nilch:
+		fmt.Println(&quot;never&quot;)
+	default:
+		fmt.Println(&quot;receive from nil channel: would block forever (select default taken)&quot;)
+	}
+}
+
+$ go run .
+buffered value after close: 7 true
+drained closed channel:   0 false
+send on closed channel   panic: send on closed channel
+close closed channel     panic: close of closed channel
+close nil channel        panic: close of nil channel
+receive from nil channel: would block forever (select default taken)</code></pre><figcaption>try runs one operation and reports a panic. The buffered 7 was still delivered after close; only then did receives return the zero value with ok == false.</figcaption></figure>
+<figure><p><strong>Animation: Channel operations by state</strong></p><ol><li>Open channels work as expected; a send or receive may wait for a partner or for buffer space, but it completes.</li><li>Closed: send and a second close panic. Receive never fails: it drains buffered values, then returns zero values forever. Use v, ok := &lt;-ch or range to notice the close.</li><li>Nil: send and receive block forever (useful to disable a select case on purpose, a leak by accident). close(nil) panics.</li></ol></figure>
+<p>The design rule that keeps these panics away: <strong>only the sender closes, exactly once, after its last send</strong>. With several senders, none of them can safely close; a coordinator closes after a <code>sync.WaitGroup</code> says all senders are done.</p>
+<p><strong>WaitGroup.Add in the wrong place.</strong> A <code>WaitGroup</code> counts outstanding work: <code>Add(n)</code> before starting, <code>Done()</code> when finished, <code>Wait()</code> blocks until zero. The <a href="https://pkg.go.dev/sync#WaitGroup.Add">sync docs</a>: &quot;Note that calls with a positive delta that occur when the counter is zero must happen before a Wait.&quot; Generated code often puts <code>wg.Add(1)</code> inside the goroutine, where it may run after <code>Wait</code> has already seen zero:</p>
+<figure><pre><code>func main() {
+	for trial := 0; trial &lt; 5; trial++ {
+		var wg sync.WaitGroup
+		var done atomic.Int64
+		for i := 0; i &lt; 50; i++ {
+			go func() {
+				wg.Add(1) // too late: Wait may already have seen a zero counter
+				defer wg.Done()
+				done.Add(1)
+			}()
+		}
+		wg.Wait()
+		fmt.Println(&quot;finished before Wait returned:&quot;, done.Load(), &quot;of 50&quot;)
+	}
+}
+
+$ go run .
+finished before Wait returned: 37 of 50
+finished before Wait returned: 19 of 50
+finished before Wait returned: 29 of 50
+finished before Wait returned: 39 of 50
+finished before Wait returned: 14 of 50</code></pre><figcaption>Wait returned while most goroutines had not even started. Results are missing and the count changes every run.</figcaption></figure>
+<p>Move <code>wg.Add(1)</code> before the <code>go</code> statement. <a href="https://go.dev/doc/go1.25">Go 1.25</a> (newer than the Go 1.24 used for these runs) adds <code>WaitGroup.Go</code>, which does the <code>Add</code>, the <code>go</code> and the <code>Done</code> for you, and a vet analyzer, <code>waitgroup</code>, &quot;which reports misplaced calls to sync.WaitGroup.Add&quot;.</p>
+<p><strong>Copied mutexes.</strong> The <a href="https://pkg.go.dev/sync#Mutex">sync docs</a> say &quot;A Mutex must not be copied after first use.&quot; A copy is a separate lock. Methods with value receivers copy the whole struct, mutex included, on every call, so each call locks its own private copy and nothing is protected:</p>
+<figure><pre><code>type Counter struct {
+	mu sync.Mutex
+	n  map[string]int
+}
+
+func (c Counter) Inc(k string) { // value receiver: c is a copy, including mu
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.n[k]++
+}
+
+
+$ go vet .
+# example.com/mutexcopy
+# [example.com/mutexcopy]
+./main.go:13:9: Inc passes lock by value: example.com/mutexcopy.Counter contains sync.Mutex
+
+$ go run .
+fatal error: concurrent map writes
+...</code></pre><figcaption>The map inside is shared (a map value is a reference), the lock is not. go vet's copylocks analyzer catches the receiver; the run dies with a fatal error.</figcaption></figure>
+<p><strong>Mutexes are not reentrant.</strong> &quot;A locked Mutex is not associated with a particular goroutine&quot; (<a href="https://pkg.go.dev/sync#Mutex.Unlock">sync</a>), so locking it again from the goroutine that holds it simply waits forever. This happens when a locked method calls another locked method of the same type:</p>
+<figure><pre><code>func (s *Store) Get(k string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.data[k]
+}
+
+func (s *Store) Incr(k string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.data[k] = s.Get(k) + 1 // Get locks mu again: Go mutexes are not reentrant
+}
+
+$ go run .
+fatal error: all goroutines are asleep - deadlock!
+
+goroutine 1 [sync.Mutex.Lock]:
+...
+main.(*Store).Get(0x14000010060, {0x1029c4e20, 0x1})
+	.../reentrant/main.go:14 +0x8c
+main.(*Store).Incr(0x14000010060, {0x1029c4e20, 0x1})
+	.../reentrant/main.go:22 +0xb8</code></pre><figcaption>Fix: an unexported helper (get) that assumes the lock is held; exported methods lock once and call helpers.</figcaption></figure>
+<p><strong>RWMutex read locks do not nest either.</strong> The <a href="https://pkg.go.dev/sync#RWMutex.RLock">RLock docs</a>: &quot;It should not be used for recursive read locking; a blocked Lock call excludes new readers from acquiring the lock.&quot; If a writer arrives between the outer and inner <code>RLock</code>, the inner one waits for the writer, and the writer waits for the outer reader:</p>
+<figure><pre><code>
+func get(k string) string {
+	mu.RLock()
+	defer mu.RUnlock()
+	return cfg[k]
+}
+
+func describe() string {
+	mu.RLock()
+	defer mu.RUnlock()
+	time.Sleep(10 * time.Millisecond) // a writer arrives meanwhile
+	return &quot;mode=&quot; + get(&quot;mode&quot;)      // second RLock waits behind the writer
+}
+
+$ go run .
+fatal error: all goroutines are asleep - deadlock!
+
+goroutine 1 [sync.RWMutex.RLock]:
+...
+main.get({0x100f0953d, 0x4})
+	.../rwrecursive/main.go:13 +0x8c
+main.describe()
+	.../rwrecursive/main.go:22 +0xc4
+...
+goroutine 5 [sync.RWMutex.Lock]:</code></pre><figcaption>Without a concurrent writer the nested RLock succeeds, so tests pass. It deadlocks only under write traffic.</figcaption></figure>
+<p><strong>select has no priority, measured.</strong> The opening text of this lesson quoted the rule: when several cases are ready, <code>select</code> picks one at random. A worker loop that lists <code>ctx.Done()</code> first, as generated workers usually do, keeps taking jobs after cancellation whenever both cases are ready:</p>
+<figure><pre><code>func worker(ctx context.Context, jobs &lt;-chan int) (done int) {
+	for {
+		select {
+		case &lt;-ctx.Done(): // listed first, but has no priority
+			return done
+		case _, ok := &lt;-jobs:
+			if !ok {
+				return done
+			}
+			done++
+		}
+	}
+}
+
+func workerFixed(ctx context.Context, jobs &lt;-chan int) (done int) {
+	for {
+		if ctx.Err() != nil { // checked before every job
+			return done
+		}
+		select {
+		case &lt;-ctx.Done():
+			return done
+		case _, ok := &lt;-jobs:
+			if !ok {
+				return done
+			}
+			done++
+		}
+	}
+}
+
+// main: 100 buffered jobs, ctx cancelled first, then 10 calls of each
+$ go run .
+0 3 0 0 1 0 0 0 0 2  &lt;- worker, 10 calls
+0 0 0 0 0 0 0 0 0 0  &lt;- workerFixed, 10 calls</code></pre><figcaption>Each worker call returns as soon as select happens to pick ctx.Done(). Checking ctx.Err() before every receive gives cancellation the priority that the case order does not.</figcaption></figure>
+<p><strong>A WaitGroup passed by value is a different WaitGroup.</strong> Like a Mutex, a <code>WaitGroup</code> &quot;must not be copied after first use&quot; (<a href="https://pkg.go.dev/sync#WaitGroup">sync docs</a>). A worker that takes <code>wg sync.WaitGroup</code> as a parameter calls <code>Done</code> on its copy, and the original's <code>Wait</code> never returns. The same program shows vet's <code>sigchanyzer</code> check: <a href="https://pkg.go.dev/os/signal#Notify">signal.Notify</a> &quot;will not block sending to c: the caller must ensure that c has sufficient buffer space&quot;, so an unbuffered channel can miss the signal.</p>
+<figure><pre><code>func work(id int, wg sync.WaitGroup) { // wg passed by value: a copy
+	defer wg.Done()
+	fmt.Println(&quot;worker&quot;, id)
+}
+
+func main() {
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go work(1, wg)
+	wg.Wait()
+
+	sig := make(chan os.Signal) // unbuffered
+	signal.Notify(sig, os.Interrupt)
+}
+
+$ go vet .
+# example.com/wgcopy
+# [example.com/wgcopy]
+./main.go:10:22: work passes lock by value: sync.WaitGroup contains sync.noCopy
+./main.go:18:13: call of work copies lock value: sync.WaitGroup contains sync.noCopy
+./main.go:22:2: misuse of unbuffered os.Signal channel as argument to signal.Notify
+
+$ go run .
+worker 1
+fatal error: all goroutines are asleep - deadlock!
+
+...</code></pre><figcaption>Pass *sync.WaitGroup (or use a closure, or Go 1.25's wg.Go). copylocks is not in go test's vet subset, so only an explicit go vet finds this.</figcaption></figure>
+<p><strong>The runtime's deadlock detector is a last resort.</strong> The <code>all goroutines are asleep - deadlock!</code> errors in this lesson appear only when <em>every</em> goroutine is blocked. In a server, some goroutine (a listener, a timer) is always runnable, so a deadlock between two request goroutines just hangs them. In the ASPLOS 2019 study of real Go concurrency bugs by Tu, Liu, Song and Zhang (<a href="https://songlh.github.io/paper/go-study.pdf">paper</a>), the built-in detector &quot;can only detect two blocking bugs&quot; of the 21 the authors reproduced. The same study found that &quot;more blocking bugs in our studied Go applications are caused by wrong message passing than by wrong shared memory protection&quot;. Goroutine dumps (lesson 13) are how such hangs are found in practice.</p>
+<aside><strong>Key:</strong> <p>Only senders close channels, once. <code>wg.Add</code> goes before <code>go</code>. Types containing a mutex use pointer receivers and are never copied. Locked methods never call other locking methods of the same lock, read locks included.</p></aside>
+<section><p><strong>Quiz:</strong> Several producer goroutines send on results; each one runs defer close(results) when done. What happens?</p><ol type="A"><li>The channel closes when the last producer finishes</li><li>Receivers block forever</li><li>close is ignored when other senders exist</li><li>The first producer to finish closes it; the others then panic on send or on a second close</li></ol><details><summary>Answer</summary><p><strong>The first producer to finish closes it; the others then panic on send or on a second close</strong>. close is not reference-counted. Have a separate goroutine wait on a WaitGroup for all producers and close once.</p></details></section>
+<section><p><strong>Quiz:</strong> type Cache struct { mu sync.Mutex; m map[string]string } with func (c Cache) Set(k, v string) { c.mu.Lock(); ... }. What does go vet say, and what is the fix?</p><ol type="A"><li>Nothing; the code is correct</li><li>copylocks: Set passes lock by value; use a pointer receiver (c *Cache)</li><li>lostcancel; call Unlock</li><li>It is a compile error</li></ol><details><summary>Answer</summary><p><strong>copylocks: Set passes lock by value; use a pointer receiver (c *Cache)</strong>. A value receiver copies the struct including mu, so each call locks a private copy. Pointer receivers share one mutex.</p></details></section>
+<p><a href="/courses/go-pitfalls/13">← Goroutine leaks: the send nobody receives</a>  ·  <a href="/courses/go-pitfalls/15">The Go memory model: happens-before, not timing →</a></p>
+</main></div>
+  </body>
+</html>

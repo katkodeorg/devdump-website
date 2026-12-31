@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>is versus ==: identity, caches and NaN (Python pitfalls from the inside: data model, scoping, GIL, asyncio, lesson 5) | DevDump</title>
+    <meta name="description" content="== asks whether two objects have equal values (it calls eq). is asks whether they are the same object (same identity). The comparisons reference defines x is y as true if and only if x and y are the same object. For None, True, False and other singletons the two agree, which is why if x is None is…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/python-internals-pitfalls/5" />
+    <meta property="og:title" content="is versus ==: identity, caches and NaN (Python pitfalls from the inside: data model, scoping, GIL, asyncio, lesson 5)" />
+    <meta property="og:description" content="== asks whether two objects have equal values (it calls eq). is asks whether they are the same object (same identity). The comparisons reference defines x is y as true if and only if x and y are the same object. For None, True, False and other singletons the two agree, which is why if x is None is…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/python-internals-pitfalls/5" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/python-internals-pitfalls.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"is versus ==: identity, caches and NaN","url":"https://devdump.katkode.com/courses/python-internals-pitfalls/5","isPartOf":{"@type":"Course","name":"Python pitfalls from the inside: data model, scoping, GIL, asyncio","url":"https://devdump.katkode.com/courses/python-internals-pitfalls"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/python-internals-pitfalls.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/python-internals-pitfalls">Python pitfalls from the inside: data model, scoping, GIL, asyncio</a> · lesson 5 of 24</p><h1>is versus ==: identity, caches and NaN</h1>
+<p><code>==</code> asks whether two objects have equal <em>values</em> (it calls <code>__eq__</code>). <code>is</code> asks whether they are the <em>same object</em> (same identity). The <a href="https://docs.python.org/3/reference/expressions.html#is-not">comparisons reference</a> defines <code>x is y</code> as true if and only if x and y are the same object. For <code>None</code>, <code>True</code>, <code>False</code> and other singletons the two agree, which is why <code>if x is None</code> is correct. For numbers and strings they do not.</p>
+<p>Generated code sometimes uses <code>is</code> as a &quot;fast&quot; equality check. It often passes tests because CPython reuses objects for some values. The <a href="https://docs.python.org/3/c-api/long.html#c.PyLong_FromLong">C API docs for PyLong_FromLong</a> describe this as a CPython implementation detail: an array of preallocated int objects, so creating an int in that range returns the existing object.</p>
+<figure><pre><code>def same_status(a, b):
+    return a is b            # generated &quot;fast path&quot;
+
+x = int(&quot;200&quot;); y = int(&quot;200&quot;)
+print(same_status(x, y))
+x = int(&quot;1000&quot;); y = int(&quot;1000&quot;)
+print(same_status(x, y), x == y)
+s = &quot;&quot;.join([&quot;ab&quot;, &quot;c&quot;]); t = &quot;abc&quot;
+print(s is t, s == t)
+
+$ python3.15 l05_is.py
+True
+True True
+False True</code></pre><figcaption>On 3.15, 200 and 1000 come from the small-int cache, so is looks like it works. A string built at run time is a different object.</figcaption></figure>
+<p>The cache range changed in Python 3.15. The 3.14 C API page says integers between -5 and 256; the 3.15 page says between -5 and 1024 (in the source, <code>_PY_NSMALLPOSINTS</code> is 1025). The <a href="https://docs.python.org/3/reference/expressions.html#literals-and-object-identity">literals section of the reference</a> warns that the boundary between small and large integers &quot;has already changed in the past&quot;. So the same <code>is</code> check can pass on 3.15 and fail on 3.14, as this run shows:</p>
+<figure><pre><code>import sys
+codes = [int(s) for s in (&quot;200&quot;, &quot;404&quot;, &quot;1000&quot;, &quot;2000&quot;)]
+print(sys.version.split()[0], [c is int(str(c)) for c in codes])
+
+$ python3.14 l05_versions.py; python3.15 l05_versions.py
+3.14.6 [True, False, False, False]
+3.15.2 [True, True, True, False]</code></pre><figcaption>404 and 1000 are cached on 3.15, not on 3.14. 2000 is cached on neither. A test suite on 3.15 can hide a bug that production on 3.14 hits.</figcaption></figure>
+<figure><p><strong>Animation: Which ints are preallocated</strong></p><ol><li>Python 3.14: ints from -5 to 256 are preallocated. int('404') builds a new object, so status is 404 is False.</li><li>Python 3.15: the cache runs to 1024, so the same buggy is check is now True for 404 and 1000.</li><li>Never rely on either: the range is an implementation detail. Compare numbers with ==.</li></ol></figure>
+<p>CPython helps a little: comparing with a <em>literal</em> using <code>is</code> emits a SyntaxWarning at compile time (the reference shows the same message). It cannot warn when both sides are variables, which is the common case in generated code.</p>
+<figure><pre><code>status = int(&quot;404&quot;)
+if status is 404:
+    print(&quot;not found&quot;)
+else:
+    print(&quot;no match&quot;)
+
+$ python3.15 - &lt; l05_warn.py
+&lt;stdin&gt;:2: SyntaxWarning: &quot;is&quot; with 'int' literal. Did you mean &quot;==&quot;?
+not found</code></pre><figcaption>Run from stdin, so the warning names &lt;stdin&gt;. Note that the branch still took the 'not found' path on 3.15.</figcaption></figure>
+<p>Equality has its own traps. Floating-point NaN (not a number) is not equal to itself, as IEEE 754 requires and the <a href="https://docs.python.org/3/reference/expressions.html#value-comparisons">value comparison rules</a> state. But containers check identity before equality: the <a href="https://docs.python.org/3/reference/expressions.html#membership-test-details">membership rules</a> define <code>x in y</code> for lists, tuples, sets and dicts as <code>any(x is e or x == e for e in y)</code>. So the <em>same</em> NaN object is found and a <em>different</em> NaN is not.</p>
+<figure><pre><code>nan = float(&quot;nan&quot;)
+print(nan == nan)
+print(nan in [nan])                  # containment checks identity first
+print([nan] == [nan])
+print(float(&quot;nan&quot;) in [float(&quot;nan&quot;)])
+print(len({nan, nan}), len({float(&quot;nan&quot;), float(&quot;nan&quot;)}))
+
+$ python3.15 l05_nan.py
+False
+True
+True
+False
+1 2</code></pre><figcaption>Results depend on whether the two NaNs are the same object.</figcaption></figure>
+<p>Finally, <code>bool</code> is a subclass of <code>int</code>, and <code>True == 1 == 1.0</code> with equal hashes. As dict keys they are the same key: the first key object is kept and the last value wins.</p>
+<figure><pre><code>flags = {1: &quot;one&quot;, True: &quot;yes&quot;, 1.0: &quot;float one&quot;}
+print(flags)
+print(True == 1, hash(True) == hash(1), isinstance(True, int))
+print(sum([True, True, False]))
+
+$ python3.15 l05_true1.py
+{1: 'float one'}
+True True True
+2</code></pre><figcaption>Three 'different' keys collapse into one entry.</figcaption></figure>
+<aside><strong>Key:</strong> <p>Use <code>is</code> only for singletons (<code>None</code>, sentinels you created with <code>object()</code>, enum members). Use <code>==</code> for every value comparison, and treat NaN, <code>True</code>/<code>1</code> and mixed numeric keys as special cases.</p></aside>
+<section><p><strong>Quiz:</strong> A test runs on Python 3.15 and passes: <code>assert response.status is 404</code>, where status comes from <code>int(header)</code>. What is the most accurate review comment?</p><ol type="A"><li>Fine: small ints are always cached</li><li>It fails on 3.15 because is never works for ints</li><li>Fine, but slower than ==</li><li>It passes only because 3.15 caches ints up to 1024; on 3.14 it fails. Use ==</li></ol><details><summary>Answer</summary><p><strong>It passes only because 3.15 caches ints up to 1024; on 3.14 it fails. Use ==</strong>. The 3.15 C API docs give the cache range as -5 to 1024; 3.14's gives -5 to 256. Identity of equal ints is an implementation detail, so the assertion is wrong on every version even when it passes.</p></details></section>
+<section><p><strong>Quiz:</strong> <code>xs = [float('nan')]</code>. Which expression is True?</p><ol type="A"><li><code>xs[0] == xs[0]</code></li><li><code>xs[0] in xs</code></li><li><code>float('nan') in xs</code></li><li><code>xs.count(float('nan')) == 1</code></li></ol><details><summary>Answer</summary><p><strong><code>xs[0] in xs</code></strong>. Membership and count check identity before equality, so the very same object is found. A new NaN is a different object and NaN never equals anything, so <code>in</code> and <code>count</code> miss it, and <code>==</code> on the same NaN is False.</p></details></section>
+<p><a href="/courses/python-internals-pitfalls/4">← Local by compilation: UnboundLocalError and except-as</a>  ·  <a href="/courses/python-internals-pitfalls/6">Truthiness and conversions: when 0, 'false' and NaN mislead →</a></p>
+</main></div>
+  </body>
+</html>

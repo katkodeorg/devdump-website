@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Numbers: silent wraparound, truncation and float conversion (Go pitfalls: nil interfaces, slice aliasing, goroutine leaks, lesson 19) | DevDump</title>
+    <meta name="description" content="In C, signed integer overflow is undefined behaviour (C and C++ undefined behavior: what the standard allows the optimizer to do). Go chose the opposite: it is defined, and it is silent. The spec: &quot;For signed integers, the operations +, -, , /, and &lt;&lt; may legally overflow and the resulting value…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/go-pitfalls/19" />
+    <meta property="og:title" content="Numbers: silent wraparound, truncation and float conversion (Go pitfalls: nil interfaces, slice aliasing, goroutine leaks, lesson 19)" />
+    <meta property="og:description" content="In C, signed integer overflow is undefined behaviour (C and C++ undefined behavior: what the standard allows the optimizer to do). Go chose the opposite: it is defined, and it is silent. The spec: &quot;For signed integers, the operations +, -, , /, and &lt;&lt; may legally overflow and the resulting value…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/go-pitfalls/19" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/go-pitfalls.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Numbers: silent wraparound, truncation and float conversion","url":"https://devdump.katkode.com/courses/go-pitfalls/19","isPartOf":{"@type":"Course","name":"Go pitfalls: nil interfaces, slice aliasing, goroutine leaks","url":"https://devdump.katkode.com/courses/go-pitfalls"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/go-pitfalls.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/go-pitfalls">Go pitfalls: nil interfaces, slice aliasing, goroutine leaks</a> · lesson 19 of 24</p><h1>Numbers: silent wraparound, truncation and float conversion</h1>
+<p>In C, signed integer overflow is undefined behaviour (<em>C and C++ undefined behavior: what the standard allows the optimizer to do</em>). Go chose the opposite: it is defined, and it is silent. The <a href="https://go.dev/ref/spec#Integer_overflow">spec</a>: &quot;For signed integers, the operations +, -, *, /, and &lt;&lt; may legally overflow and the resulting value exists and is deterministically defined by the signed integer representation ... Overflow does not cause a run-time panic.&quot; Conversions are just as quiet (<a href="https://go.dev/ref/spec#Conversions">conversions</a>): a value is sign- or zero-extended and &quot;then truncated to fit in the result type's size ... there is no indication of overflow.&quot;</p>
+<figure><pre><code>// shard picks one of n shards for a key.
+func shard(key string, n int) int {
+	h := fnv.New32a()
+	h.Write([]byte(key))
+	return int(int32(h.Sum32())) % n // int32 conversion can make it negative
+}
+
+func main() {
+	var views int32 = math.MaxInt32
+	views++
+	fmt.Println(&quot;MaxInt32 + 1 =&quot;, views)
+
+	port, _ := strconv.Atoi(&quot;70000&quot;)
+	fmt.Println(&quot;uint16(70000) =&quot;, uint16(port))
+
+	fmt.Println(&quot;-7 / 2 =&quot;, -7/2, &quot;  -7 % 3 =&quot;, -7%3)
+
+	for _, k := range []string{&quot;ana&quot;, &quot;bo&quot;, &quot;cy&quot;, &quot;dee&quot;} {
+		fmt.Printf(&quot;shard(%q) = %d\n&quot;, k, shard(k, 8))
+	}
+
+	p, err := strconv.ParseUint(&quot;70000&quot;, 10, 16)
+	fmt.Println(p, err)
+}
+
+$ go run .
+MaxInt32 + 1 = -2147483648
+uint16(70000) = 4464
+-7 / 2 = -3   -7 % 3 = -1
+shard(&quot;ana&quot;) = 5
+shard(&quot;bo&quot;) = 6
+shard(&quot;cy&quot;) = 1
+shard(&quot;dee&quot;) = -3
+65535 strconv.ParseUint: parsing &quot;70000&quot;: value out of range</code></pre></figure>
+<figure><p><strong>Animation: What the bits do</strong></p><ol><li>MaxInt32 is a 0 sign bit followed by 31 ones.</li><li>Adding 1 carries into the sign bit. In two's complement that pattern is the most negative int32. No panic, no error.</li><li>70000 needs 17 bits. uint16(port) keeps the low 16 and drops the 1 above them: 4464. A port check written after this conversion validates the wrong number.</li><li>For &quot;dee&quot;, FNV-1a (the 32-bit hash from hash/fnv) gives 3361309509, which has the top bit set. int32 reads that bit as a sign: -933657787.</li><li>Go's % takes the sign of the dividend (truncated division), so -933657787 % 8 is -3. Used as an index, shards[-3] panics at run time.</li></ol></figure>
+<p>The <code>%</code> rule is in the spec's <a href="https://go.dev/ref/spec#Arithmetic_operators">arithmetic operators</a>: integer division truncates toward zero (&quot;truncated division&quot;), and the remainder takes the dividend's sign, so <code>-7 / 2</code> is <code>-3</code> and <code>-7 % 3</code> is <code>-1</code>. Generated hashing and bucketing code converts hashes to <code>int</code> and takes <code>%</code>, which works on most keys and fails on some. Keep hash arithmetic unsigned: <code>h.Sum32() % uint32(n)</code>.</p>
+<p>For parsing, ask the parser for the size you need. <code>strconv.Atoi</code> &quot;is equivalent to ParseInt(s, 10, 0), converted to type int&quot; (<a href="https://pkg.go.dev/strconv#Atoi">strconv</a>), so the later conversion to <code>uint16</code> truncates silently. <code>strconv.ParseUint(s, 10, 16)</code> returns a range error instead, because &quot;The bitSize argument specifies the integer type that the result must fit into&quot; (last line of the run above). Integer division also happens before any conversion: with ints 7 and 2, <code>float64(sum/count)</code> is 3, not 3.5; convert the operands first.</p>
+<section><p><strong>Predict:</strong> A form sends price = 0.29 (dollars) as a float64 variable. The code stores cents as int(price * 100). What is stored?</p><details><summary>Answer</summary><ol><li>In binary floating point, 0.29 times 100 is 28.999999999999996, and converting a float to an integer truncates: &quot;the fraction is discarded (truncation towards zero)&quot; (<a href="https://go.dev/ref/spec#Conversions">spec</a>). Use <code>math.Round</code> before converting, and better, carry money as integer cents (or a decimal type) from the start.</li></ol></details></section>
+<figure><pre><code>func main() {
+	vals := []float64{3.99, -3.99, 1e20, math.Inf(1), math.NaN()}
+	for _, f := range vals {
+		fmt.Printf(&quot;int64(%v) = %d\n&quot;, f, int64(f))
+	}
+
+	const c = 0.1 + 0.2 // untyped constants: exact arithmetic
+	fmt.Println(&quot;constant:&quot;, c == 0.3)
+	a, b := 0.1, 0.2 // float64 variables: binary floating point
+	fmt.Println(&quot;variables:&quot;, a+b == 0.3, a+b)
+
+	price := 0.29 // dollars, from a form field
+	fmt.Println(&quot;cents:&quot;, int(price*100), &quot; rounded:&quot;, int(math.Round(price*100)))
+}
+
+$ go run .
+int64(3.99) = 3
+int64(-3.99) = -3
+int64(1e+20) = 9223372036854775807
+int64(+Inf) = 9223372036854775807
+int64(NaN) = 0
+constant: true
+variables: false 0.30000000000000004
+cents: 28  rounded: 29</code></pre><figcaption>The values 1e20, +Inf and NaN are outside int64. On this arm64 machine the results saturate and NaN gives 0; the spec makes them implementation-dependent, so other platforms may print something else.</figcaption></figure>
+<p>Three rules from that run. First, float-to-integer conversion truncates toward zero. Second, the spec: &quot;In all non-constant conversions involving floating-point or complex values, if the result type cannot represent the value the conversion succeeds but the result value is implementation-dependent.&quot; Never convert unchecked floats from input (JSON numbers, divisions) to integers. Third, the constant line printed <code>true</code> because &quot;Constant expressions are always evaluated exactly&quot; (<a href="https://go.dev/ref/spec#Constant_expressions">constant expressions</a>): <code>0.1 + 0.2</code> as an untyped constant is exactly 0.3. The same arithmetic on <code>float64</code> variables is not, so a unit test written with constants can pass while the real code, using variables, fails.</p>
+<p><strong>Two more quiet parses and loops.</strong> With base 0, <a href="https://pkg.go.dev/strconv#ParseInt">strconv.ParseInt</a> reads the base from the prefix: &quot;2 for &quot;0b&quot;, 8 for &quot;0&quot; or &quot;0o&quot;, 16 for &quot;0x&quot;, and 10 otherwise&quot;, and &quot;for argument base 0 only, underscore characters are permitted&quot;. Generated code uses base 0 to &quot;accept any format&quot;, and a zero-padded ID such as 010 becomes 8. And an unsigned loop counter can never be below zero, so a countdown with <code>i &gt;= 0</code> never stops; it wraps to the largest uint64 instead (staticcheck SA4003, &quot;Comparing unsigned values against negative values is pointless&quot;):</p>
+<figure><pre><code>func main() {
+	for _, s := range []string{&quot;10&quot;, &quot;010&quot;, &quot;0x10&quot;, &quot;1_000&quot;} {
+		n, err := strconv.ParseInt(s, 0, 64) // base 0: the prefix decides
+		fmt.Printf(&quot;ParseInt(%q, 0) = %d %v\n&quot;, s, n, err)
+	}
+	n, err := strconv.Atoi(&quot;010&quot;)
+	fmt.Println(&quot;Atoi(\&quot;010\&quot;) =&quot;, n, err)
+}
+
+$ go run .
+ParseInt(&quot;10&quot;, 0) = 10 &lt;nil&gt;
+ParseInt(&quot;010&quot;, 0) = 8 &lt;nil&gt;
+ParseInt(&quot;0x10&quot;, 0) = 16 &lt;nil&gt;
+ParseInt(&quot;1_000&quot;, 0) = 1000 &lt;nil&gt;
+Atoi(&quot;010&quot;) = 10 &lt;nil&gt;
+
+func main() {
+	items := []string{&quot;a&quot;, &quot;b&quot;, &quot;c&quot;}
+	steps := 0
+	for i := uint(len(items)) - 1; i &gt;= 0; i-- { // i &gt;= 0 is always true for uint
+		steps++
+		if steps &gt; 5 {
+			fmt.Println(&quot;still looping, i =&quot;, i)
+			break
+		}
+	}
+}
+
+$ go run .
+still looping, i = 18446744073709551613</code></pre><figcaption>Use base 10 for decimal input. Count down with a signed index, or loop for i := len(items); i &gt; 0; i-- and use i-1.</figcaption></figure>
+<aside><strong>Key:</strong> <p>Go integer overflow and narrowing conversions are defined, silent and common. In review, find every conversion to a smaller or signed type and every <code>%</code> on a value that could be negative, and check float-to-int conversions for rounding and range.</p></aside>
+<section><p><strong>Quiz:</strong> n, _ := strconv.Atoi(r.FormValue(&quot;limit&quot;)); buf := make([]byte, int32(n)). A client sends limit=4294967297. What happens?</p><ol type="A"><li>Atoi fails, so n is 0</li><li>A panic: integer overflow</li><li>int32(n) truncates 4294967297 to 1, so the buffer has 1 byte</li><li>The conversion saturates at MaxInt32</li></ol><details><summary>Answer</summary><p><strong>int32(n) truncates 4294967297 to 1, so the buffer has 1 byte</strong>. On a 64-bit platform Atoi succeeds (it fits in int). The conversion keeps the low 32 bits: 4294967297 is 2^32 + 1, so the result is 1. Parse with ParseInt(s, 10, 32) and validate the range.</p></details></section>
+<section><p><strong>Quiz:</strong> bucket := int(int32(hash)) % len(buckets), with hash a uint32. When can this panic?</p><ol type="A"><li>When hash has its top bit set: int32 makes it negative, % keeps the sign, and a negative index panics</li><li>Never: % always returns a value below len(buckets)</li><li>Only when len(buckets) is 0</li><li>Only on 32-bit platforms</li></ol><details><summary>Answer</summary><p><strong>When hash has its top bit set: int32 makes it negative, % keeps the sign, and a negative index panics</strong>. Go's remainder takes the sign of the dividend. Keep the arithmetic unsigned: int(hash % uint32(len(buckets))). (len 0 would also panic, with integer divide by zero.)</p></details></section>
+<p><a href="/courses/go-pitfalls/18">← database/sql: rows that hold connections, NULLs and transactions</a>  ·  <a href="/courses/go-pitfalls/20">Strings are bytes: slicing, runes, Trim and Split →</a></p>
+</main></div>
+  </body>
+</html>

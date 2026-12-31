@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>asyncio: forgotten awaits and blocking the event loop (Python pitfalls from the inside: data model, scoping, GIL, asyncio, lesson 19) | DevDump</title>
+    <meta name="description" content="asyncio runs many coroutines on one thread. An async def function returns a coroutine object when called; nothing in its body runs until something awaits it or wraps it in a task. The event loop switches between coroutines only at await points. (How futures, wakers and executors work underneath is…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/python-internals-pitfalls/19" />
+    <meta property="og:title" content="asyncio: forgotten awaits and blocking the event loop (Python pitfalls from the inside: data model, scoping, GIL, asyncio, lesson 19)" />
+    <meta property="og:description" content="asyncio runs many coroutines on one thread. An async def function returns a coroutine object when called; nothing in its body runs until something awaits it or wraps it in a task. The event loop switches between coroutines only at await points. (How futures, wakers and executors work underneath is…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/python-internals-pitfalls/19" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/python-internals-pitfalls.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"asyncio: forgotten awaits and blocking the event loop","url":"https://devdump.katkode.com/courses/python-internals-pitfalls/19","isPartOf":{"@type":"Course","name":"Python pitfalls from the inside: data model, scoping, GIL, asyncio","url":"https://devdump.katkode.com/courses/python-internals-pitfalls"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/python-internals-pitfalls.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/python-internals-pitfalls">Python pitfalls from the inside: data model, scoping, GIL, asyncio</a> · lesson 19 of 24</p><h1>asyncio: forgotten awaits and blocking the event loop</h1>
+<p>asyncio runs many <strong>coroutines</strong> on one thread. An <code>async def</code> function returns a coroutine object when called; nothing in its body runs until something awaits it or wraps it in a task. The <strong>event loop</strong> switches between coroutines only at <code>await</code> points. (How futures, wakers and executors work underneath is in <em>Async runtimes (Tokio) and coroutines</em>; the Python-specific traps follow.)</p>
+<p>So the first trap: calling an async function without <code>await</code> does nothing. The coroutine object is created and thrown away.</p>
+<figure><pre><code>import asyncio
+
+async def save(record):
+    await asyncio.sleep(0.01)
+    print(&quot;saved&quot;, record)
+
+async def main():
+    save({&quot;id&quot;: 1})              # missing await
+    print(&quot;done&quot;)
+
+asyncio.run(main())
+
+$ python3.15 - &lt; l15_noawait.py
+&lt;stdin&gt;:8: RuntimeWarning: coroutine 'save' was never awaited
+RuntimeWarning: Enable tracemalloc to get the object allocation traceback
+done</code></pre><figcaption>'saved' never prints. The only signal is a RuntimeWarning when the unused coroutine is garbage-collected.</figcaption></figure>
+<p>The <a href="https://docs.python.org/3/library/asyncio-dev.html">asyncio development guide</a> lists this as &quot;Detect never-awaited coroutines&quot;. The warning goes to stderr, so in a server it lands in a log, and the request still returns success. In review, look for any call to an <code>async def</code> function whose result is not awaited, gathered, or passed to <code>create_task</code>.</p>
+<p>The second trap is the opposite: calling something that <em>blocks</em> inside a coroutine. <code>time.sleep</code>, synchronous HTTP clients, file reads and heavy computation hold the thread, so no other coroutine runs until they return. The guide says blocking code &quot;should not be called directly from the event loop thread&quot;.</p>
+<figure><pre><code>import asyncio, time
+
+async def handler(name):
+    time.sleep(0.2)              # blocking call inside a coroutine
+    return name
+
+async def main():
+    t0 = time.perf_counter()
+    await asyncio.gather(*(handler(i) for i in range(5)))
+    print(f&quot;blocking:  {time.perf_counter() - t0:.2f} s&quot;)
+
+    async def good(name):
+        await asyncio.sleep(0.2)
+        return name
+    t0 = time.perf_counter()
+    await asyncio.gather(*(good(i) for i in range(5)))
+    print(f&quot;awaiting:  {time.perf_counter() - t0:.2f} s&quot;)
+
+asyncio.run(main())
+
+$ python3.15 l15_block.py
+blocking:  1.03 s
+awaiting:  0.20 s</code></pre><figcaption>Five handlers that block for 0.2 s run one after another (1.03 s). With await asyncio.sleep they overlap (0.20 s).</figcaption></figure>
+<figure><p><strong>Animation: One thread, one loop</strong></p><ol><li>time.sleep blocks the only thread. Each handler waits for the previous one: 5 x 0.2 s.</li><li>await asyncio.sleep hands control back to the loop, which starts all five waits and wakes them together.</li></ol></figure>
+<p>asyncio's <strong>debug mode</strong> catches blocking calls: callbacks or task steps that run longer than 100 ms are logged. The guide lists the ways to enable it: <code>PYTHONASYNCIODEBUG=1</code>, <code>asyncio.run(..., debug=True)</code>, or the <a href="https://docs.python.org/3/library/devmode.html">Python Development Mode</a> (<code>python -X dev</code>), which also shows DeprecationWarning and ResourceWarning.</p>
+<figure><pre><code>import asyncio, time
+
+async def handler(name):
+    time.sleep(0.2)              # blocking call inside a coroutine
+    return name
+
+async def main():
+    t0 = time.perf_counter()
+    await asyncio.gather(*(handler(i) for i in range(5)))
+    print(f&quot;blocking:  {time.perf_counter() - t0:.2f} s&quot;)
+
+    async def good(name):
+        await asyncio.sleep(0.2)
+        return name
+    t0 = time.perf_counter()
+    await asyncio.gather(*(good(i) for i in range(5)))
+    print(f&quot;awaiting:  {time.perf_counter() - t0:.2f} s&quot;)
+
+asyncio.run(main())
+
+$ python3.15 -X dev - &lt; l15_block.py
+Executing &lt;Task finished name='Task-2' coro=&lt;handler() done, defined at &lt;stdin&gt;:3&gt; result=0 created at /opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15/lib/python3.15/asyncio/tasks.py:755&gt; took 0.204 seconds
+...(4 more lines like it, one per task)
+blocking:  1.04 s
+awaiting:  0.20 s</code></pre><figcaption>Debug mode names each task that held the loop for about 0.2 s. Output shortened as marked.</figcaption></figure>
+<p>Fixes: use the async version of the library (an async HTTP client, <code>asyncio.sleep</code>), or move blocking work to a thread with <a href="https://docs.python.org/3/library/asyncio-task.html#asyncio.to_thread"><code>asyncio.to_thread</code></a> or to a process pool for CPU-bound work. With the GIL only one thread runs Python bytecode at a time, so <code>to_thread</code> keeps the loop responsive but does not make CPU-bound pure-Python code faster.</p>
+<aside><strong>Warn:</strong> <p><code>loop = asyncio.get_event_loop()</code> at module level or in synchronous code is still common in generated examples. Since 3.14 it raises RuntimeError when there is no current event loop (<a href="https://docs.python.org/3/library/asyncio-eventloop.html#asyncio.get_event_loop">event loop docs</a>); 3.12 and 3.13 only warned. Use <code>asyncio.run(main())</code>, and <code>asyncio.get_running_loop()</code> inside coroutines (lesson 22 has the version table).</p></aside>
+<aside><strong>Key:</strong> <p>Every call to an <code>async def</code> function must be awaited or scheduled. Nothing inside a coroutine may block: run tests under <code>python -X dev</code> and treat slow-callback logs as bugs.</p></aside>
+<section><p><strong>Quiz:</strong> Inside <code>async def handler()</code>, an assistant calls <code>requests.get(url)</code> (a synchronous HTTP client). What is the effect under load?</p><ol type="A"><li>None; asyncio patches requests</li><li>requests.get raises inside a coroutine</li><li>It runs in a background thread automatically</li><li>Every other request on that event loop waits while this one blocks the thread</li></ol><details><summary>Answer</summary><p><strong>Every other request on that event loop waits while this one blocks the thread</strong>. A synchronous call holds the only thread the loop has, so all other coroutines stall until it returns. Use an async client or <code>await asyncio.to_thread(requests.get, url)</code>.</p></details></section>
+<p><a href="/courses/python-internals-pitfalls/18">← Processes: start methods, pickling and the main guard</a>  ·  <a href="/courses/python-internals-pitfalls/20">asyncio tasks: lost exceptions, weak references and cancellation →</a></p>
+</main></div>
+  </body>
+</html>

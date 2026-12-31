@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Threads beyond data races: joins, condition variables, unsafe libc (C and C++ undefined behavior: what the standard lets the optimizer do, lesson 17) | DevDump</title>
+    <meta name="description" content="Lesson 16 showed that a data race is undefined behavior. Threaded code has other failure modes that need no race at all. Start with the smallest: a request handler starts a background thread to flush metrics, and an error path throws before the join(). The caller catches every exception, so the…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/c-cpp-undefined-behavior/17" />
+    <meta property="og:title" content="Threads beyond data races: joins, condition variables, unsafe libc (C and C++ undefined behavior: what the standard lets the optimizer do, lesson 17)" />
+    <meta property="og:description" content="Lesson 16 showed that a data race is undefined behavior. Threaded code has other failure modes that need no race at all. Start with the smallest: a request handler starts a background thread to flush metrics, and an error path throws before the join(). The caller catches every exception, so the…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/c-cpp-undefined-behavior/17" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/c-cpp-undefined-behavior.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Threads beyond data races: joins, condition variables, unsafe libc","url":"https://devdump.katkode.com/courses/c-cpp-undefined-behavior/17","isPartOf":{"@type":"Course","name":"C and C++ undefined behavior: what the standard lets the optimizer do","url":"https://devdump.katkode.com/courses/c-cpp-undefined-behavior"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/c-cpp-undefined-behavior.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/c-cpp-undefined-behavior">C and C++ undefined behavior: what the standard lets the optimizer do</a> · lesson 17 of 24</p><h1>Threads beyond data races: joins, condition variables, unsafe libc</h1>
+<p>Lesson 16 showed that a data race is undefined behavior. Threaded code has other failure modes that need no race at all. Start with the smallest: a request handler starts a background thread to flush metrics, and an error path throws before the <code>join()</code>. The caller catches every exception, so the worst case looks like a logged error.</p>
+<figure><pre><code>#include &lt;cstdio&gt;
+#include &lt;stdexcept&gt;
+#include &lt;thread&gt;
+
+void flush_metrics() {}
+
+void handle_request(bool fail) {
+    std::thread t(flush_metrics);
+    if (fail) throw std::runtime_error(&quot;bad request&quot;);   // t is still joinable here
+    t.join();
+}
+
+int main() {
+    try {
+        handle_request(true);
+    } catch (const std::exception &amp;e) {
+        std::printf(&quot;caught: %s\n&quot;, e.what());
+    }
+}</code></pre><figcaption>thr.cpp</figcaption></figure>
+<section><p><strong>Predict:</strong> Does <code>caught: bad request</code> get printed?</p><details><summary>Answer</summary><p><strong>No.</strong> clang printed <code>libc++abi: terminating</code> and g++ printed <code>terminate called without an active exception</code>, both with exit 134 (SIGABRT). While the exception unwinds <code>handle_request</code>, it destroys <code>t</code>, which is still <em>joinable</em> (it represents a running or finished thread that nobody joined or detached), and &quot;If *this has an associated thread (joinable() == true), std::terminate() is called&quot; (<a href="https://en.cppreference.com/w/cpp/thread/thread/~thread">cppreference ~thread</a>). The catch block in main never runs.</p></details></section>
+<figure><pre><code>#include &lt;cstdio&gt;
+#include &lt;stdexcept&gt;
+#include &lt;thread&gt;
+void flush_metrics() {}
+void handle_request(bool fail) {
+    std::jthread t(flush_metrics);           // joins in its destructor
+    if (fail) throw std::runtime_error(&quot;bad request&quot;);
+}
+int main() {
+    try { handle_request(true); } catch (const std::exception &amp;e) { std::printf(&quot;caught: %s\n&quot;, e.what()); }
+}
+
+/* clang++ -std=c++20 and g++-16 -std=c++20:
+   caught: bad request          (exit 0) */</code></pre><figcaption>thr_fixed.cpp: std::jthread (C++20) joins in its destructor</figcaption></figure>
+<p><code>std::jthread</code> &quot;automatically rejoins on destruction&quot; (<a href="https://en.cppreference.com/w/cpp/thread/jthread">cppreference jthread</a>), so every exit path waits for the thread. The other way out, <code>t.detach()</code>, lets the thread outlive the function, and a detached thread that captured locals by reference (<code>[&amp;]</code>) reads a dead stack frame, the lambda case from lesson 9. The C++ Core Guidelines say to prefer joining threads and not to detach (<a href="https://isocpp.github.io/CppCoreGuidelines/CppCoreGuidelines#rconc-joining_thread">CP.25</a>, <a href="https://isocpp.github.io/CppCoreGuidelines/CppCoreGuidelines#rconc-detached_thread">CP.26</a>).</p>
+<p><strong>Condition variables.</strong> A <em>condition variable</em> lets a thread sleep until another thread says something changed. The catch is in the documentation: &quot;wait causes the current thread to block until the condition variable is notified or a spurious wakeup occurs&quot; (<a href="https://en.cppreference.com/w/cpp/thread/condition_variable/wait">cppreference wait</a>). A <em>spurious wakeup</em> is a return from <code>wait</code> with no notification at all.</p>
+<figure><pre><code>#include &lt;condition_variable&gt;
+#include &lt;mutex&gt;
+#include &lt;queue&gt;
+#include &lt;string&gt;
+
+std::mutex m;
+std::condition_variable cv;
+std::queue&lt;std::string&gt; jobs;
+
+void producer(std::string job) {
+    { std::lock_guard&lt;std::mutex&gt; lk(m); jobs.push(std::move(job)); }
+    cv.notify_one();
+}
+
+std::string consumer() {
+    std::unique_lock&lt;std::mutex&gt; lk(m);
+    cv.wait(lk);                          // no predicate: spurious or missed wakeups
+    std::string job = jobs.front();       // may run on an empty queue
+    jobs.pop();
+    return job;
+}
+
+std::string consumer_fixed() {
+    std::unique_lock&lt;std::mutex&gt; lk(m);
+    cv.wait(lk, [] { return !jobs.empty(); });   // re-checks the state after every wakeup
+    std::string job = std::move(jobs.front());
+    jobs.pop();
+    return job;
+}</code></pre><figcaption>cvqueue.cpp: a job queue with the generated consumer and the fixed one. It compiles cleanly with -Wall -Wextra on both compilers.</figcaption></figure>
+<figure><p><strong>Animation: Two ways a wait without a predicate fails</strong></p><ol><li>Lost wakeup. The producer pushes a job and calls notify_one while the consumer is still busy elsewhere. Nobody is waiting, so the notification is not stored anywhere.</li><li>The consumer then calls cv.wait(lk) without looking at the queue. The job is already there, but it sleeps until some later notify, possibly forever.</li><li>Spurious wakeup. The queue is empty and nobody notified, yet wait returns. The generated consumer goes on to jobs.front() on an empty queue: undefined behavior.</li><li>With a predicate, wait checks !jobs.empty() under the lock before sleeping and after every wakeup. The early job is taken at once; a spurious wakeup just goes back to sleep.</li></ol></figure>
+<p>The predicate overload is equivalent to <code>while (!pred()) wait(lock);</code>, which handles both failures: the state (the queue) is checked under the mutex, so a notification sent early is not needed, and a spurious return re-checks and sleeps again. The rule for review is that every <code>wait</code> names the condition it waits for, and the producer changes that state while holding the same mutex (<a href="https://isocpp.github.io/CppCoreGuidelines/CppCoreGuidelines#rconc-wait">CP.42</a>). clang-tidy has <code>bugprone-spuriously-wake-up-functions</code> for this, but it stayed silent on cvqueue.cpp with libc++ on this machine, so do not rely on it.</p>
+<p>Hand-written <em>double-checked locking</em> (test a flag, lock, test again, initialize) is another pattern to replace on sight: &quot;Do not write your own double-checked locking for initialization&quot; (<a href="https://isocpp.github.io/CppCoreGuidelines/CppCoreGuidelines#rconc-double">CP.110</a>). A function-local static (lesson 12) or <code>std::call_once</code> does it correctly; Memory ordering explains why the hand-written version needs atomics.</p>
+<figure><pre><code>#include &lt;chrono&gt;
+#include &lt;cstdio&gt;
+#include &lt;future&gt;
+#include &lt;thread&gt;
+
+void send(int id) { std::this_thread::sleep_for(std::chrono::milliseconds(100)); (void)id; }
+
+int main() {
+    auto t0 = std::chrono::steady_clock::now();
+    for (int id = 0; id &lt; 5; ++id)
+        std::async(std::launch::async, send, id);    // &quot;fire and forget&quot;
+    auto ms = std::chrono::duration_cast&lt;std::chrono::milliseconds&gt;(
+        std::chrono::steady_clock::now() - t0).count();
+    std::printf(&quot;5 sends took %lld ms\n&quot;, (long long)ms);
+}
+
+/* clang++ -std=c++20 -O2:  5 sends took 535 ms
+   g++-16  -std=c++20 -O2:  5 sends took 537 ms
+   clang: warning: ignoring return value of function declared with 'nodiscard'
+     attribute;  g++: ignoring return value of 'std::async(...)', declared with
+     attribute 'nodiscard' */</code></pre><figcaption>async.cpp: five 100 ms sends, meant to run in parallel</figcaption></figure>
+<p>The sends ran one after another. <code>std::async</code> returns a <code>std::future</code>; when that future is a temporary, &quot;the destructor of the std::future will block at the end of the full expression until the asynchronous operation completes, essentially making code such as the following synchronous&quot; (<a href="https://en.cppreference.com/w/cpp/thread/async">cppreference async</a>). Keep the futures (for example in a vector) and wait on them after the loop.</p>
+<p><strong>Thread-unsafe C library functions.</strong> Several C functions return pointers to static storage or keep hidden state. <code>localtime</code>: &quot;The result is stored in static storage ... may be shared between gmtime, localtime, and ctime and may be overwritten on each invocation&quot; (<a href="https://en.cppreference.com/w/c/chrono/localtime">cppreference localtime</a>). SEI CERT's list for threaded code includes <code>rand</code>/<code>srand</code>, <code>getenv</code>, <code>strtok</code>, <code>strerror</code>, <code>asctime</code>, <code>ctime</code>, <code>localtime</code>, <code>gmtime</code> and <code>setlocale</code> (<a href="https://wiki.sei.cmu.edu/confluence/display/c/CON33-C.+Avoid+race+conditions+when+using+library+functions">CON33-C</a>). The shared buffer bites even with one thread:</p>
+<figure><pre><code>#include &lt;stdio.h&gt;
+#include &lt;time.h&gt;
+
+int main(void) {
+    time_t start = 0;                    /* 1970-01-01 00:00:00 UTC */
+    time_t end = 86400 * 365;            /* one year later */
+    printf(&quot;start: %send:   %s&quot;, asctime(gmtime(&amp;start)), asctime(gmtime(&amp;end)));
+}
+
+/* clang -O2 and gcc-16 -O2:
+   start: Fri Jan  1 00:00:00 1971
+   end:   Fri Jan  1 00:00:00 1971
+   clang-tidy concurrency-mt-unsafe: asctime.c:7:34: warning: function is not thread
+   safe (and the same for the other three calls) */</code></pre><figcaption>asctime.c: both arguments point at the same static buffer, so the last call wins</figcaption></figure>
+<p>Fixes: <code>strftime</code> with a caller-owned buffer, and the reentrant POSIX variants (<code>localtime_r</code>, <code>gmtime_r</code>, <code>strtok_r</code>, <code>strerror_r</code>), which take the buffer as an argument.</p>
+<p><strong><code>setenv</code> and <code>getenv</code>.</strong> glibc documents <code>setenv</code> as &quot;MT-Unsafe const:env&quot; (<a href="https://sourceware.org/glibc/manual/latest/html_node/Environment-Access.html">glibc manual</a>), and <code>getenv</code>'s pointer may be invalidated by a later <code>setenv</code> (<a href="https://en.cppreference.com/w/c/program/getenv">cppreference getenv</a>). The library itself calls <code>getenv</code> inside functions such as <code>getaddrinfo</code>, so a <code>setenv</code> on one thread can crash a DNS lookup on another; Go hit exactly this (<a href="https://github.com/golang/go/issues/63567">golang/go#63567</a>). Rust's 2024 edition made <code>std::env::set_var</code> an <code>unsafe</code> function for this reason (<a href="https://doc.rust-lang.org/edition-guide/rust-2024/newly-unsafe-functions.html">edition guide</a>). Set the environment before starting threads, or pass configuration explicitly.</p>
+<aside><strong>Warn:</strong> <p>Misconception: &quot;<code>shared_ptr</code> is thread-safe.&quot; Its reference count is. But &quot;if multiple threads of execution access the same shared_ptr object without synchronization and any of those accesses uses a non-const member function of shared_ptr then a data race will occur&quot; (<a href="https://en.cppreference.com/w/cpp/memory/shared_ptr">cppreference</a>), and the object it points to has no protection at all.</p></aside>
+<aside><strong>Key:</strong> <p>For threaded C and C++: every <code>std::thread</code> is joined on every path (use <code>std::jthread</code>); no <code>detach</code> with references to locals; every condition-variable wait has a predicate checked under the mutex; futures from <code>std::async</code> are kept; no <code>strtok</code>, <code>localtime</code>, <code>asctime</code>, <code>rand</code> or <code>setenv</code> once threads are running.</p></aside>
+<section><p><strong>Quiz:</strong> <code>printf(&quot;%s %s&quot;, asctime(localtime(&amp;a)), asctime(localtime(&amp;b)));</code> prints the same time twice even in a single-threaded program. Why?</p><ol type="A"><li>localtime converts both values to the local time zone first</li><li>printf evaluates its arguments lazily</li><li>Both asctime calls return a pointer to the same static buffer, so the call evaluated last overwrites the first result before printf reads either</li><li>asctime is deprecated in C23 and returns a fixed string</li></ol><details><summary>Answer</summary><p><strong>Both asctime calls return a pointer to the same static buffer, so the call evaluated last overwrites the first result before printf reads either</strong>. asctime (like localtime and gmtime) returns a pointer to static storage. Both arguments are evaluated before printf runs, in an unspecified order (lesson 6), and both pointers point at one buffer holding the last result. Use strftime with two buffers, or localtime_r.</p></details></section>
+<section><p><strong>Quiz:</strong> Why did Rust's 2024 edition make <code>std::env::set_var</code> unsafe?</p><ol type="A"><li>On platforms such as Linux with glibc, setting the environment while other threads read it (including C library code calling getenv) is a data race that can crash the process</li><li>Environment variables can contain invalid UTF-8</li><li>set_var leaks memory on every call</li><li>Windows does not support changing the environment at run time</li></ol><details><summary>Answer</summary><p><strong>On platforms such as Linux with glibc, setting the environment while other threads read it (including C library code calling getenv) is a data race that can crash the process</strong>. glibc's setenv is MT-Unsafe, and C library functions such as getaddrinfo call getenv internally, so no Rust-side lock can make it safe. Rust's docs say the only sound option in multi-threaded programs on such systems is not to call it; Go's os.Setenv crash (issue 63567) is the same bug. Windows is the exception, where it is always sound.</p></details></section>
+<p><a href="/courses/c-cpp-undefined-behavior/16">← Data races are undefined behavior</a>  ·  <a href="/courses/c-cpp-undefined-behavior/18">Library preconditions: comparators, ctype, memcpy, printf →</a></p>
+</main></div>
+  </body>
+</html>

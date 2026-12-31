@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>context: cancellation that actually propagates (Go pitfalls: nil interfaces, slice aliasing, goroutine leaks, lesson 16) | DevDump</title>
+    <meta name="description" content="A context.Context carries a deadline, a cancellation signal and request-scoped values down a call tree. Each derived context (WithCancel, WithTimeout, WithValue) is a child of the one it came from, and cancelling a parent cancels all its children. Functions are expected to watch ctx.Done() and…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/go-pitfalls/16" />
+    <meta property="og:title" content="context: cancellation that actually propagates (Go pitfalls: nil interfaces, slice aliasing, goroutine leaks, lesson 16)" />
+    <meta property="og:description" content="A context.Context carries a deadline, a cancellation signal and request-scoped values down a call tree. Each derived context (WithCancel, WithTimeout, WithValue) is a child of the one it came from, and cancelling a parent cancels all its children. Functions are expected to watch ctx.Done() and…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/go-pitfalls/16" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/go-pitfalls.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"context: cancellation that actually propagates","url":"https://devdump.katkode.com/courses/go-pitfalls/16","isPartOf":{"@type":"Course","name":"Go pitfalls: nil interfaces, slice aliasing, goroutine leaks","url":"https://devdump.katkode.com/courses/go-pitfalls"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/go-pitfalls.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/go-pitfalls">Go pitfalls: nil interfaces, slice aliasing, goroutine leaks</a> · lesson 16 of 24</p><h1>context: cancellation that actually propagates</h1>
+<p>A <code>context.Context</code> carries a deadline, a cancellation signal and request-scoped values down a call tree. Each derived context (<code>WithCancel</code>, <code>WithTimeout</code>, <code>WithValue</code>) is a child of the one it came from, and cancelling a parent cancels all its children. Functions are expected to watch <code>ctx.Done()</code> and stop when it closes. The <a href="https://pkg.go.dev/context">context docs</a> also set the conventions: the context is the first parameter, named <code>ctx</code>, and &quot;Do not store Contexts inside a struct type&quot;.</p>
+<p>Bugs come in two opposite kinds: cancellation that leaks or never arrives, and cancellation that arrives too early.</p>
+<figure><p><strong>Animation: A context tree in an HTTP request</strong></p><ol><li>net/http gives each request a context. The handler derives a timeout for the query and passes the request context to a background email goroutine.</li><li>The docs: the request context &quot;is canceled when the client's connection closes, the request is canceled (with HTTP/2), or when the ServeHTTP method returns.&quot; The handler returns 202 and cancellation flows down.</li><li>The email was meant to outlive the request. context.WithoutCancel (Go 1.21) keeps the parent's values but not its cancellation, so the detached child survives. It then needs its own timeout.</li></ol></figure>
+<p><strong>The cancel function must be called.</strong> <code>WithCancel</code> and <code>WithTimeout</code> return a <code>cancel</code> function. The <a href="https://pkg.go.dev/context#pkg-overview">package docs</a>: &quot;Failing to call the CancelFunc leaks the child and its children until the parent is canceled. The go vet tool checks that CancelFuncs are used on all control-flow paths.&quot; Discarding it with <code>_</code> is a frequent generated-code shortcut:</p>
+<figure><pre><code>package main
+
+import (
+	&quot;context&quot;
+	&quot;fmt&quot;
+	&quot;time&quot;
+)
+
+func query(ctx context.Context) error {
+	ctx, _ = context.WithTimeout(ctx, time.Second)
+	select {
+	case &lt;-time.After(10 * time.Millisecond):
+		return nil
+	case &lt;-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func main() { fmt.Println(query(context.Background())) }
+
+$ go run .
+&lt;nil&gt;
+
+$ go vet .
+# example.com/ctxlost
+# [example.com/ctxlost]
+./main.go:10:7: the cancel function returned by context.WithTimeout should be called, not discarded, to avoid a context leak</code></pre><figcaption>It runs fine, which is why it ships. The timer and the child context live until the timeout fires, and under a Background parent there is no earlier cancellation. Fix: ctx, cancel := ...; defer cancel().</figcaption></figure>
+<p><strong>Cancellation that arrives too early.</strong> The handler below sends an email in a goroutine and returns 202 Accepted. The <a href="https://pkg.go.dev/net/http#Request.Context">net/http docs</a> say the request context is canceled &quot;when the ServeHTTP method returns&quot;, so the email is cancelled almost immediately, and nobody is waiting to see the error:</p>
+<figure><pre><code>func sendEmail(ctx context.Context, to string) error {
+	select {
+	case &lt;-time.After(50 * time.Millisecond): // the SMTP call
+		fmt.Println(&quot;sent to&quot;, to)
+		return nil
+	case &lt;-ctx.Done():
+		return fmt.Errorf(&quot;email to %s: %w&quot;, to, ctx.Err())
+	}
+}
+
+// handler simulates an HTTP handler: ctx is the request context,
+// canceled by net/http when the handler returns.
+func handler(ctx context.Context, errs chan&lt;- error) {
+	go func() { errs &lt;- sendEmail(ctx, &quot;ana@example.com&quot;) }() // fire and forget
+	// ... respond 202 Accepted and return
+}
+
+func handlerFixed(ctx context.Context, errs chan&lt;- error) {
+	bg := context.WithoutCancel(ctx) // keeps values, drops cancellation (Go 1.21)
+	go func() { errs &lt;- sendEmail(bg, &quot;bo@example.com&quot;) }()
+}
+
+func serve(h func(context.Context, chan&lt;- error), errs chan error) {
+	ctx, cancel := context.WithCancel(context.Background())
+	h(ctx, errs)
+	cancel() // the request is over
+	fmt.Println(&quot;result:&quot;, &lt;-errs)
+}
+
+func main() {
+	errs := make(chan error, 1)
+	serve(handler, errs)
+	serve(handlerFixed, errs)
+}
+
+$ go run .
+result: email to ana@example.com: context canceled
+sent to bo@example.com
+result: &lt;nil&gt;</code></pre><figcaption>serve simulates net/http by cancelling the request context when the handler returns. WithoutCancel &quot;returns a derived context that points to the parent context and is not canceled when parent is canceled&quot;.</figcaption></figure>
+<p><strong>Cancellation that never arrives.</strong> The opposite generated pattern uses <code>context.Background()</code> or <code>context.TODO()</code> deep inside a request path, or calls <code>time.Sleep</code> in a retry loop. Both ignore the caller: when the client disconnects, the work continues. A cancellable wait is <code>select { case &lt;-time.After(d): case &lt;-ctx.Done(): return ctx.Err() }</code>, and long loops check <code>ctx.Err()</code> each iteration. A derived context can only shorten a deadline: <code>WithTimeout</code> under a parent with an earlier deadline keeps the parent's.</p>
+<p><strong>Value keys.</strong> <code>context.WithValue(ctx, key, v)</code> attaches a value. The <a href="https://pkg.go.dev/context#WithValue">docs</a>: the key &quot;should not be of type string or any other built-in type to avoid collisions between packages using context&quot;. Two packages that both use the string <code>&quot;user&quot;</code> overwrite each other silently:</p>
+<figure><pre><code>// package auth
+func withUser(ctx context.Context, id string) context.Context {
+	return context.WithValue(ctx, &quot;user&quot;, id)
+}
+
+// package tracing, written by someone else, also picks &quot;user&quot;
+func withTraceUser(ctx context.Context, name string) context.Context {
+	return context.WithValue(ctx, &quot;user&quot;, name)
+}
+
+type ctxKey struct{} // unexported key type: no other package can build it
+
+func main() {
+	ctx := withUser(context.Background(), &quot;u-42&quot;)
+	ctx = withTraceUser(ctx, &quot;debug-bot&quot;)
+	fmt.Println(&quot;auth sees user:&quot;, ctx.Value(&quot;user&quot;))
+
+	ctx2 := context.WithValue(context.Background(), ctxKey{}, &quot;u-42&quot;)
+	fmt.Println(&quot;typed key:&quot;, ctx2.Value(ctxKey{}), &quot; string key:&quot;, ctx2.Value(&quot;user&quot;))
+}
+
+$ go run .
+auth sees user: debug-bot
+typed key: u-42  string key: &lt;nil&gt;</code></pre><figcaption>With an unexported key type, no other package can even construct the key, so collisions are impossible.</figcaption></figure>
+<p><strong>errgroup's context dies with Wait.</strong> <code>golang.org/x/sync/errgroup</code> (outside the standard library) is what generated code reaches for to run calls in parallel. Its <a href="https://pkg.go.dev/golang.org/x/sync/errgroup#WithContext">WithContext docs</a>: &quot;The derived Context is canceled the first time a function passed to Go returns a non-nil error or the first time Wait returns, whichever occurs first.&quot; Combined with lesson 2's shadowing, that gives this bug, where every fetch succeeds and the save fails:</p>
+<figure><pre><code>func fetch(ctx context.Context, id int) (int, error) {
+	select {
+	case &lt;-time.After(10 * time.Millisecond):
+		return id * 10, nil
+	case &lt;-ctx.Done():
+		return 0, ctx.Err()
+	}
+}
+
+func save(ctx context.Context, total int) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf(&quot;save: %w&quot;, err)
+	}
+	fmt.Println(&quot;saved&quot;, total)
+	return nil
+}
+
+func handle(ctx context.Context) error {
+	g, ctx := errgroup.WithContext(ctx) // shadows the request ctx
+	res := make([]int, 3)
+	for i := range 3 {
+		g.Go(func() error {
+			v, err := fetch(ctx, i)
+			res[i] = v
+			return err
+		})
+	}
+	if err := g.Wait(); err != nil {
+		return err
+	}
+	return save(ctx, res[0]+res[1]+res[2]) // ctx was canceled by Wait
+}
+
+func main() {
+	fmt.Println(&quot;handle:&quot;, handle(context.Background()))
+}
+
+$ go run .
+handle: save: context canceled</code></pre><figcaption>Run with golang.org/x/sync v0.11.0. g, ctx := errgroup.WithContext(ctx) shadows the request context, and after Wait the derived one is cancelled. Name it gctx and keep ctx for the work after Wait.</figcaption></figure>
+<p>errgroup also answers the fan-out question. A <code>go</code> statement per item of a caller-controlled list starts as many goroutines (and connections, and file descriptors) as the list is long. <a href="https://pkg.go.dev/golang.org/x/sync/errgroup#Group.SetLimit">Group.SetLimit</a> &quot;limits the number of active goroutines in this group to at most n&quot;; further calls to <code>Go</code> block until a slot frees.</p>
+<aside><strong>Key:</strong> <p>Every <code>WithCancel</code>/<code>WithTimeout</code> gets <code>defer cancel()</code>. Work that must outlive a request uses <code>context.WithoutCancel</code> plus its own timeout; work that must not outlive it uses the request context and watches <code>ctx.Done()</code>. Context keys are unexported types.</p></aside>
+<section><p><strong>Quiz:</strong> A handler starts go audit.Write(r.Context(), event) and returns. In production, audit records are often missing. Why?</p><ol type="A"><li>The request context is canceled when the handler returns, so Write sees ctx.Done() and gives up</li><li>audit.Write is too slow</li><li>Goroutines started from handlers do not run</li><li>r.Context() is nil after return</li></ol><details><summary>Answer</summary><p><strong>The request context is canceled when the handler returns, so Write sees ctx.Done() and gives up</strong>. net/http cancels the request context when ServeHTTP returns. Detach with context.WithoutCancel(r.Context()) and add a timeout, or do the write before responding.</p></details></section>
+<section><p><strong>Quiz:</strong> ctx, _ := context.WithTimeout(parent, 5*time.Second) in a function that returns in 10 ms. What is the effect?</p><ol type="A"><li>None; the context is garbage collected at return</li><li>A compile error</li><li>The child context and its timer stay alive until the 5 s timeout or until parent is canceled; go vet reports lostcancel</li><li>The parent is canceled after 5 s</li></ol><details><summary>Answer</summary><p><strong>The child context and its timer stay alive until the 5 s timeout or until parent is canceled; go vet reports lostcancel</strong>. The docs say failing to call the CancelFunc leaks the child until the parent is canceled. Call cancel, normally with defer, on every path.</p></details></section>
+<p><a href="/courses/go-pitfalls/15">← The Go memory model: happens-before, not timing</a>  ·  <a href="/courses/go-pitfalls/17">net/http: handlers that keep writing, unclosed bodies, no timeouts →</a></p>
+</main></div>
+  </body>
+</html>

@@ -1,0 +1,179 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>defer: arguments now, call later, and what never runs (Go pitfalls: nil interfaces, slice aliasing, goroutine leaks, lesson 11) | DevDump</title>
+    <meta name="description" content="defer f(x) means: evaluate f and x now, call f when the surrounding function returns. The spec: &quot;Each time a &quot;defer&quot; statement executes, the function value and parameters to the call are evaluated as usual and saved anew but the actual function is not invoked. Instead, deferred functions are…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/go-pitfalls/11" />
+    <meta property="og:title" content="defer: arguments now, call later, and what never runs (Go pitfalls: nil interfaces, slice aliasing, goroutine leaks, lesson 11)" />
+    <meta property="og:description" content="defer f(x) means: evaluate f and x now, call f when the surrounding function returns. The spec: &quot;Each time a &quot;defer&quot; statement executes, the function value and parameters to the call are evaluated as usual and saved anew but the actual function is not invoked. Instead, deferred functions are…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/go-pitfalls/11" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/go-pitfalls.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"defer: arguments now, call later, and what never runs","url":"https://devdump.katkode.com/courses/go-pitfalls/11","isPartOf":{"@type":"Course","name":"Go pitfalls: nil interfaces, slice aliasing, goroutine leaks","url":"https://devdump.katkode.com/courses/go-pitfalls"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/go-pitfalls.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/go-pitfalls">Go pitfalls: nil interfaces, slice aliasing, goroutine leaks</a> · lesson 11 of 24</p><h1>defer: arguments now, call later, and what never runs</h1>
+<p><code>defer f(x)</code> means: evaluate <code>f</code> and <code>x</code> now, call <code>f</code> when the surrounding function returns. The <a href="https://go.dev/ref/spec#Defer_statements">spec</a>: &quot;Each time a &quot;defer&quot; statement executes, the function value and parameters to the call are evaluated as usual and saved anew but the actual function is not invoked. Instead, deferred functions are invoked immediately before the surrounding function returns, in the reverse order they were deferred.&quot; Every rule in this lesson follows from that sentence.</p>
+<figure><pre><code>package main
+
+import (
+	&quot;fmt&quot;
+	&quot;time&quot;
+)
+
+func logDuration(name string, d time.Duration) {
+	fmt.Printf(&quot;%s took %v\n&quot;, name, d.Round(time.Millisecond))
+}
+
+func handle() {
+	start := time.Now()
+	defer logDuration(&quot;handle&quot;, time.Since(start)) // time.Since runs NOW
+	time.Sleep(120 * time.Millisecond)
+}
+
+func handleFixed() {
+	start := time.Now()
+	defer func() { logDuration(&quot;handleFixed&quot;, time.Since(start)) }() // runs at return
+	time.Sleep(120 * time.Millisecond)
+}
+
+func main() {
+	handle()
+	handleFixed()
+	for i := 0; i &lt; 3; i++ {
+		defer fmt.Println(&quot;deferred&quot;, i)
+	}
+}
+
+$ go run .
+handle took 0s
+handleFixed took 122ms
+deferred 2
+deferred 1
+deferred 0
+
+$ go vet .
+# example.com/deferargs
+# [example.com/deferargs]
+./main.go:14:30: call to time.Since is not deferred</code></pre><figcaption>go vet's defers analyzer knows this exact mistake with time.Since. The three deferred Printlns show last-in, first-out order.</figcaption></figure>
+<figure><p><strong>Animation: When the deferred arguments are evaluated</strong></p><ol><li>handle runs defer logDuration(..., time.Since(start)). The arguments are evaluated immediately: time.Since(start) is about 0.</li><li>The real work: a 120 ms sleep. The saved argument does not change.</li><li>At return the deferred call runs with the value saved at the defer statement and logs &quot;took 0s&quot;.</li><li>handleFixed defers a closure with no arguments. time.Since runs inside it, at return, and logs 122ms.</li></ol></figure>
+<p><strong>Defer in a loop.</strong> Deferred calls run when the <em>function</em> returns, not at the end of each iteration. A loop that opens files and defers <code>Close</code> keeps every file open until the loop and the function finish. With 500 files that is 500 open descriptors at once; with a directory of 100,000 it runs into the process's open-file limit.</p>
+<figure><pre><code>
+func countBytes(paths []string) (int64, error) {
+	var total int64
+	for _, p := range paths {
+		f, err := openTracked(p)
+		if err != nil {
+			return 0, err
+		}
+		defer f.Close() // runs when countBytes returns, not per iteration
+		st, _ := f.Stat()
+		total += st.Size()
+		if p == paths[len(paths)-1] {
+			fmt.Println(&quot;open files at last iteration:&quot;, open)
+		}
+	}
+	return total, nil
+}
+
+
+$ go run .
+open files at last iteration: 500
+500 &lt;nil&gt; open after return: 0</code></pre><figcaption>A counter wraps os.File to show how many files are open at the last iteration. Fix: move the body into a helper function (or a func literal called immediately) so each defer runs per file.</figcaption></figure>
+<p><strong>Deferred cleanup that loses errors.</strong> Buffered writers hold data until you flush. The <a href="https://pkg.go.dev/encoding/csv#Writer">encoding/csv docs</a>: &quot;Writes are buffered, so Writer.Flush must eventually be called to ensure that the record is written to the underlying io.Writer.&quot; A generated export function that returns without flushing writes nothing, and reports success. <code>defer f.Close()</code> also discards <code>Close</code>'s error, and the Linux <a href="https://man7.org/linux/man-pages/man2/close.2.html">close(2) manual</a> warns that &quot;errors on a previous write(2) operation are reported only on the final close()&quot; on some file systems.</p>
+<p>The fix uses another defer rule: a deferred function literal can read and modify the function's <strong>named result parameters</strong> after the return statement sets them (same spec section: deferred functions run &quot;after any result parameters are set by that return statement but before the function returns to its caller&quot;).</p>
+<figure><pre><code>func export(path string, rows [][]string) error {
+	f, err := os.Create(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	w := csv.NewWriter(f)
+	for _, r := range rows {
+		if err := w.Write(r); err != nil {
+			return err
+		}
+	}
+	return nil // forgot w.Flush(): rows are still in the buffer
+}
+
+func exportFixed(path string, rows [][]string) (err error) {
+	f, err := os.Create(path)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if cerr := f.Close(); cerr != nil &amp;&amp; err == nil {
+			err = cerr // report a Close failure through the named result
+		}
+	}()
+	w := csv.NewWriter(f)
+	if err := w.WriteAll(rows); err != nil { // WriteAll calls Flush
+		return err
+	}
+	return w.Error()
+}
+
+func main() {
+	rows := [][]string{{&quot;id&quot;, &quot;name&quot;}, {&quot;1&quot;, &quot;ana&quot;}}
+	export(&quot;a.csv&quot;, rows)
+	a, _ := os.ReadFile(&quot;a.csv&quot;)
+	fmt.Printf(&quot;export wrote %d bytes\n&quot;, len(a))
+	exportFixed(&quot;b.csv&quot;, rows)
+	b, _ := os.ReadFile(&quot;b.csv&quot;)
+	fmt.Printf(&quot;exportFixed wrote %d bytes: %q\n&quot;, len(b), b)
+}
+
+$ go run .
+export wrote 0 bytes
+exportFixed wrote 14 bytes: &quot;id,name\n1,ana\n&quot;</code></pre></figure>
+<p><strong>Exits that skip defers.</strong> <a href="https://pkg.go.dev/os#Exit">os.Exit</a>: &quot;The program terminates immediately; deferred functions are not run.&quot; <code>log.Fatal</code> calls <code>os.Exit(1)</code> after logging. So a <code>log.Fatal</code> in <code>main</code> skips every deferred flush, temp-file removal and buffered log write. The common fix is a <code>run() error</code> function holding all the logic and defers, with <code>main</code> doing only <code>if err := run(); err != nil { log.Fatal(err) }</code>.</p>
+<figure><pre><code>package main
+
+import (
+	&quot;fmt&quot;
+	&quot;log&quot;
+)
+
+func main() {
+	defer fmt.Println(&quot;flush metrics, remove temp files&quot;)
+	if err := fmt.Errorf(&quot;config missing&quot;); err != nil {
+		log.Fatal(err) // calls os.Exit(1): deferred calls do not run
+	}
+}
+
+$ go run .
+2026/12/31 04:27:24 config missing
+exit status 1</code></pre><figcaption>The deferred Println never printed.</figcaption></figure>
+<aside><strong>Key:</strong> <p>Deferred arguments are evaluated at the defer statement; wrap them in a closure to evaluate at return. Defers run at function exit, not loop-iteration exit. Check that deferred cleanup of writers reports its error, and that nothing between the defers and the end of main calls os.Exit or log.Fatal.</p></aside>
+<section><p><strong>Quiz:</strong> x := 1; defer fmt.Println(x); x = 2. What prints when the function returns?</p><ol type="A"><li>2</li><li>1</li><li>Nothing: defer needs a function literal</li><li>It depends on inlining</li></ol><details><summary>Answer</summary><p><strong>1</strong>. The argument x is evaluated and saved when the defer statement runs, so the deferred call prints 1. defer func() { fmt.Println(x) }() would print 2.</p></details></section>
+<section><p><strong>Quiz:</strong> An HTTP handler loops over 1,000 object keys, opening each with a reader and defer r.Close(). What happens under load?</p><ol type="A"><li>Each reader closes at the end of its iteration</li><li>go vet rejects defer in loops</li><li>The compiler moves the defer out of the loop</li><li>All 1,000 stay open until the handler returns, so descriptors or connections can run out</li></ol><details><summary>Answer</summary><p><strong>All 1,000 stay open until the handler returns, so descriptors or connections can run out</strong>. defer is function-scoped. Close explicitly in the loop, or put each iteration in its own function so its defer runs per item.</p></details></section>
+<p><a href="/courses/go-pitfalls/10">← go.mod decides more than loops: GODEBUG, compiler fixes, old APIs</a>  ·  <a href="/courses/go-pitfalls/12">panic and recover stop at the goroutine boundary →</a></p>
+</main></div>
+  </body>
+</html>

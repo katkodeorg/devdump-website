@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Iterators run once: exhaustion, laziness and silent truncation (Python pitfalls from the inside: data model, scoping, GIL, asyncio, lesson 10) | DevDump</title>
+    <meta name="description" content="An iterable is anything you can loop over (a list, a dict, a file). An iterator is the object that does the looping: it remembers its position, hands out the next item each time next() is called, and then stays exhausted. The glossary says that once an iterator is exhausted, further next() calls…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/python-internals-pitfalls/10" />
+    <meta property="og:title" content="Iterators run once: exhaustion, laziness and silent truncation (Python pitfalls from the inside: data model, scoping, GIL, asyncio, lesson 10)" />
+    <meta property="og:description" content="An iterable is anything you can loop over (a list, a dict, a file). An iterator is the object that does the looping: it remembers its position, hands out the next item each time next() is called, and then stays exhausted. The glossary says that once an iterator is exhausted, further next() calls…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/python-internals-pitfalls/10" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/python-internals-pitfalls.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Iterators run once: exhaustion, laziness and silent truncation","url":"https://devdump.katkode.com/courses/python-internals-pitfalls/10","isPartOf":{"@type":"Course","name":"Python pitfalls from the inside: data model, scoping, GIL, asyncio","url":"https://devdump.katkode.com/courses/python-internals-pitfalls"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/python-internals-pitfalls.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/python-internals-pitfalls">Python pitfalls from the inside: data model, scoping, GIL, asyncio</a> · lesson 10 of 24</p><h1>Iterators run once: exhaustion, laziness and silent truncation</h1>
+<p>An <strong>iterable</strong> is anything you can loop over (a list, a dict, a file). An <strong>iterator</strong> is the object that does the looping: it remembers its position, hands out the next item each time <code>next()</code> is called, and then stays exhausted. The <a href="https://docs.python.org/3/glossary.html#term-iterator">glossary</a> says that once an iterator is exhausted, further <code>next()</code> calls keep raising StopIteration, and that looping over it again &quot;will just return the same exhausted iterator object used in the previous iteration pass, making it appear like an empty container.&quot;</p>
+<p>In Python 3, <code>map</code>, <code>filter</code>, <code>zip</code>, <code>reversed</code>, generator expressions, generator functions and file objects all return iterators. Code that treats them like lists breaks on the second pass.</p>
+<figure><pre><code>def load_prices():
+    return map(float, [&quot;9.5&quot;, &quot;12.0&quot;, &quot;3.25&quot;])
+
+prices = load_prices()
+print(&quot;max:&quot;, max(prices))
+print(&quot;total:&quot;, sum(prices))      # second pass over the same iterator
+
+prices = list(load_prices())
+print(&quot;max:&quot;, max(prices), &quot;total:&quot;, sum(prices))
+
+$ python3.15 l08_exhaust.py
+max: 12.0
+total: 0
+max: 12.0 total: 24.75</code></pre><figcaption>max() consumed the iterator; sum() got nothing and returned 0. No error.</figcaption></figure>
+<figure><p><strong>Animation: One cursor, shared by every consumer</strong></p><ol><li>nums = iter([1, 5, 8, 2, 9]). The cursor starts before the first item.</li><li>any(n &gt; 4 for n in nums) pulls 1 (no), then 5 (yes) and stops early.</li><li>The caller still holds nums, now positioned after 5. list(nums) returns [8, 2, 9].</li><li>After that, the iterator is exhausted: every later loop sees nothing.</li></ol></figure>
+<figure><pre><code>nums = iter([1, 5, 8, 2, 9])
+print(any(n &gt; 4 for n in nums))   # stops at the first match
+print(list(nums))                  # what is left
+
+$ python3.15 l08_any.py
+True
+[8, 2, 9]</code></pre><figcaption>Short-circuiting consumers leave the iterator part-way through.</figcaption></figure>
+<section><p><strong>Predict:</strong> <code>ids = (n * 2 for n in range(10))</code>. What does <code>6 in ids, 6 in ids</code> evaluate to?</p><details><summary>Answer</summary><p><code>(True, False)</code>. The first <code>in</code> pulls 0, 2, 4, 6 and stops. The second continues from 8 and runs to the end without seeing 6. Afterwards <code>list(ids)</code> is empty. Membership tests on a generator consume it.</p></details></section>
+<figure><pre><code>ids = (n * 2 for n in range(10))
+print(6 in ids, 6 in ids)
+print(list(ids))
+
+$ python3.15 l08_in.py
+True False
+[]</code></pre><figcaption>Each in test resumes where the previous one stopped.</figcaption></figure>
+<p><code>zip</code> has a quieter failure. It stops when the <em>shortest</em> input runs out, so a missing row upstream silently drops data. Since 3.10, <a href="https://docs.python.org/3/library/functions.html#zip"><code>zip(..., strict=True)</code></a> raises ValueError on a length mismatch; the docs note that without it &quot;any bug that results in iterables of different lengths will be silenced&quot;. Since 3.14, <code>map()</code> accepts <code>strict=True</code> as well.</p>
+<figure><pre><code>names = [&quot;ana&quot;, &quot;bo&quot;, &quot;cy&quot;]
+emails = [&quot;ana@x.io&quot;, &quot;bo@x.io&quot;]          # one row missing upstream
+print(list(zip(names, emails)))
+try:
+    print(list(zip(names, emails, strict=True)))
+except ValueError as e:
+    print(&quot;ValueError:&quot;, e)
+
+$ python3.15 l08_zip.py
+[('ana', 'ana@x.io'), ('bo', 'bo@x.io')]
+ValueError: zip() argument 2 is shorter than argument 1</code></pre><figcaption>Default zip drops 'cy'. strict=True turns the data bug into an error.</figcaption></figure>
+<p><code>itertools.groupby</code> is lazy in two ways that surprise. It starts a new group every time the key changes, so the <a href="https://docs.python.org/3/library/itertools.html#itertools.groupby">docs</a> say the input &quot;needs to already be sorted on the same key function&quot;. And the groups share one underlying iterator: &quot;when the groupby() object is advanced, the previous group is no longer visible&quot;, so <code>list(groupby(...))</code> keeps the keys and empties the groups.</p>
+<section><p><strong>Predict:</strong> <code>groupby([&quot;a1&quot;, &quot;b1&quot;, &quot;a2&quot;], key=lambda e: e[0])</code>, with each group turned into a list as it is produced. How many groups come out?</p><details><summary>Answer</summary><p>Three: ('a', ['a1']), ('b', ['b1']) and ('a', ['a2']). groupby does not collect equal keys from across the input; it only splits where the key changes. Sort by the same key first.</p></details></section>
+<figure><pre><code>from collections import defaultdict
+from itertools import groupby
+
+events = [&quot;a1&quot;, &quot;b1&quot;, &quot;a2&quot;]
+print([(k, list(g)) for k, g in groupby(events, key=lambda e: e[0])])
+print([(k, list(g)) for k, g in groupby(sorted(events), key=lambda e: e[0])])
+groups = list(groupby(sorted(events), key=lambda e: e[0]))
+print([(k, list(g)) for k, g in groups])
+
+def last(xs, k):
+    return xs[-k:]
+print(last([1, 2, 3], 2), last([1, 2, 3], 0), [1, 2, 3][len([1, 2, 3]) - 0:])
+
+seen = defaultdict(list)
+if seen[&quot;missing&quot;]:                 # a read that inserts
+    pass
+print(dict(seen), len(seen))
+
+$ python3.15 e7_groupby.py
+[('a', ['a1']), ('b', ['b1']), ('a', ['a2'])]
+[('a', ['a1', 'a2']), ('b', ['b1'])]
+[('a', []), ('b', [])]
+[2, 3] [1, 2, 3] []
+{'missing': []} 1</code></pre><figcaption>Unsorted input gives a repeated key; listing groupby first leaves empty groups. Also: xs[-0:] is the whole list, and reading a missing defaultdict key inserts it.</figcaption></figure>
+<aside><strong>Tip:</strong> <p>Two neighbours of these bugs: a 'last k items' helper written as <code>xs[-k:]</code> returns everything when k is 0 (<code>-0</code> is <code>0</code>), and <code>d[key]</code> on a <code>defaultdict</code> inside a membership-style check inserts the key, changing <code>len(d)</code> and any JSON output. Use <code>xs[len(xs) - k:]</code> and <code>key in d</code>. Ruff B031 flags reuse of a groupby group.</p></aside>
+<aside><strong>Warn:</strong> <p>A function that returns a generator looks identical, at the call site, to one that returns a list. When the result is used twice (a length check then a loop, a max then a sum, logging then processing), make it a list once.</p></aside>
+<aside><strong>Key:</strong> <p>Iterators are single-pass and shared. Materialize with <code>list()</code> when you need two passes, and use <code>zip(strict=True)</code> when lengths must match.</p></aside>
+<section><p><strong>Quiz:</strong> <code>rows = csv.reader(f)</code>; then <code>if not any(rows): return</code>; then <code>for r in rows: ...</code>. What is the bug?</p><ol type="A"><li>None; any() does not consume rows</li><li>csv.reader returns a list, so it is fine</li><li>any() raises on a reader object</li><li>any() consumes rows up to the first truthy row, so the loop skips it (and every row before it)</li></ol><details><summary>Answer</summary><p><strong>any() consumes rows up to the first truthy row, so the loop skips it (and every row before it)</strong>. csv.reader is an iterator. any() pulls rows until it finds a truthy one and stops; the loop then resumes after it. Read into a list first, or restructure so one loop does both jobs.</p></details></section>
+<p><a href="/courses/python-internals-pitfalls/9">← Code that parses but means something else: commas, prefixes, match</a>  ·  <a href="/courses/python-internals-pitfalls/11">Numbers: binary floats, rounding, floor division and big ints →</a></p>
+</main></div>
+  </body>
+</html>

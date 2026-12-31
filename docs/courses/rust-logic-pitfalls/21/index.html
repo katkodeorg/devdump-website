@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Crate defaults: serde fields, HTTP status, transactions, regex (Rust pitfalls the borrow checker does not catch, lesson 21) | DevDump</title>
+    <meta name="description" content="Most Rust services lean on a handful of crates: serde for JSON, reqwest for HTTP, sqlx for SQL, regex, tempfile. Each has defaults that are documented, reasonable for its authors, and different from what a quick reading of the call suggests. The compiler checks that the methods exist and the types…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/rust-logic-pitfalls/21" />
+    <meta property="og:title" content="Crate defaults: serde fields, HTTP status, transactions, regex (Rust pitfalls the borrow checker does not catch, lesson 21)" />
+    <meta property="og:description" content="Most Rust services lean on a handful of crates: serde for JSON, reqwest for HTTP, sqlx for SQL, regex, tempfile. Each has defaults that are documented, reasonable for its authors, and different from what a quick reading of the call suggests. The compiler checks that the methods exist and the types…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/rust-logic-pitfalls/21" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/rust-logic-pitfalls.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Crate defaults: serde fields, HTTP status, transactions, regex","url":"https://devdump.katkode.com/courses/rust-logic-pitfalls/21","isPartOf":{"@type":"Course","name":"Rust pitfalls the borrow checker does not catch","url":"https://devdump.katkode.com/courses/rust-logic-pitfalls"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/rust-logic-pitfalls.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/rust-logic-pitfalls">Rust pitfalls the borrow checker does not catch</a> · lesson 21 of 24</p><h1>Crate defaults: serde fields, HTTP status, transactions, regex</h1>
+<p>Most Rust services lean on a handful of crates: serde for JSON, reqwest for HTTP, sqlx for SQL, regex, tempfile. Each has defaults that are documented, reasonable for its authors, and different from what a quick reading of the call suggests. The compiler checks that the methods exist and the types fit; it cannot check that a default matches your intent.</p>
+<p>Crate behavior is not a language guarantee, so versions matter here. We ran serde 1.0.230 with serde_json 1.0.157, reqwest 0.13.5, sqlx 0.8.6 against PostgreSQL 17, regex 1.13.2, tempfile 3.27.0 and Tokio 1.55.1, and checked each claim against the crate's current docs.</p>
+<p>Start with deserialization. A client sends JSON for a retry policy and upload options:</p>
+<figure><pre><code>#[derive(Debug, Deserialize)]
+struct RetryCfg { max_retries: Option&lt;u32&gt;, timeout_ms: Option&lt;u64&gt; }
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = &quot;camelCase&quot;, default)]
+struct UploadOpts { max_retries: u32, verify_tls: bool }
+impl Default for UploadOpts {
+    fn default() -&gt; Self { UploadOpts { max_retries: 3, verify_tls: true } }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum Event { Login { user: String }, Logout { user: String, reason: Option&lt;String&gt; } }
+
+serde_json::from_str::&lt;RetryCfg&gt;(r#&quot;{&quot;maxRetries&quot;: 5, &quot;timeout_ms&quot;: 250}&quot;#)
+serde_json::from_str::&lt;UploadOpts&gt;(r#&quot;{&quot;max_retries&quot;: 10, &quot;verify_tls&quot;: false}&quot;#)
+serde_json::from_str::&lt;Event&gt;(r#&quot;{&quot;user&quot;: &quot;ana&quot;, &quot;reason&quot;: &quot;idle timeout&quot;}&quot;#)</code></pre><figcaption>Three inputs that each contain a small mismatch: a camelCase key, snake_case keys, and an event with a reason field.</figcaption></figure>
+<section><p><strong>Predict:</strong> Each call returns <code>Ok</code>. What values come back?</p><details><summary>Answer</summary><pre><code>Ok(RetryCfg { max_retries: None, timeout_ms: Some(250) })
+Ok(UploadOpts { max_retries: 3, verify_tls: true })
+Ok(Login { user: &quot;ana&quot; })</code></pre>
+<p>The <code>maxRetries</code> key matched no field and was ignored, so the client's 5 became <code>None</code>. The second case is the worst: the client explicitly asked for 10 retries and <strong>no</strong> TLS verification, and got 3 and <code>true</code>, because <code>rename_all = &quot;camelCase&quot;</code> made serde look for <code>maxRetries</code> and <code>verifyTls</code>, and the container <code>default</code> filled both from <code>Default</code>. The logout event became a <code>Login</code> and lost its reason.</p></details></section>
+<figure><p><strong>Animation: How serde matched the UploadOpts keys</strong></p><ol><li>The client sent two snake_case keys. rename_all = camelCase makes serde expect maxRetries and verifyTls instead.</li><li>No key matches a field name. By default serde ignores unknown keys in self-describing formats like JSON, so both keys are dropped without an error.</li><li>The container attribute default fills every missing field from UploadOpts::default(): 3 retries and verify_tls true.</li><li>The result is Ok, with values the client never sent. Nothing in the logs says the request was misread.</li><li>With #[serde(deny_unknown_fields)] the first unknown key is an error instead, and the mismatch surfaces in the first test.</li></ol></figure>
+<p>All three are documented serde behavior. The <a href="https://serde.rs/container-attrs.html#deny_unknown_fields">container attributes page</a> says that without <code>deny_unknown_fields</code>, &quot;by default unknown fields are ignored for self-describing formats like JSON&quot;; with it, deserialization will &quot;Always error ... when encountering unknown fields&quot;. Container <code>default</code> means &quot;any missing fields should be filled in from the struct's implementation of Default&quot;. For <a href="https://serde.rs/enum-representations.html#untagged">untagged enums</a>, serde tries each variant in order and &quot;the first one that deserializes successfully is the one returned&quot;; <code>Login</code> only needs <code>user</code>, and the extra <code>reason</code> was ignored as unknown.</p>
+<p>The fixes, from our runs: with <code>deny_unknown_fields</code>, case 1 became <code>Err(&quot;unknown field maxRetries, expected max_retries or timeout_ms&quot;)</code>. An internally tagged enum, <code>#[serde(tag = &quot;type&quot;)]</code>, with <code>&quot;type&quot;: &quot;Logout&quot;</code> in the input, returned <code>Logout { user: &quot;ana&quot;, reason: Some(&quot;idle timeout&quot;) }</code>. Two smaller traps: an explicit <code>null</code> and a missing key both become <code>None</code> in an <code>Option</code> (use <code>Option&lt;Option&lt;T&gt;&gt;</code> if they must differ), and a duplicate key into a <code>HashMap</code> keeps the last value (<code>{&quot;a&quot;: 2}</code>) while a struct rejects it (<code>duplicate field id</code>).</p>
+<figure><pre><code>async fn get_quote(url: &amp;str) -&gt; Result&lt;Quote, reqwest::Error&gt; {
+    reqwest::get(url).await?.json::&lt;Quote&gt;().await
+}
+
+async fn get_quote_checked(url: &amp;str) -&gt; Result&lt;Quote, reqwest::Error&gt; {
+    reqwest::get(url).await?.error_for_status()?.json::&lt;Quote&gt;().await
+}
+
+// A local test server answers every request with
+// &quot;503 Service Unavailable&quot; and an HTML body.
+let r = reqwest::get(&amp;url).await;
+println!(&quot;send(): is_ok = {}, status = {:?}&quot;, r.is_ok(), r.as_ref().map(|r| r.status()));
+
+send(): is_ok = true, status = Ok(503)
+get_quote: error decoding response body for url (http://127.0.0.1:52381/quote)
+get_quote_checked: HTTP status server error (503 Service Unavailable) for url (http://127.0.0.1:52381/quote)</code></pre><figcaption>reqwest 0.13.5 with default features off and the json feature on, against a local Tokio TCP server.</figcaption></figure>
+<p>An HTTP response with status 503 is a <strong>successful</strong> request at the transport level, so <code>send()</code> (and <code>reqwest::get</code>) return <code>Ok</code>. The first version then tried to parse the HTML error page as JSON and reported a decode error, which sends whoever reads the log looking for a schema bug. If the error body happened to be valid JSON with optional fields, it would have been accepted as data. <a href="https://docs.rs/reqwest/latest/reqwest/struct.Response.html#method.error_for_status">Response::error_for_status</a> is the documented way to &quot;Turn a response into an error if the server returned an error&quot;.</p>
+<p>The second default is time. <a href="https://docs.rs/reqwest/latest/reqwest/struct.ClientBuilder.html#method.timeout">ClientBuilder::timeout</a> is a total deadline for the request, and its docs say &quot;Default is no timeout&quot;. A <code>reqwest::get</code> to a server that stops responding waits indefinitely. Build one <code>Client</code> with a timeout and reuse it. Why missing timeouts take down whole services is covered in the overview course.</p>
+<figure><pre><code>async fn record_upload(pool: &amp;PgPool, name: &amp;str) -&gt; Result&lt;(), sqlx::Error&gt; {
+    let mut tx = pool.begin().await?;
+    sqlx::query(&quot;INSERT INTO uploads (name) VALUES ($1)&quot;).bind(name).execute(&amp;mut *tx).await?;
+    sqlx::query(&quot;UPDATE quota SET used = used + 1&quot;).execute(&amp;mut *tx).await?;
+    Ok(())                                   // tx dropped here
+}
+
+record_upload: Ok(())
+rows in uploads = 0, quota.used = 0
+record_upload_fixed: Ok(())                  // same body, ending in tx.commit().await
+rows in uploads = 1
+fetch_one, no row: Err(RowNotFound)
+fetch_optional, no row: None</code></pre><figcaption>sqlx 0.8.6, PostgreSQL 17, a throwaway database. The counts are read with a separate query after each call.</figcaption></figure>
+<p>The handler returned <code>Ok(())</code>, every query succeeded, and nothing was stored. The <a href="https://docs.rs/sqlx/latest/sqlx/struct.Transaction.html">Transaction docs</a> say that if neither <code>commit</code> nor <code>rollback</code> is called &quot;before the transaction goes out-of-scope, rollback is called&quot;. That is the right default (an early return on <code>?</code> should not commit half the work), and it is the same Drop-based design as lesson 10: the side effect happens when a value is dropped, so a missing line changes behavior without any error. Every <code>begin()</code> in a diff needs a <code>commit()</code> on the success path, and a test that reads the data back through a different connection.</p>
+<p>The query methods differ the same way: <code>fetch_one</code> returns <code>Err(RowNotFound)</code> when no row matches, where code that means &quot;maybe there is one&quot; wants <code>fetch_optional</code> and <code>None</code>.</p>
+<figure><pre><code>let pin = Regex::new(r&quot;\d{4}&quot;).unwrap();
+println!(&quot;is_match(\&quot;ab12345\&quot;) = {}&quot;, pin.is_match(&quot;ab12345&quot;));
+let pin = Regex::new(r&quot;^\d{4}<div id="root"></div>quot;).unwrap();
+println!(&quot;anchored: {}, {}&quot;, pin.is_match(&quot;ab12345&quot;), pin.is_match(&quot;1234&quot;));
+println!(&quot;{:?}&quot;, Regex::new(r&quot;^(?=.*\d)\w{8,}<div id="root"></div>quot;).map(|_| ()));
+
+let dir = tempfile::tempdir().unwrap().path().to_owned();
+println!(&quot;exists: {}&quot;, dir.exists());
+
+is_match(&quot;ab12345&quot;) = true
+anchored: false, true
+Err(Syntax(
+regex parse error:
+    ^(?=.*\d)\w{8,}$
+     ^^^
+error: look-around, including look-ahead and look-behind, is not supported
+))
+exists: false</code></pre><figcaption>regex 1.13.2 and tempfile 3.27.0. The error's decorative lines of tildes are omitted.</figcaption></figure>
+<p>The <a href="https://docs.rs/regex/latest/regex/">regex crate docs</a> explain the first result: every search runs as if the pattern began with an implicit <code>(?s:.)*?</code>, &quot;which allows the regex to match anywhere&quot;. <code>is_match</code> is a search, not a validation, so a validator needs <code>^</code> and <code>$</code>. The crate also has no look-around and no backreferences, which are common in patterns copied from PCRE or JavaScript; then <code>Regex::new</code> returns <code>Err</code>, and the usual <code>.unwrap()</code> panics the first time the code runs. Clippy's <code>invalid_regex</code> (correctness, deny) checks literal patterns at lint time. Compile a regex once (for example in a <code>LazyLock</code>), not inside a loop: the docs call that an anti-pattern.</p>
+<p>The tempfile line drops the <a href="https://docs.rs/tempfile/latest/tempfile/struct.TempDir.html">TempDir</a> at the end of the statement, because it is a temporary (lesson 9), and &quot;Once the TempDir value is dropped, the directory at the path will be deleted&quot;. Bind the <code>TempDir</code> to a variable that lives as long as the path is used.</p>
+<p>Why do the bugs in this lesson survive when invented method names do not? Rust's type checker rejects APIs that do not exist. The rand 0.9 <a href="https://rust-random.github.io/book/update-0.9.html">migration guide</a> renamed <code>gen</code> to <code>random</code> and <code>thread_rng()</code> to <code>rng()</code> because &quot;In the 2024 edition, gen is a reserved keyword&quot;: code with stale names fails to build, and the error names the problem. Changes in <strong>behavior</strong> compile. The <a href="https://arxiv.org/abs/2503.16922">RustEvo² benchmark</a> (2025) measured this for Rust API evolution: models averaged 65.8% on stabilized APIs but 38.0% on behavioral changes, and 56.1% on APIs from before their training cutoff versus 32.5% after. axum 0.8 is an example: route paths moved from <code>/:id</code> to <code>/{id}</code>, and its <a href="https://docs.rs/axum/latest/axum/routing/struct.Router.html#method.without_v07_checks">Router docs</a> say adding old-style routes &quot;will panic&quot;, at startup, not at build time.</p>
+<p>Crate names that do not exist at all are the supply-chain side of the same problem; see <em>Software supply chain security</em> and the overview course's lesson on invented APIs.</p>
+<aside><strong>Tip:</strong> <p>Review rule: on every serde input type, look for <code>deny_unknown_fields</code>, a container <code>default</code>, <code>rename_all</code> and <code>untagged</code>. On every HTTP call, look for <code>error_for_status</code> and a client timeout. On every <code>begin()</code>, find the <code>commit()</code>. On every <code>is_match</code> used as validation, find <code>^</code> and <code>$</code>. On every <code>tempdir()</code>, check who owns the TempDir.</p></aside>
+<section><p><strong>Quiz:</strong> <code>RetryCfg</code> silently ignored the key <code>maxRetries</code>. Which change makes the same input an error?</p><ol type="A"><li><code>#[serde(deny_unknown_fields)]</code> on the struct</li><li><code>#[serde(default)]</code> on the struct</li><li>Changing the fields from <code>Option&lt;u32&gt;</code> to <code>u32</code> with <code>#[serde(default)]</code></li><li><code>#[serde(untagged)]</code> on the struct</li></ol><details><summary>Answer</summary><p><strong><code>#[serde(deny_unknown_fields)]</code> on the struct</strong>. deny_unknown_fields makes any key without a matching field an error, which is what turns a typo or a naming mismatch into a visible failure. default hides it further by filling the missing field, and untagged applies to enums. Making the field non-optional without default would also error, but on the missing field, not the unknown key.</p></details></section>
+<section><p><strong>Quiz:</strong> A handler calls <code>pool.begin()</code>, runs two successful <code>execute</code> calls on the transaction, and returns <code>Ok(())</code> without calling <code>commit()</code>. What is in the database afterwards?</p><ol type="A"><li>Both writes, because sqlx commits automatically when the transaction is dropped</li><li>The first write only, because the second is still pending</li><li>Both writes, but only until the connection is returned to the pool</li><li>Neither write: dropping an uncommitted Transaction rolls it back</li></ol><details><summary>Answer</summary><p><strong>Neither write: dropping an uncommitted Transaction rolls it back</strong>. sqlx documents rollback on drop when neither commit nor rollback was called. The handler reports success while the database is unchanged, which is why each begin needs a commit on the success path and a test that reads the data back.</p></details></section>
+<section><p><strong>Quiz:</strong> Does <code>Regex::new(r&quot;\d{4}&quot;)?.is_match(input)</code> check that <code>input</code> is a 4-digit PIN?</p><ol type="A"><li>Yes, because is_match requires the whole input to match</li><li>No: it is true for any input that contains four digits anywhere, such as ab12345</li><li>Yes for ASCII input; it fails only for non-ASCII digits</li><li>No: <code>\d</code> is not supported by the regex crate, so it returns Err</li></ol><details><summary>Answer</summary><p><strong>No: it is true for any input that contains four digits anywhere, such as ab12345</strong>. regex searches are unanchored: the crate behaves as if the pattern starts with (?s:.)*?, so any substring may match. Validation needs <code>^\d{4}$</code>. The regex crate does support <code>\d</code>.</p></details></section>
+<p><a href="/courses/rust-logic-pitfalls/20">← Async review: lazy futures, lost panics and accidental sequencing</a>  ·  <a href="/courses/rust-logic-pitfalls/22">unsafe that passes its tests: set_len, aliasing and fake Send →</a></p>
+</main></div>
+  </body>
+</html>

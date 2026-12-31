@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>panic and recover stop at the goroutine boundary (Go pitfalls: nil interfaces, slice aliasing, goroutine leaks, lesson 12) | DevDump</title>
+    <meta name="description" content="A panic is Go's run-time failure: an out-of-range index, a nil pointer dereference, a failed type assertion, or an explicit panic(v). It unwinds the current goroutine, running its deferred calls. A deferred function can stop the unwinding by calling recover. The spec is precise about the limits.…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/go-pitfalls/12" />
+    <meta property="og:title" content="panic and recover stop at the goroutine boundary (Go pitfalls: nil interfaces, slice aliasing, goroutine leaks, lesson 12)" />
+    <meta property="og:description" content="A panic is Go's run-time failure: an out-of-range index, a nil pointer dereference, a failed type assertion, or an explicit panic(v). It unwinds the current goroutine, running its deferred calls. A deferred function can stop the unwinding by calling recover. The spec is precise about the limits.…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/go-pitfalls/12" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/go-pitfalls.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"panic and recover stop at the goroutine boundary","url":"https://devdump.katkode.com/courses/go-pitfalls/12","isPartOf":{"@type":"Course","name":"Go pitfalls: nil interfaces, slice aliasing, goroutine leaks","url":"https://devdump.katkode.com/courses/go-pitfalls"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/go-pitfalls.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/go-pitfalls">Go pitfalls: nil interfaces, slice aliasing, goroutine leaks</a> · lesson 12 of 24</p><h1>panic and recover stop at the goroutine boundary</h1>
+<p>A <strong>panic</strong> is Go's run-time failure: an out-of-range index, a nil pointer dereference, a failed type assertion, or an explicit <code>panic(v)</code>. It unwinds the current goroutine, running its deferred calls. A deferred function can stop the unwinding by calling <strong>recover</strong>. The <a href="https://go.dev/ref/spec#Handling_panics">spec</a> is precise about the limits. If nothing recovers, unwinding continues &quot;up to any deferred by the top-level function in the executing goroutine. At that point, the program is terminated&quot;. And &quot;The return value of recover is nil when the goroutine is not panicking or recover was not called directly by a deferred function.&quot;</p>
+<p>Two consequences follow. A panic in one goroutine cannot be recovered by another, and it kills the whole program, not just that goroutine. And a recover wrapped in a helper does nothing.</p>
+<figure><pre><code>func safely(f func()) {
+	defer func() {
+		if r := recover(); r != nil {
+			fmt.Println(&quot;recovered:&quot;, r)
+		}
+	}()
+	f()
+}
+
+func main() {
+	safely(func() { panic(&quot;in the same goroutine&quot;) })
+
+	safely(func() {
+		go func() { // a new goroutine: the deferred recover above cannot see this
+			var m map[string]int
+			m[&quot;x&quot;] = 1
+		}()
+		time.Sleep(50 * time.Millisecond)
+	})
+	fmt.Println(&quot;not reached&quot;)
+}
+
+$ go run .
+recovered: in the same goroutine
+panic: assignment to entry in nil map
+
+goroutine 4 [running]:
+main.main.func2.1()
+	.../recovergo/main.go:23 +0x34
+created by main.main.func2 in goroutine 1
+	.../recovergo/main.go:21 +0x24
+exit status 2</code></pre><figcaption>safely's deferred recover protects only the goroutine that called safely. The nil-map write happened in a new goroutine, so the whole process exited.</figcaption></figure>
+<figure><p><strong>Animation: Each goroutine unwinds alone</strong></p><ol><li>First call: the panic happens inside safely's own goroutine. Unwinding reaches safely's deferred function, recover returns the value, and main continues.</li><li>Second call: f starts a new goroutine. It has its own stack with no deferred calls of its own.</li><li>The nil-map write panics there. Unwinding runs that goroutine's defers (none), reaches its top, and the spec says the program terminates. safely's recover never ran.</li></ol></figure>
+<p>This matters most in servers. The <a href="https://pkg.go.dev/net/http#Handler">net/http docs</a>: &quot;If ServeHTTP panics, the server (the caller of ServeHTTP) assumes that the effect of the panic was isolated to the active request. It recovers the panic, logs a stack trace ... and either closes the network connection or sends an HTTP/2 RST_STREAM.&quot; That safety net covers only the handler's goroutine. A generated handler that does <code>go sendWebhook(...)</code> or <code>go audit.Log(...)</code> has stepped outside it: one nil map or bad index in that goroutine terminates the entire server, every in-flight request included. Background goroutines need their own deferred recover (and logging), or must not be able to panic.</p>
+<p>The second trap: recovery code factored into a helper. Here the deferred closure calls <code>helper()</code>, which calls <code>recover()</code>. Recover is now called by <code>helper</code>, not directly by the deferred function, so it returns nil and the panic continues:</p>
+<figure><pre><code>package main
+
+import &quot;fmt&quot;
+
+func helper() any { return recover() }
+
+func f() (err error) {
+	defer func() {
+		if r := helper(); r != nil { // recover called indirectly: returns nil
+			err = fmt.Errorf(&quot;recovered: %v&quot;, r)
+		}
+	}()
+	panic(&quot;boom&quot;)
+}
+
+func main() {
+	fmt.Println(f())
+}
+
+$ go run .
+panic: boom
+
+goroutine 1 [running]:
+main.f()
+	.../deferret/main.go:13 +0x5c
+main.main()
+	.../deferret/main.go:17 +0x1c
+exit status 2
+
+func f() {
+	defer recover() // recover is the deferred call itself
+	panic(&quot;boom&quot;)
+}
+
+$ go run .
+panic: boom
+...</code></pre><figcaption>Both programs end in panic: boom. Neither recover stopped anything.</figcaption></figure>
+<p><code>defer recover()</code> fails too (second program above): there recover is the deferred call itself, not called <em>by</em> a deferred function. The working shape is always <code>defer func() { if r := recover(); r != nil { ... } }()</code>.</p>
+<p>A design note for review: Go's convention is that expected failures are <code>error</code> values and panics mean bugs. A library that recovers every panic and turns it into an ordinary error hides those bugs. Recover at boundaries (a request, a job, a worker goroutine), log with the stack, and keep the failure visible.</p>
+<p><strong>The guard <code>if r := recover(); r != nil</code> has a hole in old modules.</strong> Before Go 1.21, <code>panic(nil)</code> made <code>recover()</code> return nil, so this guard treated a panic as &quot;nothing happened&quot; and the function returned normally. Since Go 1.21, recover returns a <code>*runtime.PanicNilError</code> (<a href="https://pkg.go.dev/runtime#PanicNilError">runtime docs</a>), but only in modules whose go line is 1.21 or later; lesson 10 runs both cases. The usual source is <code>panic(err)</code> with an <code>err</code> that happens to be nil.</p>
+<aside><strong>Warn:</strong> <p>A panic in any goroutine without its own deferred recover terminates the whole program. net/http's recovery protects handler goroutines only, not goroutines that handlers start.</p></aside>
+<section><p><strong>Quiz:</strong> A worker pool starts N goroutines; main has defer func(){ recover() }(). One worker indexes past the end of a slice. What happens?</p><ol type="A"><li>The whole program terminates</li><li>Only that worker goroutine stops; the rest continue</li><li>main's deferred recover catches it</li><li>The index is clamped to the last element</li></ol><details><summary>Answer</summary><p><strong>The whole program terminates</strong>. recover only works for panics in its own goroutine. The worker's unwinding reaches the top of its goroutine and the program terminates. Each worker needs its own deferred recover if panics must be contained.</p></details></section>
+<section><p><strong>Quiz:</strong> Which deferred function actually stops a panic?</p><ol type="A"><li>defer func() { go func() { recover() }() }()</li><li>defer handlePanic() where handlePanic calls a helper that calls recover</li><li>defer func() { logPanic(recover()) }()</li><li>defer func() { safeRecover() }() where safeRecover calls recover</li></ol><details><summary>Answer</summary><p><strong>defer func() { logPanic(recover()) }()</strong>. Only the logPanic version calls recover directly from the deferred function (the result is then passed to logPanic). In the other three recover is called one level deeper or in another goroutine, so it returns nil.</p></details></section>
+<p><a href="/courses/go-pitfalls/11">← defer: arguments now, call later, and what never runs</a>  ·  <a href="/courses/go-pitfalls/13">Goroutine leaks: the send nobody receives →</a></p>
+</main></div>
+  </body>
+</html>

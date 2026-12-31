@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>asyncio tasks: lost exceptions, weak references and cancellation (Python pitfalls from the inside: data model, scoping, GIL, asyncio, lesson 20) | DevDump</title>
+    <meta name="description" content="asyncio.createtask(coro) schedules a coroutine to run concurrently and returns a Task object. Generated code often uses it as fire-and-forget and drops the result. Two problems follow. First, the createtask docs warn: &quot;The event loop only keeps weak references to tasks. A task that isn't…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/python-internals-pitfalls/20" />
+    <meta property="og:title" content="asyncio tasks: lost exceptions, weak references and cancellation (Python pitfalls from the inside: data model, scoping, GIL, asyncio, lesson 20)" />
+    <meta property="og:description" content="asyncio.createtask(coro) schedules a coroutine to run concurrently and returns a Task object. Generated code often uses it as fire-and-forget and drops the result. Two problems follow. First, the createtask docs warn: &quot;The event loop only keeps weak references to tasks. A task that isn't…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/python-internals-pitfalls/20" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/python-internals-pitfalls.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"asyncio tasks: lost exceptions, weak references and cancellation","url":"https://devdump.katkode.com/courses/python-internals-pitfalls/20","isPartOf":{"@type":"Course","name":"Python pitfalls from the inside: data model, scoping, GIL, asyncio","url":"https://devdump.katkode.com/courses/python-internals-pitfalls"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/python-internals-pitfalls.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/python-internals-pitfalls">Python pitfalls from the inside: data model, scoping, GIL, asyncio</a> · lesson 20 of 24</p><h1>asyncio tasks: lost exceptions, weak references and cancellation</h1>
+<p><code>asyncio.create_task(coro)</code> schedules a coroutine to run concurrently and returns a <strong>Task</strong> object. Generated code often uses it as fire-and-forget and drops the result. Two problems follow.</p>
+<p>First, the <a href="https://docs.python.org/3/library/asyncio-task.html#asyncio.create_task">create_task docs</a> warn: &quot;The event loop only keeps weak references to tasks. A task that isn't referenced elsewhere may get garbage collected at any time, even before it's done.&quot; The docs recommend keeping tasks in a set and removing each one when done. Second, if nobody awaits the task, its exception is never delivered to your code. It is only logged, as &quot;Task exception was never retrieved&quot;, when the task object is destroyed.</p>
+<figure><pre><code>import asyncio
+
+async def send_email(to):
+    await asyncio.sleep(0.01)
+    raise ConnectionError(f&quot;SMTP refused {to}&quot;)
+
+async def main():
+    asyncio.create_task(send_email(&quot;ana@x.io&quot;))   # fire and forget
+    await asyncio.sleep(0.1)
+    print(&quot;request finished OK&quot;)
+
+asyncio.run(main())
+
+$ python3.15 - &lt; l16_never.py
+Task exception was never retrieved
+future: &lt;Task finished name='Task-2' coro=&lt;send_email() done, defined at &lt;stdin&gt;:3&gt; exception=ConnectionError('SMTP refused ana@x.io')&gt;
+Traceback (most recent call last):
+  File &quot;&lt;stdin&gt;&quot;, line 5, in send_email
+ConnectionError: SMTP refused ana@x.io
+request finished OK</code></pre><figcaption>The email failed, the request reported success, and the only trace is a log line.</figcaption></figure>
+<p>The structured alternative is <a href="https://docs.python.org/3/library/asyncio-task.html#task-groups"><code>asyncio.TaskGroup</code></a> (3.11+). Tasks created in an <code>async with TaskGroup()</code> block are owned by it: the block waits for all of them, and the first failure cancels the rest and raises an ExceptionGroup. Compare <a href="https://docs.python.org/3/library/asyncio-task.html#asyncio.gather"><code>asyncio.gather</code></a>: by default the first exception propagates immediately, but the docs note that the other awaitables &quot;won't be cancelled and will continue to run&quot;.</p>
+<figure><pre><code>import asyncio
+
+async def job(i):
+    await asyncio.sleep(0.01 * i)
+    if i == 1:
+        raise ValueError(&quot;job 1 failed&quot;)
+    print(&quot;job&quot;, i, &quot;finished&quot;)
+    return i
+
+async def main():
+    try:
+        print(await asyncio.gather(job(0), job(1), job(2)))
+    except ValueError as e:
+        print(&quot;gather raised:&quot;, e)
+    await asyncio.sleep(0.05)          # job 2 was not cancelled; it keeps running
+    try:
+        async with asyncio.TaskGroup() as tg:
+            for i in range(3):
+                tg.create_task(job(i))
+    except* ValueError as eg:
+        print(&quot;TaskGroup raised:&quot;, eg.exceptions)
+    await asyncio.sleep(0.05)
+
+asyncio.run(main())
+
+$ python3.15 l16_gather.py
+job 0 finished
+gather raised: job 1 failed
+job 2 finished
+job 0 finished
+TaskGroup raised: (ValueError('job 1 failed'),)</code></pre><figcaption>After gather raised, job 2 still finished in the background. TaskGroup cancelled job 2 when job 1 failed and raised an ExceptionGroup, caught with except*.</figcaption></figure>
+<figure><p><strong>Animation: gather versus TaskGroup when one job fails</strong></p><ol><li>gather: job 1 raises. The exception goes straight to the caller.</li><li>job 2 is not cancelled and keeps running after the caller has moved on: work nobody is waiting for.</li><li>TaskGroup: job 1 raises, so the group cancels its siblings first.</li><li>Only when every task has finished does the async with block exit, raising ExceptionGroup.</li></ol></figure>
+<p>Cancellation is the second half. <code>task.cancel()</code> does not stop a task; the <a href="https://docs.python.org/3/library/asyncio-task.html#task-cancellation">task cancellation docs</a> explain that it raises <code>CancelledError</code> inside the coroutine at the await where it is suspended, so cleanup can run. Since 3.8, <a href="https://docs.python.org/3/library/asyncio-exceptions.html#asyncio.CancelledError"><code>CancelledError</code> is a subclass of BaseException</a>, not Exception, and the docs say that in almost all situations it must be re-raised.</p>
+<section><p><strong>Predict:</strong> A polling coroutine wraps its <code>await asyncio.sleep(...)</code> in <code>try: ... except Exception: print('retrying')</code>. Another version uses a bare <code>except:</code> and returns. Which one can be cancelled?</p><details><summary>Answer</summary><p>The <code>except Exception</code> version: CancelledError passes through it and the task ends cancelled. The bare except (or <code>except BaseException</code>) catches CancelledError, so the task ignores the cancel and returns a normal result. Timeouts (<code>asyncio.timeout</code>, <code>wait_for</code>) and TaskGroup shutdown are built on cancellation, so swallowing it breaks them too.</p></details></section>
+<figure><pre><code>import asyncio
+
+async def poll():
+    while True:
+        try:
+            await asyncio.sleep(0.05)
+        except Exception:        # looks safe: CancelledError is not an Exception
+            print(&quot;retrying&quot;)
+
+async def poll_bad():
+    while True:
+        try:
+            await asyncio.sleep(0.05)
+        except BaseException as e:   # or a bare except:
+            print(&quot;swallowed&quot;, type(e).__name__)
+            return &quot;kept running&quot;
+
+async def main():
+    for fn in (poll, poll_bad):
+        t = asyncio.create_task(fn())
+        await asyncio.sleep(0.01)
+        t.cancel()
+        try:
+            print(fn.__name__, &quot;result:&quot;, await t)
+        except asyncio.CancelledError:
+            print(fn.__name__, &quot;cancelled cleanly&quot;)
+
+print(asyncio.CancelledError.__mro__)
+asyncio.run(main())
+
+$ python3.15 l16_swallow.py
+(&lt;class 'asyncio.exceptions.CancelledError'&gt;, &lt;class 'BaseException'&gt;, &lt;class 'object'&gt;)
+poll cancelled cleanly
+swallowed CancelledError
+poll_bad result: kept running</code></pre><figcaption>poll is cancelled cleanly. poll_bad swallows CancelledError and returns as if nothing happened.</figcaption></figure>
+<p><code>gather(*(fetch(u) for u in urls))</code> starts every coroutine at once. With 50,000 URLs that is 50,000 open connections and a likely ban from the server. Bound the fan-out with <code>asyncio.Semaphore</code>; the <a href="https://docs.python.org/3/library/asyncio-sync.html#asyncio.Semaphore">asyncio sync docs</a> say the preferred way to use one is <code>async with sem:</code>.</p>
+<figure><pre><code>import asyncio
+from contextlib import nullcontext
+
+active = peak = 0
+
+async def fetch(i, limit):
+    global active, peak
+    async with limit:
+        active += 1
+        peak = max(peak, active)
+        await asyncio.sleep(0.01)      # stands in for a network call
+        active -= 1
+
+async def main():
+    global peak
+    await asyncio.gather(*(fetch(i, nullcontext()) for i in range(1000)))
+    print(&quot;plain gather, peak in flight:&quot;, peak)
+    peak, sem = 0, asyncio.Semaphore(20)
+    await asyncio.gather(*(fetch(i, sem) for i in range(1000)))
+    print(&quot;with Semaphore(20), peak:&quot;, peak)
+
+asyncio.run(main())
+
+$ python3.15 e15_sem.py
+plain gather, peak in flight: 1000
+with Semaphore(20), peak: 20</code></pre><figcaption>Plain gather had all 1,000 requests in flight at once. With a semaphore of 20, never more than 20.</figcaption></figure>
+<aside><strong>Warn:</strong> <p>asyncio's Lock, Event and Semaphore &quot;are not thread-safe, therefore they should not be used for OS thread synchronization&quot; and take no timeout argument (<a href="https://docs.python.org/3/library/asyncio-sync.html">asyncio sync docs</a>). Use <code>threading</code> primitives across threads and <code>asyncio.timeout()</code> (3.11) for deadlines.</p></aside>
+<aside><strong>Key:</strong> <p>Keep a reference to every task and await it (TaskGroup does both). Never swallow CancelledError: if you catch it for cleanup, re-raise it.</p></aside>
+<section><p><strong>Quiz:</strong> Which pattern guarantees that a background job's exception reaches your code and that siblings stop on failure?</p><ol type="A"><li><code>asyncio.create_task(job())</code> with the result ignored</li><li><code>async with asyncio.TaskGroup() as tg: tg.create_task(a()); tg.create_task(b())</code></li><li><code>await asyncio.gather(a(), b())</code> with default arguments</li><li><code>asyncio.ensure_future(job())</code></li></ol><details><summary>Answer</summary><p><strong><code>async with asyncio.TaskGroup() as tg: tg.create_task(a()); tg.create_task(b())</code></strong>. TaskGroup holds strong references, waits for all tasks, cancels the rest on the first failure and raises an ExceptionGroup. Plain create_task drops exceptions into a log; gather propagates the first exception but leaves the others running.</p></details></section>
+<p><a href="/courses/python-internals-pitfalls/19">← asyncio: forgotten awaits and blocking the event loop</a>  ·  <a href="/courses/python-internals-pitfalls/21">Imports: circular imports, copied bindings and lazy imports →</a></p>
+</main></div>
+  </body>
+</html>

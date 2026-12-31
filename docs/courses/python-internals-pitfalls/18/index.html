@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Processes: start methods, pickling and the main guard (Python pitfalls from the inside: data model, scoping, GIL, asyncio, lesson 18) | DevDump</title>
+    <meta name="description" content="To use several cores for CPU-bound work, Python code starts processes with multiprocessing or concurrent.futures.ProcessPoolExecutor. How a child process starts decides what it can see. The start method docs list three: - fork: the child is a copy of the parent at the moment of the fork, globals…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/python-internals-pitfalls/18" />
+    <meta property="og:title" content="Processes: start methods, pickling and the main guard (Python pitfalls from the inside: data model, scoping, GIL, asyncio, lesson 18)" />
+    <meta property="og:description" content="To use several cores for CPU-bound work, Python code starts processes with multiprocessing or concurrent.futures.ProcessPoolExecutor. How a child process starts decides what it can see. The start method docs list three: - fork: the child is a copy of the parent at the moment of the fork, globals…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/python-internals-pitfalls/18" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/python-internals-pitfalls.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Processes: start methods, pickling and the main guard","url":"https://devdump.katkode.com/courses/python-internals-pitfalls/18","isPartOf":{"@type":"Course","name":"Python pitfalls from the inside: data model, scoping, GIL, asyncio","url":"https://devdump.katkode.com/courses/python-internals-pitfalls"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/python-internals-pitfalls.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/python-internals-pitfalls">Python pitfalls from the inside: data model, scoping, GIL, asyncio</a> · lesson 18 of 24</p><h1>Processes: start methods, pickling and the main guard</h1>
+<p>To use several cores for CPU-bound work, Python code starts processes with <code>multiprocessing</code> or <code>concurrent.futures.ProcessPoolExecutor</code>. How a child process starts decides what it can see. The <a href="https://docs.python.org/3/library/multiprocessing.html#contexts-and-start-methods">start method docs</a> list three:</p>
+<ul><li><strong>fork</strong>: the child is a copy of the parent at the moment of the fork, globals included. Unsafe if the parent has threads.</li><li><strong>spawn</strong>: the child starts a fresh interpreter and re-imports your main module under the name <code>__mp_main__</code>.</li><li><strong>forkserver</strong>: a clean server process forks children on request; they also start from a fresh import, not from your parent's state.</li></ul>
+<p>The defaults moved. Windows uses spawn, macOS switched to spawn in 3.8, and in 3.14 the default on other POSIX platforms such as Linux changed from fork to forkserver (<a href="https://docs.python.org/3/whatsnew/3.14.html">What's New in 3.14</a>). The docs now say fork is no longer the default start method on any platform. Code that relied on children inheriting state set at start-up worked on Linux through 3.13 and breaks on 3.14.</p>
+<figure><pre><code>import multiprocessing as mp, sys
+
+CONFIG = {&quot;db&quot;: &quot;unset&quot;}
+
+def worker(_):
+    return CONFIG[&quot;db&quot;]
+
+if __name__ == &quot;__main__&quot;:
+    CONFIG[&quot;db&quot;] = &quot;postgres://prod&quot;        # set at startup, after import
+    for method in (&quot;fork&quot;, &quot;spawn&quot;, &quot;forkserver&quot;):
+        ctx = mp.get_context(method)
+        with ctx.Pool(1) as pool:
+            print(f&quot;{method:10}&quot;, pool.map(worker, [0]))
+
+$ python3.15 l14_state.py
+fork       ['postgres://prod']
+spawn      ['unset']
+forkserver ['unset']</code></pre><figcaption>Startup code set CONFIG after import. Only a forked child sees it; spawn and forkserver children re-import the module and see 'unset'.</figcaption></figure>
+<figure><p><strong>Animation: What a child process inherits</strong></p><ol><li>The parent imports the module (CONFIG = unset), then main code sets CONFIG to the prod URL.</li><li>fork copies the parent's memory, so the child sees the updated CONFIG.</li><li>spawn and forkserver children import the module again. Only module-level code runs, so CONFIG is unset; the arguments sent to them must be pickled.</li></ol></figure>
+<p>Two more requirements follow. Everything sent to a worker must be <strong>picklable</strong>, that is, serializable by the pickle module: with spawn and forkserver that includes a Process target and its arguments, and a Pool or ProcessPoolExecutor pickles every task under any start method, fork included. Functions pickle by their importable name, so lambdas and nested functions fail. And the main module must be safe to import: the <a href="https://docs.python.org/3/library/multiprocessing.html#multiprocessing-safe-main-import">programming guidelines</a> say to protect the entry point with <code>if __name__ == '__main__':</code>.</p>
+<figure><pre><code>from multiprocessing import Pool
+
+if __name__ == &quot;__main__&quot;:
+    with Pool(2) as pool:
+        try:
+            print(pool.map(lambda x: x * x, [1, 2, 3]))
+        except Exception as e:
+            print(type(e).__name__ + &quot;:&quot;, e)
+
+$ python3.15 l14_lambda.py
+PicklingError: Can't pickle &lt;function &lt;lambda&gt; at 0x1065d5640&gt;: it's not found as __main__.&lt;lambda&gt;</code></pre><figcaption>Pool.map pickles the function to put each task on a queue, so a lambda fails under every start method, fork included (rechecked with get_context('fork') on 3.15.2). Pass a module-level function.</figcaption></figure>
+<figure><pre><code>from multiprocessing import Pool
+
+def square(x):
+    return x * x
+
+print(&quot;module body runs, __name__ =&quot;, __name__)
+with Pool(2) as pool:                 # no if __name__ == &quot;__main__&quot;: guard
+    print(pool.map(square, [1, 2, 3]))
+
+$ python3.15 l14_noguard.py
+module body runs, __name__ = __main__
+module body runs, __name__ = __mp_main__
+...
+RuntimeError: 
+        An attempt has been made to start a new process before the
+        current process has finished its bootstrapping phase.
+
+        This probably means that you are not using fork to start your
+        child processes and you have forgotten to use the proper idiom
+        in the main module:
+
+            if __name__ == '__main__':
+                freeze_support()
+                ...
+...
+(the pool keeps respawning workers; stopped by timeout 60)</code></pre><figcaption>No main guard: each child re-runs the module body and tries to start its own pool. Excerpt of the output; the parent then hung until the timeout killed it.</figcaption></figure>
+<p>Executors lose exceptions quietly. A function submitted with <code>executor.submit</code> that raises stores the exception in its Future; nothing is raised until someone calls <code>result()</code> or <code>exception()</code>. Generated code like <code>[ex.submit(send, m) for m in msgs]</code> that never reads the futures hides every failure. With <code>executor.map</code>, the <a href="https://docs.python.org/3/library/concurrent.futures.html">concurrent.futures docs</a> say an exception &quot;will be raised when its value is retrieved from the iterator&quot;, not when map is called.</p>
+<figure><pre><code>from concurrent.futures import ThreadPoolExecutor
+
+def send(msg):
+    if msg == &quot;b&quot;:
+        raise ValueError(f&quot;could not send {msg}&quot;)
+    return msg
+
+with ThreadPoolExecutor() as ex:
+    futures = [ex.submit(send, m) for m in &quot;abc&quot;]
+print(&quot;block exited, nothing raised&quot;)
+print([repr(f.exception()) for f in futures])
+
+with ThreadPoolExecutor() as ex:
+    results = ex.map(send, &quot;abc&quot;)
+    print(&quot;map created&quot;)
+    try:
+        print(list(results))
+    except ValueError as e:
+        print(&quot;raised while iterating:&quot;, e)
+
+$ python3.15 e13_futures.py
+block exited, nothing raised
+['None', &quot;ValueError('could not send b')&quot;, 'None']
+map created
+raised while iterating: could not send b</code></pre><figcaption>The with block exited cleanly although one send failed. map raised only when its results were consumed.</figcaption></figure>
+<aside><strong>Tip:</strong> <p>Pool sizes: since 3.13 the executors size their default worker count from <code>os.process_cpu_count()</code>, the CPUs usable by this process (CPU affinity), instead of <code>os.cpu_count()</code>, all CPUs in the machine (<a href="https://docs.python.org/3/whatsnew/3.13.html">What's New in 3.13</a>). Code that sizes its own pool from <code>os.cpu_count()</code> can still oversubscribe a pinned process.</p></aside>
+<aside><strong>Tip:</strong> <p>Also from the docs: joining a process before draining the Queue it writes to can deadlock (programming guidelines), and since 3.12 the fork start method raises a DeprecationWarning when Python detects that the process has multiple threads (start method docs). Pass resources to children as arguments instead of relying on inherited globals.</p></aside>
+<aside><strong>Key:</strong> <p>Assume a fresh interpreter: pass all state as picklable arguments, define worker functions at module level, guard the entry point, and name the start method explicitly when behavior depends on it.</p></aside>
+<section><p><strong>Quiz:</strong> A data pipeline loads a model into a global in <code>main()</code>, then uses <code>ProcessPoolExecutor</code> whose workers read that global. It worked on Ubuntu with Python 3.12. What happens on 3.14?</p><ol type="A"><li>Workers start with forkserver, re-import the module and see the global's import-time value (for example None)</li><li>Nothing changes</li><li>Workers crash with a SyntaxError</li><li>The executor silently switches to threads</li></ol><details><summary>Answer</summary><p><strong>Workers start with forkserver, re-import the module and see the global's import-time value (for example None)</strong>. 3.14 made forkserver the default on Linux. Workers no longer inherit the parent's memory. Load the model in a worker initializer or pass what is needed as arguments.</p></details></section>
+<p><a href="/courses/python-internals-pitfalls/17">← Threads and the GIL: why read-modify-write still races</a>  ·  <a href="/courses/python-internals-pitfalls/19">asyncio: forgotten awaits and blocking the event loop →</a></p>
+</main></div>
+  </body>
+</html>

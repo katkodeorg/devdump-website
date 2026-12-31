@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Hash and equality: the contract dicts and sets rely on (Python pitfalls from the inside: data model, scoping, GIL, asyncio, lesson 7) | DevDump</title>
+    <meta name="description" content="A dict or set finds a key in two steps: it computes hash(key) to choose a slot, then compares candidates with ==. That only works if equal objects have equal hashes and a key's hash never changes while it is stored. The hash docs state the one required property: objects which compare equal have…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/python-internals-pitfalls/7" />
+    <meta property="og:title" content="Hash and equality: the contract dicts and sets rely on (Python pitfalls from the inside: data model, scoping, GIL, asyncio, lesson 7)" />
+    <meta property="og:description" content="A dict or set finds a key in two steps: it computes hash(key) to choose a slot, then compares candidates with ==. That only works if equal objects have equal hashes and a key's hash never changes while it is stored. The hash docs state the one required property: objects which compare equal have…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/python-internals-pitfalls/7" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/python-internals-pitfalls.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Hash and equality: the contract dicts and sets rely on","url":"https://devdump.katkode.com/courses/python-internals-pitfalls/7","isPartOf":{"@type":"Course","name":"Python pitfalls from the inside: data model, scoping, GIL, asyncio","url":"https://devdump.katkode.com/courses/python-internals-pitfalls"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/python-internals-pitfalls.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/python-internals-pitfalls">Python pitfalls from the inside: data model, scoping, GIL, asyncio</a> · lesson 7 of 24</p><h1>Hash and equality: the contract dicts and sets rely on</h1>
+<p>A dict or set finds a key in two steps: it computes <code>hash(key)</code> to choose a slot, then compares candidates with <code>==</code>. That only works if equal objects have equal hashes and a key's hash never changes while it is stored. The <a href="https://docs.python.org/3/reference/datamodel.html#object.__hash__"><code>__hash__</code> docs</a> state the one required property: objects which compare equal have the same hash value.</p>
+<p>(How slots and probing work is the subject of <em>Hash table internals: hashing, open addressing, Robin Hood and Swiss tables</em>; here we only need the two-step lookup.)</p>
+<p>To keep the contract safe, Python changes your class when you define <code>__eq__</code>: &quot;A class that overrides <code>__eq__()</code> and does not define <code>__hash__()</code> will have its <code>__hash__()</code> implicitly set to None&quot; (same page). Instances become unhashable, and putting one in a set raises TypeError.</p>
+<figure><pre><code>class Point:
+    def __init__(self, x, y):
+        self.x, self.y = x, y
+    def __eq__(self, other):
+        return (self.x, self.y) == (other.x, other.y)
+
+print(Point.__hash__)
+try:
+    seen = {Point(1, 2)}
+except TypeError as e:
+    print(&quot;TypeError:&quot;, e)
+
+$ python3.15 l06_hash.py
+None
+TypeError: cannot use 'Point' as a set element (unhashable type: 'Point')</code></pre><figcaption>Defining only __eq__ removes the inherited hash. 3.15's message names the set operation.</figcaption></figure>
+<p>A second, quieter bug in that class: <code>__eq__</code> reads <code>other.x</code> without checking the type. Comparing with None then raises AttributeError instead of returning False. The <a href="https://docs.python.org/3/reference/datamodel.html#object.__eq__">data model</a> says a rich comparison method should return <code>NotImplemented</code> for operands it does not handle; Python then tries the reflected operation and, for <code>==</code>, falls back to identity.</p>
+<figure><pre><code>class Point:
+    def __init__(self, x, y): self.x, self.y = x, y
+    def __eq__(self, other):
+        return (self.x, self.y) == (other.x, other.y)
+
+try:
+    print(Point(1, 2) == None)
+except AttributeError as e:
+    print(&quot;AttributeError:&quot;, e)
+
+class FixedPoint(Point):
+    def __eq__(self, other):
+        if not isinstance(other, FixedPoint):
+            return NotImplemented   # let the other side try, then fall back
+        return (self.x, self.y) == (other.x, other.y)
+    def __hash__(self):
+        return hash((self.x, self.y))
+
+print(FixedPoint(1, 2) == None, FixedPoint(1, 2) == FixedPoint(1, 2))
+print(len({FixedPoint(1, 2), FixedPoint(1, 2)}))
+
+$ python3.15 l06_eqnone.py
+AttributeError: 'NoneType' object has no attribute 'x'
+False True
+1</code></pre><figcaption>Return NotImplemented for foreign types and hash the same fields __eq__ compares.</figcaption></figure>
+<p>Now the opposite mistake: a class that <em>does</em> define <code>__hash__</code> from a mutable field, then mutates it after insertion. The entry is still in the dict, stored in the slot chosen by the old hash.</p>
+<figure><pre><code>class Key:
+    def __init__(self, name): self.name = name
+    def __eq__(self, o): return self.name == o.name
+    def __hash__(self): return hash(self.name)
+
+k = Key(&quot;alice&quot;)
+cache = {k: &quot;profile&quot;}
+k.name = &quot;bob&quot;                      # mutate a field the hash depends on
+print(k in cache)                   # looked up in the wrong bucket
+print(Key(&quot;alice&quot;) in cache)        # right bucket, but eq now fails
+print(len(cache), list(cache.values()))
+
+$ python3.15 l06_mutkey.py
+False
+False
+1 ['profile']</code></pre><figcaption>The entry is unreachable both by the new value and the old one, but still counted.</figcaption></figure>
+<figure><p><strong>Animation: Looking for a mutated key</strong></p><ol><li>Insert: slot = hash('alice') &amp; 7 = 1, so the entry goes in slot 1. (Simplified 8-slot table, PYTHONHASHSEED=0 on 3.15.)</li><li>k.name = 'bob' changes the object, but the table does not move it. It still sits in slot 1.</li><li>k in cache hashes 'bob': hash('bob') &amp; 7 = 2. Slot 2 is empty, so the lookup says False.</li><li>Key('alice') in cache reaches slot 1, but == compares names: 'alice' != 'bob'. False again.</li></ol></figure>
+<p>Dataclasses follow the same rules. With the default <code>eq=True</code> and <code>frozen=False</code>, <code>@dataclass</code> sets <code>__hash__</code> to None. <code>frozen=True</code> generates a hash from the fields and blocks assignment, which is the safe way to get hashable value objects. <code>unsafe_hash=True</code> forces a hash on a mutable class, and the name is the warning.</p>
+<p>One more hash fact matters in review: str and bytes hashes are salted with a random value per process (<a href="https://docs.python.org/3/reference/datamodel.html#object.__hash__"><code>__hash__</code> note</a>, <a href="https://docs.python.org/3/using/cmdline.html#envvar-PYTHONHASHSEED">PYTHONHASHSEED</a>). Set iteration order therefore changes between runs, while dicts keep insertion order (guaranteed since 3.7).</p>
+<figure><pre><code>from dataclasses import dataclass
+
+@dataclass
+class User:
+    id: int
+print(User.__hash__)
+
+@dataclass(frozen=True)
+class FrozenUser:
+    id: int
+print({FrozenUser(1), FrozenUser(1)})
+
+$ python3.15 l06_dataclass.py
+None
+{FrozenUser(id=1)}</code></pre><figcaption>Mutable dataclass: no hash. Frozen dataclass: hashable, and equal values collapse.</figcaption></figure>
+<figure><pre><code>print(list({&quot;alpha&quot;, &quot;beta&quot;, &quot;gamma&quot;, &quot;delta&quot;}))
+
+$ for i in 1 2 3; do python3.15 l06_order.py; done
+['alpha', 'gamma', 'beta', 'delta']
+['gamma', 'alpha', 'beta', 'delta']
+['alpha', 'gamma', 'beta', 'delta']</code></pre><figcaption>The same set literal, three processes, two different orders. Code that takes 'the first element' of a set, or snapshot tests that print a set, are flaky.</figcaption></figure>
+<figure><pre><code>from collections import namedtuple
+from dataclasses import dataclass
+
+Point = namedtuple(&quot;Point&quot;, &quot;x y&quot;)
+Size = namedtuple(&quot;Size&quot;, &quot;w h&quot;)
+print(Point(1, 2) == Size(1, 2), Point(1, 2) == (1, 2))
+
+@dataclass(frozen=True)
+class P:
+    x: int
+    y: int
+
+@dataclass(frozen=True)
+class S:
+    x: int
+    y: int
+
+print(P(1, 2) == S(1, 2), P(1, 2) == (1, 2))
+
+$ python3.15 e5_namedtuple.py
+True True
+False False</code></pre><figcaption>namedtuples are tuples, so a Point equals a Size and a plain tuple with the same values. Dataclasses compare only instances of the same class.</figcaption></figure>
+<aside><strong>Key:</strong> <p>If <code>a == b</code> then <code>hash(a) == hash(b)</code>, and a stored key's hash must not change. Hash exactly the immutable fields that <code>__eq__</code> compares, or use <code>@dataclass(frozen=True)</code>.</p></aside>
+<section><p><strong>Quiz:</strong> An assistant adds <code>__eq__</code> comparing <code>self.id</code> to a class that is used as a dict key elsewhere. What happens at the dict line?</p><ol type="A"><li>TypeError: unhashable type, because defining __eq__ set __hash__ to None</li><li>Nothing changes; the default hash still works</li><li>Lookups silently use identity</li><li>The dict converts keys to strings</li></ol><details><summary>Answer</summary><p><strong>TypeError: unhashable type, because defining __eq__ set __hash__ to None</strong>. The data model sets <code>__hash__</code> to None when a class overrides <code>__eq__</code> without <code>__hash__</code>. Add <code>def __hash__(self): return hash(self.id)</code> if id never changes after construction.</p></details></section>
+<section><p><strong>Quiz:</strong> Which test is flaky across runs?</p><ol type="A"><li><code>assert list({'b': 1, 'a': 2}) == ['b', 'a']</code></li><li><code>assert sorted({'b', 'a'}) == ['a', 'b']</code></li><li><code>assert list({'b', 'a'}) == ['b', 'a']</code></li><li><code>assert len({'b', 'a'}) == 2</code></li></ol><details><summary>Answer</summary><p><strong><code>assert list({'b', 'a'}) == ['b', 'a']</code></strong>. Set order depends on string hashes, which are salted per process unless PYTHONHASHSEED is fixed. Dicts keep insertion order, and sorting removes the dependence.</p></details></section>
+<p><a href="/courses/python-internals-pitfalls/6">← Truthiness and conversions: when 0, 'false' and NaN mislead</a>  ·  <a href="/courses/python-internals-pitfalls/8">Changing a collection while you loop over it →</a></p>
+</main></div>
+  </body>
+</html>

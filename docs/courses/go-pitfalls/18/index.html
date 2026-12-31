@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>database/sql: rows that hold connections, NULLs and transactions (Go pitfalls: nil interfaces, slice aliasing, goroutine leaks, lesson 18) | DevDump</title>
+    <meta name="description" content="sql.DB is not a connection. It is a pool of connections that database/sql opens, reuses and closes for you. Every query borrows a connection and must give it back. Most database/sql bugs in generated code are about that borrowing: a result set (sql.Rows) holds its connection until it is closed,…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/go-pitfalls/18" />
+    <meta property="og:title" content="database/sql: rows that hold connections, NULLs and transactions (Go pitfalls: nil interfaces, slice aliasing, goroutine leaks, lesson 18)" />
+    <meta property="og:description" content="sql.DB is not a connection. It is a pool of connections that database/sql opens, reuses and closes for you. Every query borrows a connection and must give it back. Most database/sql bugs in generated code are about that borrowing: a result set (sql.Rows) holds its connection until it is closed,…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/go-pitfalls/18" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/go-pitfalls.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"database/sql: rows that hold connections, NULLs and transactions","url":"https://devdump.katkode.com/courses/go-pitfalls/18","isPartOf":{"@type":"Course","name":"Go pitfalls: nil interfaces, slice aliasing, goroutine leaks","url":"https://devdump.katkode.com/courses/go-pitfalls"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/go-pitfalls.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/go-pitfalls">Go pitfalls: nil interfaces, slice aliasing, goroutine leaks</a> · lesson 18 of 24</p><h1>database/sql: rows that hold connections, NULLs and transactions</h1>
+<p><code>*sql.DB</code> is not a connection. It is a pool of connections that database/sql opens, reuses and closes for you. Every query borrows a connection and must give it back. Most database/sql bugs in generated code are about that borrowing: a result set (<code>*sql.Rows</code>) holds its connection until it is closed, and a transaction (<code>*sql.Tx</code>) holds one until it commits or rolls back.</p>
+<p>Tiny example: a helper that checks whether a user exists by calling <code>db.Query</code> and returning <code>rows.Next()</code>. The answer is right. The connection is never returned. SQL semantics themselves (NULL logic, isolation anomalies) are in <em>SQL pitfalls: NULL logic, isolation anomalies, implicit casts and ORM traps</em>; building queries with Sprintf is an injection bug, covered in <em>Injection: when data becomes code</em>. This lesson is the Go API.</p>
+<section><p><strong>Predict:</strong> userExists runs db.Query and returns rows.Next() without closing rows. The pool allows 2 open connections (SetMaxOpenConns(2)). What happens on the third call?</p><details><summary>Answer</summary><p>It blocks, with no error and no timeout. Calls 1 and 2 each left a <code>Rows</code> open, and each open <code>Rows</code> keeps its connection checked out. Call 3 asks the pool for a connection and waits for one to be returned, which never happens. <code>db.Query</code> uses <code>context.Background</code> internally, so nothing cancels the wait.</p></details></section>
+<figure><pre><code>func userExists(db *sql.DB, name string) (bool, error) {
+	rows, err := db.Query(&quot;SELECT id FROM users WHERE name = ?&quot;, name)
+	if err != nil {
+		return false, err
+	}
+	return rows.Next(), nil // rows never closed
+}
+
+// main: SetMaxOpenConns(2), then three calls, each given 2 s
+$ go run .
+call 1: exists=true inUse=1
+call 2: exists=true inUse=2
+call 3: still blocked after 2s, inUse=2 waitCount=1</code></pre><figcaption>Run with the cgo SQLite driver github.com/mattn/go-sqlite3 v1.14.28 on an in-memory database. db.Stats() reports InUse (connections checked out) and WaitCount (callers that had to wait).</figcaption></figure>
+<figure><p><strong>Animation: A pool of two connections and rows nobody closes</strong></p><ol><li>Call 1 runs its query on conn A and returns rows.Next(). The Rows is never closed, so conn A stays checked out.</li><li>Call 2 cannot use conn A, so the pool opens conn B. Same leak: InUse is now 2, the pool limit.</li><li>Call 3 waits for a connection to come back. None will. After 2 s the harness gives up: inUse=2, waitCount=1. A real server would hang this request forever.</li><li>Fixed (QueryRow, or defer rows.Close()): each call returns its connection immediately and the next call reuses conn A. InUse is 0 between calls. Simplified: real durations are far below 1 ms.</li></ol></figure>
+<p>Why tests miss it: <a href="https://pkg.go.dev/database/sql#Rows.Close">Rows.Close</a> says &quot;If Rows.Next is called and returns false and there are no further result sets, the Rows are closed automatically&quot;. A loop that runs to the end releases the connection by accident, so the leak appears only on early returns: a <code>return rows.Next()</code>, a <code>break</code> after the first match, or a <code>return err</code> from inside the loop. And with the default pool, <a href="https://pkg.go.dev/database/sql#DB.SetMaxOpenConns">SetMaxOpenConns</a> says &quot;The default is 0 (unlimited)&quot;, so instead of blocking, the program opens new connections until the database refuses them. The <a href="https://go.dev/doc/database/querying">Go tutorial</a> gives the rule: &quot;it is better to use defer to make sure rows is closed no matter what.&quot;</p>
+<figure><pre><code>func userExists(ctx context.Context, db *sql.DB, name string) (bool, error) {
+	var ok bool
+	err := db.QueryRowContext(ctx,
+		&quot;SELECT EXISTS(SELECT 1 FROM users WHERE name = ?)&quot;, name).Scan(&amp;ok)
+	return ok, err // QueryRow's Scan closes its rows
+}
+
+func listUsers(ctx context.Context, db *sql.DB) ([]string, error) {
+	rows, err := db.QueryContext(ctx, &quot;SELECT name FROM users ORDER BY id&quot;)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close() // runs on every return path
+	var names []string
+	for rows.Next() {
+		var n string
+		if err := rows.Scan(&amp;n); err != nil {
+			return nil, err
+		}
+		names = append(names, n)
+	}
+	return names, rows.Err() // an error that ended the loop early
+}
+
+$ go run .
+call 1: exists=true err=&lt;nil&gt; inUse=0
+call 2: exists=true err=&lt;nil&gt; inUse=0
+call 3: exists=true err=&lt;nil&gt; inUse=0
+[ana ana] &lt;nil&gt; inUse: 0</code></pre><figcaption>QueryRow's Scan closes its result. In listUsers, defer rows.Close() covers every return, and rows.Err() reports an error that ended the loop early. Same pool limit of 2: InUse stays 0.</figcaption></figure>
+<p><strong>rows.Err() is not optional.</strong> <a href="https://pkg.go.dev/database/sql#Rows.Next">Rows.Next</a> &quot;returns true on success, or false if there is no next result row or an error happened while preparing it. Rows.Err should be consulted to distinguish between the two cases.&quot; Without the check, a connection that drops in the middle of a large result returns a truncated list as success. The tutorial: &quot;Be sure to check for an error from sql.Rows after looping over query results.&quot;</p>
+<p>Two smaller rules. Use <code>Exec</code> for statements that return no rows (INSERT, UPDATE, DELETE); <code>Query</code> returns a <code>Rows</code> that must still be closed. And size the pool deliberately with <code>SetMaxOpenConns</code>. The golangci-lint linters <code>sqlclosecheck</code> (&quot;Checks that sql.Rows, sql.Stmt, sqlx.NamedStmt, pgx.Query are closed&quot;) and <code>rowserrcheck</code> (&quot;Checks whether Rows.Err of rows is checked successfully&quot;) encode both habits; <code>db.Stats().InUse</code> in a test catches the rest.</p>
+<p><strong>NULL and missing rows.</strong> A nullable column cannot be scanned into a plain <code>string</code> or <code>int</code>. Test databases seeded without NULLs hide it until the first real row with a missing value. And &quot;no such row&quot; is reported as an error, which generated code often treats as a server failure, or the reverse:</p>
+<figure><pre><code>// in main, after sql.Open and inserting (ana, nick NULL) and (bo, &quot;b&quot;)
+var nick string
+err = db.QueryRow(`SELECT nick FROM users WHERE name = 'ana'`).Scan(&amp;nick)
+fmt.Println(&quot;into string:    &quot;, err)
+
+var ns sql.NullString
+err = db.QueryRow(`SELECT nick FROM users WHERE name = 'ana'`).Scan(&amp;ns)
+fmt.Printf(&quot;into NullString: %+v %v\n&quot;, ns, err)
+
+var p *string
+err = db.QueryRow(`SELECT nick FROM users WHERE name = 'ana'`).Scan(&amp;p)
+fmt.Println(&quot;into *string:   &quot;, p, err)
+
+var id int
+err = db.QueryRow(`SELECT id FROM users WHERE name = 'zed'`).Scan(&amp;id)
+wrapped := fmt.Errorf(&quot;load user zed: %w&quot;, err)
+fmt.Println(&quot;no row:         &quot;, err)
+fmt.Println(&quot;wrapped == ErrNoRows:&quot;, wrapped == sql.ErrNoRows, &quot; errors.Is:&quot;, errors.Is(wrapped, sql.ErrNoRows))
+
+$ go run .
+into string:     sql: Scan error on column index 0, name &quot;nick&quot;: converting NULL to string is unsupported
+into NullString: {String: Valid:false} &lt;nil&gt;
+into *string:    &lt;nil&gt; &lt;nil&gt;
+no row:          sql: no rows in result set
+wrapped == ErrNoRows: false  errors.Is: true</code></pre><figcaption>The users table has nick NULL for ana. The comparison at the end is lesson 4 again: a repository layer that wraps errors breaks every == sql.ErrNoRows check above it.</figcaption></figure>
+<ul><li><a href="https://pkg.go.dev/database/sql#Row.Scan">Row.Scan</a>: &quot;If no row matches the query, Scan returns ErrNoRows.&quot; Map it to &quot;not found&quot; with <code>errors.Is</code>, and do not do the opposite either: <code>if err != nil &amp;&amp; err != sql.ErrNoRows</code> followed by use of the zero-valued struct treats a missing row as found. The same doc adds a silent case: &quot;If more than one row matches the query, Scan uses the first row and discards the rest.&quot;</li><li>For NULL, scan into <a href="https://pkg.go.dev/database/sql#NullString">sql.NullString</a> (<code>Valid</code> is false for NULL), the generic [sql.Null[T]](https://pkg.go.dev/database/sql#Null) added in Go 1.22, or a pointer such as <code>*string</code>, which stays nil. <code>COALESCE(nick, '')</code> in SQL also works, but then NULL and empty string become the same value; decide whether that is acceptable.</li></ul>
+<p><strong>Transactions.</strong> The <a href="https://pkg.go.dev/database/sql#Tx">Tx docs</a>: &quot;A transaction must end with a call to Tx.Commit or Tx.Rollback.&quot; Until then it holds its connection. The <a href="https://go.dev/doc/database/execute-transactions">transactions tutorial</a> adds two rules generated code breaks: &quot;take care not to call the non-transaction sql.DB methods directly, too, as those will execute outside the transaction, giving your code an inconsistent view of the state of the database or even causing deadlocks&quot;, and &quot;Do not use transaction-related SQL statements such as BEGIN and COMMIT directly&quot;. Here is the deadlock, with a pool of one connection to make it certain:</p>
+<figure><pre><code>func renameBuggy(db *sql.DB, id int, name string) (int, error) {
+	tx, err := db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	if _, err := tx.Exec(`UPDATE users SET name = ? WHERE id = ?`, name, id); err != nil {
+		return 0, err // tx never ends: its connection stays checked out
+	}
+	var n int
+	// db, not tx: this needs a second connection and runs outside the transaction
+	err = db.QueryRow(`SELECT count(*) FROM users WHERE name = ?`, name).Scan(&amp;n)
+	if err != nil {
+		return 0, err
+	}
+	return n, tx.Commit()
+}
+
+func renameFixed(db *sql.DB, id int, name string) (int, error) {
+	tx, err := db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback() // no-op after a successful Commit
+	if _, err := tx.Exec(`UPDATE users SET name = ? WHERE id = ?`, name, id); err != nil {
+		return 0, err
+	}
+	var n int
+	if err := tx.QueryRow(`SELECT count(*) FROM users WHERE name = ?`, name).Scan(&amp;n); err != nil {
+		return 0, err
+	}
+	return n, tx.Commit()
+}
+
+// main: SetMaxOpenConns(1), each version given 2 s
+$ go run .
+renameBuggy: still blocked after 2s, inUse=1 waitCount=1
+renameFixed: n=1 err=&lt;nil&gt;</code></pre><figcaption>The tx holds the only connection; db.QueryRow waits for it forever. The fixed version reads through tx and defers Rollback.</figcaption></figure>
+<p>The tutorial's pattern is the fix: &quot;Defer the transaction's rollback. If the transaction succeeds, it will be committed before the function exits, making the deferred rollback call a no-op.&quot; It also covers every early <code>return err</code>, which in <code>renameBuggy</code> leaks the transaction and its connection exactly like an unclosed <code>Rows</code>. With a larger pool the <code>db</code> call does not hang; it runs on a different connection, outside the transaction, and may not see the transaction's uncommitted update. What it can see depends on the database's isolation rules, which is a SQL question for the SQL pitfalls course.</p>
+<aside><strong>Key:</strong> <p>Every Rows gets defer rows.Close() and a rows.Err() check after the loop; single rows use QueryRow. ErrNoRows is &quot;not found&quot;, tested with errors.Is. Nullable columns scan into sql.Null types or pointers. Every Tx gets defer tx.Rollback(), and inside a transaction every statement goes through tx, never db.</p></aside>
+<section><p><strong>Quiz:</strong> listOrders loops over rows and returns early on the first row with a bad status, without defer rows.Close(). Its unit test, with three good rows, passes and db.Stats().InUse is 0 afterwards. Why did the test miss the leak?</p><ol type="A"><li>database/sql closes Rows when they are garbage collected</li><li>When Next returns false at the end of the results, the Rows close automatically, so only the early-return path leaks</li><li>InUse does not count connections held by Rows</li><li>SQLite has no connection pool</li></ol><details><summary>Answer</summary><p><strong>When Next returns false at the end of the results, the Rows close automatically, so only the early-return path leaks</strong>. Rows.Close documents the automatic close when Next returns false. Tests that read every row exercise that path. Add defer rows.Close() right after the error check, and add a test with a row that triggers the early return.</p></details></section>
+<section><p><strong>Quiz:</strong> Inside a transaction, the code updates a row with tx.Exec and then reads it back with db.QueryRow. What is wrong?</p><ol type="A"><li>Nothing; the read sees the update</li><li>QueryRow cannot be used after Exec</li><li>tx.Exec commits immediately</li><li>db.QueryRow runs outside the transaction on another connection: it may not see the uncommitted update, and with a small pool it can wait forever for the connection the tx holds</li></ol><details><summary>Answer</summary><p><strong>db.QueryRow runs outside the transaction on another connection: it may not see the uncommitted update, and with a small pool it can wait forever for the connection the tx holds</strong>. The tutorial warns that sql.DB methods &quot;execute outside the transaction&quot;. Use tx.QueryRow for reads that belong to the transaction.</p></details></section>
+<p><a href="/courses/go-pitfalls/17">← net/http: handlers that keep writing, unclosed bodies, no timeouts</a>  ·  <a href="/courses/go-pitfalls/19">Numbers: silent wraparound, truncation and float conversion →</a></p>
+</main></div>
+  </body>
+</html>

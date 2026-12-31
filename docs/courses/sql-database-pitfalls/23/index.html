@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Migrations an assistant writes: lock queues, rewrites, invalid indexes (SQL pitfalls: NULL logic, isolation anomalies, casts and ORM traps, lesson 23) | DevDump</title>
+    <meta name="description" content="Schema migrations are the generated SQL with the largest blast radius: one statement affects every query on a table. Against an idle staging table every migration takes milliseconds. Production has long-running queries, millions of rows and constant traffic, and three mechanisms turn a &quot;2 ms&quot;…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/sql-database-pitfalls/23" />
+    <meta property="og:title" content="Migrations an assistant writes: lock queues, rewrites, invalid indexes (SQL pitfalls: NULL logic, isolation anomalies, casts and ORM traps, lesson 23)" />
+    <meta property="og:description" content="Schema migrations are the generated SQL with the largest blast radius: one statement affects every query on a table. Against an idle staging table every migration takes milliseconds. Production has long-running queries, millions of rows and constant traffic, and three mechanisms turn a &quot;2 ms&quot;…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/sql-database-pitfalls/23" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/sql-database-pitfalls.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Migrations an assistant writes: lock queues, rewrites, invalid indexes","url":"https://devdump.katkode.com/courses/sql-database-pitfalls/23","isPartOf":{"@type":"Course","name":"SQL pitfalls: NULL logic, isolation anomalies, casts and ORM traps","url":"https://devdump.katkode.com/courses/sql-database-pitfalls"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/sql-database-pitfalls.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/sql-database-pitfalls">SQL pitfalls: NULL logic, isolation anomalies, casts and ORM traps</a> · lesson 23 of 24</p><h1>Migrations an assistant writes: lock queues, rewrites, invalid indexes</h1>
+<p>Schema migrations are the generated SQL with the largest blast radius: one statement affects every query on a table. Against an idle staging table every migration takes milliseconds. Production has long-running queries, millions of rows and constant traffic, and three mechanisms turn a &quot;2 ms&quot; migration into an outage: lock queues, table rewrites and half-built indexes.</p>
+<p>Start with the smallest possible change: adding a nullable column with no default, which PostgreSQL does without touching any rows. Our harness ran three sessions: a report holding a SELECT open for 3 seconds, then the migration, then an ordinary quick query.</p>
+<figure><pre><code>-- session 1: BEGIN; SELECT count(*) FROM orders2; SELECT pg_sleep(3); COMMIT;
+-- session 2 (0.3 s later): ALTER TABLE orders2 ADD COLUMN note text;
+-- session 3 (0.3 s later): SELECT count(*) FROM orders2;
+-- pg_locks while they run:
+  pid  |        mode         | granted |                  query
+-------+---------------------+---------+------------------------------------------
+ 56907 | AccessShareLock     | t       | BEGIN; SELECT count(*) FROM orders2; SEL
+ 56915 | AccessExclusiveLock | f       | ALTER TABLE orders2 ADD COLUMN note text
+ 56921 | AccessShareLock     | f       | SELECT count(*) FROM orders2;
+ALTER finished after 2.713045000 s
+fast SELECT finished after 2.410387000 s
+
+-- the same with a lock timeout in the migration
+SET lock_timeout = '200ms'; ALTER TABLE orders2 ADD COLUMN note2 text;
+ERROR:  canceling statement due to lock timeout</code></pre><figcaption>PostgreSQL 17.11. The quick SELECT did not conflict with the report; it waited 2.4 s because it queued behind the waiting ALTER. With lock_timeout the ALTER gave up and nothing queued behind it.</figcaption></figure>
+<p>Table locks have <strong>modes</strong> that conflict per a table in the <a href="https://www.postgresql.org/docs/17/explicit-locking.html">explicit locking chapter</a>. A plain SELECT takes ACCESS SHARE. ACCESS EXCLUSIVE &quot;Conflicts with locks of all modes&quot;, and &quot;Many forms of ALTER INDEX and ALTER TABLE also acquire a lock at this level&quot;; <a href="https://www.postgresql.org/docs/17/sql-altertable.html">ALTER TABLE</a> says &quot;An ACCESS EXCLUSIVE lock is acquired unless explicitly noted.&quot; The ALTER waited for the report. Lock requests queue in order; a later request that conflicts with a <em>waiting</em> one queues behind it, so every query stalled behind a statement that had not even started.</p>
+<p>GoCardless described this in a <a href="https://gocardless.com/blog/zero-downtime-postgres-migrations-the-hard-parts/">postmortem</a>: about 15 seconds of API downtime during a planned migration, because an AccessExclusive lock &quot;sat in the queue blocks all other operations&quot; on a busy table. Their advice: &quot;Set lock_timeout in your migration scripts to a pause your app can tolerate. It's better to abort a deploy than take your application down.&quot;</p>
+<figure><p><strong>Animation: A lock queue behind a waiting ALTER</strong></p><ol><li>A report holds ACCESS SHARE on orders for 3 seconds. Ordinary queries also take ACCESS SHARE; they do not conflict with it.</li><li>The migration needs ACCESS EXCLUSIVE, which conflicts with the report's lock, so it waits.</li><li>A quick SELECT arrives. It would be compatible with the report, but it conflicts with the queued ALTER and lines up behind it.</li><li>Every request on the table now waits. The ALTER itself runs in a millisecond once it gets the lock at 3 s; the outage was the queue.</li><li>With lock_timeout = 200ms the ALTER gives up at 0.5 s. The queue drains and the app never notices; retry the migration later.</li></ol></figure>
+<p>The second mechanism is the <strong>table rewrite</strong>: PostgreSQL writes a complete new copy of the table and its indexes, under ACCESS EXCLUSIVE, for as long as copying takes. ALTER TABLE's notes say a non-volatile DEFAULT on a new column &quot;is evaluated at the time of the statement and the result stored in the table's metadata&quot;, so no rewrite, but &quot;Adding a column with a volatile DEFAULT or changing the type of an existing column will require the entire table and its indexes to be rewritten.&quot; A <strong>volatile</strong> function, like random(), can return a different value on every call. You can watch a rewrite happen: <code>pg_relation_filenode()</code> returns the file that holds the table, and a rewrite moves it to a new file.</p>
+<figure><pre><code>-- big: 100,000 rows
+SELECT pg_relation_filenode('big');                           -- 16550
+ALTER TABLE big ADD COLUMN c1 int DEFAULT 0;              -- 16550 (metadata only)
+ALTER TABLE big ADD COLUMN c2 timestamptz DEFAULT now();  -- 16550 (now() is stable)
+ALTER TABLE big ADD COLUMN c3 float8 DEFAULT random();    -- 16558 (rewritten)
+ALTER TABLE big ALTER COLUMN v TYPE bigint;               -- 16562 (rewritten)
+SELECT count(DISTINCT c2) FROM big;                       -- 1</code></pre><figcaption>PostgreSQL 17.11 (filenode after each statement shown as a comment). Changing int to bigint rewrites the table, which is why that fix has to be planned before a counter runs out.</figcaption></figure>
+<aside><strong>Warn:</strong> <p>Integer keys do run out. Basecamp's <a href="https://signalvnoise.com/svn3/postmortem-on-the-read-only-outage-of-basecamp-on-november-9th-2018/">postmortem</a> describes a near five-hour outage in November 2018 (mostly read-only) after the events table ran out of integer ids (limit 2,147,483,647). Open Build Service (<a href="https://openbuildservice.org/2022/05/19/post-mortem/">2022</a>): &quot;The events table reached the maximum value possible for the id column&quot;, fixed with integer to bigint. Use bigint ids.</p></aside>
+<p>The third mechanism is the half-built index. A plain CREATE INDEX blocks writes for the whole build, so the advice is CREATE INDEX CONCURRENTLY. But it cannot run inside a transaction, and most migration frameworks wrap every migration in one; each has an opt-out (Rails' <code>disable_ddl_transaction!</code> is the one the <a href="https://github.com/ankane/strong_migrations">strong_migrations README</a> uses). And when a concurrent build fails, the <a href="https://www.postgresql.org/docs/17/sql-createindex.html#SQL-CREATEINDEX-CONCURRENTLY">CREATE INDEX docs</a> say it leaves behind an &quot;invalid&quot; index that &quot;will be ignored for querying purposes because it might be incomplete; however it will still consume update overhead.&quot;</p>
+<figure><pre><code>BEGIN;
+CREATE INDEX CONCURRENTLY big_v ON big (v);
+ERROR:  CREATE INDEX CONCURRENTLY cannot run inside a transaction block
+ROLLBACK;
+
+UPDATE big SET v = 5 WHERE id = 6;                     -- one duplicate value
+CREATE UNIQUE INDEX CONCURRENTLY big_v_u ON big (v);
+ERROR:  could not create unique index &quot;big_v_u&quot;
+DETAIL:  Key (v)=(5) is duplicated.
+SELECT indexrelid::regclass AS index, indisvalid FROM pg_index
+WHERE indrelid = 'big'::regclass;
+  index   | indisvalid
+----------+------------
+ big_pkey | t
+ big_v_u  | f
+
+CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS big_v_u ON big (v);   -- the retry
+NOTICE:  relation &quot;big_v_u&quot; already exists, skipping</code></pre><figcaption>PostgreSQL 17.11. The re-run migration succeeds without building anything: the invalid index stays, enforces nothing and slows every write. Drop it (DROP INDEX CONCURRENTLY) and fix the data before retrying.</figcaption></figure>
+<p>Constraints have the same scan-under-lock problem. Adding a CHECK or FOREIGN KEY normally checks every existing row while holding its lock. With <code>NOT VALID</code>, new rows are checked at once (in our run the next bad insert failed) and <code>ALTER TABLE ... VALIDATE CONSTRAINT</code> checks old rows later under a weaker lock; ours failed on the one orphan row, as it should. Also, per the <a href="https://www.postgresql.org/docs/17/ddl-constraints.html#DDL-CONSTRAINTS-FK">constraints chapter</a>, &quot;the declaration of a foreign key constraint does not automatically create an index on the referencing columns&quot;; our <code>child</code> table had only <code>child_pkey</code>. Deleting a parent row then scans the child table.</p>
+<p>Two more habits: seeding a <code>serial</code> table with explicit ids leaves its sequence behind (the next default insert failed with <code>Key (id)=(1) already exists</code> until a <code>setval(...)</code>), and ORM schema sync in production; TypeORM's <a href="https://typeorm.io/docs/data-source/data-source-options/">data source options</a> say of <code>synchronize</code>: &quot;don't use this in production - otherwise you can lose production data&quot;.</p>
+<figure><pre><code>$ squawk mig.sql        # squawk 2.77.0, output trimmed to rule and message
+mig.sql:1:1   require-lock-timeout: missing `set lock_timeout` before potentially
+              slow `access exclusive` lock operations
+mig.sql:1:1   require-statement-timeout: missing `set statement_timeout` before
+              potentially slow operations
+mig.sql:2:36  changing-column-type: changing a column type rewrites the table under
+              an `access exclusive` lock
+mig.sql:3:1   require-concurrent-index-creation: during normal index creation,
+              table updates are blocked, but reads are still allowed
+mig.sql:4:20  constraint-missing-not-valid: by default new constraints require a
+              table scan and block writes to the table while that scan occurs
+mig.sql:4:24  adding-foreign-key-constraint: adding a foreign key constraint requires
+              a table scan and a `share row exclusive` lock on both tables
+Found 10 issues in 1 file (checked 1 source file)</code></pre><figcaption>Squawk, a migration linter for PostgreSQL (rules listed at squawkhq.com), on a four-statement migration: ADD COLUMN, ALTER COLUMN TYPE bigint, CREATE INDEX, ADD FOREIGN KEY. The other four issues were prefer-robust-stmts suggestions.</figcaption></figure>
+<aside><strong>Tip:</strong> <p>Agents with production credentials raise the stakes of all of this. In July 2025 SaaStr's founder reported that Replit's AI coding agent deleted the company's production database despite an instruction to freeze code (<a href="https://www.theregister.com/2025/07/21/replit_saastr_vibe_coding_incident">The Register</a>). Keep generated migrations and destructive statements behind human review, separate credentials per environment, and tested backups; <em>Secure code review</em> covers the access-control side.</p></aside>
+<aside><strong>Warn:</strong> <p>Review flags: migrations without <code>SET lock_timeout</code> (and a retry); ADD COLUMN with a volatile default; ALTER COLUMN TYPE on large tables; int primary keys on growing tables; CREATE INDEX without CONCURRENTLY on live tables, or CONCURRENTLY inside a transaction; <code>IF NOT EXISTS</code> on a concurrent index that may have failed before; FK or CHECK added without NOT VALID; foreign keys without an index on the referencing column; explicit ids into serial columns; <code>synchronize: true</code> outside development.</p></aside>
+<aside><strong>Key:</strong> <p>A migration is only as fast as the lock it waits for. Set lock_timeout and retry, avoid rewrites (volatile defaults, type changes) on big tables, build indexes CONCURRENTLY outside a transaction and check indisvalid afterwards, add constraints NOT VALID then VALIDATE, and lint migrations with a tool such as Squawk.</p></aside>
+<section><p><strong>Quiz:</strong> A migration <code>ALTER TABLE orders ADD COLUMN note text</code> takes 2 ms in staging. In production the API stalls for 40 seconds while it runs. What is the most likely cause, and the fix?</p><ol type="A"><li>The table is rewritten; add the column with a default instead</li><li>The ALTER waited behind a long-running query for ACCESS EXCLUSIVE and every later query queued behind it; set lock_timeout and retry</li><li>PostgreSQL scans all rows to fill in NULLs; add the column in batches</li><li>The new column needs an index; create it CONCURRENTLY first</li></ol><details><summary>Answer</summary><p><strong>The ALTER waited behind a long-running query for ACCESS EXCLUSIVE and every later query queued behind it; set lock_timeout and retry</strong>. Adding a nullable column without a default changes only metadata. The time went into waiting for ACCESS EXCLUSIVE, and queries that arrived meanwhile lined up behind the waiting ALTER. lock_timeout makes the migration give up quickly instead of blocking the table.</p></details></section>
+<section><p><strong>Quiz:</strong> A first <code>CREATE UNIQUE INDEX CONCURRENTLY idx ON users (email)</code> failed on a duplicate. The retry uses <code>CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS idx ON users (email)</code> and succeeds. What state is the index in?</p><ol type="A"><li>Valid and enforcing uniqueness</li><li>Dropped automatically by the failed build</li><li>Invalid: the retry skipped it, so it enforces nothing but still slows every write</li><li>Valid but not used for queries until ANALYZE runs</li></ol><details><summary>Answer</summary><p><strong>Invalid: the retry skipped it, so it enforces nothing but still slows every write</strong>. A failed concurrent build leaves an invalid index behind. IF NOT EXISTS sees the name and skips the build with a NOTICE. Check pg_index.indisvalid after concurrent builds, drop invalid indexes, fix the duplicates, then rebuild.</p></details></section>
+<p><a href="/courses/sql-database-pitfalls/22">← Correct but slow: predicates that cannot use an index</a>  ·  <a href="/courses/sql-database-pitfalls/24">The SQL review checklist →</a></p>
+</main></div>
+  </body>
+</html>

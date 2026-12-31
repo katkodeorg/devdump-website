@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Copies that swallow updates: clones, Copy captures and ..Default (Rust pitfalls the borrow checker does not catch, lesson 18) | DevDump</title>
+    <meta name="description" content="The previous lesson ended with clones that share too much: vec!Rc::new(..); n and a derived Clone that copies a pointer to the same data. This lesson is the opposite failure: a copy that shares nothing, so writes to it are lost when it is dropped. Generated code makes this mistake for a specific…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/rust-logic-pitfalls/18" />
+    <meta property="og:title" content="Copies that swallow updates: clones, Copy captures and ..Default (Rust pitfalls the borrow checker does not catch, lesson 18)" />
+    <meta property="og:description" content="The previous lesson ended with clones that share too much: vec!Rc::new(..); n and a derived Clone that copies a pointer to the same data. This lesson is the opposite failure: a copy that shares nothing, so writes to it are lost when it is dropped. Generated code makes this mistake for a specific…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/rust-logic-pitfalls/18" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/rust-logic-pitfalls.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Copies that swallow updates: clones, Copy captures and ..Default","url":"https://devdump.katkode.com/courses/rust-logic-pitfalls/18","isPartOf":{"@type":"Course","name":"Rust pitfalls the borrow checker does not catch","url":"https://devdump.katkode.com/courses/rust-logic-pitfalls"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/rust-logic-pitfalls.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/rust-logic-pitfalls">Rust pitfalls the borrow checker does not catch</a> · lesson 18 of 24</p><h1>Copies that swallow updates: clones, Copy captures and ..Default</h1>
+<p>The previous lesson ended with clones that share too much: <code>vec![Rc::new(..); n]</code> and a derived <code>Clone</code> that copies a pointer to the same data. This lesson is the opposite failure: a copy that shares <strong>nothing</strong>, so writes to it are lost when it is dropped.</p>
+<p>Generated code makes this mistake for a specific reason. When the borrow checker rejects a mutation (<code>cannot assign to t.done, which is behind a &amp; reference</code>), adding <code>.clone()</code> makes the error go away. The code compiles, and the mutation now goes to a temporary copy.</p>
+<figure><pre><code>#[derive(Debug, Clone)]
+struct Task { name: String, done: bool }
+
+struct Board { tasks: Vec&lt;Task&gt; }
+
+impl Board {
+    fn mark_all_done(&amp;self) {
+        // `for t in &amp;self.tasks { t.done = true }` did not compile,
+        // so the loop iterates over a clone instead.
+        for mut t in self.tasks.clone() {
+            t.done = true;
+        }
+    }
+}
+
+fn main() {
+    let board = Board { tasks: vec![Task { name: &quot;build&quot;.into(), done: false }] };
+    board.mark_all_done();
+    println!(&quot;{:?}&quot;, board.tasks);
+}</code></pre><figcaption>The method takes &amp;self, so it cannot change the board. The clone made the compiler stop saying so.</figcaption></figure>
+<section><p><strong>Predict:</strong> What does <code>main</code> print? Which warnings do rustc and Clippy give for <code>mark_all_done</code>?</p><details><summary>Answer</summary><pre><code>[Task { name: &quot;build&quot;, done: false }]</code></pre>
+<p>Nothing was marked done. rustc's only warning was <code>dead_code</code> for the <code>name</code> field, which this small <code>main</code> never reads. About <code>mark_all_done</code> itself there was <strong>nothing</strong>: not from rustc, not from Clippy's default groups, and not with <code>-W clippy::pedantic -W clippy::nursery</code>. Every line is valid Rust. The loop builds a new <code>Vec&lt;Task&gt;</code>, sets <code>done</code> on each element of that copy, and drops the copy at the end of the loop.</p></details></section>
+<figure><p><strong>Animation: Where the writes go when the loop iterates over a clone</strong></p><ol><li>The board owns the original Vec. mark_all_done only has &amp;self, a shared borrow, so it may not change it.</li><li>self.tasks.clone() allocates a second, independent Vec with copies of every Task.</li><li>Every t.done = true lands on an element of the clone. The original is never touched.</li><li>At the end of the loop the clone is dropped, and the writes go with it. The caller sees done = false.</li><li>The fix changes the signature: &amp;mut self and iter_mut() give the loop mutable references into the original.</li></ol></figure>
+<p><code>Clone</code> produces an independent value; that is its job. The bug is not the clone but the mutation of something that is about to be dropped. The fix is to say what the method really does: <code>fn mark_all_done(&amp;mut self)</code> with <code>for t in self.tasks.iter_mut() { t.done = true; }</code>. If the caller only has a shared reference, that is a design question, not something a clone can answer.</p>
+<p>No lint flags the lost write, so this is a reading check: a <code>.clone()</code>, <code>.cloned()</code>, <code>.to_owned()</code> or <code>.to_vec()</code> followed by mutation of the copy in the same scope, with the copy then dropped or never returned.</p>
+<p>The same shape appears with values that are copied implicitly. Types that implement <code>Copy</code> (integers, <code>bool</code>, <code>char</code>, <code>Option&lt;u32&gt;</code> and other small plain values) are duplicated on every move, without a visible <code>.clone()</code>.</p>
+<figure><pre><code>let mut count = 0u32;
+let mut on_event = move || { count += 1; println!(&quot;handler saw {count}&quot;); };
+on_event();
+on_event();
+println!(&quot;count = {count}&quot;);
+
+struct Stats { hits: Option&lt;u32&gt; }
+let mut s = Stats { hits: Some(1) };
+if let Some(mut h) = s.hits { h += 1; println!(&quot;h = {h}&quot;); }
+println!(&quot;hits = {:?}&quot;, s.hits);
+if let Some(h) = s.hits.as_mut() { *h += 1; }
+println!(&quot;hits with as_mut = {:?}&quot;, s.hits);
+
+handler saw 1
+handler saw 2
+count = 0
+h = 2
+hits = Some(1)
+hits with as_mut = Some(2)</code></pre><figcaption>rustc 1.90.0 printed no warning for either lost update, because each copy is read (by the println!) after it is changed.</figcaption></figure>
+<p>The <a href="https://doc.rust-lang.org/reference/types/closure.html">Reference on closure capture</a> explains the first case: with <code>move</code>, &quot;all captures are by move or, for Copy types, by copy&quot;. The closure owns its own <code>count</code>, which reaches 2, while the outer <code>count</code> stays 0. <code>move</code> is often added to satisfy a <code>'static</code> bound for a thread or a task, and then a counter or a flag that is meant to be shared silently stops being shared. Share it explicitly with an <code>Arc&lt;AtomicU32&gt;</code> (or an <code>Rc&lt;Cell&lt;u32&gt;&gt;</code> on one thread) cloned into the closure, or return the new value.</p>
+<p>In <code>if let Some(mut h) = s.hits</code>, the identifier pattern <code>mut h</code> binds <strong>by value</strong>, so it copies the <code>u32</code> out of the <code>Option</code>. Increment <code>*h</code> through <code>s.hits.as_mut()</code> or <code>if let Some(h) = &amp;mut s.hits</code> instead.</p>
+<p>rustc does warn when the copy is never read again (<code>unused_assignments</code>, &quot;value assigned to h is never read&quot;). The moment the code logs the value, as generated code often does, the warning disappears.</p>
+<figure><pre><code>#[derive(Debug, Default)]
+struct ClientConfig {
+    retries: u32,
+    timeout_ms: u64,
+    verify_tls: bool,   // added in a later commit
+}
+
+fn production() -&gt; ClientConfig {
+    ClientConfig { retries: 3, ..Default::default() } // written before verify_tls existed
+}
+
+ClientConfig { retries: 3, timeout_ms: 0, verify_tls: false }
+
+// The same constructor without ..Default::default():
+error[E0063]: missing field `verify_tls` in initializer of `ClientConfig`</code></pre><figcaption>main prints production(). The only warning was dead_code, because main never reads the fields.</figcaption></figure>
+<p>The last copy is the quietest. In a struct expression, <code>..base</code> is <strong>functional update syntax</strong>: the <a href="https://doc.rust-lang.org/reference/expressions/struct-expr.html#functional-update-syntax">Reference</a> says it &quot;moves or copies the remaining fields from the base expression&quot;. With <code>..Default::default()</code>, every field not named takes the type's default, now and for every field added in the future. A derived <code>Default</code> uses each field type's default: 0 for numbers, <code>false</code>, and the empty string. Here that means a timeout of 0 (which some clients treat as &quot;no timeout&quot;) and TLS verification switched off, without anyone deciding either.</p>
+<p>Without the <code>..</code>, adding the field breaks every constructor with E0063, which is exactly the review prompt you want. For configuration and security-relevant types, list every field, or do not derive <code>Default</code> at all and use a constructor or builder that requires the important ones. serde's <code>#[serde(default)]</code> attribute is the same pattern for deserialized data (lesson 21).</p>
+<aside><strong>Warn:</strong> <p>A wildcard match arm (lesson 8), <code>..Default::default()</code>, and a <code>.clone()</code> added to silence the borrow checker have the same effect: they turn a decision the compiler would have forced on you into one that happens silently. When a diff adds one, ask what decision it skipped.</p></aside>
+<section><p><strong>Quiz:</strong> <code>tasks: Vec&lt;Task&gt;</code> is owned by the function. Which loop actually leaves every task in <code>tasks</code> marked done?</p><ol type="A"><li><code>for mut t in tasks.clone() { t.done = true; }</code></li><li><code>for mut t in tasks.iter().cloned() { t.done = true; }</code></li><li><code>for t in tasks.iter_mut() { t.done = true; }</code></li><li><code>for mut t in tasks.clone().into_iter() { t.done = true; }</code></li></ol><details><summary>Answer</summary><p><strong><code>for t in tasks.iter_mut() { t.done = true; }</code></strong>. iter_mut yields <code>&amp;mut Task</code> pointing into the original vector. The other three iterate over copies: a cloned Vec, cloned elements, or a cloned Vec consumed by into_iter. Each copy is changed and then dropped.</p></details></section>
+<section><p><strong>Quiz:</strong> A struct with <code>#[derive(Default)]</code>, built everywhere with <code>Cfg { retries: 3, ..Default::default() }</code>, gets a new field <code>max_body_bytes: usize</code>. What does the compiler report at those call sites?</p><ol type="A"><li>E0063, missing field max_body_bytes</li><li>A warning that the new field is never initialized</li><li>Nothing: the new field silently becomes 0</li><li>An error, because Default cannot be derived for usize</li></ol><details><summary>Answer</summary><p><strong>Nothing: the new field silently becomes 0</strong>. Functional update syntax fills every unnamed field from the base expression, so the new field takes Default::default(), which is 0 for usize. Only constructors that name every field get E0063 and force a decision.</p></details></section>
+<p><a href="/courses/rust-logic-pitfalls/17">← Interior mutability: RefCell re-entrancy and clones that share</a>  ·  <a href="/courses/rust-logic-pitfalls/19">Concurrency bugs safe Rust allows: check-then-act and lock order →</a></p>
+</main></div>
+  </body>
+</html>

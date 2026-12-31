@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Assignment never copies: names, objects and aliasing (Python pitfalls from the inside: data model, scoping, GIL, asyncio, lesson 1) | DevDump</title>
+    <meta name="description" content="Ask an assistant for a 3x3 game board and you may get board = 0 3 3. It prints as three rows of zeros and it passes a test that only reads the board. The first write shows the problem: setting one cell changes a whole column. Reviewing AI-generated code: the bugs that look right showed the…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/python-internals-pitfalls/1" />
+    <meta property="og:title" content="Assignment never copies: names, objects and aliasing (Python pitfalls from the inside: data model, scoping, GIL, asyncio, lesson 1)" />
+    <meta property="og:description" content="Ask an assistant for a 3x3 game board and you may get board = 0 3 3. It prints as three rows of zeros and it passes a test that only reads the board. The first write shows the problem: setting one cell changes a whole column. Reviewing AI-generated code: the bugs that look right showed the…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/python-internals-pitfalls/1" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/python-internals-pitfalls.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Assignment never copies: names, objects and aliasing","url":"https://devdump.katkode.com/courses/python-internals-pitfalls/1","isPartOf":{"@type":"Course","name":"Python pitfalls from the inside: data model, scoping, GIL, asyncio","url":"https://devdump.katkode.com/courses/python-internals-pitfalls"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/python-internals-pitfalls.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/python-internals-pitfalls">Python pitfalls from the inside: data model, scoping, GIL, asyncio</a> · lesson 1 of 24</p><h1>Assignment never copies: names, objects and aliasing</h1>
+<p>Ask an assistant for a 3x3 game board and you may get <code>board = [[0] * 3] * 3</code>. It prints as three rows of zeros and it passes a test that only reads the board. The first write shows the problem: setting one cell changes a whole column. <em>Reviewing AI-generated code: the bugs that look right</em> showed the symptom; this lesson explains the data-model rule behind it and finds the same rule in other one-liners.</p>
+<p>This course is about bugs like that one: code that reads correctly, survives a quick test, and fails because of a rule in how CPython (the reference Python interpreter, the one you get from python.org) evaluates it. Every example was run on Python 3.15.2 and the output is pasted unchanged. Where behavior changed between versions, the version is named.</p>
+<figure><pre><code># An assistant wrote this to build a 3x3 game board.
+board = [[0] * 3] * 3
+board[0][0] = 1
+print(board)
+print([id(row) == id(board[0]) for row in board])
+
+# Fix: build a new inner list on every iteration.
+board = [[0] * 3 for _ in range(3)]
+board[0][0] = 1
+print(board)
+
+$ python3.15 l01_alias.py
+[[1, 0, 0], [1, 0, 0], [1, 0, 0]]
+[True, True, True]
+[[1, 0, 0], [0, 0, 0], [0, 0, 0]]</code></pre><figcaption>The list of lists bug. id() returns an object's identity; all three rows have the same one.</figcaption></figure>
+<p>The rule behind it comes from the <a href="https://docs.python.org/3/reference/datamodel.html#objects-values-and-types">data model</a>: every value is an <strong>object</strong> with an identity, a type and a value, and a <strong>name</strong> (a variable) is only a reference to an object. Assignment binds a name to an object; it never copies the object.</p>
+<p>Sequence repetition follows the same rule. The <a href="https://docs.python.org/3/library/stdtypes.html#common-sequence-operations">standard types page</a> says that in <code>s * n</code> the items of <code>s</code> &quot;are not copied; they are referenced multiple times&quot;, and uses <code>[[]] * 3</code> as its example. So <code>[[0] * 3] * 3</code> is an outer list holding three references to one inner list.</p>
+<figure><p><strong>Animation: Three slots, one row object</strong></p><ol><li>The outer list has three slots. Each slot is a reference, and all three point at the same inner list object.</li><li>board[0][0] = 1 writes into that one object, so reading through any slot shows the 1.</li><li>The comprehension evaluates [0] * 3 once per iteration, so each slot gets its own list. Only row 0 changes.</li></ol></figure>
+<p>The same sharing hides in other one-liners. <a href="https://docs.python.org/3/library/stdtypes.html#dict.fromkeys"><code>dict.fromkeys(keys, value)</code></a> stores one value object under every key, and the docs warn that &quot;all of the values refer to just a single instance&quot;. A shallow copy (<code>dict(d)</code>, <code>d.copy()</code>, <code>list(xs)</code>, <code>xs[:]</code>) makes a new outer container but keeps references to the same inner objects; only <a href="https://docs.python.org/3/library/copy.html"><code>copy.deepcopy</code></a> copies recursively.</p>
+<figure><pre><code># &quot;Group users by team&quot;: every team starts with an empty list.
+groups = dict.fromkeys([&quot;red&quot;, &quot;blue&quot;], [])
+groups[&quot;red&quot;].append(&quot;ana&quot;)
+print(groups)
+
+groups = {team: [] for team in [&quot;red&quot;, &quot;blue&quot;]}
+groups[&quot;red&quot;].append(&quot;ana&quot;)
+print(groups)
+
+$ python3.15 l01_fromkeys.py
+{'red': ['ana'], 'blue': ['ana']}
+{'red': ['ana'], 'blue': []}</code></pre><figcaption>Every team shares one list until you build one list per key.</figcaption></figure>
+<figure><pre><code>import copy
+config = {&quot;name&quot;: &quot;svc&quot;, &quot;ports&quot;: [80]}
+shallow = dict(config)        # same as config.copy()
+deep = copy.deepcopy(config)
+shallow[&quot;ports&quot;].append(443)
+print(config[&quot;ports&quot;], deep[&quot;ports&quot;])
+print(shallow[&quot;ports&quot;] is config[&quot;ports&quot;], deep[&quot;ports&quot;] is config[&quot;ports&quot;])
+
+$ python3.15 l01_copy.py
+[80, 443] [80]
+True False</code></pre><figcaption>A shallow copy shares the nested list; deepcopy does not.</figcaption></figure>
+<section><p><strong>Predict:</strong> A helper does <code>tags += [new]</code> on a list it received as a parameter, then returns <code>tags</code>. Does the caller's list change?</p><details><summary>Answer</summary><p>Yes. For a list, <code>+=</code> calls <code>__iadd__</code>, which extends the list in place and returns the same object. The <a href="https://docs.python.org/3/reference/simple_stmts.html#augmented-assignment-statements">augmented assignment rules</a> say the operation is performed in place when possible. <code>tags = tags + [new]</code> would build a new list instead. With a tuple the in-place step can still run before the assignment fails, which is why <code>t[1] += [2]</code> raises TypeError <em>and</em> changes the list inside the tuple (the <a href="https://docs.python.org/3/faq/programming.html#why-does-a-tuple-i-item-raise-an-exception-when-the-addition-works">Programming FAQ</a> explains the two steps).</p></details></section>
+<figure><pre><code>def add_tag(tags, new):
+    tags += [new]          # looks like it builds a new list
+    return tags
+
+original = [&quot;a&quot;]
+result = add_tag(original, &quot;b&quot;)
+print(original, result, original is result)
+
+t = (&quot;x&quot;, [1])
+try:
+    t[1] += [2]
+except TypeError as e:
+    print(&quot;TypeError:&quot;, e)
+print(t)
+
+$ python3.15 l01_iadd.py
+['a', 'b'] ['a', 'b'] True
+TypeError: 'tuple' object does not support item assignment
+('x', [1, 2])</code></pre><figcaption>In-place += mutates the caller's list. On a tuple item it mutates, then raises.</figcaption></figure>
+<p>Two more ways to share one object. <code>a = b = []</code> binds both names to the same list; it is not two empty lists. And caches alias across calls: <code>functools.lru_cache</code> hands every caller the <em>same</em> returned object. The <a href="https://docs.python.org/3/library/functools.html#functools.lru_cache">lru_cache docs</a> say it &quot;doesn't make sense to cache ... functions that need to create distinct mutable objects on each call&quot;. If one caller edits a cached dict, every later caller sees the edit. Return an immutable value (a tuple, a frozen dataclass) or copy before mutating.</p>
+<figure><pre><code>from functools import lru_cache
+
+a = b = []
+a.append(1)
+print(&quot;a = b = []:&quot;, b)
+
+@lru_cache
+def default_settings():
+    return {&quot;retries&quot;: 3, &quot;timeout&quot;: 30}
+
+s = default_settings()
+s[&quot;retries&quot;] = 0                    # one caller tweaks &quot;its&quot; copy
+print(&quot;next caller gets:&quot;, default_settings())
+
+$ python3.15 e0_cache.py
+a = b = []: [1]
+next caller gets: {'retries': 0, 'timeout': 30}</code></pre><figcaption>The chained assignment made one list. The cached settings dict was changed by one caller and returned, changed, to the next.</figcaption></figure>
+<aside><strong>Key:</strong> <p>Assignment, argument passing, <code>* n</code> repetition, <code>fromkeys</code> and shallow copies all share objects. When a reviewed change mutates something, ask who else holds a reference to it.</p></aside>
+<aside><strong>Tip:</strong> <p>In review, look for <code>[[...]] * n</code>, <code>[{}] * n</code>, <code>dict.fromkeys(..., [])</code>, <code>.copy()</code> on nested data, and functions that mutate a parameter and also return it (the caller cannot tell whether a copy was made).</p></aside>
+<section><p><strong>Quiz:</strong> <code>grid = [[None] * 4] * 2</code> then <code>grid[1][3] = 'x'</code>. What does <code>grid</code> hold?</p><ol type="A"><li><code>[[None, None, None, 'x'], [None, None, None, 'x']]</code></li><li><code>[[None, None, None, None], [None, None, None, 'x']]</code></li><li>A TypeError, because lists of lists cannot be repeated</li><li><code>[[None, None, None, 'x']]</code></li></ol><details><summary>Answer</summary><p><strong><code>[[None, None, None, 'x'], [None, None, None, 'x']]</code></strong>. The outer <code>* 2</code> copies the reference to the one inner list, so both rows are the same object and the write shows in both. Build rows with a comprehension: <code>[[None] * 4 for _ in range(2)]</code>. The inner <code>[None] * 4</code> is fine because None is immutable.</p></details></section>
+<section><p><strong>Quiz:</strong> Which change makes <code>cfg2 = dict(cfg1); cfg2['hosts'].append('b')</code> leave <code>cfg1</code> alone?</p><ol type="A"><li>Use <code>cfg1.copy()</code> instead of <code>dict(cfg1)</code></li><li>Use <code>cfg2 = cfg1</code></li><li>Use <code>copy.deepcopy(cfg1)</code></li><li>Use <code>dict.fromkeys(cfg1)</code></li></ol><details><summary>Answer</summary><p><strong>Use <code>copy.deepcopy(cfg1)</code></strong>. <code>dict()</code> and <code>.copy()</code> are both shallow: the new dict holds the same list object. <code>deepcopy</code> copies the nested list too. Plain assignment copies nothing, and <code>fromkeys</code> throws the values away.</p></details></section>
+<p>  <a href="/courses/python-internals-pitfalls/2">Defaults are evaluated once: the shared default argument →</a></p>
+</main></div>
+  </body>
+</html>

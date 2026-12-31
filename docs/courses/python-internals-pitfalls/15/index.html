@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Resources: cleanup that never runs and calls that never return (Python pitfalls from the inside: data model, scoping, GIL, asyncio, lesson 15) | DevDump</title>
+    <meta name="description" content="A generated @contextmanager helper acquires a lock, yields, and releases it on the next line. It passes every test, because no test raises inside the with block. In production the first exception leaves the lock held forever. The contextlib docs describe why: &quot;If an unhandled exception occurs in…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/python-internals-pitfalls/15" />
+    <meta property="og:title" content="Resources: cleanup that never runs and calls that never return (Python pitfalls from the inside: data model, scoping, GIL, asyncio, lesson 15)" />
+    <meta property="og:description" content="A generated @contextmanager helper acquires a lock, yields, and releases it on the next line. It passes every test, because no test raises inside the with block. In production the first exception leaves the lock held forever. The contextlib docs describe why: &quot;If an unhandled exception occurs in…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/python-internals-pitfalls/15" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/python-internals-pitfalls.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Resources: cleanup that never runs and calls that never return","url":"https://devdump.katkode.com/courses/python-internals-pitfalls/15","isPartOf":{"@type":"Course","name":"Python pitfalls from the inside: data model, scoping, GIL, asyncio","url":"https://devdump.katkode.com/courses/python-internals-pitfalls"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/python-internals-pitfalls.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/python-internals-pitfalls">Python pitfalls from the inside: data model, scoping, GIL, asyncio</a> · lesson 15 of 24</p><h1>Resources: cleanup that never runs and calls that never return</h1>
+<p>A generated <code>@contextmanager</code> helper acquires a lock, yields, and releases it on the next line. It passes every test, because no test raises inside the <code>with</code> block. In production the first exception leaves the lock held forever.</p>
+<p>The <a href="https://docs.python.org/3/library/contextlib.html#contextlib.contextmanager">contextlib docs</a> describe why: &quot;If an unhandled exception occurs in the block, it is reraised inside the generator at the point where the yield occurred.&quot; Code after the yield runs only on success. Cleanup belongs in <code>try: yield finally: ...</code>. The opposite mistake is catching the exception to log it: the docs say that in that case &quot;the generator must reraise that exception&quot;, or the with statement treats it as handled and continues.</p>
+<figure><pre><code>from contextlib import contextmanager
+
+held = set()
+
+@contextmanager
+def locked(name):
+    held.add(name)
+    yield
+    held.discard(name)          # skipped when the body raises
+
+try:
+    with locked(&quot;report&quot;):
+        raise ValueError(&quot;disk full&quot;)
+except ValueError:
+    pass
+print(&quot;still held:&quot;, held)
+
+@contextmanager
+def locked_fixed(name):
+    held.add(name)
+    try:
+        yield
+    finally:
+        held.discard(name)
+
+held.clear()
+try:
+    with locked_fixed(&quot;report&quot;):
+        raise ValueError(&quot;disk full&quot;)
+except ValueError as e:
+    print(&quot;raised:&quot;, e, &quot;| held:&quot;, held)
+
+@contextmanager
+def logged():
+    try:
+        yield
+    except Exception as e:
+        print(&quot;log:&quot;, e)        # no re-raise: the error is swallowed
+
+with logged():
+    1 / 0
+print(&quot;execution continued after ZeroDivisionError&quot;)
+
+$ python3.15 n4_cm.py
+still held: {'report'}
+raised: disk full | held: set()
+log: division by zero
+execution continued after ZeroDivisionError</code></pre><figcaption>Without finally the lock stays held after the error. The logging helper swallowed a ZeroDivisionError and execution continued.</figcaption></figure>
+<figure><p><strong>Animation: An exception inside a @contextmanager block</strong></p><ol><li>Entering the with block runs the generator up to its yield. The lock is now held.</li><li>The body raises. __exit__ receives the exception, and contextlib re-raises it inside the generator at the yield.</li><li>Nothing in the generator catches it, so it propagates out of the generator. The line after yield never runs: the lock stays held.</li><li>With try/finally around the yield, the same exception runs the finally block first, then continues to the caller. Cleanup always happens and the error is not hidden.</li></ol></figure>
+<p><strong>A lazy result outlives its with block.</strong> <code>return (line for line in f)</code> inside <code>with open(...)</code> returns a generator that has not read anything yet. The return leaves the with block, which closes the file, and the first iteration fails. The same shape breaks with database sessions and HTTP response streams. Either materialize the result inside the block or make the whole function a generator, which keeps the file open until the consumer finishes (or until the generator is closed; for async generators use <code>contextlib.aclosing</code>, which the docs say &quot;supports deterministic cleanup&quot;).</p>
+<p><strong>next() inside a generator.</strong> A bare <code>next(it)</code> on an empty iterator raises StopIteration. Inside a generator, <a href="https://peps.python.org/pep-0479/">PEP 479</a> (enabled everywhere in 3.7) turns that into <code>RuntimeError: generator raised StopIteration</code>. Older code relied on it silently ending the generator. Use <code>next(it, default)</code>.</p>
+<section><p><strong>Predict:</strong> <code>read_lines</code> does <code>with open(path) as f: return (line.strip() for line in f)</code>. What does <code>list(read_lines(&quot;data.txt&quot;))</code> do?</p><details><summary>Answer</summary><p>It raises <code>ValueError: I/O operation on closed file.</code> The generator expression is created inside the with block, but its body runs only when list() iterates it, after the return has closed the file.</p></details></section>
+<figure><pre><code>def read_lines(path):
+    with open(path, encoding=&quot;utf-8&quot;) as f:
+        return (line.strip() for line in f)
+
+try:
+    print(list(read_lines(&quot;data.txt&quot;)))
+except ValueError as e:
+    print(&quot;ValueError:&quot;, e)
+
+def read_lines_list(path):
+    with open(path, encoding=&quot;utf-8&quot;) as f:
+        return [line.strip() for line in f]
+
+def read_lines_gen(path):
+    with open(path, encoding=&quot;utf-8&quot;) as f:
+        for line in f:
+            yield line.strip()
+
+print(read_lines_list(&quot;data.txt&quot;), list(read_lines_gen(&quot;data.txt&quot;)))
+
+def firsts(groups):
+    for g in groups:
+        yield next(iter(g))        # empty group: StopIteration
+
+try:
+    print(list(firsts([[1, 2], [], [3]])))
+except RuntimeError as e:
+    print(&quot;RuntimeError:&quot;, e)
+
+$ python3.15 n4_lazy.py
+ValueError: I/O operation on closed file.
+['alpha', 'beta'] ['alpha', 'beta']
+RuntimeError: generator raised StopIteration</code></pre><figcaption>data.txt holds two lines, alpha and beta. The lazy version fails; the list and generator-function versions both work. An empty group turns next() into a RuntimeError.</figcaption></figure>
+<p><strong>sqlite3: with commits but does not close, and close does not commit.</strong> The <a href="https://docs.python.org/3/library/sqlite3.html#sqlite3-connection-context-manager">sqlite3 docs</a> say &quot;The context manager neither implicitly opens a new transaction on entry nor closes the connection.&quot; In the default (legacy) transaction mode an INSERT implicitly opens a transaction, and <code>close()</code> does not commit it: &quot;Make sure to commit() before closing to avoid losing pending changes.&quot; So <code>con.execute(insert); con.close()</code> loses the row, and <code>with sqlite3.connect(p) as con:</code> commits but leaks the connection. Isolation levels and transactions in general are covered in <em>SQL pitfalls: NULL logic, isolation anomalies, implicit casts and ORM traps</em>.</p>
+<figure><pre><code>import sqlite3, os
+from contextlib import closing
+
+db = &quot;shop.db&quot;
+if os.path.exists(db): os.remove(db)
+with closing(sqlite3.connect(db)) as con:
+    con.execute(&quot;CREATE TABLE orders (id INTEGER)&quot;)
+
+con = sqlite3.connect(db)
+con.execute(&quot;INSERT INTO orders VALUES (1)&quot;)
+con.close()                                   # no commit()
+def count():
+    with closing(sqlite3.connect(db)) as c:
+        return c.execute(&quot;SELECT count(*) FROM orders&quot;).fetchone()[0]
+print(&quot;after close:&quot;, count())
+
+with sqlite3.connect(db) as con2:
+    con2.execute(&quot;INSERT INTO orders VALUES (2)&quot;)
+print(&quot;after with:&quot;, count(), &quot;| con2 still usable:&quot;, con2.execute(&quot;SELECT 1&quot;).fetchone())
+
+with closing(sqlite3.connect(db)) as con3, con3:
+    con3.execute(&quot;INSERT INTO orders VALUES (3)&quot;)
+try:
+    con3.execute(&quot;SELECT 1&quot;)
+except sqlite3.ProgrammingError as e:
+    print(&quot;closing + with:&quot;, count(), &quot;|&quot;, e)
+
+$ python3.15 -X dev - &lt; n4_sqlite.py
+after close: 0
+after with: 1 | con2 still usable: (1,)
+closing + with: 2 | Cannot operate on a closed database.
+&lt;sys&gt;:0: ResourceWarning: unclosed database in &lt;sqlite3.Connection object at 0x100a7a150&gt;</code></pre><figcaption>The uncommitted row vanished, the with block committed but left con2 open (ResourceWarning under -X dev), and closing() plus the connection's own with does both.</figcaption></figure>
+<p><strong>Calls with no timeout wait forever.</strong> <code>subprocess.run</code> has <code>timeout=None</code>; new sockets have no timeout (<a href="https://docs.python.org/3/library/socket.html#socket.getdefaulttimeout">socket docs</a>: &quot;When the socket module is first imported, the default is None&quot;); and the requests docs say &quot;By default, requests do not time out unless a timeout value is set explicitly&quot; (<a href="https://requests.readthedocs.io/en/latest/user/advanced/#timeouts">requests timeouts</a>). A request to make a timeout required was declined (<a href="https://github.com/psf/requests/issues/3070">requests issue 3070</a>), so every call needs one. Those timeouts apply per connect or read, not to the whole call, so a total deadline still needs a monotonic clock (lesson 16).</p>
+<p><strong>subprocess hides failures by default.</strong> The <a href="https://docs.python.org/3/library/subprocess.html">subprocess docs</a> raise CalledProcessError for a non-zero exit only &quot;If check is true&quot;, and check defaults to False. With <code>shell=True</code> and a list on POSIX, &quot;the first item specifies the command string, and any additional items will be treated as additional arguments to the shell itself&quot;. And <code>Popen.wait()</code> &quot;will deadlock when using stdout=PIPE&quot; once the child fills the pipe; use <code>communicate()</code>.</p>
+<figure><pre><code>import subprocess
+
+r = subprocess.run([&quot;ls&quot;, &quot;/nonexistent&quot;], capture_output=True, text=True)
+print(&quot;no exception, returncode&quot;, r.returncode)
+try:
+    subprocess.run([&quot;ls&quot;, &quot;/nonexistent&quot;], capture_output=True, check=True)
+except subprocess.CalledProcessError as e:
+    print(&quot;CalledProcessError: exit&quot;, e.returncode)
+
+r = subprocess.run([&quot;echo&quot;, &quot;hello&quot;, &quot;world&quot;], shell=True, capture_output=True, text=True)
+print(&quot;shell=True with a list:&quot;, repr(r.stdout))
+
+try:
+    subprocess.run([&quot;sleep&quot;, &quot;5&quot;], timeout=1)
+except subprocess.TimeoutExpired as e:
+    print(&quot;TimeoutExpired after&quot;, e.timeout, &quot;s&quot;)
+
+import socket
+print(&quot;socket default timeout:&quot;, socket.getdefaulttimeout())
+
+$ python3.15 n4_subproc.py
+no exception, returncode 1
+CalledProcessError: exit 1
+shell=True with a list: '\n'
+TimeoutExpired after 1 s
+socket default timeout: None</code></pre><figcaption>A failed ls raised nothing without check=True. echo with shell=True received no arguments. timeout= turned a hang into an exception.</figcaption></figure>
+<p><strong>send and recv are partial.</strong> <code>socket.send</code> &quot;Returns the number of bytes sent. Applications are responsible for checking that all data has been sent&quot;, and the <a href="https://docs.python.org/3/howto/sockets.html">socket HOWTO</a> says send and recv &quot;do not necessarily handle all the bytes you hand them&quot;. A generated <code>data = sock.recv(4096); json.loads(data)</code> works on localhost with small messages and fails under load. Use <code>sendall</code>, and on the receiving side loop until a length prefix or delimiter says the message is complete (or use <code>asyncio.StreamReader.readexactly</code>).</p>
+<figure><pre><code>import socket, threading
+
+a, b = socket.socketpair()
+payload = b&quot;x&quot; * 1_000_000
+threading.Thread(target=a.sendall, args=(payload,)).start()
+
+first = b.recv(1_000_000)               # one call, asked for everything
+print(&quot;first recv:&quot;, len(first), &quot;of&quot;, len(payload))
+
+def recv_exactly(sock, n, buf=b&quot;&quot;):
+    buf = bytearray(buf)
+    while len(buf) &lt; n:
+        chunk = sock.recv(n - len(buf))
+        if not chunk:
+            raise ConnectionError(&quot;peer closed early&quot;)
+        buf += chunk
+    return bytes(buf)
+
+print(&quot;loop total:&quot;, len(recv_exactly(b, len(payload), first)))
+
+$ python3.15 n4_socket.py
+first recv: 8192 of 1000000
+loop total: 1000000</code></pre><figcaption>One recv asked for a million bytes and got 8192 in this run; the exact number depends on buffers. Only the loop gets the whole message.</figcaption></figure>
+<p>Three smaller resource rules:</p>
+<ul><li><strong>Atomic file replacement.</strong> Writing the target file in place leaves a truncated file if the process dies mid-write. Write a temporary file in the same directory, flush and fsync it, then <code>os.replace</code> it over the target. The <a href="https://docs.python.org/3/library/os.html#os.replace">os docs</a> say the rename &quot;will be an atomic operation (this is a POSIX requirement)&quot;, while <code>os.rename</code> raises FileExistsError on Windows when the target exists.</li><li><strong>Directory order is arbitrary.</strong> <code>os.listdir</code> returns names &quot;in arbitrary order&quot; and glob &quot;in no particular order&quot;, and glob skips dotfiles unless the pattern starts with a dot. Sort before taking &quot;the first file&quot; or snapshotting a listing.</li><li><strong>logging.basicConfig does nothing once the root logger has handlers</strong> (<a href="https://docs.python.org/3/library/logging.html#logging.basicConfig">logging docs</a>), and any module-level <code>logging.warning()</code> call installs one. Pass <code>force=True</code> (3.8) or configure logging before anything logs.</li></ul>
+<figure><pre><code>import logging
+
+logging.warning(&quot;library import-time message&quot;)     # configures the root logger
+logging.basicConfig(level=logging.DEBUG, format=&quot;%(levelname)s %(message)s&quot;)
+logging.debug(&quot;app debug message&quot;)                  # silently dropped
+print(&quot;root level:&quot;, logging.getLevelName(logging.getLogger().level))
+
+logging.basicConfig(level=logging.DEBUG, format=&quot;%(levelname)s %(message)s&quot;, force=True)
+logging.debug(&quot;after force=True&quot;)
+
+$ python3.15 n4_logging.py
+WARNING:root:library import-time message
+root level: WARNING
+DEBUG after force=True</code></pre><figcaption>The first logging call configured the root logger at WARNING, so basicConfig(level=DEBUG) was ignored and the debug line vanished. force=True replaced the handler.</figcaption></figure>
+<figure><pre><code>import json, os, tempfile
+
+def save_atomic(path, data):
+    d = os.path.dirname(os.path.abspath(path))
+    fd, tmp = tempfile.mkstemp(dir=d, suffix=&quot;.tmp&quot;)   # same filesystem as path
+    try:
+        with os.fdopen(fd, &quot;w&quot;, encoding=&quot;utf-8&quot;) as f:
+            json.dump(data, f)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)       # atomic on POSIX, overwrites on Windows too
+    except BaseException:
+        os.unlink(tmp)
+        raise
+
+save_atomic(&quot;state.json&quot;, {&quot;v&quot;: 1})
+save_atomic(&quot;state.json&quot;, {&quot;v&quot;: 2})
+print(open(&quot;state.json&quot;, encoding=&quot;utf-8&quot;).read())
+
+$ python3.15 n4_atomic.py
+{&quot;v&quot;: 2}</code></pre><figcaption>The write-then-replace pattern: readers see either the old file or the new one, never half of one.</figcaption></figure>
+<aside><strong>Warn:</strong> <p>Path traversal through <code>os.path.join(base, user_input)</code> (an absolute second argument discards the base) and command injection through <code>shell=True</code> are security bugs: see <em>Secure code review</em> and <em>Injection: when data becomes code</em>. This lesson covers only the correctness side of these APIs.</p></aside>
+<aside><strong>Key:</strong> <p>For every resource in a diff ask: what releases it when the body raises, what happens if the other side never answers, and what a partial result looks like. Cleanup goes in <code>finally</code>, every network or subprocess call gets a timeout, and failures must raise.</p></aside>
+<section><p><strong>Quiz:</strong> After <code>with sqlite3.connect(p) as con: con.execute(&quot;INSERT ...&quot;)</code> exits normally, what is true?</p><ol type="A"><li>The insert is committed and the connection is closed</li><li>The insert is committed and the connection is still open</li><li>The insert is rolled back because commit() was not called</li><li>The connection is closed but the insert is not committed</li></ol><details><summary>Answer</summary><p><strong>The insert is committed and the connection is still open</strong>. The connection's context manager commits on success and rolls back on an exception, but it does not close the connection. Use contextlib.closing(sqlite3.connect(p)) for closing.</p></details></section>
+<section><p><strong>Quiz:</strong> Which call can block forever if the other side stops responding?</p><ol type="A"><li><code>subprocess.run(cmd, timeout=5, check=True)</code></li><li><code>requests.get(url, timeout=(3, 10))</code></li><li><code>requests.get(url)</code></li><li><code>sock.settimeout(5); sock.recv(4096)</code></li></ol><details><summary>Answer</summary><p><strong><code>requests.get(url)</code></strong>. requests has no default timeout. The other calls set one: subprocess raises TimeoutExpired, requests raises a timeout error per connect or read, and the socket raises TimeoutError.</p></details></section>
+<p><a href="/courses/python-internals-pitfalls/14">← Exceptions and cleanup: bare except, finally and __exit__</a>  ·  <a href="/courses/python-internals-pitfalls/16">Time: naive datetimes, utcnow, DST arithmetic and clocks →</a></p>
+</main></div>
+  </body>
+</html>

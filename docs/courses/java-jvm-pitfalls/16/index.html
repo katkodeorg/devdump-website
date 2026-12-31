@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Thread pools in production: silent stops, stuck queues, leaked context (Java and JVM pitfalls: equality, memory model, collections, generics, lesson 16) | DevDump</title>
+    <meta name="description" content="A service keeps a configuration cache fresh with a scheduled task that runs every minute. One day the config service times out once. The refresher throws, and from that moment on it never runs again. Nothing is logged, the process looks healthy, and the cache quietly goes stale for weeks. Lesson…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/java-jvm-pitfalls/16" />
+    <meta property="og:title" content="Thread pools in production: silent stops, stuck queues, leaked context (Java and JVM pitfalls: equality, memory model, collections, generics, lesson 16)" />
+    <meta property="og:description" content="A service keeps a configuration cache fresh with a scheduled task that runs every minute. One day the config service times out once. The refresher throws, and from that moment on it never runs again. Nothing is logged, the process looks healthy, and the cache quietly goes stale for weeks. Lesson…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/java-jvm-pitfalls/16" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/java-jvm-pitfalls.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Thread pools in production: silent stops, stuck queues, leaked context","url":"https://devdump.katkode.com/courses/java-jvm-pitfalls/16","isPartOf":{"@type":"Course","name":"Java and JVM pitfalls: equality, memory model, collections, generics","url":"https://devdump.katkode.com/courses/java-jvm-pitfalls"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/java-jvm-pitfalls.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/java-jvm-pitfalls">Java and JVM pitfalls: equality, memory model, collections, generics</a> · lesson 16 of 24</p><h1>Thread pools in production: silent stops, stuck queues, leaked context</h1>
+<p>A service keeps a configuration cache fresh with a scheduled task that runs every minute. One day the config service times out once. The refresher throws, and from that moment on it never runs again. Nothing is logged, the process looks healthy, and the cache quietly goes stale for weeks.</p>
+<p>Lesson 15 showed that <code>submit</code> stores a task's exception in a <code>Future</code>. This lesson follows the same idea into the rest of <code>java.util.concurrent</code>: periodic tasks, pool sizing, <code>CompletableFuture</code> defaults, and per-thread state that outlives a task.</p>
+<figure><pre><code>static final AtomicInteger runs = new AtomicInteger();
+static void refreshCache() {
+    if (runs.incrementAndGet() == 3) throw new IllegalStateException(&quot;config service timed out&quot;);
+}
+
+ScheduledExecutorService ses = Executors.newSingleThreadScheduledExecutor();
+ScheduledFuture&lt;?&gt; f = ses.scheduleAtFixedRate(() -&gt; refreshCache(), 0, 50, TimeUnit.MILLISECONDS);
+Thread.sleep(1000);                       // room for 20 runs
+System.out.println(&quot;runs=&quot; + runs.get() + &quot; done=&quot; + f.isDone());
+try { f.get(); } catch (ExecutionException e) { System.out.println(&quot;get(): &quot; + e.getCause()); }
+
+// output (OpenJDK 27):
+// runs=3 done=true
+// get(): java.lang.IllegalStateException: config service timed out</code></pre><figcaption>Twenty runs were due; three happened. The only trace of the failure is inside a future that, in real code, nobody calls get() on.</figcaption></figure>
+<p>This is documented. The <a href="https://docs.oracle.com/en/java/javase/27/docs/api/java.base/java/util/concurrent/ScheduledExecutorService.html">ScheduledExecutorService Javadoc</a> lists the ways a periodic task ends, and one is: &quot;An execution of the task throws an exception. In this case calling get on the returned future will throw ExecutionException, holding the exception as its cause.&quot; It adds: &quot;Subsequent executions are suppressed.&quot; The fix is a <code>try/catch</code> around the whole body that logs and continues (<a href="https://wiki.sei.cmu.edu/confluence/display/java/TPS03-J.+Ensure+that+tasks+executing+in+a+thread+pool+do+not+fail+silently">CERT TPS03-J</a>).</p>
+<p>The older <code>java.util.Timer</code> fails differently: an uncaught exception kills its single thread, and the <a href="https://docs.oracle.com/en/java/javase/27/docs/api/java.base/java/util/Timer.html">Timer Javadoc</a> says that after the thread terminates unexpectedly &quot;any further attempt to schedule a task on the timer will result in an IllegalStateException&quot;.</p>
+<figure><pre><code>Timer timer = new Timer();
+timer.schedule(new TimerTask() {
+    public void run() { throw new IllegalStateException(&quot;task bug&quot;); }
+}, 0);
+Thread.sleep(200);
+try { timer.schedule(new TimerTask() { public void run() {} }, 0); }
+catch (IllegalStateException e) { System.out.println(&quot;next schedule: &quot; + e); }
+
+// output (OpenJDK 27):
+// Exception in thread &quot;Timer-0&quot; java.lang.IllegalStateException: task bug
+//     at Refresh$1.run(Refresh.java:19)
+// next schedule: java.lang.IllegalStateException: Timer already cancelled.</code></pre></figure>
+<p>Pool sizing is the second trap. <code>new ThreadPoolExecutor(core, max, keepAlive, unit, queue)</code> looks like &quot;start with core threads and grow to max under load&quot;. The real rule for a new task, from the <a href="https://docs.oracle.com/en/java/javase/27/docs/api/java.base/java/util/concurrent/ThreadPoolExecutor.html">ThreadPoolExecutor Javadoc</a>, is: if fewer than <code>corePoolSize</code> threads run, start a thread; otherwise <em>queue</em> the task; only if the queue refuses it, start a thread up to <code>maximumPoolSize</code>; otherwise reject it.</p>
+<p>With an unbounded queue the queue never refuses. The Javadoc says it plainly: &quot;Thus, no more than corePoolSize threads will ever be created. (And the value of the maximumPoolSize therefore doesn't have any effect.)&quot; <code>Executors.newFixedThreadPool</code> uses such a queue, so under overload the backlog grows until memory runs out; <code>newCachedThreadPool</code> has the opposite problem, no limit on threads.</p>
+<figure><p><strong>Animation: What ThreadPoolExecutor does with a new task</strong></p><ol><li>The first tasks each start a core thread, until corePoolSize threads exist.</li><li>After that, a new task goes to the queue, even if maximumPoolSize is much larger. The pool only grows when the queue says no.</li><li>A LinkedBlockingQueue without a capacity always accepts, so the lower branch is unreachable: the pool stays at core size and the queue grows without bound.</li><li>With a bounded queue, a full queue sends tasks to the lower branch: extra threads up to the maximum, then the rejection handler. Overload becomes visible instead of growing memory.</li></ol></figure>
+<figure><pre><code>for (BlockingQueue&lt;Runnable&gt; q : List.&lt;BlockingQueue&lt;Runnable&gt;&gt;of(
+        new LinkedBlockingQueue&lt;&gt;(), new ArrayBlockingQueue&lt;&gt;(10))) {
+    ThreadPoolExecutor pool = new ThreadPoolExecutor(2, 50, 60, TimeUnit.SECONDS, q);
+    int rejected = 0;
+    for (int i = 0; i &lt; 100; i++) {                       // 100 tasks of 200 ms each
+        try { pool.execute(() -&gt; sleep(200)); }
+        catch (RejectedExecutionException e) { rejected++; }
+    }
+    System.out.printf(&quot;%s: threads=%d queued=%d rejected=%d%n&quot;,
+        q.getClass().getSimpleName(), pool.getPoolSize(), q.size(), rejected);
+    pool.shutdownNow();
+}
+
+// output (OpenJDK 27):
+// LinkedBlockingQueue: threads=2 queued=98 rejected=0
+// ArrayBlockingQueue: threads=50 queued=10 rejected=40</code></pre><figcaption>The same core and maximum sizes give 2 threads with one queue and 50 with the other. Neither is right by default; the choice of queue is the sizing decision.</figcaption></figure>
+<section><p><strong>Quiz:</strong> A generated service creates <code>new ThreadPoolExecutor(4, 64, 30, SECONDS, new LinkedBlockingQueue&lt;&gt;())</code> &quot;so it can scale to 64 threads&quot;. Traffic spikes to ten times normal. How many threads run the tasks?</p><ol type="A"><li>64, because the pool grows to its maximum under load</li><li>Somewhere between 4 and 64, depending on how long tasks take</li><li>It throws RejectedExecutionException once 64 tasks are queued</li><li>4: the unbounded queue accepts every task, so the pool never grows past core size</li></ol><details><summary>Answer</summary><p><strong>4: the unbounded queue accepts every task, so the pool never grows past core size</strong>. Extra threads are only created when the queue rejects a task, and an unbounded <code>LinkedBlockingQueue</code> never does. The Javadoc states that no more than <code>corePoolSize</code> threads will ever be created. The spike becomes a growing queue and growing latency. Use a bounded queue and a deliberate rejection policy.</p></details></section>
+<p><code>CompletableFuture</code> has its own defaults. The <a href="https://docs.oracle.com/en/java/javase/27/docs/api/java.base/java/util/concurrent/CompletableFuture.html">CompletableFuture Javadoc</a> says &quot;All async methods without an explicit Executor argument ... are performed using the ForkJoinPool.commonPool()&quot;. That pool is shared by the whole JVM, including parallel streams, and is sized from the CPU count: on our run limited to 2 processors its parallelism was 1. (Up to JDK 24 the Javadoc made an exception: with a parallelism below 2, each async task got a new thread instead.) The <a href="https://docs.oracle.com/en/java/javase/27/docs/api/java.base/java/util/concurrent/ForkJoinPool.html">ForkJoinPool Javadoc</a> warns that its compensation for blocked threads is not guaranteed &quot;in the face of blocked I/O or other unmanaged synchronization&quot;. So <code>supplyAsync(() -&gt; httpCall())</code> without an executor lets a few slow calls stall every other user of the pool.</p>
+<p>Two more surprises sit in the same class:</p>
+<ul><li>Dependent stages see a wrapper. The <a href="https://docs.oracle.com/en/java/javase/27/docs/api/java.base/java/util/concurrent/CompletionStage.html">CompletionStage Javadoc</a> says that when a stage fails, dependent stages &quot;complete exceptionally as well, with a CompletionException holding the exception as its cause&quot;. An <code>instanceof</code> check in <code>exceptionally</code> on the original type then fails.</li><li><code>cancel(true)</code> does not stop the work: for <code>mayInterruptIfRunning</code> the Javadoc says &quot;this value has no effect in this implementation because interrupts are not used to control processing.&quot;</li></ul>
+<figure><pre><code>String name = CompletableFuture.supplyAsync(() -&gt; load(7))       // throws NotFoundException
+    .thenApply(String::toUpperCase)
+    .exceptionally(ex -&gt; ex instanceof NotFoundException ? &quot;guest&quot; : &quot;ERROR &quot; + ex)
+    .join();
+System.out.println(name);
+// fixed: Throwable cause = ex instanceof CompletionException ce ? ce.getCause() : ex;
+
+CompletableFuture&lt;Void&gt; slow = CompletableFuture.runAsync(() -&gt; {
+    started.countDown();
+    try { Thread.sleep(300); System.out.println(&quot;slow task finished anyway&quot;); }
+    catch (InterruptedException e) { System.out.println(&quot;slow task interrupted&quot;); }
+});
+started.await();
+System.out.println(&quot;cancel(true) returned &quot; + slow.cancel(true));
+
+// output (OpenJDK 27):
+// ERROR java.util.concurrent.CompletionException: Cf$NotFoundException: user 7
+// cancel(true) returned true
+// slow task finished anyway</code></pre><figcaption>The fallback never triggers because ex is a CompletionException; with the unwrapping line it returned guest. cancel reports success while the task runs to the end.</figcaption></figure>
+<p>The last trap is per-thread state. A <strong>ThreadLocal</strong> gives each thread its own copy of a variable, and web code uses it for &quot;the current user&quot; or a request id (SLF4J's MDC works the same way). Pool threads live much longer than one task. <a href="https://openjdk.org/jeps/506">JEP 506</a>, which made <strong>scoped values</strong> final in JDK 25, states the risk directly: &quot;if a thread pool is used, the value of a thread-local variable set in one task could, if not properly cleared, accidentally leak into an unrelated task, potentially leading to dangerous security vulnerabilities.&quot;</p>
+<p>The fix is <code>try { CURRENT.set(u); ... } finally { CURRENT.remove(); }</code>. On JDK 25 and later, <code>ScopedValue.where(KEY, value).run(task)</code> binds a value only for the duration of the call. Also shut executors down; since JDK 19 <code>ExecutorService</code> is <code>AutoCloseable</code>, and <a href="https://docs.oracle.com/en/java/javase/27/docs/api/java.base/java/util/concurrent/ExecutorService.html#close%28%29">close()</a> &quot;waits until all tasks have completed execution and the executor has terminated&quot;.</p>
+<figure><pre><code>static final ThreadLocal&lt;String&gt; CURRENT_USER = new ThreadLocal&lt;&gt;();
+
+static void handle(String user, ExecutorService pool) throws Exception {
+    pool.submit(() -&gt; {
+        if (user != null) CURRENT_USER.set(user);       // set for authenticated requests only
+        System.out.println(&quot;request by &quot; + user + &quot; sees CURRENT_USER=&quot; + CURRENT_USER.get());
+    }).get();                                           // no CURRENT_USER.remove()
+}
+try (ExecutorService pool = Executors.newFixedThreadPool(1)) {
+    handle(&quot;alice&quot;, pool);
+    handle(null, pool);                                 // anonymous request, same pooled thread
+}
+ScopedValue&lt;String&gt; USER = ScopedValue.newInstance();
+ScopedValue.where(USER, &quot;alice&quot;).run(() -&gt; System.out.println(&quot;inside: &quot; + USER.get()));
+System.out.println(&quot;outside: bound=&quot; + USER.isBound());
+
+// output (OpenJDK 27):
+// request by alice sees CURRENT_USER=alice
+// request by null sees CURRENT_USER=alice
+// inside: alice
+// outside: bound=false</code></pre><figcaption>The anonymous request runs as alice. A scoped value is unbound again as soon as run() returns.</figcaption></figure>
+<aside><strong>Warn:</strong> <p>For every <code>scheduleAtFixedRate</code>, <code>scheduleWithFixedDelay</code> or <code>TimerTask</code>, check that the body catches and logs everything. For every <code>ThreadPoolExecutor</code>, read the queue: unbounded means max is ignored. For every <code>supplyAsync</code>/<code>runAsync</code> without an executor, ask whether it blocks. Check <code>exceptionally</code> for <code>instanceof</code> without unwrapping, <code>ThreadLocal.set</code> or <code>MDC.put</code> without <code>remove</code> in <code>finally</code>, and executors never shut down. Error Prone: <code>FutureReturnValueIgnored</code>.</p></aside>
+<aside><strong>Key:</strong> <p>Every task needs an owner for its failure, every pool needs a bounded queue and a rejection policy chosen on purpose, blocking work needs its own executor (virtual threads for I/O), and per-thread state must be cleared in <code>finally</code> or replaced with a <code>ScopedValue</code>.</p></aside>
+<p><a href="/courses/java-jvm-pitfalls/15">← Executors, futures and virtual threads: where failures go</a>  ·  <a href="/courses/java-jvm-pitfalls/17">Exceptions and resources: finally, suppression and interrupts →</a></p>
+</main></div>
+  </body>
+</html>

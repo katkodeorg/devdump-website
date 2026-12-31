@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Panics across threads: mutex poisoning and half-done updates (Rust pitfalls the borrow checker does not catch, lesson 7) | DevDump</title>
+    <meta name="description" content="A Mutex&lt;T lets only one thread at a time reach the data inside: lock() returns a guard, and dropping the guard unlocks. Unwinding releases locks, which sounds like good news: a panicking thread cannot leave a mutex locked forever. But think about when it releases it. If the panic happens halfway…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/rust-logic-pitfalls/7" />
+    <meta property="og:title" content="Panics across threads: mutex poisoning and half-done updates (Rust pitfalls the borrow checker does not catch, lesson 7)" />
+    <meta property="og:description" content="A Mutex&lt;T lets only one thread at a time reach the data inside: lock() returns a guard, and dropping the guard unlocks. Unwinding releases locks, which sounds like good news: a panicking thread cannot leave a mutex locked forever. But think about when it releases it. If the panic happens halfway…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/rust-logic-pitfalls/7" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/rust-logic-pitfalls.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Panics across threads: mutex poisoning and half-done updates","url":"https://devdump.katkode.com/courses/rust-logic-pitfalls/7","isPartOf":{"@type":"Course","name":"Rust pitfalls the borrow checker does not catch","url":"https://devdump.katkode.com/courses/rust-logic-pitfalls"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/rust-logic-pitfalls.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/rust-logic-pitfalls">Rust pitfalls the borrow checker does not catch</a> · lesson 7 of 24</p><h1>Panics across threads: mutex poisoning and half-done updates</h1>
+<p>A <code>Mutex&lt;T&gt;</code> lets only one thread at a time reach the data inside: <code>lock()</code> returns a <em>guard</em>, and dropping the guard unlocks. Unwinding releases locks, which sounds like good news: a panicking thread cannot leave a mutex locked forever. But think about <em>when</em> it releases it. If the panic happens halfway through an update, the next thread to lock the mutex sees data in a state no correct code path would ever produce.</p>
+<p>The standard library's answer is <strong>poisoning</strong>. The <a href="https://doc.rust-lang.org/std/sync/struct.Mutex.html#poisoning">Mutex docs</a> say a mutex becomes poisoned when the thread holding it panics, and from then on <code>lock()</code> returns an <code>Err(PoisonError)</code> because the data &quot;is likely tainted (some invariant is not being upheld)&quot;. An <strong>invariant</strong> is a property the code promises always holds between operations, such as &quot;the balances add up to the same total&quot;.</p>
+<figure><pre><code>fn transfer(accts: &amp;Mutex&lt;Vec&lt;i64&gt;&gt;, from: usize, to: usize, amount: &amp;str) {
+    let mut g = accts.lock().unwrap();
+    g[from] -= 50;                                // debit first
+    let amount: i64 = amount.parse().unwrap();    // panics on bad input
+    g[to] += amount;                              // credit never happens
+}
+
+fn main() {
+    let accts = Arc::new(Mutex::new(vec![100i64, 0]));
+    let a = Arc::clone(&amp;accts);
+    let h = thread::spawn(move || transfer(&amp;a, 0, 1, &quot;fifty&quot;));
+    println!(&quot;worker join is_err: {}&quot;, h.join().is_err());
+    match accts.lock() {
+        Ok(g) =&gt; println!(&quot;ok: {:?}&quot;, *g),
+        Err(p) =&gt; println!(&quot;poisoned, data inside: {:?}&quot;, *p.into_inner()),
+    }
+    let a2 = Arc::clone(&amp;accts);
+    let h2 = thread::spawn(move || transfer(&amp;a2, 0, 1, &quot;10&quot;));
+    println!(&quot;second worker join is_err: {}&quot;, h2.join().is_err());
+    println!(&quot;main still running&quot;);
+}</code></pre><figcaption>Two bugs an assistant combines easily: a hard-coded debit and parsing after the first write. Imports omitted.</figcaption></figure>
+<section><p><strong>Predict:</strong> The first worker panics on &quot;fifty&quot;. What does main print about the data, and what happens to the second, valid transfer?</p><details><summary>Answer</summary><pre><code>worker join is_err: true
+poisoned, data inside: [50, 0]
+second worker join is_err: true
+main still running</code></pre>
+<p>The total went from 100 to 50: the debit happened, the credit did not. The mutex is poisoned, so the second worker's <code>accts.lock().unwrap()</code> panics with <code>called Result::unwrap() on an Err value: PoisonError { .. }</code>. One bad request now fails every later transfer, and the process keeps running with exit status 0.</p></details></section>
+<figure><p><strong>Animation: A panic while holding the lock</strong></p><ol><li>Worker 1 locks and debits account 0. The data is now mid-update: 50 and 0.</li><li>parse() fails and unwrap panics. Unwinding drops the guard, which unlocks the mutex and, because the thread is panicking, marks it poisoned.</li><li>Worker 2 locks a valid transfer. lock() returns Err(PoisonError) and unwrap turns it into a second panic.</li><li>main chooses to look inside with into_inner() and sees the broken invariant. Whether to repair, reset or stop is a decision only the program can make.</li></ol></figure>
+<p>What should the code do instead? Three changes, in order of importance:</p>
+<ol><li><strong>Validate before mutating.</strong> Parse <code>amount</code> before taking the lock, so the only code inside the critical section cannot fail. This is the same &quot;update bookkeeping before the operation that can panic&quot; rule that <em>Secure code review</em> applies to unsafe code.</li><li><strong>Decide what poisoning means.</strong> <code>lock().unwrap()</code> says &quot;a poisoned lock is a bug, crash this thread too&quot;. That is a reasonable default. If the data can be checked or rebuilt, match on the error, repair the state through <code>into_inner()</code> on the <code>PoisonError</code>, then call <a href="https://doc.rust-lang.org/std/sync/struct.Mutex.html">Mutex::clear_poison</a>, stable since Rust 1.77.</li><li><strong>Join your threads.</strong> <code>join()</code> returning <code>Err</code> is the only signal that a worker died.</li></ol>
+<p>Not every mutex poisons. <code>tokio::sync::Mutex</code> and the parking_lot crate's mutex do not, so with them a panic mid-update leaves the half-done data silently available. Under those types, rule 1 is the only protection.</p>
+<aside><strong>Warn:</strong> <p>Misconception: &quot;unwinding cleans up, so a panic is safe&quot;. Unwinding frees memory and releases locks. It does not undo writes. Any panic between two related writes inside a critical section leaves the shared state inconsistent for whoever locks next.</p></aside>
+<section><p><strong>Quiz:</strong> Which change best prevents the [50, 0] state in <code>transfer</code>?</p><ol type="A"><li>Replace <code>lock().unwrap()</code> with <code>lock().unwrap_or_else(|e| e.into_inner())</code></li><li>Switch to <code>parking_lot::Mutex</code>, which does not poison</li><li>Parse <code>amount</code> before locking, then do both writes inside the lock</li><li>Build with <code>panic = &quot;abort&quot;</code> so the update never becomes visible</li></ol><details><summary>Answer</summary><p><strong>Parse <code>amount</code> before locking, then do both writes inside the lock</strong>. With parsing moved out, nothing inside the critical section can panic, so both writes always happen together. Ignoring poison or using a non-poisoning mutex hides the broken state instead of preventing it. Abort does stop the process, but it also kills every other request and still loses the debit.</p></details></section>
+<section><p><strong>Quiz:</strong> In the run above, why did the second, valid transfer fail?</p><ol type="A"><li>The first worker still held the lock because unwinding does not drop guards</li><li>Arc::clone failed because the first thread panicked while holding a clone</li><li>The vector had been deallocated by the first thread's unwinding</li><li>The mutex was poisoned, and the second worker called unwrap() on the Err that lock() returned</li></ol><details><summary>Answer</summary><p><strong>The mutex was poisoned, and the second worker called unwrap() on the Err that lock() returned</strong>. Unwinding did drop the guard, so the lock was free. But a mutex released by a panicking thread is poisoned, lock() returns Err(PoisonError), and unwrap() on that Err panics. The Arc and the vector are still alive; main read [50, 0] from them afterwards.</p></details></section>
+<p><a href="/courses/rust-logic-pitfalls/6">← Hidden panics: unwrap, indexing and API preconditions</a>  ·  <a href="/courses/rust-logic-pitfalls/8">Patterns that match more than you think →</a></p>
+</main></div>
+  </body>
+</html>

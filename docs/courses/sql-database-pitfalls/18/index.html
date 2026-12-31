@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Queues, write skew and deadlocks: concurrency beyond lost updates (SQL pitfalls: NULL logic, isolation anomalies, casts and ORM traps, lesson 18) | DevDump</title>
+    <meta name="description" content="Lessons 16 and 17 fixed races on one row: compute in the UPDATE, lock it, or let a constraint decide. Three common patterns in generated backends race across several rows, and those fixes do not cover them: claiming jobs from a queue table, checking a rule that spans rows, and updating rows in…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/sql-database-pitfalls/18" />
+    <meta property="og:title" content="Queues, write skew and deadlocks: concurrency beyond lost updates (SQL pitfalls: NULL logic, isolation anomalies, casts and ORM traps, lesson 18)" />
+    <meta property="og:description" content="Lessons 16 and 17 fixed races on one row: compute in the UPDATE, lock it, or let a constraint decide. Three common patterns in generated backends race across several rows, and those fixes do not cover them: claiming jobs from a queue table, checking a rule that spans rows, and updating rows in…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/sql-database-pitfalls/18" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/sql-database-pitfalls.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Queues, write skew and deadlocks: concurrency beyond lost updates","url":"https://devdump.katkode.com/courses/sql-database-pitfalls/18","isPartOf":{"@type":"Course","name":"SQL pitfalls: NULL logic, isolation anomalies, casts and ORM traps","url":"https://devdump.katkode.com/courses/sql-database-pitfalls"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/sql-database-pitfalls.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/sql-database-pitfalls">SQL pitfalls: NULL logic, isolation anomalies, casts and ORM traps</a> · lesson 18 of 24</p><h1>Queues, write skew and deadlocks: concurrency beyond lost updates</h1>
+<p>Lessons 16 and 17 fixed races on <em>one</em> row: compute in the UPDATE, lock it, or let a constraint decide. Three common patterns in generated backends race across <em>several</em> rows, and those fixes do not cover them: claiming jobs from a queue table, checking a rule that spans rows, and updating rows in whatever order the request lists them.</p>
+<p>First, a job queue. Two workers run the code an assistant usually writes: select the oldest queued job, then mark it running. The harness is lesson 16's: two psql sessions 0.1 seconds apart, PostgreSQL 17.11, Read Committed.</p>
+<figure><pre><code>-- worker script (each worker runs this; :id is set by \gset)
+BEGIN;
+SELECT id FROM jobs WHERE status = 'queued' ORDER BY id LIMIT 1 \gset
+SELECT pg_sleep(0.5) \g /dev/null              -- stands in for setup work
+UPDATE jobs SET status = 'running', worker = :'who' WHERE id = :id;
+COMMIT;
+
+-- output with jobs 1, 2, 3 queued:
+A claimed job 1
+B claimed job 1
+ id | status  | worker
+----+---------+--------
+  1 | running | B
+  2 | queued  |
+  3 | queued  |</code></pre><figcaption>Both workers ran job 1. B's UPDATE waited for A's row lock, then overwrote A's claim. Jobs 2 and 3 sat idle.</figcaption></figure>
+<p>The single-statement rewrite looks atomic but is not. <code>UPDATE jobs SET status = 'running' WHERE id = (SELECT id FROM jobs WHERE status = 'queued' ORDER BY id LIMIT 1) RETURNING id</code> also handed job 1 to both workers in our run. Lesson 16's rule explains it: after waiting for A's lock, B's UPDATE re-checks its <em>own</em> WHERE clause against the new row version, but the subquery's answer (id 1) was computed from the snapshot taken before the wait and is not recomputed. Adding <code>AND status = 'queued'</code> to the outer WHERE stopped the double claim, but then B updated 0 rows and went idle while jobs 2 and 3 were waiting.</p>
+<p>The documented answer is a locking read that skips rows another transaction holds. <a href="https://www.postgresql.org/docs/17/sql-select.html#SQL-FOR-UPDATE-SHARE">SELECT's locking clause</a> says: &quot;With SKIP LOCKED, any selected rows that cannot be immediately locked are skipped. Skipping locked rows provides an inconsistent view of the data, so this is not suitable for general purpose work, but can be used to avoid lock contention with multiple consumers accessing a queue-like table.&quot;</p>
+<figure><pre><code>BEGIN;
+UPDATE jobs SET status = 'running', worker = :'who'
+ WHERE id = (SELECT id FROM jobs WHERE status = 'queued'
+             ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED)
+ RETURNING :'who' AS who, id;
+SELECT pg_sleep(0.5) \g /dev/null
+COMMIT;
+
+-- output, same two-worker harness:
+ who | id
+-----+----
+ A   |  1
+ who | id
+-----+----
+ B   |  2</code></pre><figcaption>PostgreSQL 17.11. B skipped the row A had locked and claimed job 2 without waiting. Django spells it select_for_update(skip_locked=True), SQLAlchemy with_for_update(skip_locked=True).</figcaption></figure>
+<figure><p><strong>Animation: Two workers, one queue</strong></p><ol><li>Naive claim: both workers read 'oldest queued job' before either writes. Both see job 1.</li><li>A marks job 1 running and commits. B's UPDATE waited for A's row lock, then wrote job 1 again. The job runs twice.</li><li>FOR UPDATE SKIP LOCKED: A locks job 1 as it selects it. B's select skips the locked row and locks job 2 instead.</li><li>Each worker updates the row it locked. No waiting, no double claim; the inconsistent view is the point.</li></ol></figure>
+<p>The second pattern is <strong>write skew</strong>: two transactions read an overlapping set of rows, each checks a rule, and each writes a <em>different</em> row, so together they break the rule. The textbook case: at least one doctor must stay on call. Alice and Bob are both on call; each checks &quot;at least 2 on call&quot; and then takes only themself off.</p>
+<p>No row is written twice, so there is no row lock conflict and nothing for lesson 16's fixes to catch. The <a href="https://github.com/ept/hermitage">Hermitage</a> test suite lists this anomaly (G2-item, &quot;write skew on disjoint read&quot;) as prevented in PostgreSQL only by Serializable, not by Repeatable Read, which is snapshot isolation. <em>MVCC and transaction isolation levels</em> (lessons 4 and 6) explains why; here is what it looks like.</p>
+<figure><pre><code>-- each doctor: count on-call doctors, sleep 0.5 s, go off call if the count was &gt;= 2
+-- READ COMMITTED
+alice saw 2 on call
+bob saw 2 on call
+alice=false bob=false
+-- REPEATABLE READ
+alice saw 2 on call
+bob saw 2 on call
+alice=false bob=false
+-- SERIALIZABLE
+alice saw 2 on call
+ERROR:  could not serialize access due to read/write dependencies among transactions
+DETAIL:  Reason code: Canceled on identification as a pivot, during write.
+HINT:  The transaction might succeed if retried.
+bob saw 2 on call
+alice=false bob=true</code></pre><figcaption>PostgreSQL 17.11, two-session harness. Under Read Committed and Repeatable Read nobody is on call. Serializable aborted Bob's transaction with SQLSTATE 40001 (Alice had already committed); a retry would see one doctor and stay on call.</figcaption></figure>
+<p>Fixes for write skew: run the transaction at Serializable and retry on 40001; or <em>materialize</em> the conflict by locking one shared row that every such transaction must touch (<code>SELECT ... FROM wards WHERE id = :ward FOR UPDATE</code>); or express the rule as a constraint, such as an exclusion constraint for overlapping bookings. Overbooking, &quot;at least one admin&quot; and transfers checked against a total across accounts all have this shape.</p>
+<p>The third pattern is a <strong>deadlock</strong>: transaction A holds a lock B needs while B holds a lock A needs. PostgreSQL detects the cycle and aborts one of them with SQLSTATE 40P01. The <a href="https://www.postgresql.org/docs/17/explicit-locking.html#LOCKING-DEADLOCKS">explicit locking chapter</a> says: &quot;The best defense against deadlocks is generally to avoid them by being certain that all applications using a database acquire locks on multiple objects in a consistent order.&quot;</p>
+<figure><pre><code>-- transfer A: account 1 to 2; transfer B: account 2 to 1; each updates the
+-- source row, sleeps 0.5 s, then updates the destination row
+ERROR:  deadlock detected
+DETAIL:  Process 47992 waits for ShareLock on transaction 821; blocked by process 47995.
+Process 47995 waits for ShareLock on transaction 820; blocked by process 47992.
+ id | bal
+----+-----
+  1 | 110          -- only B's transfer survived
+  2 |  90
+
+-- fixed: lock both rows in id order first, then update
+SELECT id FROM acct WHERE id IN (:a, :b) ORDER BY id FOR UPDATE;
+ id | bal
+----+-----
+  1 | 100          -- both transfers committed
+  2 | 100</code></pre><figcaption>PostgreSQL 17.11. The aborted transfer's client got an error it must retry. Locking in key order made B wait for A instead of deadlocking.</figcaption></figure>
+<p>SQLite has a fast-failing version of the same upgrade problem. A transaction started with plain <code>BEGIN</code> is <em>deferred</em>: per <a href="https://www.sqlite.org/lang_transaction.html">SQLite's transaction docs</a>, after a SELECT, &quot;Subsequent write statements will upgrade the transaction to a write transaction if possible, or return SQLITE_BUSY&quot;, and if another connection &quot;has already modified the database&quot; the write fails. Waiting cannot help, because the reader's snapshot is already stale, so the error (SQLITE_BUSY_SNAPSHOT in WAL mode) comes back at once even with a busy timeout. Starting write transactions with <code>BEGIN IMMEDIATE</code> takes the write lock up front.</p>
+<figure><pre><code>a = sqlite3.connect(p, timeout=5, isolation_level=None)
+b = sqlite3.connect(p, timeout=5, isolation_level=None)
+a.execute(&quot;BEGIN&quot;)                                        # deferred
+bal = a.execute(&quot;SELECT bal FROM acct WHERE id=1&quot;).fetchone()[0]
+b.execute(&quot;UPDATE acct SET bal = bal + 1 WHERE id=1&quot;)     # B writes and commits
+a.execute(&quot;UPDATE acct SET bal = ? WHERE id=1&quot;, (bal - 10,))
+
+# output (Python 3.15.2, SQLite 3.54.1, WAL mode):
+A failed after 0.000s: database is locked (code SQLITE_BUSY_SNAPSHOT)
+# after ROLLBACK, the same steps with BEGIN IMMEDIATE:
+after IMMEDIATE: 91</code></pre><figcaption>A 5-second timeout did not help: A failed instantly. With BEGIN IMMEDIATE, A read 101 and wrote 91, and B's increment was kept.</figcaption></figure>
+<aside><strong>Warn:</strong> <p>Lesson 16's fix 4 (Repeatable Read turns a lost update into error 40001) is PostgreSQL behavior. Hermitage marks MySQL/InnoDB's default level, also called REPEATABLE READ, as not preventing lost updates (P4). Generated code ported from PostgreSQL to MySQL keeps the race; use atomic UPDATEs or SELECT ... FOR UPDATE there.</p></aside>
+<aside><strong>Warn:</strong> <p>Review flags: &quot;claim the next job&quot; code without FOR UPDATE SKIP LOCKED or a conditional update with a row-count check; a check over several rows (count, sum, overlap) followed by a write to one of them; code that locks or updates rows in request order; Serializable without a 40001 retry loop; SQLite write transactions started with plain BEGIN.</p></aside>
+<aside><strong>Key:</strong> <p>Row-level fixes do not cover multi-row races. Claim queue rows with FOR UPDATE SKIP LOCKED, protect cross-row rules with Serializable plus retry, a shared lock row or a constraint, lock rows in a consistent order, and start SQLite write transactions with BEGIN IMMEDIATE.</p></aside>
+<section><p><strong>Quiz:</strong> Two workers run <code>UPDATE jobs SET status='running' WHERE id = (SELECT id FROM jobs WHERE status='queued' ORDER BY id LIMIT 1) AND status='queued' RETURNING id</code> at the same moment under Read Committed, with jobs 1 to 3 queued. What happens?</p><ol type="A"><li>Each worker gets a different job</li><li>Both workers get job 1</li><li>One gets job 1; the other updates 0 rows although jobs 2 and 3 are queued</li><li>One worker fails with a serialization error</li></ol><details><summary>Answer</summary><p><strong>One gets job 1; the other updates 0 rows although jobs 2 and 3 are queued</strong>. The subquery picked job 1 for both. The second UPDATE waited for the first, then re-checked its own WHERE: status is now 'running', so 0 rows. It does not recompute the subquery, so it never looks at job 2. FOR UPDATE SKIP LOCKED in the subquery gives each worker its own job.</p></details></section>
+<section><p><strong>Quiz:</strong> A Flask app on SQLite (WAL mode, timeout=5) sometimes raises 'database is locked' instantly when two users save at once. Each request runs BEGIN, a SELECT, then an UPDATE. What is the fix?</p><ol type="A"><li>Start the transaction with BEGIN IMMEDIATE</li><li>Raise the timeout to 30 seconds</li><li>Turn off WAL mode</li><li>Run PRAGMA foreign_keys = ON</li></ol><details><summary>Answer</summary><p><strong>Start the transaction with BEGIN IMMEDIATE</strong>. The deferred transaction started as a reader. When the other request commits first, upgrading to a writer would act on a stale snapshot, so SQLite returns SQLITE_BUSY_SNAPSHOT at once; waiting longer cannot fix that. BEGIN IMMEDIATE takes the write lock before the SELECT, so the second request waits instead.</p></details></section>
+<p><a href="/courses/sql-database-pitfalls/17">← Check-then-insert, upsert snapshots and aborted transactions</a>  ·  <a href="/courses/sql-database-pitfalls/19">Transactions meet the network: side effects, pools, timeouts, replicas →</a></p>
+</main></div>
+  </body>
+</html>

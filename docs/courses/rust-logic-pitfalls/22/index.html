@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>unsafe that passes its tests: set_len, aliasing and fake Send (Rust pitfalls the borrow checker does not catch, lesson 22) | DevDump</title>
+    <meta name="description" content="C and Rust: from malloc and free to ownership and unsafe and Secure code review both teach the core rule for unsafe: an unsafe block is sound only if no safe caller can make it break its preconditions, and each block should carry a // SAFETY: comment saying why. This lesson adds three patterns…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/rust-logic-pitfalls/22" />
+    <meta property="og:title" content="unsafe that passes its tests: set_len, aliasing and fake Send (Rust pitfalls the borrow checker does not catch, lesson 22)" />
+    <meta property="og:description" content="C and Rust: from malloc and free to ownership and unsafe and Secure code review both teach the core rule for unsafe: an unsafe block is sound only if no safe caller can make it break its preconditions, and each block should carry a // SAFETY: comment saying why. This lesson adds three patterns…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/rust-logic-pitfalls/22" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/rust-logic-pitfalls.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"unsafe that passes its tests: set_len, aliasing and fake Send","url":"https://devdump.katkode.com/courses/rust-logic-pitfalls/22","isPartOf":{"@type":"Course","name":"Rust pitfalls the borrow checker does not catch","url":"https://devdump.katkode.com/courses/rust-logic-pitfalls"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/rust-logic-pitfalls.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/rust-logic-pitfalls">Rust pitfalls the borrow checker does not catch</a> · lesson 22 of 24</p><h1>unsafe that passes its tests: set_len, aliasing and fake Send</h1>
+<p><em>C and Rust: from malloc and free to ownership and unsafe</em> and <em>Secure code review</em> both teach the core rule for <code>unsafe</code>: an unsafe block is <strong>sound</strong> only if no safe caller can make it break its preconditions, and each block should carry a <code>// SAFETY:</code> comment saying why. This lesson adds three patterns that assistants produce when asked to make Rust &quot;faster&quot; or &quot;just compile&quot;, all of which <strong>pass their unit tests</strong> natively.</p>
+<p>The tool that finds them is <strong>Miri</strong>, an interpreter for Rust's mid-level IR that its <a href="https://github.com/rust-lang/miri">README</a> describes as an undefined behavior detection tool: it detects out-of-bounds accesses, use after free, invalid use of uninitialized data, aliasing violations and data races in the code paths a test actually executes. We ran <code>cargo +nightly miri test</code> with the nightly toolchain from 2026-10-27; it is a rustup component (<code>rustup +nightly component add miri</code>).</p>
+<figure><pre><code>/// Read `n` bytes from a source into a fresh buffer (fast path: skip zeroing).
+pub fn read_exact_fast(src: &amp;[u8], n: usize) -&gt; Vec&lt;u8&gt; {
+    let mut buf = Vec::with_capacity(n);
+    unsafe { buf.set_len(n) }; // bytes are uninitialized until copied
+    let k = src.len().min(n);
+    buf[..k].copy_from_slice(&amp;src[..k]);
+    buf // if src is shorter than n, the tail was never written
+}
+
+/// Swap the first and last elements.
+pub fn swap_ends(v: &amp;mut [i32]) {
+    let len = v.len();
+    let p = v.as_mut_ptr();
+    unsafe {
+        let first = &amp;mut *p;
+        let last = &amp;mut *p.add(len - 1);
+        std::mem::swap(first, last); // two &amp;mut to the same i32 when len == 1
+    }
+}
+
+/// Share an Rc across threads &quot;because we only read it&quot;.
+pub struct SendRc(pub std::rc::Rc&lt;Vec&lt;u8&gt;&gt;);
+unsafe impl Send for SendRc {}</code></pre><figcaption>Tests: read_exact_fast(&amp;[1, 2], 4), swap_ends on a 1-element array, and cloning the Rc in a spawned thread. All three pass with cargo test.</figcaption></figure>
+<section><p><strong>Predict:</strong> The native test of <code>read_exact_fast(&amp;[1, 2], 4)</code> printed <code>[1, 2, 0, 0]</code>. Why is that output not evidence that the function is correct?</p><details><summary>Answer</summary><p>Because bytes 2 and 3 were never written. <a href="https://doc.rust-lang.org/std/vec/struct.Vec.html#method.set_len">Vec::set_len</a> requires that &quot;the elements at old_len..new_len must be initialized&quot;; here they are not, so reading them is undefined behavior. The zeros are whatever the allocator happened to return for a fresh small block. Miri reports it:</p>
+<pre><code>error: Undefined Behavior: reading memory at alloc42038[0x2..0x3], but memory
+is uninitialized at [0x2..0x3], and this operation requires initialized memory</code></pre>
+<p>The safe fix is <code>vec![0u8; n]</code> (allocators often hand back zeroed pages cheaply) or reading into <code>Vec::with_capacity</code> with <code>extend_from_slice</code>, which tracks the length itself.</p></details></section>
+<figure><p><strong>Animation: read_exact_fast(&amp;[1, 2], 4): what set_len promises</strong></p><ol><li>with_capacity(4) allocates 4 bytes and sets len = 0. The bytes hold no value yet: &quot;uninitialized&quot; is a real state in Rust's abstract machine, not &quot;some old number&quot;.</li><li>set_len(4) tells the Vec that all 4 elements are valid u8 values. Nothing checks this; it is the caller's promise.</li><li>copy_from_slice writes the 2 source bytes. Elements 2 and 3 are still uninitialized, but safe code can now read them.</li><li>Printing reads every element. Natively we saw 0, 0; Miri stops at byte 2 with &quot;memory is uninitialized&quot;. A different allocator, size or optimization level can print anything.</li></ol></figure>
+<p><strong>swap_ends</strong> is wrong for two lengths. At length 1, <code>first</code> and <code>last</code> are two <code>&amp;mut</code> to the same <code>i32</code>; at length 0, <code>len - 1</code> underflows (a panic in debug, and in release <code>p.add(usize::MAX)</code>, an out-of-bounds pointer and undefined behavior). A <code>&amp;mut</code> promises exclusive access, and the optimizer is allowed to rely on that. Miri (using its default Stacked Borrows aliasing model, which its message calls &quot;still experimental&quot;) reported: <code>trying to retag from &lt;134285&gt; for SharedReadWrite permission ... but that tag does not exist in the borrow stack</code>, with a note that the tag was created at <code>let first = &amp;mut *p;</code> and invalidated by <code>let last = &amp;mut *p.add(len - 1);</code>. The fix is safe code: <code>if let [first, .., last] = v { std::mem::swap(first, last) }</code>. The slice pattern only matches 2 or more elements and the borrow checker proves the two references disjoint; our run left <code>[7]</code> unchanged, turned <code>[1, 2, 3]</code> into <code>[3, 2, 1]</code> and accepted an empty slice.</p>
+<p><strong>SendRc</strong> asserts <code>Send</code> for a type containing an <code>Rc</code>. The <a href="https://doc.rust-lang.org/nomicon/send-and-sync.html">Rustonomicon on Send and Sync</a> explains why Rc is neither: &quot;the refcount is shared and unsynchronized&quot;. Cloning on two threads updates that count without atomics, which Miri reported as <code>Data race detected between (1) non-atomic write on thread tests::rc_threads and (2) non-atomic read on thread unnamed-2</code>, pointing at <code>Rc::clone</code>. The fix is <code>Arc</code>.</p>
+<p>The 2024 edition turned two old footguns into compile errors, so a diff that adds <code>#[allow]</code> or downgrades the edition to silence them deserves a hard look. Taking a reference to a <code>static mut</code> is now rejected by the deny-by-default <code>static_mut_refs</code> lint (<a href="https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html">edition guide</a>); our build failed with <code>creating a shared reference to mutable static</code>. And <code>std::env::set_var</code> and <code>remove_var</code> became <code>unsafe</code> functions (<a href="https://doc.rust-lang.org/edition-guide/rust-2024/newly-unsafe-functions.html">edition guide</a>) because calling them in a multithreaded program can be unsound on some platforms; our build failed with E0133. Use an atomic or a <code>Mutex</code> instead of <code>static mut</code>, and set environment variables before spawning threads, or pass configuration explicitly.</p>
+<p>Miri has limits that matter for review. Its README says it tests one of many possible executions, so it &quot;will miss bugs that only occur in a different possible execution&quot;, and it cannot run most FFI or platform-specific code. It only checks paths the tests execute: the <code>swap_ends</code> bug needs a test with exactly one element. Clippy catches part of this lesson first: its default deny-level <code>uninit_vec</code> lint rejected read_exact_fast (&quot;calling <code>set_len()</code> immediately after reserving a buffer creates uninitialized values&quot;), and the nursery lint <code>non_send_fields_in_send_ty</code> flagged SendRc. Neither sees the swap_ends aliasing bug.</p>
+<figure><pre><code>let p = CString::new(&quot;report.pdf&quot;).unwrap().as_ptr();   // CString freed at the ';'
+unsafe { strlen(p) }
+// warning: a dangling pointer will be produced because the temporary `CString` will be dropped
+// strlen = 1   (the string has 10 bytes)
+
+/// C passes (NULL, 0) for &quot;no data&quot;.
+fn bytes_from_c(ptr: *const u8, len: usize) -&gt; usize {
+    unsafe { std::slice::from_raw_parts(ptr, len) }.len()
+}
+// debug:   unsafe precondition(s) violated: slice::from_raw_parts requires the pointer
+//          to be aligned and non-null ... (abort, exit 134)
+// release: len 0, exit 0
+
+let v = unsafe { *(packet.as_ptr().add(1) as *const u32) };
+// debug:   misaligned pointer dereference: address must be a multiple of 0x4 (abort)
+// release: 704643072
+
+extern &quot;C&quot; fn on_value(x: i32) -&gt; i32 { if x &lt; 0 { panic!(&quot;negative value&quot;) } x }
+// panic in a function that cannot unwind (abort, exit 134, even inside catch_unwind)</code></pre><figcaption>rustc 1.90.0 on Apple Silicon. Outputs condensed to one comment per build.</figcaption></figure>
+<p>At the C boundary, debug builds catch some undefined behavior; release builds hide it. <a href="https://doc.rust-lang.org/std/ffi/struct.CString.html#method.as_ptr">CString::as_ptr</a> warns that the pointer &quot;does not carry any lifetime information&quot;: the temporary is freed at the end of the statement (lesson 9), and rustc's <code>dangling_pointers_from_temporaries</code> lint warns. Bind the <code>CString</code> to a variable. <a href="https://doc.rust-lang.org/std/slice/fn.from_raw_parts.html">from_raw_parts</a> requires a pointer that is &quot;non-null and aligned even for zero-length slices&quot;, so map <code>NULL</code> to an empty slice yourself. Unaligned reads need <code>ptr::read_unaligned</code>.</p>
+<p>The checks that caught these in debug are recent: alignment checks arrived in 1.70, unsafe precondition checks for user code in 1.78, and since <a href="https://blog.rust-lang.org/2024/09/05/Rust-1.81.0/">1.81</a> a panic escaping an <code>extern &quot;C&quot;</code> function aborts. The precondition message itself says the check &quot;cannot be relied on for safety&quot;, and Miri cannot run most FFI code, so run the FFI tests in a debug build and keep every <code>extern &quot;C&quot;</code> body panic-free.</p>
+<aside><strong>Warn:</strong> <p>Passing tests prove nothing about unsafe code. Undefined behavior often produces the expected output today and something else after a compiler upgrade. For every unsafe block in a diff, require a SAFETY comment naming the precondition, a test that reaches the edge case (empty, length 1, two threads), and a Miri run of those tests.</p></aside>
+<section><p><strong>Quiz:</strong> An assistant &quot;fixes&quot; a compile error by adding <code>unsafe impl Sync for Cache {}</code> to a struct holding a <code>RefCell&lt;HashMap&lt;..&gt;&gt;</code>. What is the review finding?</p><ol type="A"><li>Fine, as long as the cache is only read from multiple threads</li><li>Fine, because RefCell panics on conflicting borrows</li><li>Unsound: RefCell's borrow counter is not thread-safe, so two threads borrowing at once is a data race; use a Mutex or RwLock</li><li>Only a style issue: prefer deriving Sync</li></ol><details><summary>Answer</summary><p><strong>Unsound: RefCell's borrow counter is not thread-safe, so two threads borrowing at once is a data race; use a Mutex or RwLock</strong>. RefCell is !Sync because its borrow flag is updated without synchronization; even two concurrent borrow() calls race on it. The panic-on-conflict check itself is racy. Sync cannot be derived; the compiler was right to refuse, and the fix is a thread-safe lock.</p></details></section>
+<p><a href="/courses/rust-logic-pitfalls/21">← Crate defaults: serde fields, HTTP status, transactions, regex</a>  ·  <a href="/courses/rust-logic-pitfalls/23">Tests that pass for the wrong reason: should_panic, threads, debug →</a></p>
+</main></div>
+  </body>
+</html>

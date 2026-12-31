@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Types that bend: SQLite affinity, quirks and PostgreSQL casts (SQL pitfalls: NULL logic, isolation anomalies, casts and ORM traps, lesson 11) | DevDump</title>
+    <meta name="description" content="PostgreSQL checks types strictly: a value is converted to the column type by a registered assignment cast (value storage rules) or the statement fails. Those casts can still surprise: in our run, inserting the integer 4.6 into an int column stored 5, and 1001 into a text column stored '1001',…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/sql-database-pitfalls/11" />
+    <meta property="og:title" content="Types that bend: SQLite affinity, quirks and PostgreSQL casts (SQL pitfalls: NULL logic, isolation anomalies, casts and ORM traps, lesson 11)" />
+    <meta property="og:description" content="PostgreSQL checks types strictly: a value is converted to the column type by a registered assignment cast (value storage rules) or the statement fails. Those casts can still surprise: in our run, inserting the integer 4.6 into an int column stored 5, and 1001 into a text column stored '1001',…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/sql-database-pitfalls/11" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/sql-database-pitfalls.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Types that bend: SQLite affinity, quirks and PostgreSQL casts","url":"https://devdump.katkode.com/courses/sql-database-pitfalls/11","isPartOf":{"@type":"Course","name":"SQL pitfalls: NULL logic, isolation anomalies, casts and ORM traps","url":"https://devdump.katkode.com/courses/sql-database-pitfalls"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/sql-database-pitfalls.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/sql-database-pitfalls">SQL pitfalls: NULL logic, isolation anomalies, casts and ORM traps</a> · lesson 11 of 24</p><h1>Types that bend: SQLite affinity, quirks and PostgreSQL casts</h1>
+<p>PostgreSQL checks types strictly: a value is converted to the column type by a registered assignment cast (<a href="https://www.postgresql.org/docs/17/typeconv-query.html">value storage rules</a>) or the statement fails. Those casts can still surprise: in our run, inserting the integer 4.6 into an <code>int</code> column stored 5, and 1001 into a <code>text</code> column stored '1001', while 'lots' into <code>int</code> failed. SQLite bends much further. Assistants often prototype on SQLite (it is built into Python) and deploy on PostgreSQL, or the reverse, so knowing where SQLite bends is part of reviewing either.</p>
+<p>SQLite stores every value with its own <strong>storage class</strong>: NULL, INTEGER, REAL, TEXT or BLOB. A column's declared type only gives it an <strong>affinity</strong>, a preference that SQLite applies when it can convert a value without losing information. The <a href="https://www.sqlite.org/datatype3.html#type_affinity">datatypes page</a> describes this flexible typing; <code>typeof(x)</code> shows what was actually stored.</p>
+<figure><pre><code>CREATE TABLE products (sku TEXT, qty INTEGER, price REAL, note);
+INSERT INTO products VALUES (1001, '42', '9.50', 'x'), ('A-7', 'lots', 3, 5);
+SELECT sku, typeof(sku), qty, typeof(qty), price, typeof(price) FROM products;
+sku|typeof(sku)|qty|typeof(qty)|price|typeof(price)
+1001|text|42|integer|9.5|real
+A-7|text|lots|text|3.0|real
+
+CREATE TABLE releases (version TEXT);
+INSERT INTO releases VALUES ('9'), ('10'), ('2');
+SELECT version FROM releases ORDER BY version;   -- 10, 2, 9
+SELECT max(version) FROM releases;               -- 9
+
+SELECT 9 &lt; '10' AS int_vs_text, '9' &lt; '10' AS text_vs_text;
+int_vs_text|text_vs_text
+1|0</code></pre><figcaption>SQLite 3.51.0 shell (two outputs joined onto comment lines). 'lots' was stored in an INTEGER column as text. Version numbers stored as text sort as strings, so max() says 9.</figcaption></figure>
+<p>Three rules from the <a href="https://www.sqlite.org/datatype3.html#comparison_expressions">comparison section</a> explain that output. Values of different storage classes compare by class: &quot;An INTEGER or REAL value is less than any TEXT or BLOB value&quot;, so the integer 9 is less than the text '10' no matter what the digits say. Two TEXT values compare as strings, character by character, so '10' &lt; '2' &lt; '9'. And before comparing, SQLite may apply a column's affinity to the other operand: with a TEXT column, <code>WHERE sku = 1001</code> converts 1001 to '1001' and matches. That conversion only happens when a column with affinity is involved, so the same comparison written against an expression or a subquery result can stop matching.</p>
+<p><strong>STRICT tables</strong> (SQLite 3.37.0 and later) turn this off. The <a href="https://www.sqlite.org/stricttables.html">STRICT tables page</a> says each column must be one of INT, INTEGER, REAL, TEXT, BLOB or ANY, and values that cannot be losslessly converted to the column type are rejected:</p>
+<figure><pre><code>CREATE TABLE strict_products (sku TEXT, qty INTEGER) STRICT;
+INSERT INTO strict_products VALUES ('A-7', 'lots');
+Runtime error near line 15: cannot store TEXT value in INTEGER column strict_products.qty (19)
+INSERT INTO strict_products VALUES ('A-8', '12');
+SELECT qty, typeof(qty) FROM strict_products;
+qty|typeof(qty)
+12|integer</code></pre><figcaption>SQLite 3.51.0. '12' converts losslessly and is stored as an integer; 'lots' is rejected.</figcaption></figure>
+<p>Two more SQLite behaviors from its <a href="https://www.sqlite.org/quirks.html">quirks page</a> catch generated code, shown here through Python 3.15.2's <code>sqlite3</code> module (bundled SQLite 3.54.1):</p>
+<ul><li><strong>Double-quoted strings.</strong> Standard SQL uses <code>'single quotes'</code> for strings and <code>&quot;double quotes&quot;</code> for identifiers. SQLite accepts a double-quoted word as a string if no column has that name. So <code>WHERE status = &quot;active&quot;</code> works, until the day a column called <code>active</code> exists and the condition silently compares two columns.</li><li><strong>Foreign keys are off by default.</strong> SQLite parses <code>REFERENCES</code> clauses but only enforces them after <code>PRAGMA foreign_keys = ON</code>, on every connection. And the <a href="https://www.sqlite.org/pragma.html#pragma_foreign_keys">pragma docs</a> add: &quot;This pragma is a no-op within a transaction&quot;.</li></ul>
+<figure><pre><code>db.executescript(&quot;&quot;&quot;
+CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, status TEXT);
+INSERT INTO users VALUES (1, 'ana', 'active'), (2, 'bo', 'name');
+CREATE TABLE orders (id INTEGER PRIMARY KEY, user_id INTEGER REFERENCES users(id));
+&quot;&quot;&quot;)
+print(db.execute('SELECT id FROM users WHERE status = &quot;active&quot;').fetchall())
+print(db.execute('SELECT id FROM users WHERE status = &quot;name&quot;').fetchall())
+db.execute(&quot;INSERT INTO orders VALUES (10, 999)&quot;)
+print(&quot;orphan order accepted:&quot;, db.execute(&quot;SELECT * FROM orders&quot;).fetchall())
+db.execute(&quot;PRAGMA foreign_keys = ON&quot;)
+db.execute(&quot;INSERT INTO orders VALUES (11, 999)&quot;)      # no error!
+print(&quot;in_transaction:&quot;, db.in_transaction, &quot;foreign_keys =&quot;,
+      db.execute(&quot;PRAGMA foreign_keys&quot;).fetchone()[0])
+
+# output (Python 3.15.2, SQLite 3.54.1):
+[(1,)]
+[]
+orphan order accepted: [(10, 999)]
+in_transaction: True foreign_keys = 0</code></pre><figcaption>&quot;name&quot; is a column, so the second query compared status with name and found nothing. The INSERT opened an implicit transaction, so the PRAGMA was ignored and the second orphan also went in.</figcaption></figure>
+<section><p><strong>Predict:</strong> How do you make that PRAGMA take effect in the script above?</p><details><summary>Answer</summary><p>Run it when no transaction is open: right after connecting, or after <code>db.commit()</code>. In our run, after <code>db.commit()</code> the same PRAGMA set <code>foreign_keys = 1</code>, and the next orphan insert raised <code>sqlite3.IntegrityError: FOREIGN KEY constraint failed</code>. Python's legacy transaction mode opens a transaction implicitly before INSERT, UPDATE, DELETE and REPLACE statements (<a href="https://docs.python.org/3.15/library/sqlite3.html#sqlite3-transaction-control-isolation-level">sqlite3 docs</a>), which is why the PRAGMA silently did nothing. Lesson 17 returns to the module's transaction rules.</p></details></section>
+<figure><p><strong>Animation: Where a value's type is decided</strong></p><ol><li>PostgreSQL: a quoted literal is resolved from context; a typed value goes through an assignment cast (4.6 into int is rounded to 5) or the statement fails.</li><li>SQLite (ordinary table): affinity converts what it can losslessly; anything else is stored as given. 'lots' lands in an INTEGER column as text.</li><li>SQLite STRICT table: lossless conversions still happen ('12' becomes 12), but a value that cannot convert is rejected, like PostgreSQL.</li></ol></figure>
+<p>PostgreSQL has the opposite failure mode: strictness that generated code tries to work around. A quoted literal such as <code>'42'</code> has type <em>unknown</em> until context resolves it; the <a href="https://www.postgresql.org/docs/17/typeconv-oper.html">operator type resolution rules</a> assume an unknown argument has the same type as the other side. So <code>WHERE ref = '42'</code> works on a text column and <code>WHERE id = '42'</code> works on an integer column. But <code>WHERE ref = 42</code> on a text column fails with <code>ERROR: operator does not exist: text = integer</code> and the hint to add explicit casts.</p>
+<p>The tempting fix, <code>WHERE ref::int = 42</code>, has two problems: it fails at run time with an error as soon as any row holds a non-numeric <code>ref</code>, and it stops an index on <code>ref</code> from being used (lesson 22). Cast the parameter instead (<code>WHERE ref = 42::text</code>, or pass a string), or fix the column type.</p>
+<p>SQLite has more quirks of the same kind on its <a href="https://www.sqlite.org/quirks.html">quirks page</a>. There is no BOOLEAN type: TRUE and FALSE are aliases for 1 and 0, so flags stored as the text 'true' and 'false' both convert to 0 in a WHERE clause. A PRIMARY KEY that is not an INTEGER PRIMARY KEY accepts NULLs (&quot;This is a bug&quot;, kept for compatibility), so declare it NOT NULL. Without AUTOINCREMENT, ids of deleted rows can come back: the <a href="https://www.sqlite.org/autoinc.html">AUTOINCREMENT page</a> says its purpose &quot;is to prevent the reuse of ROWIDs from previously deleted rows&quot;.</p>
+<p>NULL handling differs between engines for the same function name. SQLite's multi-argument max() returns NULL &quot;if any argument is NULL&quot; (<a href="https://www.sqlite.org/lang_corefunc.html">core functions</a>); PostgreSQL's greatest() ignores NULLs, which its <a href="https://www.postgresql.org/docs/17/functions-conditional.html">docs</a> call &quot;a deviation from the SQL standard&quot;.</p>
+<figure><pre><code>-- SQLite 3.51.0
+CREATE TABLE flags (name TEXT, active);
+INSERT INTO flags VALUES ('a','true'), ('b','false'), ('c',1), ('d',0), ('e','1');
+SELECT group_concat(name) FROM flags WHERE active;         -- c,e
+SELECT group_concat(name) FROM flags WHERE active = 1;     -- c
+SELECT max(1, NULL, 3);                                    -- (null)
+CREATE TABLE codes (code TEXT PRIMARY KEY, label TEXT);
+INSERT INTO codes VALUES (NULL, 'x'), (NULL, 'y');         -- count(*) = 2
+-- INTEGER PRIMARY KEY: insert a, b, c; delete id 3; insert d  -&gt; ids 1, 2, 3
+-- INTEGER PRIMARY KEY AUTOINCREMENT, same steps               -&gt; ids 1, 2, 4
+
+-- PostgreSQL 17.11
+SELECT greatest(1, NULL, 3);                               -- 3
+SELECT 'abcdef'::varchar(3);                               -- abc
+INSERT INTO vc (s) VALUES ('abcdef');                      -- s is varchar(3)
+ERROR:  value too long for type character varying(3)</code></pre><figcaption>Text '1' matched WHERE active but not active = 1: in an untyped column the text stays text. The explicit varchar(3) cast truncated silently; the <a href="https://www.postgresql.org/docs/17/datatype-character.html">character types page</a> says the SQL standard requires that.</figcaption></figure>
+<aside><strong>Warn:</strong> <p>Review flags: numbers or dates stored in TEXT columns and then sorted or compared; SQLite schemas without STRICT where types matter; double-quoted strings in SQL; SQLite apps that never run <code>PRAGMA foreign_keys = ON</code> (or run it inside a transaction); casts applied to columns instead of parameters in PostgreSQL; booleans stored as text in SQLite; non-integer SQLite primary keys without NOT NULL; greatest()/max() code moved between engines; explicit <code>::varchar(n)</code> casts on user input.</p></aside>
+<aside><strong>Key:</strong> <p>SQLite stores what you give it unless the table is STRICT, compares across storage classes by class, and enforces foreign keys only when asked outside a transaction. PostgreSQL refuses mismatches; fix them by typing the parameter, not by casting the column.</p></aside>
+<section><p><strong>Quiz:</strong> A SQLite table stores app versions as TEXT: '1.9', '1.10', '1.2'. What does <code>SELECT max(version)</code> return?</p><ol type="A"><li>'1.9'</li><li>'1.10'</li><li>'1.2'</li><li>An error, because versions are not numbers</li></ol><details><summary>Answer</summary><p><strong>'1.9'</strong>. TEXT values compare character by character: '1.9' vs '1.10' is decided at the third character, '9' &gt; '1'. So '1.9' is the maximum. Store versions as separate integer parts, or compare with a version-aware function.</p></details></section>
+<section><p><strong>Quiz:</strong> A Python service opens a SQLite connection, inserts a row, then runs <code>PRAGMA foreign_keys = ON</code> and keeps using the connection. Are foreign keys enforced for later inserts in that transaction?</p><ol type="A"><li>Yes, the pragma takes effect immediately</li><li>No, the pragma is a no-op inside the transaction the insert implicitly opened</li><li>Only for tables created after the pragma</li><li>Only after the connection is reopened</li></ol><details><summary>Answer</summary><p><strong>No, the pragma is a no-op inside the transaction the insert implicitly opened</strong>. The legacy sqlite3 transaction mode opened a transaction before the INSERT, and SQLite documents PRAGMA foreign_keys as a no-op within a transaction. Set it right after connecting, before any write.</p></details></section>
+<p><a href="/courses/sql-database-pitfalls/10">← Numbers: integer division, floats, rounding and overflow</a>  ·  <a href="/courses/sql-database-pitfalls/12">JSON and arrays: -&gt;&gt; is text, JSON null is not NULL, jsonb_set erases →</a></p>
+</main></div>
+  </body>
+</html>

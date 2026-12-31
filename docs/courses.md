@@ -1,6 +1,6 @@
 # DevDump courses
 
-388 free interactive courses. Full text of each: https://devdump.katkode.com/courses/<id>.md
+396 free interactive courses. Full text of each: https://devdump.katkode.com/courses/<id>.md
 
 ## Systems foundations
 
@@ -23,6 +23,13 @@
 - [Linkers and loaders: ELF, relocations, symbols and dynamic linking](https://devdump.katkode.com/courses/linkers-loaders-elf.md) (Core, 16 lessons): How object files become running programs on Linux: ELF sections and symbols, relocations, static libraries, a linker built in Python, PIC, the GOT and PLT, ld.so start-up, interposition, versions and TLS.
 - [Interpreters and JIT compilers: bytecode, inline caches, tiers, deopt](https://devdump.katkode.com/courses/interpreters-jit-compilers.md) (Core, 15 lessons): How Python, JavaScript, Java and Lua VMs run code: bytecode designs, dispatch costs, value tagging, inline caches and shapes, quickening, tiering, OSR, speculation, deoptimization, tracing and code generation.
 - [Compiler back ends: SSA, dataflow, instruction selection, regalloc](https://devdump.katkode.com/courses/compiler-backend-ssa-regalloc.md) (Core, 18 lessons): How a compiler turns SSA IR into machine code: CFGs, dominators and SSA construction, dataflow analysis, instruction selection by tiling, scheduling, and register allocation by graph coloring and linear scan.
+- [Reviewing AI-generated code: the bugs that look right](https://devdump.katkode.com/courses/reviewing-ai-generated-code.md) (Core, 24 lessons): A language-independent method for reviewing code you did not write: invented APIs, edge inputs, unchecked failures, data formats, numbers, time, text, regex, equality, closures, races, cost and gamed tests.
+- [Python pitfalls from the inside: data model, scoping, GIL, asyncio](https://devdump.katkode.com/courses/python-internals-pitfalls.md) (Core, 24 lessons): Spot Python bugs that read correctly: shared defaults, closures, is versus ==, truthiness, regex and JSON traps, leaked resources, GIL races, asyncio tasks, version drift and tests that cannot fail.
+- [JavaScript and TypeScript pitfalls: coercion, this, async, erasure](https://devdump.katkode.com/courses/javascript-typescript-pitfalls.md) (Core, 24 lessons): Spot the JS and TS bugs that pass a glance: coercion, doubles, sort, this, object identity, ASI, races at await, fetch and streams, Express, erased and optimistic types, lib vs runtime.
+- [Java and JVM pitfalls: equality, memory model, collections, generics](https://devdump.katkode.com/courses/java-jvm-pitfalls.md) (Core, 24 lessons): Review generated Java for the bugs the compiler accepts: boxed equality, null unboxing, hash contracts, overflow, BigDecimal scale, locales, fail-fast iterators, erasure, data races and init order.
+- [C and C++ undefined behavior: what the standard lets the optimizer do](https://devdump.katkode.com/courses/c-cpp-undefined-behavior.md) (Advanced, 24 lessons): Review C and C++ the way the optimizer reads it: promotions, overflow, shifts, evaluation order, lifetimes, invalidation, races and library contracts, each with real compiler output and a fix.
+- [Go pitfalls: nil interfaces, slice aliasing, goroutine leaks](https://devdump.katkode.com/courses/go-pitfalls.md) (Core, 24 lessons): Spot the Go bugs that compile cleanly: shadowed errors, typed nils, aliasing, receivers, go.mod semantics, defer, leaks, sync, the memory model, context, net/http, database/sql, conversions and tests.
+- [Rust pitfalls the borrow checker does not catch](https://devdump.katkode.com/courses/rust-logic-pitfalls.md) (Advanced, 24 lessons): Safe Rust still wraps integers in release, truncates with as, panics on bytes and unwrap, holds locks too long, loses errors, short reads, clones and serde fields, and passes tests that should fail. Learn to spot each.
 
 ## ML foundations
 
@@ -253,6 +260,7 @@
 - [Query optimization: estimates, cost models and join ordering](https://devdump.katkode.com/courses/query-optimization.md) (Advanced, 15 lessons): How optimizers pick plans: Cout costs, query graphs, DPccp and Cascades search, greedy and adaptive enumeration, join size estimation and q-error, sampling, robust choices, cached plans and runtime adaptivity.
 - [Lakehouse table formats: Parquet, Iceberg, Delta Lake and Hudi](https://devdump.katkode.com/courses/lakehouse-table-formats.md) (Advanced, 18 lessons): How Iceberg, Delta Lake and Hudi turn folders of Parquet files into tables: metadata trees and logs, scan planning, partition and schema evolution, row-level deletes, upserts, conflicts and maintenance.
 - [Durable execution: workflow engines, sagas and Temporal-style replay](https://devdump.katkode.com/courses/durable-execution-workflows.md) (Advanced, 14 lessons): How engines like Temporal make long-running processes survive crashes and deploys: a log of step results, deterministic replay, retries and timeouts, durable timers, sagas, versioning and history limits.
+- [SQL pitfalls: NULL logic, isolation anomalies, casts and ORM traps](https://devdump.katkode.com/courses/sql-database-pitfalls.md) (Core, 24 lessons): SQL bugs return plausible rows, not errors: NULL logic, ordering, types, JSON, time, concurrency, pools, drivers, migrations and ORMs. The rules behind each, run on real engines, and how to catch them in review.
 
 ## GPU and accelerators
 

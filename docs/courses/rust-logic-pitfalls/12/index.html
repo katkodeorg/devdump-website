@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>File and socket I/O: short reads, kept newlines and endless loops (Rust pitfalls the borrow checker does not catch, lesson 12) | DevDump</title>
+    <meta name="description" content="File and socket I/O is where generated code meets the operating system, and the std::io traits are precise about what they do not promise. Three methods cause most of the bugs: readline, which keeps more than you expect; read, which may return less than you asked for; and lines(), whose errors are…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/rust-logic-pitfalls/12" />
+    <meta property="og:title" content="File and socket I/O: short reads, kept newlines and endless loops (Rust pitfalls the borrow checker does not catch, lesson 12)" />
+    <meta property="og:description" content="File and socket I/O is where generated code meets the operating system, and the std::io traits are precise about what they do not promise. Three methods cause most of the bugs: readline, which keeps more than you expect; read, which may return less than you asked for; and lines(), whose errors are…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/rust-logic-pitfalls/12" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/rust-logic-pitfalls.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"File and socket I/O: short reads, kept newlines and endless loops","url":"https://devdump.katkode.com/courses/rust-logic-pitfalls/12","isPartOf":{"@type":"Course","name":"Rust pitfalls the borrow checker does not catch","url":"https://devdump.katkode.com/courses/rust-logic-pitfalls"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/rust-logic-pitfalls.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/rust-logic-pitfalls">Rust pitfalls the borrow checker does not catch</a> · lesson 12 of 24</p><h1>File and socket I/O: short reads, kept newlines and endless loops</h1>
+<p>File and socket I/O is where generated code meets the operating system, and the <a href="https://doc.rust-lang.org/std/io/index.html">std::io</a> traits are precise about what they do <strong>not</strong> promise. Three methods cause most of the bugs: <code>read_line</code>, which keeps more than you expect; <code>read</code>, which may return less than you asked for; and <code>lines()</code>, whose errors are easy to skip. None of the examples below gets a rustc warning.</p>
+<p>Start with something small: a file of limits, one number per line, <code>10</code>, <code>20</code> and <code>30</code>. Here is the loader an assistant writes for it. The examples read from an in-memory <code>Cursor</code>, which implements the same <code>BufRead</code> trait as a buffered file.</p>
+<figure><pre><code>use std::io::{BufRead, Cursor};
+
+// Reads one limit per line.
+fn read_limits(mut r: impl BufRead) -&gt; Vec&lt;Result&lt;u32, String&gt;&gt; {
+    let mut line = String::new();
+    let mut out = Vec::new();
+    while r.read_line(&amp;mut line).unwrap() &gt; 0 {
+        out.push(line.parse::&lt;u32&gt;().map_err(|e| format!(&quot;{line:?}: {e}&quot;)));
+    }
+    out
+}
+
+fn main() {
+    for r in read_limits(Cursor::new(&quot;10\n20\n30\n&quot;)) {
+        println!(&quot;{r:?}&quot;);
+    }
+}</code></pre><figcaption>The loop stops when read_line returns Ok(0), which means end of input. That part is right.</figcaption></figure>
+<section><p><strong>Predict:</strong> The input has three valid numbers. How many of them does <code>read_limits</code> parse?</p><details><summary>Answer</summary><p>None of them. Our run (rustc 1.90.0) printed:</p>
+<pre><code>Err(&quot;\&quot;10\\n\&quot;: invalid digit found in string&quot;)
+Err(&quot;\&quot;10\\n20\\n\&quot;: invalid digit found in string&quot;)
+Err(&quot;\&quot;10\\n20\\n30\\n\&quot;: invalid digit found in string&quot;)</code></pre>
+<p>Two separate mistakes. <code>read_line</code> keeps the newline, and <code>&quot;10\n&quot;</code> is not a number. And it <strong>appends</strong> to the buffer, so the second call leaves <code>&quot;10\n20\n&quot;</code> in <code>line</code>. Even with the newline trimmed, the second and third lines would fail.</p></details></section>
+<figure><p><strong>Animation: The String buffer after each read_line call</strong></p><ol><li>The buffer starts empty. Each call to read_line appends one line to it, including the newline byte (shown as the two characters backslash and n).</li><li>First call: both versions hold 10 plus a newline. parse rejects the newline, so even this first line fails in the original.</li><li>Second call. The original appends 20 to the old content. The fixed loop called line.clear() first, so it holds only the new line.</li><li>Third call: the original buffer now holds all three lines. The fixed version parses line.trim_end(), which drops the newline (muted), and gets 30.</li></ol></figure>
+<p>Both behaviors are documented in <a href="https://doc.rust-lang.org/std/io/trait.BufRead.html#method.read_line">BufRead::read_line</a>: it appends bytes &quot;up to, and including, the delimiter&quot;, and &quot;Previous content of the buffer will be preserved. To avoid appending to the buffer, you need to clear it first.&quot; It returns <code>Ok(0)</code> at end of input.</p>
+<p>The fix is <code>line.clear()</code> at the top of each iteration and <code>line.trim_end()</code> before parsing. Simpler still, iterate <code>r.lines()</code>, which yields each line without its trailing <code>\n</code> or <code>\r\n</code> as a fresh <code>String</code>. With that fix the same input gives <code>Ok(10)</code>, <code>Ok(20)</code>, <code>Ok(30)</code>.</p>
+<p>Clippy has a deny-by-default lint for part of this, <code>read_line_without_trim</code> (correctness group): it rejects <code>std::io::stdin().read_line(&amp;mut s)</code> followed by <code>s.parse()</code>. In our run it did <strong>not</strong> fire on the generic <code>impl BufRead</code> version above, so do not count on it.</p>
+<p>The second trap is <code>read</code>. <a href="https://doc.rust-lang.org/std/io/trait.Read.html#method.read">Read::read</a> fills <em>some</em> of the buffer and returns how many bytes it wrote: &quot;It is not an error if the returned value n is smaller than the buffer size, even when the reader is not at the end of the stream yet.&quot; TCP and Unix sockets are byte streams, so one <code>read</code> is not one message. <code>Write::write</code> has the mirror rule: its docs say &quot;It is not considered an error if the entire buffer could not be written&quot;. We simulated a peer that sends a 16-byte header in two pieces, as a network may deliver it:</p>
+<figure><pre><code>let (mut client, mut server) = UnixStream::pair()?;
+let t = thread::spawn(move || {
+    client.write_all(b&quot;HDR1&quot;).unwrap();
+    thread::sleep(Duration::from_millis(50));
+    client.write_all(b&quot;len=00000042&quot;).unwrap();
+    client
+});
+let mut header = [0u8; 16];
+let n = server.read(&amp;mut header)?;            // looks like &quot;read the header&quot;
+println!(&quot;read returned {n}: {:?}&quot;, String::from_utf8_lossy(&amp;header));
+let mut rest = [0u8; 12];
+server.read_exact(&amp;mut rest)?;                // waits until all 12 arrive
+println!(&quot;read_exact got: {:?}&quot;, String::from_utf8_lossy(&amp;rest));
+let mut client = t.join().unwrap();
+
+client.set_nonblocking(true)?;
+let frame = vec![7u8; 1 &lt;&lt; 20];               // 1 MiB
+println!(&quot;write returned {} of {}&quot;, client.write(&amp;frame)?, frame.len());
+
+read returned 4: &quot;HDR1\0\0\0\0\0\0\0\0\0\0\0\0&quot;
+read_exact got: &quot;len=00000042&quot;
+write returned 8192 of 1048576</code></pre><figcaption>macOS, rustc 1.90.0. The write count is what the socket buffer had room for; one run printed 8191. A blocking socket may also return a short count.</figcaption></figure>
+<p>The code that checked <code>?</code> on <code>read</code> treated 4 bytes as a full header, and the 12 zero bytes after them are not data. The fixes are the methods that loop for you: <code>read_exact</code> (returns an <code>UnexpectedEof</code> error if the stream ends first), <code>read_to_end</code>, and <code>write_all</code>. They also retry <code>ErrorKind::Interrupted</code>, which the <code>read</code> docs call &quot;non-fatal&quot;. For messages on a stream, add a length prefix or a delimiter.</p>
+<p>This one has a good default lint. Clippy's <code>unused_io_amount</code> (correctness, <strong>deny</strong>) rejected both <code>sock.read(&amp;mut h)?;</code> and <code>sock.write(frame)?;</code> in our run: <code>read amount is not handled</code> and <code>written amount is not handled</code>. Its documentation notes the same rule for Tokio's async read and write.</p>
+<figure><pre><code>fn count_lines(path: &amp;str) -&gt; std::io::Result&lt;usize&gt; {
+    let f = File::open(path)?;                        // Ok, even for a directory
+    Ok(BufReader::new(f).lines().flatten().count())  // skips every Err
+}
+
+fn count_lines_fixed(path: &amp;str) -&gt; std::io::Result&lt;usize&gt; {
+    let mut n = 0;
+    for line in BufReader::new(File::open(path)?).lines() {
+        line?;                                        // first error ends the loop
+        n += 1;
+    }
+    Ok(n)
+}
+
+$ timeout 10 ./count tmp        # tmp is a directory
+fixed: Err(Os { code: 21, kind: IsADirectory, message: &quot;Is a directory&quot; })
+map_while: 0
+$ echo $?
+124</code></pre><figcaption>main prints count_lines_fixed, then lines().map_while(Result::ok).count(), then count_lines. The third never returned: timeout killed it after 10 seconds (exit 124).</figcaption></figure>
+<p><a href="https://doc.rust-lang.org/std/io/struct.Lines.html">Lines</a> yields <code>io::Result&lt;String&gt;</code>, one item per line or per failed read. <code>flatten()</code> and <code>filter_map(Result::ok)</code> silently skip the errors and ask for the next item. When every read fails the same way, as reading from a directory does, the iterator produces errors forever and the loop never ends. On macOS and Linux, <code>File::open</code> on a directory succeeds; that is the operating system's behavior, which the std docs do not describe.</p>
+<p>Clippy flags it by default: <code>flatten() will run forever if the iterator repeatedly produces an Err</code> (<code>lines_filter_map_ok</code>, suspicious, warn). <code>map_while(Result::ok)</code> stops at the first error but still hides it; the <code>line?</code> loop reports it to the caller.</p>
+<figure><pre><code>fn save(path: &amp;str, json: &amp;str) -&gt; std::io::Result&lt;()&gt; {
+    let mut f = OpenOptions::new().write(true).create(true).open(path)?;
+    f.write_all(json.as_bytes())
+}
+
+save(&quot;tmp/state.json&quot;, r#&quot;{&quot;count&quot;:12345}&quot;#)?;
+save(&quot;tmp/state.json&quot;, r#&quot;{&quot;count&quot;:7}&quot;#)?;
+println!(&quot;file now: {}&quot;, fs::read_to_string(&quot;tmp/state.json&quot;)?);
+fs::set_permissions(&quot;tmp/state.json&quot;, Permissions::from_mode(644))?;
+println!(&quot;mode: {:o}&quot;, fs::metadata(&quot;tmp/state.json&quot;)?.permissions().mode() &amp; 0o7777);
+
+file now: {&quot;count&quot;:7}345}
+mode: 1204
+$ ls -l tmp/state.json
+--w----r-T  ...</code></pre><figcaption>Two file-system calls that look complete. Clippy flagged both: suspicious_open_options (warn) and non_octal_unix_permissions (deny).</figcaption></figure>
+<p>Four file-system defaults to check in review:</p>
+<ul><li><strong>create without truncate.</strong> <a href="https://doc.rust-lang.org/std/fs/struct.OpenOptions.html#method.truncate">OpenOptions::truncate</a> is off unless set, so a shorter write leaves the old tail: <code>{&quot;count&quot;:7}345}</code> is no longer valid JSON. Use <code>File::create</code> or add <code>.truncate(true)</code>.</li><li><strong>Decimal permissions.</strong> <code>644</code> is decimal, which is octal 1204: write-only for the owner, read-only for others, plus the sticky bit. Write <code>0o644</code>.</li><li><strong>Not atomic.</strong> <code>fs::write</code> truncates and then writes, so a crash in between leaves a torn file. Write a temporary file in the same directory, call <code>sync_all()</code>, then <a href="https://doc.rust-lang.org/std/fs/fn.rename.html">fs::rename</a>, which replaces the target but &quot;will not work if the new name is on a different mount point&quot;.</li><li><strong>Unordered directories.</strong> The <a href="https://doc.rust-lang.org/std/fs/fn.read_dir.html">read_dir docs</a>: &quot;The order in which read_dir returns entries can change between calls.&quot; Sort the entries when output or a hash depends on them.</li></ul>
+<aside><strong>Tip:</strong> <p>Review rule: search the diff for <code>read_line</code>, <code>.read(</code>, <code>.write(</code>, <code>lines().flatten()</code>, <code>filter_map(Result::ok)</code>, <code>OpenOptions</code>, <code>from_mode(</code> and <code>read_dir</code>. Each one has a documented case the happy path never exercises: an appended buffer, a short count, an endless error, a stale tail, a decimal mode or a different order. Run Clippy: it rejects or warns on most of them by default.</p></aside>
+<section><p><strong>Quiz:</strong> <code>let n = file.read(&amp;mut header)?;</code> returned <code>Ok</code> for a 16-byte <code>header</code>, and the code ignores <code>n</code>. What do you know about <code>header</code>?</p><ol type="A"><li>All 16 bytes were filled, because read only returns Ok when the buffer is full</li><li>Between 0 and 16 bytes were filled; n says how many, and 0 means end of file (or an empty buffer)</li><li>Either all 16 bytes were filled or the call returned an UnexpectedEof error</li><li>The header is complete unless the file is shorter than 16 bytes, in which case read pads it with zeros</li></ol><details><summary>Answer</summary><p><strong>Between 0 and 16 bytes were filled; n says how many, and 0 means end of file (or an empty buffer)</strong>. Read::read may return fewer bytes than the buffer holds even before end of file, and Ok(0) means end of input. Option three describes read_exact, which is the method this code wanted. The zeros in a short read are just whatever the buffer held before.</p></details></section>
+<section><p><strong>Quiz:</strong> <code>path</code> turns out to be a directory, and <code>File::open(path)</code> succeeded. Which loop over <code>BufReader::new(f).lines()</code> ends and <strong>reports</strong> the problem to the caller?</p><ol type="A"><li><code>for l in lines.flatten() { .. }</code></li><li><code>for l in lines.filter_map(Result::ok) { .. }</code></li><li><code>for l in lines.map_while(Result::ok) { .. }</code></li><li><code>for l in lines { let l = l?; .. }</code></li></ol><details><summary>Answer</summary><p><strong><code>for l in lines { let l = l?; .. }</code></strong>. The first two skip every Err and never end, because a directory makes every read fail. map_while stops at the first Err but discards it, so the caller sees an empty file. Only the <code>?</code> version returns the IsADirectory error.</p></details></section>
+<p><a href="/courses/rust-logic-pitfalls/11">← Errors that vanish: let _, .ok() and silent defaults</a>  ·  <a href="/courses/rust-logic-pitfalls/13">Paths, processes, arguments and clocks: where the OS disagrees →</a></p>
+</main></div>
+  </body>
+</html>

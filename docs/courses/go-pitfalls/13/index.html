@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. Allowed origins: Google sign-in (accounts.google.com/gsi),
+      Google Analytics (googletagmanager.com, *.google-analytics.com), Google Fonts,
+      lesson videos and subtitles on R2 (VITE_VIDEO_BASE), and the sync API (VITE_API_BASE).
+      connect-src also allows any https: origin and localhost because the AI tutor talks
+      to the LLM provider the user picks, including a custom or local base URL.
+      'unsafe-inline' in style-src is needed for KaTeX output and the GIS button styles;
+      data: in font-src covers the small KaTeX fonts Vite inlines into the CSS.
+      frame-ancestors cannot be set from a meta tag; send it as a response header if the host allows.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev; frame-src https://accounts.google.com; connect-src 'self' https://devdump-api.katkode.com https://pub-2642024e4f604ca08b3d05d4b271e8e8.r2.dev https://accounts.google.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#6366f1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Bvv43log.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BUF7gfbd.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>    <title>Goroutine leaks: the send nobody receives (Go pitfalls: nil interfaces, slice aliasing, goroutine leaks, lesson 13) | DevDump</title>
+    <meta name="description" content="Nothing in Go stops a goroutine from outside. The spec says only that &quot;When the function terminates, its goroutine also terminates&quot;. A goroutine blocked forever on a channel operation never terminates, and it keeps its stack and everything it references reachable. Such a goroutine is a leak:…" />
+    <link rel="canonical" href="https://devdump.katkode.com/courses/go-pitfalls/13" />
+    <meta property="og:title" content="Goroutine leaks: the send nobody receives (Go pitfalls: nil interfaces, slice aliasing, goroutine leaks, lesson 13)" />
+    <meta property="og:description" content="Nothing in Go stops a goroutine from outside. The spec says only that &quot;When the function terminates, its goroutine also terminates&quot;. A goroutine blocked forever on a channel operation never terminates, and it keeps its stack and everything it references reachable. Such a goroutine is a leak:…" />
+    <meta property="og:url" content="https://devdump.katkode.com/courses/go-pitfalls/13" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="DevDump" />
+    <link rel="alternate" type="text/markdown" href="/courses/go-pitfalls.md" title="Markdown version" />
+    <link rel="help" type="text/plain" href="/llms.txt" title="Guide for AI agents" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"LearningResource","name":"Goroutine leaks: the send nobody receives","url":"https://devdump.katkode.com/courses/go-pitfalls/13","isPartOf":{"@type":"Course","name":"Go pitfalls: nil interfaces, slice aliasing, goroutine leaks","url":"https://devdump.katkode.com/courses/go-pitfalls"},"learningResourceType":"lesson","isAccessibleForFree":true}</script>
+    <style>.static-page{max-width:760px;margin:0 auto;padding:24px 18px 64px;font:16px/1.6 system-ui,sans-serif;color:#e6e8ee;background:#0b0d12}.static-page a{color:#8ea2ff}.static-page pre{overflow-x:auto;background:#151923;padding:12px;border-radius:6px}.static-page code{font-family:ui-monospace,monospace;font-size:.92em}.static-page nav{font-size:14px;margin-bottom:16px}.static-page .muted{color:#9aa3b2}</style>
+  </head>
+  <body>
+    <div id="root"><main class="static-page"><nav><a href="/">DevDump</a> · <a href="/courses">Courses</a> · <a href="/paths">Learning paths</a> · <a href="/security">Security</a> · <a href="/research">Research</a> · <a href="/llms.txt">llms.txt</a> · <a href="/courses/go-pitfalls.md">Markdown</a></nav>
+<p class="muted"><a href="/courses/go-pitfalls">Go pitfalls: nil interfaces, slice aliasing, goroutine leaks</a> · lesson 13 of 24</p><h1>Goroutine leaks: the send nobody receives</h1>
+<p>Nothing in Go stops a goroutine from outside. The <a href="https://go.dev/ref/spec#Go_statements">spec</a> says only that &quot;When the function terminates, its goroutine also terminates&quot;. A goroutine blocked forever on a channel operation never terminates, and it keeps its stack and everything it references reachable. Such a goroutine is a <strong>leak</strong>: invisible in a unit test, a slow memory climb in a server.</p>
+<p>The most common shape is a timeout written with <code>select</code>. It looks complete:</p>
+<figure><pre><code>// fetch returns the result, or an error after 10ms.
+func fetch() (string, error) {
+	ch := make(chan string) // unbuffered: a send waits for a receiver
+	go func() { ch &lt;- slowFetch() }()
+	select {
+	case r := &lt;-ch:
+		return r, nil
+	case &lt;-time.After(10 * time.Millisecond):
+		return &quot;&quot;, errors.New(&quot;timeout&quot;) // nobody will ever receive from ch
+	}
+}
+
+func fetchFixed() (string, error) {
+	ch := make(chan string, 1) // room for the late result: the send never blocks
+	go func() { ch &lt;- slowFetch() }()
+	select {
+	case r := &lt;-ch:
+		return r, nil
+	case &lt;-time.After(10 * time.Millisecond):
+		return &quot;&quot;, errors.New(&quot;timeout&quot;)
+	}
+}
+
+func main() {
+	fmt.Println(&quot;goroutines at start:&quot;, runtime.NumGoroutine())
+	for i := 0; i &lt; 100; i++ {
+		fetchFixed()
+	}
+	time.Sleep(400 * time.Millisecond)
+	fmt.Println(&quot;after 100 fetchFixed calls:&quot;, runtime.NumGoroutine())
+	for i := 0; i &lt; 100; i++ {
+		fetch()
+	}
+	time.Sleep(400 * time.Millisecond) // every slowFetch has finished by now
+	fmt.Println(&quot;after 100 fetch calls:&quot;, runtime.NumGoroutine())
+}
+
+$ go run .
+goroutines at start: 1
+after 100 fetchFixed calls: 1
+after 100 fetch calls: 101</code></pre><figcaption>fetchFixed runs first: no goroutines left over. Then 100 calls to fetch leave 100 goroutines blocked forever.</figcaption></figure>
+<figure><p><strong>Animation: Why the worker never finishes</strong></p><ol><li>fetch starts the worker and waits in select on two channels: the result and a 10 ms timer.</li><li>At 10 ms the timer fires. fetch returns &quot;timeout&quot; and nobody will ever read ch again.</li><li>At 200 ms the worker sends on the unbuffered ch. A send there completes only when a receiver takes it, so it waits forever.</li><li>With make(chan string, 1) the late send drops into the buffer and returns. The worker exits; the buffer is garbage once nothing references ch.</li></ol></figure>
+<p>The <a href="https://go.dev/ref/mem#chan">memory model</a> states the channel rules that decide this. &quot;A receive from an unbuffered channel is synchronized before the completion of the corresponding send on that channel&quot;: an unbuffered send cannot finish without a receiver. For buffered channels, &quot;The kth receive from a channel with capacity C is synchronized before the completion of the k+Cth send&quot;: with capacity C, the first C sends complete without any receive. So the rule for result channels is simple: <strong>capacity at least the number of senders that might outlive the receiver</strong>. One worker, capacity 1; first-of-N replies, capacity N.</p>
+<p>Other leak shapes to look for in review:</p>
+<ul><li><strong>The consumer leaves early.</strong> A loop ranging over a results channel returns on the first error or on a limit, while producers are still sending (the final lesson has a real one).</li><li><strong>Nobody closes the channel.</strong> A goroutine ranging over a channel ends only when it is closed.</li><li><strong>Work that ignores cancellation.</strong> A goroutine that never selects on <code>ctx.Done()</code> keeps running after its caller gave up (lesson 16).</li><li><strong>Timers before Go 1.23.</strong> <code>time.After</code> in a loop used to keep each timer alive until it fired. The <a href="https://go.dev/doc/go1.23#timer-changes">Go 1.23 notes</a>: unreferenced timers and tickers &quot;become eligible for garbage collection immediately, even if their Stop methods have not been called&quot;, when the main program's module declares <code>go 1.23</code> or later in go.mod. Go 1.27 removed the <code>asynctimerchan</code> setting, so timer channels are unbuffered whatever go.mod says.</li></ul>
+<p><strong>Finding leaks.</strong> In tests, compare <code>runtime.NumGoroutine()</code> before and after (as in the run above, after giving slow work time to finish). In a running service, the <a href="https://pkg.go.dev/runtime/pprof#Profile">runtime/pprof</a> <code>goroutine</code> profile gives &quot;stack traces of all current goroutines&quot;; thousands of goroutines parked on the same <code>chan send</code> line is the signature of this bug. Since <a href="https://go.dev/doc/go1.27#goroutineleak-profiles">Go 1.27</a> the <code>goroutineleak</code> profile (also served at <code>/debug/pprof/goroutineleak</code>) uses the garbage collector to report goroutines blocked on a channel or lock that no runnable goroutine can reach, which is exactly the fetch leak; leaks through global variables can still be missed.</p>
+<section><p><strong>Predict:</strong> A function starts 3 goroutines that each query one replica and send the reply on ch := make(chan Reply). It returns the first reply. What happens to the other two goroutines?</p><details><summary>Answer</summary><p>They block forever on <code>ch &lt;- reply</code>, because the caller received only once and no one else will receive. Every call leaks two goroutines. Fix: <code>make(chan Reply, 3)</code>, so all three sends complete, and pass a context that is cancelled after the first reply so the slow queries stop early.</p></details></section>
+<aside><strong>Key:</strong> <p>For every <code>go</code> statement, ask how this goroutine ends: on every path, including timeouts, errors and early returns. A send on a result channel needs either a guaranteed receiver or enough buffer for every sender.</p></aside>
+<section><p><strong>Quiz:</strong> Which change fixes the leak in fetch without changing its behaviour?</p><ol type="A"><li>Use time.NewTimer instead of time.After</li><li>Close ch after the timeout</li><li>Make ch buffered with capacity 1</li><li>Call runtime.Gosched() in the worker</li></ol><details><summary>Answer</summary><p><strong>Make ch buffered with capacity 1</strong>. With capacity 1 the worker's single send completes even if no one ever receives. Closing ch from the receiver side would make the worker panic with send on closed channel.</p></details></section>
+<section><p><strong>Quiz:</strong> A test checks runtime.NumGoroutine() right after calling fetch 100 times and sees 101. Is the leak proven?</p><ol type="A"><li>Not yet: the workers may still be inside slowFetch; wait longer than the slowest work and check that the count stays high</li><li>Yes, any count above 1 is a leak</li><li>No, the scheduler reuses goroutines</li><li>Only with -race</li></ol><details><summary>Answer</summary><p><strong>Not yet: the workers may still be inside slowFetch; wait longer than the slowest work and check that the count stays high</strong>. Right after the calls, the workers are legitimately still running. A leak is a goroutine that never finishes; the run above sleeps 400 ms, twice the 200 ms work, before counting.</p></details></section>
+<p><a href="/courses/go-pitfalls/12">← panic and recover stop at the goroutine boundary</a>  ·  <a href="/courses/go-pitfalls/14">Channels, WaitGroups and mutexes: rules the compiler does not check →</a></p>
+</main></div>
+  </body>
+</html>
