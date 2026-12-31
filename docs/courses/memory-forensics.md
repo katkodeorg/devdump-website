@@ -1,6 +1,6 @@
 # Memory forensics
 
-Acquire RAM, understand how Volatility 3 rebuilds processes from page tables and symbols, and find injected code, hidden processes, credential exposure, Beacon configs and Linux implants, using a real image.
+Acquire RAM and learn how Volatility 3 rebuilds processes from page tables and symbols. Then use a real image to find injected code, hidden processes, credential exposure, Beacon configs and Linux implants.
 
 Security · Advanced · 16 lessons · about 200 minutes · https://devdump.katkode.com/courses/memory-forensics
 
@@ -10,27 +10,33 @@ Prerequisites: [Incident response and digital forensics](https://devdump.katkode
 
 ## What you will learn
 
-- Translate a virtual address to physical by walking page tables, and explain what Volatility's layers and symbols do
-- Choose an acquisition method for Windows, Linux, VMs and cloud, and explain smear and the tool's footprint
-- Find hidden or exited processes by comparing list walks with pool scans, and explain every difference
-- Triage malfind, hollowing and thread findings using VADs and kernel versus PEB comparisons
-- Scope credential exposure from memory and recognise LSASS access without extracting secrets
-- Read a Cobalt Strike Beacon configuration from memory and turn it into response actions
-- Analyse Linux images with matching symbols, and build timelines from memory with their limits
+- Walk page tables to translate a virtual address to a physical address, and explain what Volatility's layers and symbols do
+- Choose an acquisition method for Windows, Linux, VMs and cloud, and explain smear and the footprint of the tool
+- Find hidden or exited processes: compare list walks with pool scans, and explain every difference
+- Triage malfind, hollowing and thread findings with VADs and with comparisons of kernel and PEB data
+- Scope credential exposure from memory, and recognise LSASS access without extracting secrets
+- Read a Cobalt Strike Beacon configuration from memory, and turn it into response actions
+- Analyse Linux images with matching symbols, and build timelines from memory and state their limits
 
 ## Lesson 1: What only RAM knows: Duqu 2.0 and the case for memory
 
-The incident response course gave memory one lesson: capture it first, run a few Volatility plugins, look for injected code. This course goes inside that lesson. By the end you should be able to take a memory image, explain how the tool turns raw bytes into processes, and judge each finding the way a GCFA (GIAC Certified Forensic Analyst) candidate is expected to.
+The incident response course gave memory one lesson: capture it first, run a few Volatility plugins, and look for injected code. Volatility is a framework that analyses memory images. This course goes inside that lesson. By the end, you should be able to take a memory image and explain how the tool turns raw bytes into processes. You should also be able to judge each finding the way the GCFA (GIAC Certified Forensic Analyst) exam expects a candidate to.
 
-Tiny example first. An intruder runs a backdoor that is loaded straight into a running process and never written to disk. You image the disk: nothing. You read the logs: a few odd logons. You image RAM: the backdoor's code, its configuration, its network connections and the process it hides in are all there, until the machine reboots.
+Here is a tiny example first. An intruder runs a backdoor that loads straight into a running process. The backdoor is never written to disk. You image the disk and find nothing. You read the logs and find a few odd logons.
 
-**Case: Duqu 2.0 at Kaspersky (2015).** Kaspersky, a Russian security company, found an intrusion in several of its internal systems during a security sweep and published its analysis on 10 June 2015. It named the platform Duqu 2.0, an updated version of the 2011 Duqu malware. Its FAQ says the attack "didn't create or modify any disk files or system settings" and that the platform "survives almost exclusively in the memory of infected systems, without need for persistence".
+Then you image RAM. The backdoor's code, its configuration, its network connections and the process it hides in are all there. They stay there only until the machine reboots.
 
-How can malware survive with no persistence? The technical paper explains: the attackers infected servers with high uptime and re-infected any machine that was cleaned by a reboot. A small "basic" in-memory backdoor (about 500 KB) was pushed around the domain, and a full espionage platform (about 18 MB) was deployed where needed. The kernel zero-day used at Kaspersky, CVE-2015-2360, was patched by Microsoft on 9 June 2015.
+**Case: Duqu 2.0 at Kaspersky (2015).** Kaspersky, a Russian security company, found an intrusion in several of its internal systems during a security sweep. It published its analysis on 10 June 2015. Kaspersky named the platform Duqu 2.0, an updated version of the 2011 Duqu malware.
 
-The paper states the forensic consequence plainly: with Duqu 2.0, "one needs to grab memory snapshots of infected machines and then identify the infection in memory." A disk image of an infected machine would show almost nothing.
+Kaspersky's FAQ says the attack "didn't create or modify any disk files or system settings". The FAQ also says the platform "survives almost exclusively in the memory of infected systems, without need for persistence".
 
-It also shows the attacker planning around the defender: to survive a mass reboot (a power failure), they placed drivers on a small number of Internet-connected machines that could tunnel traffic back in. So Kaspersky's FAQ recommended rebooting all computers at once, then changing all passwords. Rebooting machines one by one lets an infected neighbour re-infect them.
+How can malware survive with no persistence? The technical paper explains the method. The attackers infected servers with high uptime. They re-infected any machine that a reboot cleaned. They pushed a small "basic" in-memory backdoor (about 500 KB) around the domain. Where they needed it, they deployed a full espionage platform (about 18 MB).
+
+The attack at Kaspersky used a kernel zero-day: a bug that the vendor had not yet fixed. Its name is CVE-2015-2360. Microsoft patched CVE-2015-2360 on 9 June 2015.
+
+The paper states the forensic consequence plainly. With Duqu 2.0, "one needs to grab memory snapshots of infected machines and then identify the infection in memory". A disk image of an infected machine would show almost nothing.
+
+The paper also shows the attacker planning around the defender. The attacker wanted to survive a mass reboot, such as a power failure. So they placed drivers on a small number of Internet-connected machines. These drivers could tunnel traffic back in. For this reason, Kaspersky's FAQ recommended rebooting all computers at once, then changing all passwords. A reboot of machines one by one lets an infected neighbour re-infect them.
 
 **Animation: Where each kind of evidence lives**
 1. Two images of the same machine answer different questions. Memory holds the present: what is running and talking now.
@@ -39,44 +45,59 @@ It also shows the attacker planning around the defender: to survive a mass reboo
 4. Memory also holds data that is encrypted on disk or on the wire: configurations, keys and decoded scripts.
 5. The disk holds the past: files, logs and timestamps going back months. A full investigation needs both.
 
-A second case shows that memory-only is not exotic. In 2022 Volexity, a US incident response company, investigated two Confluence wiki servers. The attacker exploited a then-unknown bug (later CVE-2022-26134) and loaded an in-memory copy of BEHINDER, an open-source web server implant. Volexity notes the trade-off: nothing is written to disk, but "a reboot or service restart will wipe it out." Volexity found the exploit by analysing the memory and key files it had collected; we return to this case in the Linux lesson.
+A second case shows that memory-only attacks are not exotic. In 2022, Volexity, a US incident response company, investigated two Confluence wiki servers. The attacker exploited a then-unknown bug (later CVE-2022-26134). The attacker then loaded an in-memory copy of BEHINDER, an open-source web server implant. An implant is malicious code that an attacker leaves on a system.
 
-> **key:** Memory-resident code trades persistence for stealth. The defender's answer is to capture memory before anyone reboots, restarts a service or "cleans" the host, and to treat the image as the only copy of that evidence.
+Volexity notes the trade-off: the implant writes nothing to disk, but "a reboot or service restart will wipe it out". Volexity found the exploit by analysing the memory and key files that it had collected. We return to this case in the Linux lesson.
+
+> **key:** Memory-resident code trades persistence for stealth. The defender's answer has two parts. First, capture memory before anyone reboots, restarts a service or "cleans" the host. Second, treat the image as the only copy of that evidence.
 
 **Quiz:** Kaspersky advised rebooting every computer in the network at the same moment to remove Duqu 2.0. Why at the same moment?
 A. Because Windows updates install only during a simultaneous reboot
 B. Because the malware's files on disk are deleted only on a cold boot
-C. Because the malware lived only in memory and re-infected cleaned machines from infected ones, so a staggered reboot lets it spread back
+C. Because the malware lived only in memory and spread from infected machines to cleaned ones, so a staggered reboot lets it spread back
 D. Because rebooting one at a time corrupts the domain controller
 
-*Answer:* C. Because the malware lived only in memory and re-infected cleaned machines from infected ones, so a staggered reboot lets it spread back. Duqu 2.0 had no persistence and survived by re-infecting rebooted machines from those still infected. Rebooting everything at once removes every in-memory copy together. It had no files to delete.
+*Answer:* C. Because the malware lived only in memory and spread from infected machines to cleaned ones, so a staggered reboot lets it spread back. Duqu 2.0 had no persistence. It survived by re-infecting rebooted machines from the machines that were still infected. A reboot of every machine at once removes every in-memory copy together. The malware had no files to delete.
 
-**Quiz:** You image only the disk of a server where an attacker used an in-memory web shell like BEHINDER. What are you most likely to miss?
+**Quiz:** You image only the disk of a server. An attacker used an in-memory web shell like BEHINDER on that server. What are you most likely to miss?
 A. The implant's code and the commands it ran, because they existed only in the server process's memory
 B. Nothing, because every web shell is written to the web root
 C. Only the timestamps, which memory cannot hold anyway
 D. The operating system version
 
-*Answer:* A. The implant's code and the commands it ran, because they existed only in the server process's memory. An in-memory implant is loaded into the running server process and never written to disk. Volexity found BEHINDER and the attacker's commands in process memory, not in files.
+*Answer:* A. The implant's code and the commands it ran, because they existed only in the server process's memory. An in-memory implant loads into the running server process and is never written to disk. Volexity found BEHINDER and the attacker's commands in process memory, not in files.
 
 ## Lesson 2: Virtual addresses, page tables and the DTB, walked by hand
 
-A memory image is a copy of **physical** memory: byte 0 of the file is (for a raw image) physical address 0. But every pointer inside the operating system is a **virtual** address. To follow one pointer, a tool must do what the CPU does: translate it.
+A memory image is a copy of **physical** memory. For a raw image, byte 0 of the file is physical address 0. But every pointer inside the operating system is a **virtual** address. To follow one pointer, a tool must do what the CPU does: translate the address.
 
-Tiny example from the Volatility 3 documentation: the operating system's map says virtual page 1 is physical page 9, while process 1's map says virtual page 1 is physical page 12. Same virtual address, different data, because each process has its own map. Parts of the kernel appear in every process's map.
+Here is a tiny example from the Volatility 3 documentation. The operating system's map says that virtual page 1 is physical page 9. The map of process 1 says that virtual page 1 is physical page 12. The virtual address is the same, but the data is different, because each process has its own map. Parts of the kernel appear in the map of every process.
 
-The map is a tree of **page tables**. Memory is cut into fixed-size **pages** (usually 4 KB, 4096 bytes). The Linux kernel documentation describes the levels: a page table entry (PTE) maps one virtual page to one physical page; a page middle directory (PMD) points to page tables; higher directories point to those. Each entry holds a physical frame address in its upper bits and flags (present, writable, and so on) in its lower bits.
+The map is a tree of **page tables**. Memory is cut into fixed-size **pages**, usually 4 KB (4096 bytes). The Linux kernel documentation describes the levels:
 
-The physical address of the top table is the root of the tree; Windows stores it for each process in a kernel field named DirectoryTableBase, and analysts call it the **DTB**. Without the right DTB, a tool cannot translate a single kernel address.
+- A page table entry (PTE) maps one virtual page to one physical page.
+- A page middle directory (PMD) points to page tables.
+- Higher directories point to PMDs.
 
-The image this lesson uses is real: Lab 0 of [MemLabs](https://github.com/stuxnet999/MemLabs), a free set of educational, CTF-style memory challenges (CTF: capture the flag). It is a 32-bit Windows 7 SP1 virtual machine run in VirtualBox (hence the VBoxService and VBoxTray processes later) with **PAE** (Physical Address Extension, which lets a 32-bit CPU address more than 4 GB using 64-bit table entries). Running `windows.info` on it printed `DTB 0x185000`, `IsPAE True` and `Kernel Base 0x82604000`.
+Each entry holds a physical frame address in its upper bits. Each entry holds flags (present, writable, and so on) in its lower bits.
 
-PAE splits a 32-bit virtual address into four fields: 2 bits choose one of 4 entries in the page directory pointer table (PDPT), 9 bits choose one of 512 entries in a page directory (PD), 9 bits one of 512 in a page table (PT), and 12 bits are the offset inside the 4 KB page.
+The physical address of the top table is the root of the tree. Windows stores this root address for each process in a kernel field named DirectoryTableBase. Analysts call the root address the **DTB**. Without the right DTB, a tool cannot translate a single kernel address.
+
+The image in this lesson is real. The image is Lab 0 of [MemLabs](https://github.com/stuxnet999/MemLabs), a free set of educational, CTF-style memory challenges (CTF: capture the flag). The image comes from a 32-bit Windows 7 SP1 virtual machine that ran in VirtualBox. For this reason, the VBoxService and VBoxTray processes appear later.
+
+The machine uses **PAE** (Physical Address Extension). PAE lets a 32-bit CPU address more than 4 GB with 64-bit table entries. On this image, `windows.info` printed `DTB 0x185000`, `IsPAE True` and `Kernel Base 0x82604000`.
+
+PAE splits a 32-bit virtual address into four fields:
+
+- 2 bits choose one of 4 entries in the page directory pointer table (PDPT).
+- 9 bits choose one of 512 entries in a page directory (PD).
+- 9 bits choose one of 512 entries in a page table (PT).
+- 12 bits are the offset inside the 4 KB page.
 
 $$
 \mathtt{0x851A6610} = 2\cdot 2^{30} + 40\cdot 2^{21} + 422\cdot 2^{12} + \mathtt{0x610}
 $$
-*The virtual address of the cmd.exe process object in the image, split into PDPT index 2, PD index 40, PT index 422 and page offset 0x610.*
+*The virtual address of the cmd.exe process object in the image. The address splits into PDPT index 2, PD index 40, PT index 422 and page offset 0x610.*
 
 **Animation: One PAE translation on the real image**
 1. Start: virtual address 0x851A6610 split into its four fields. The DTB (0x185000) is the physical address of the PDPT.
@@ -115,7 +136,7 @@ else:
 print(f"physical {pa:#x}")
 f.seek(pa); print("bytes", f.read(8).hex(" "))
 ```
-*Runs with Python 3 against the 1 GB Lab 0 image (python3 walk.py Challenge.raw). A raw image is a flat copy, so a physical address is a file offset. The output is below.*
+*The script runs with Python 3 against the 1 GB Lab 0 image (python3 walk.py Challenge.raw). A raw image is a flat copy, so a physical address is a file offset. The output is below.*
 
 ```
 VA 0x851a6610: pdpt[2] pd[40] pt[422] offset 0x610
@@ -125,15 +146,15 @@ PTE   0x000000003d3a6863 present=1
 physical 0x3d3a6610
 bytes 03 00 26 00 00 00 00 00
 ```
-*Real output. The first bytes at the target are a process object's header: type 3 is ProcessObject in this kernel's symbol table.*
+*Real output. The first bytes at the target are the header of a process object. In the symbol table of this kernel, type 3 is ProcessObject.*
 
-A 64-bit x86 machine works the same way with more levels: four levels of 512-entry tables (9 bits each) plus a 12-bit offset cover 48-bit virtual addresses, and Linux's [5-level paging documentation](https://docs.kernel.org/arch/x86/x86_64/5level-paging.html) describes a fifth level that raises the limit from 256 TiB to 128 PiB of virtual address space (57 bits). Each table is one 4 KB page of 8-byte entries, and 4096 / 8 = 512, which is why every level indexes with 9 bits.
+A 64-bit x86 machine works the same way, with more levels. Four levels of 512-entry tables (9 bits each) plus a 12-bit offset cover 48-bit virtual addresses. Linux's [5-level paging documentation](https://docs.kernel.org/arch/x86/x86_64/5level-paging.html) describes a fifth level. The fifth level raises the limit of virtual address space from 256 TiB to 128 PiB (57 bits). Each table is one 4 KB page of 8-byte entries, and 4096 / 8 = 512. So every level uses a 9-bit index.
 
-> **warn:** If an entry's present bit is 0, the page is not in RAM: it may be in the page file, compressed, or never used. The data is then simply not in a raw image. Tools report such reads as invalid addresses or blank fields, and an absent value is not evidence that something did not exist.
+> **warn:** If the present bit of an entry is 0, the page is not in RAM. The page may be in the page file, compressed, or never used. In that case, the data is not in a raw image at all. Tools report such reads as invalid addresses or blank fields. An absent value is not evidence that something did not exist.
 
-**Predict:** Process A and process B both use virtual address 0x00400000. Will translating it through A's DTB and through B's DTB give the same physical address?
+**Predict:** Process A and process B both use virtual address 0x00400000. Does translation through A's DTB and through B's DTB give the same physical address?
 
-*Answer:* Usually not. Each process has its own page-table tree, so the same virtual address can map to different physical pages. That is why a tool needs each process's own DTB to read its memory, and why Volatility builds a separate layer per process. Shared pages (system DLLs, kernel space) are the exception: different maps can point at the same physical page.
+*Answer:* Usually not. Each process has its own page-table tree, so the same virtual address can map to different physical pages. A tool therefore needs the DTB of each process to read the memory of that process. For the same reason, Volatility builds a separate layer for each process. Shared pages (system DLLs, kernel space) are the exception: different maps can point at the same physical page.
 
 **Quiz:** A tool translates kernel address 0x851A6610 but uses the wrong DTB. What happens?
 A. It still gets the right answer, because kernel addresses never need translation
@@ -141,7 +162,7 @@ B. The image file becomes corrupted
 C. The CPU in the analysis machine corrects the error
 D. It follows the wrong tree of page tables, so it reads unrelated physical pages or finds entries marked not present
 
-*Answer:* D. It follows the wrong tree of page tables, so it reads unrelated physical pages or finds entries marked not present. Translation depends entirely on the starting table. With the wrong root every later lookup lands somewhere unrelated; the analysis machine's CPU plays no part in reading an image.
+*Answer:* D. It follows the wrong tree of page tables, so it reads unrelated physical pages or finds entries marked not present. Translation depends entirely on the starting table. With the wrong root, every later lookup lands somewhere unrelated. The CPU of the analysis machine has no role when a tool reads an image.
 
 **Quiz:** In the PAE split, why are the PD and PT indices 9 bits each?
 A. Because Windows reserves 3 bits of every address
@@ -149,21 +170,34 @@ B. Each table is a 4 KB page holding 8-byte entries, so it has 512 entries, and 
 C. Because PAE pages are 9 KB
 D. Because 9 bits is the size of a PID
 
-*Answer:* B. Each table is a 4 KB page holding 8-byte entries, so it has 512 entries, and 512 = 2^9. 4096 bytes per table divided by 8 bytes per entry gives 512 entries, and choosing one of 512 needs exactly 9 bits.
+*Answer:* B. Each table is a 4 KB page holding 8-byte entries, so it has 512 entries, and 512 = 2^9. A table has 4096 bytes and each entry has 8 bytes, so a table holds 512 entries. A choice of one entry from 512 needs exactly 9 bits.
 
 ## Lesson 3: Acquiring RAM: WinPmem, DumpIt, LiME, AVML and virtual machines
 
-**Acquisition** is copying RAM into a file without destroying what you came for. The prereq course covered the order of volatility and chain of custody; here we look at how the tools work, what formats they write and where each one fails.
+**Acquisition** is the copying of RAM into a file without destroying what you came for. The prerequisite course covered the order of volatility and chain of custody. Here, we look at how the tools work, what formats they write and where each one fails.
 
-Tiny example: the Lab 0 image itself. Its process list includes `DumpIt.exe` (PID 2412), started from the user's desktop 3 seconds before the image's recorded system time. DumpIt is a memory acquisition tool for Windows, created by Matt Suiche and developed at Comae Technologies, which Magnet Forensics (a digital forensics company) acquired in 2022. Every live acquisition leaves a footprint like this: the tool is a process in the image it creates.
+Here is a tiny example: the Lab 0 image itself. Its process list includes `DumpIt.exe` (PID 2412). DumpIt started from the user's desktop 3 seconds before the recorded system time of the image. DumpIt is a memory acquisition tool for Windows, created by Comae Technologies. Magnet Forensics, a digital forensics company, acquired Comae Technologies in 2022. Every live acquisition leaves a footprint like this: the tool is a process in the image that it creates.
 
-**Windows.** [WinPmem](https://github.com/Velocidex/WinPmem) is an open-source acquisition driver, now maintained by Velocidex after leaving Rekall, Google's now retired memory forensics framework. Its standalone `winpmem_mini_x64.exe` loads the right driver, writes a raw image and unloads the driver. Its README says it has three independent reading methods, so that one should work even against kernel-mode rootkits, and that the signed drivers have write support disabled. Kernel drivers are needed because user programs cannot read physical memory.
+**Windows.** [WinPmem](https://github.com/Velocidex/WinPmem) is an open-source acquisition driver. Velocidex now maintains WinPmem. The project left Rekall, Google's now retired memory forensics framework. The standalone `winpmem_mini_x64.exe` loads the right driver, writes a raw image and unloads the driver.
 
-Microsoft crash dumps are another source: Volatility 3 has layers for 32- and 64-bit Windows crash dump formats, so a full crash dump can be analysed like a raw image.
+The README says that WinPmem has three independent reading methods. With three methods, one method should work even against kernel-mode rootkits (malware that hides inside the kernel). The README also says that the signed drivers have write support disabled. Acquisition needs kernel drivers because user programs cannot read physical memory.
 
-**Linux.** [LiME](https://github.com/504ensicsLabs/LiME) (Linux Memory Extractor) is a loadable kernel module. It writes to a file or over a TCP port and offers three formats: `lime` (each memory range prefixed with a header recording its address), `padded` (gaps filled with zeros from address 0) and `raw` (ranges concatenated; the README warns the original positions are likely lost, which makes most analysis impossible). The module must be compiled for the exact running kernel.
+Microsoft crash dumps are another source. Volatility 3 has layers for 32-bit and 64-bit Windows crash dump formats. So you can analyse a full crash dump like a raw image.
 
-[AVML](https://github.com/microsoft/avml) (Acquire Volatile Memory for Linux), from Microsoft, is a static Rust binary that needs no compilation on the target. It reads from `/proc/kcore`, `/dev/crash` or `/dev/mem`, writes LiME format (or Snappy-compressed pages), can stream to a remote listener or Azure storage, and cannot acquire when the kernel's lockdown feature is enabled.
+**Linux.** [LiME](https://github.com/504ensicsLabs/LiME) (Linux Memory Extractor) is a loadable kernel module. LiME writes to a file or over a TCP port. LiME offers three formats:
+
+- `lime`: a header before each memory range records the address of that range.
+- `padded`: zeros fill the gaps, starting from address 0.
+- `raw`: LiME concatenates the ranges. The README warns that the original positions are likely lost, which makes most analysis impossible.
+
+You must compile the LiME module for the exact running kernel.
+
+[AVML](https://github.com/microsoft/avml) (Acquire Volatile Memory for Linux) comes from Microsoft. AVML is a static Rust binary that needs no compilation on the target. AVML has these properties:
+
+- It reads from `/proc/kcore`, `/dev/crash` or `/dev/mem`.
+- It writes LiME format (or Snappy-compressed pages).
+- It can stream to a remote listener or Azure storage.
+- It cannot acquire when the lockdown feature of the kernel is enabled.
 
 **Animation: Four routes from RAM to an image**
 1. On Windows a signed kernel driver reads physical memory; the user-mode program writes the image to external media.
@@ -171,9 +205,11 @@ Microsoft crash dumps are another source: Volatility 3 has layers for 32- and 64
 3. For a virtual machine, the hypervisor can save the guest's RAM without running anything inside the guest. Nothing in the suspect system sees it happen.
 4. Every route ends the same way: an image plus its hash and notes (who, when, which tool, which version) on media the suspect never touched.
 
-**Virtual machines.** Suspending or snapshotting a VMware guest writes its RAM to a `.vmem` file; Volatility 3's VMware layer reads it together with the matching `.vmss` or `.vmsn` file, which holds the metadata describing how that memory is laid out. Volatility 3 also ships layers for QEMU suspend images and Xen core dumps. Capturing from the hypervisor runs no code inside a possibly compromised guest.
+**Virtual machines.** When you suspend or snapshot a VMware guest, VMware writes the guest's RAM to a `.vmem` file. The VMware layer of Volatility 3 reads the `.vmem` file together with the matching `.vmss` or `.vmsn` file. The `.vmss` or `.vmsn` file holds the metadata that describes the layout of that memory. Volatility 3 also ships layers for QEMU suspend images and Xen core dumps. A capture from the hypervisor (the software that runs the virtual machines) runs no code inside a guest that may be compromised.
 
-**Cloud.** A cloud disk snapshot contains no RAM. One documented route on AWS is [hibernation](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/Hibernate.html): EC2 tells the operating system to suspend to disk and saves the RAM contents to the EBS root volume, which you can then snapshot. It only works on instances launched with hibernation enabled, so plan it before an incident; otherwise run an acquisition tool inside the instance. Hibernation is performed by the guest operating system itself, so unlike a hypervisor snapshot it runs code inside the machine you suspect.
+**Cloud.** A cloud disk snapshot contains no RAM. One documented route on AWS is [hibernation](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/Hibernate.html). EC2 tells the operating system to suspend to disk. EC2 saves the RAM contents to the EBS root volume, and you can then snapshot that volume.
+
+Hibernation works only on instances launched with hibernation enabled, so plan it before an incident. Otherwise, run an acquisition tool inside the instance. The guest operating system itself performs hibernation. So, unlike a hypervisor snapshot, hibernation runs code inside the machine that you suspect.
 
 ```
 # Windows, from the responder's drive E: (lab or authorised incident only)
@@ -188,17 +224,17 @@ sudo insmod ./lime-$(uname -r).ko "path=/mnt/evidence/case42/web01.lime format=l
 # Then, on the evidence drive, hash what you collected
 sha256sum /mnt/evidence/case42/web01.lime > /mnt/evidence/case42/web01.lime.sha256
 ```
-*Command forms from the WinPmem, AVML and LiME READMEs, writing only to evidence media. Use these only on systems you own or are authorised to examine.*
+*Command forms from the WinPmem, AVML and LiME READMEs. Each command writes only to evidence media. Use these commands only on systems that you own or are authorised to examine.*
 
-> **warn:** Every acquisition changes the system it copies: the tool's process, its driver or module, and the memory they allocate all land in the image. LiME's README even warns that its optional digest and compression features disturb more of the target's memory. Record the tool, version, command and time so the footprint can be told apart from the attacker's.
+> **warn:** Every acquisition changes the system that it copies. The tool's process, its driver or module, and the memory that they allocate all land in the image. LiME's README even warns that its optional digest and compression features disturb more of the target's memory. Record the tool, version, command and time. With that record, you can separate the tool's footprint from the attacker's footprint.
 
-**Quiz:** A responder runs LiME with format=raw on a server with several separate RAM ranges. Why does the LiME README advise against this?
+**Quiz:** A responder runs LiME with format=raw on a server with several separate RAM ranges. Why does the LiME README advise against this format?
 A. Raw concatenates the ranges and loses where each one sat in physical memory, so most analysis tools cannot translate addresses
 B. Raw output is encrypted and needs a key
 C. Raw is slower than every other format
 D. Raw format skips the kernel's memory entirely
 
-*Answer:* A. Raw concatenates the ranges and loses where each one sat in physical memory, so most analysis tools cannot translate addresses. Address translation needs physical positions. The lime format keeps a header per range, padded fills the gaps with zeros, but raw just glues the ranges together.
+*Answer:* A. Raw concatenates the ranges and loses where each one sat in physical memory, so most analysis tools cannot translate addresses. Address translation needs physical positions. The lime format keeps a header for each range. The padded format fills the gaps with zeros. The raw format only joins the ranges together.
 
 **Quiz:** You must capture RAM from a VMware guest you suspect has a kernel rootkit. Which option runs no code inside the guest?
 A. Run WinPmem inside the guest
@@ -206,17 +242,21 @@ B. Copy the guest's pagefile from inside Windows
 C. Take a disk snapshot of the guest's virtual disk
 D. Suspend or snapshot the VM and collect the .vmem with its .vmss or .vmsn file from the host
 
-*Answer:* D. Suspend or snapshot the VM and collect the .vmem with its .vmss or .vmsn file from the host. The hypervisor holds the guest's RAM and can save it without the guest's cooperation. A disk snapshot has no RAM, and anything run inside the guest is exposed to the rootkit.
+*Answer:* D. Suspend or snapshot the VM and collect the .vmem with its .vmss or .vmsn file from the host. The hypervisor holds the guest's RAM and can save it without the guest's cooperation. A disk snapshot has no RAM. Anything that you run inside the guest is exposed to the rootkit.
 
 ## Lesson 4: An image is not a photograph: smear, footprint and checks
 
-A camera captures a scene in one instant. A memory acquisition tool does not: it copies pages one after another, usually in ascending physical order, while the system keeps running. A page copied at second 2 and a page copied at second 40 describe different moments.
+A camera captures a scene in one instant. A memory acquisition tool does not. The tool copies pages one after another, usually in ascending physical order, while the system keeps running. A page copied at second 2 and a page copied at second 40 describe different moments.
 
-Tiny example: a linked list of processes. The tool copies the page holding process A, whose "next" pointer names process B. Before the tool reaches B's page, B exits and its memory is reused. The image now contains a pointer to something that is no longer a process. Nothing is corrupt in the file; the inconsistency was copied faithfully.
+Here is a tiny example: a linked list of processes. The tool copies the page that holds process A. The "next" pointer of process A names process B. Before the tool reaches the page of B, B exits and the system reuses B's memory. The image now contains a pointer to something that is no longer a process. Nothing in the file is corrupt: the tool copied the inconsistency faithfully.
 
-Analysts call this **smear** (page smearing when page tables are affected). Andrea Oliveri and Davide Balzarotti of EURECOM, a French research institute, [measured it](https://arxiv.org/abs/2503.15065) by tracking every kernel write during acquisition. On their Linux dataset, page smearing affected user-space processes in 100% of the dumps and kernel memory in 60% of them, and every dump contained at least one inconsistent value. Their conclusion: inconsistencies are very common and can undermine the reliability of memory analysis.
+Analysts call this effect **smear**, or page smearing when page tables are affected. Andrea Oliveri and Davide Balzarotti of EURECOM, a French research institute, [measured it](https://arxiv.org/abs/2503.15065). They tracked every kernel write during acquisition. On their Linux dataset, page smearing affected user-space processes in 100% of the dumps. Page smearing affected kernel memory in 60% of the dumps. Every dump contained at least one inconsistent value.
 
-You can see the passage of time in the Lab 0 image. `windows.info` reports a `SystemTime` of 08:30:51 UTC, read from a kernel page that is updated continuously. Yet `windows.netscan` lists sockets created at 08:31:02 and 08:31:13. The most likely explanation: DumpIt was still copying RAM, and the pages holding those socket objects were copied 11 and 22 seconds after the page holding the clock. The script below lines up the real values.
+Their conclusion: inconsistencies are very common and can undermine the reliability of memory analysis.
+
+You can see the passage of time in the Lab 0 image. `windows.info` reports a `SystemTime` of 08:30:51 UTC. The plugin reads this value from a kernel page that the system updates continuously. Yet `windows.netscan` lists sockets created at 08:31:02 and 08:31:13.
+
+The most likely explanation: DumpIt was still copying RAM. DumpIt copied the pages that hold those socket objects 11 and 22 seconds after the page that holds the clock. The script below lines up the real values.
 
 ```
 from datetime import datetime
@@ -237,7 +277,7 @@ for src, ts, what in sorted(rows, key=lambda r: r[1]):
     flag = "  (after SystemTime)" if d > 0 else ""
     print(f"{ts[11:]}  {d:+5.0f}s  {src:15} {what}{flag}")
 ```
-*Values copied from Volatility 3 output on MemLabs Lab 0. Runs as shown with Python 3.*
+*Values copied from Volatility 3 output on MemLabs Lab 0. The script runs as shown with Python 3.*
 
 ```
 08:29:16    -95s  windows.pslist  System (PID 4) created: boot
@@ -255,14 +295,14 @@ for src, ts, what in sorted(rows, key=lambda r: r[1]):
 2. DumpIt starts at 08:30:48 and begins copying pages. The clock page is copied with the value 08:30:51.
 3. Sockets created at 08:31:02 and 08:31:13 are in the image too: their pages were copied later. The image spans at least 22 seconds, not one instant.
 
-Checks to run before trusting an image:
+Run these checks before you trust an image:
 
-- **Hash** it at collection and again before analysis (the prereq course's custody rules).
-- **Identify it**: `windows.info` (or `banners` on Linux) must find a kernel and plausible values: build, processor count, system time near the collection notes.
-- **Sanity-check structures**: a process list with zero entries, or many processes with impossible times or parents, points to smear or a failed acquisition. Oliveri and Balzarotti cite earlier reports of page-table errors in at least 20% of acquired images and of a corrupted image once every five acquisitions.
-- **Cross-check** important findings with a second method (list walk and scan, as in lesson 6), and keep the collection log so the tool's own processes are explained.
+- **Hash** the image at collection and again before analysis (the custody rules from the prerequisite course).
+- **Identify it**: `windows.info` (or `banners` on Linux) must find a kernel and plausible values. Look at the build, the processor count, and a system time near the collection notes.
+- **Sanity-check structures**: a process list with zero entries points to smear or a failed acquisition. So do many processes with impossible times or parents. Oliveri and Balzarotti cite earlier reports of page-table errors in at least 20% of acquired images. They also cite reports of a corrupted image once every five acquisitions.
+- **Cross-check** important findings with a second method (list walk and scan, as in lesson 6). Keep the collection log, so that you can explain the tool's own processes.
 
-> **key:** Treat a memory image as many snapshots stitched together. A single odd pointer or timestamp may be smear; a finding that two independent methods agree on is evidence.
+> **key:** Treat a memory image as many snapshots stitched together. A single odd pointer or timestamp may be smear. A finding that two independent methods agree on is evidence.
 
 **Quiz:** An analyst finds that one process's "next" pointer leads to bytes that are not a valid process object. What is the most cautious reading?
 A. It proves a rootkit unlinked the process
@@ -270,7 +310,7 @@ B. The image must be discarded
 C. It may be smear from a process that exited during acquisition; confirm with an independent method before calling it tampering
 D. The acquisition tool wrote fake data
 
-*Answer:* C. It may be smear from a process that exited during acquisition; confirm with an independent method before calling it tampering. Pages are copied at different moments, so a stale pointer is a normal smear effect. Unlinking by malware is possible too, which is exactly why you compare the list walk with a scan.
+*Answer:* C. It may be smear from a process that exited during acquisition; confirm with an independent method before calling it tampering. The tool copies pages at different moments, so a stale pointer is a normal smear effect. Malware can also unlink a process. That possibility is exactly why you compare the list walk with a scan.
 
 **Quiz:** A socket's creation time in the image is 22 seconds later than the image's SystemTime. Which explanation fits best?
 A. The socket was created by the analyst's machine
@@ -278,20 +318,23 @@ B. The clock page was copied before the page holding the socket, because acquisi
 C. Windows clocks run backwards during dumps
 D. netscan converts times to local time
 
-*Answer:* B. The clock page was copied before the page holding the socket, because acquisition took tens of seconds. SystemTime reflects the moment its page was copied, not the end of acquisition. Later pages can hold objects created after that moment.
+*Answer:* B. The clock page was copied before the page holding the socket, because acquisition took tens of seconds. SystemTime shows the moment when the tool copied its page, not the end of acquisition. Later pages can hold objects created after that moment.
 
 ## Lesson 5: Inside Volatility 3: layers, symbols, templates and automagic
 
-**Volatility** is an open-source memory forensics framework in Python. Its README calls it the world's most widely used framework for extracting artefacts from RAM samples; in 2019 the Volatility Foundation unveiled Volatility 3, a complete rewrite (first stable release 2021). Knowing its four building blocks tells you why a run succeeds, why it fails, and how far to trust a result.
+**Volatility** is an open-source memory forensics framework written in Python. Its README calls it the world's most widely used framework for extracting artefacts (items of evidence) from RAM samples. In 2019 the Volatility Foundation released Volatility 3, a complete rewrite.
 
-Tiny example: `vol -f Challenge.raw windows.info` printed `layer_name 0 WindowsIntelPAE` and `memory_layer 1 FileLayer`. Two layers stacked: the file, and a PAE translation on top of it.
+Volatility has four building blocks. If you know them, you can tell why a run succeeds, why it fails, and how far to trust a result.
 
-The four parts, as the documentation defines them:
+Tiny example: `vol -f Challenge.raw windows.info` printed `layer_name 0 WindowsIntelPAE` and `memory_layer 1 FileLayer`. These are two stacked layers: the file at the bottom, and a PAE translation on top of the file.
 
-- **Memory layers.** A layer is a body of data you read by address. A *data layer* is the bottom (the image file). A *translation layer* maps its addresses onto a lower layer: the Intel layer does page-table walks; a LiME layer finds where each range sits in a LiME file; a swap layer can supply pages from a page file. Layers form a directed graph, so a LiME file plus a page file can feed one Intel layer.
-- **Templates and objects.** A template knows a structure's size and member offsets but holds no data. Placed on a layer at an offset, it becomes an object you can read and follow pointers from.
-- **Symbol tables.** Names and types of kernel structures and globals, such as `_EPROCESS` and `PsActiveProcessHead`, stored as JSON in the **ISF** (Intermediate Symbol File) format.
-- **Automagic.** Setup code that runs before a plugin: it stacks layers, finds the DTB and the right symbols, so you do not have to.
+The documentation defines the four parts like this:
+
+- **Memory layers:** a layer is a body of data that you read by address. A *data layer* is the bottom layer (the image file). A *translation layer* maps its addresses onto a lower layer. The Intel layer does page-table walks. A LiME layer finds where each range sits in a LiME file, and a swap layer can supply pages from a page file. Layers form a directed graph, so a LiME file and a page file can both feed one Intel layer.
+- **Templates and objects:** a template knows the size and member offsets of a structure, but holds no data. Place a template on a layer at an offset, and it becomes an object. You can read the object and follow its pointers.
+
+- **Symbol tables:** a symbol table holds the names and types of kernel structures and globals, such as `_EPROCESS` and `PsActiveProcessHead`. Volatility stores symbol tables as JSON in the **ISF** (Intermediate Symbol File) format.
+- **Automagic:** automagic is setup code that runs before a plugin. It stacks the layers and finds the DTB and the right symbols, so you do not have to.
 
 **Animation: How one windows.pslist run is assembled**
 1. Automagic starts with the file as a data layer and tries stacking translation layers on it until one works: here a PAE Intel layer with DTB 0x185000.
@@ -300,9 +343,15 @@ The four parts, as the documentation defines them:
 4. The plugin receives a translated kernel layer and a symbol table, builds objects from templates and walks them.
 5. Results come back as a TreeGrid, which the command line renders as a table or exports as CSV or JSON for other tools.
 
-**Windows symbols** come from Microsoft. A **PDB** (program database) file is Microsoft's debug symbol file: compilers store an executable's debug information in it, separately from the executable. Volatility identifies the needed PDB by its GUID and age and, if it has no match, downloads it from Microsoft's Symbol Server and converts it. On Lab 0 it stored `ntkrpamp.pdb/EDD3760CEE2B45D2A63BF8C26EE11FAF-2.json.xz`: the kernel's PDB name, GUID and age. This is why Windows analysis usually just works, and why an analysis workstation without Internet access needs a symbol pack prepared in advance.
+**Windows symbols** come from Microsoft. A **PDB** (program database) file is Microsoft's debug symbol file. Compilers store the debug information of an executable in the PDB, separately from the executable.
 
-**Linux and macOS symbols** must match the image's kernel **banner** exactly, down to the compiler version and build time, because kernels built with different configurations lay out structures differently. You build them with [dwarf2json](https://github.com/volatilityfoundation/dwarf2json) from a kernel with debug information (DWARF, the standard debug-information format of Linux compilers). Distributions ship that debug kernel as a separate package, and old versions are not always kept.
+Volatility identifies the needed PDB by its GUID and age. If it has no match, Volatility downloads the PDB from Microsoft's Symbol Server and converts it. Our run stored `ntkrpamp.pdb/EDD3760CEE2B45D2A63BF8C26EE11FAF-2.json.xz`: the kernel's PDB name, GUID and age.
+
+So Windows analysis usually works with no extra setup. For the same reason, an analysis workstation without Internet access needs a symbol pack prepared in advance.
+
+**Linux and macOS symbols** must match the kernel **banner** of the image exactly, down to the compiler version and build time. Kernels built with different configurations lay out structures differently.
+
+You build these symbols with [dwarf2json](https://github.com/volatilityfoundation/dwarf2json) from a kernel with debug information. The debug information is in DWARF, the standard debug-information format of Linux compilers. Distributions ship that debug kernel as a separate package, and they do not always keep old versions.
 
 ```
 $ vol -q -f Challenge.raw windows.info
@@ -318,33 +367,41 @@ NTBuildLab	7601.24260.x86fre.win7sp1_ldr.18
 KeNumberProcessors	1
 SystemTime	2018-10-23 08:30:51+00:00
 ```
-*Real output from Volatility 3 Framework 2.28.2 on MemLabs Lab 0, shortened (the symbol path is abbreviated). -q hides the progress bar.*
+*Real output from Volatility 3 Framework 2.28.2 on MemLabs Lab 0, shortened (the symbol path is abbreviated). The -q flag hides the progress bar.*
 
-> **tip:** When a plugin fails with an unsatisfied requirement, read it as a layer or symbol problem first: no kernel found (bad or partial image), no symbols (offline, or a Linux banner with no matching ISF), or an unsupported version. A newer framework release often adds support; record the version you used in your notes.
+> **tip:** A plugin can fail with an unsatisfied requirement. Treat that failure as a layer or symbol problem first. The usual causes are:
+> 
+> - no kernel found (a bad or partial image)
+> - no symbols (offline, or a Linux banner with no matching ISF)
+> - an unsupported version
+> 
+> A newer framework release often adds support. Record the version you used in your notes.
 
-**Quiz:** A Linux image analysis fails with no symbol table found. You have an ISF built from the same distribution's kernel version 5.15.0-91, but the image's banner shows a different build date. What should you do?
-A. Rename the existing ISF so its banner matches
-B. Use the ISF anyway; same version number means same layout
-C. Find the debug kernel that matches the banner exactly and build its ISF with dwarf2json
+**Quiz:** A Linux image analysis fails with no symbol table found. You have an ISF built from the same distribution's kernel version 5.15.0-91. But the banner of the image shows a different build date. What should you do?
+A. Rename the existing ISF so that its banner matches
+B. Use the ISF anyway, because the same version number means the same layout
+C. Find the debug kernel that matches the banner exactly, and build its ISF with dwarf2json
 D. Switch to the Windows plugins
 
-*Answer:* C. Find the debug kernel that matches the banner exactly and build its ISF with dwarf2json. Volatility requires an exact banner match because structure layouts change with configuration and build. Forcing a near match produces plausible-looking wrong answers.
+*Answer:* C. Find the debug kernel that matches the banner exactly, and build its ISF with dwarf2json. Volatility requires an exact banner match, because structure layouts change with configuration and build. A forced near match produces wrong answers that look plausible.
 
 **Quiz:** What does a translation layer do in Volatility 3?
-A. Maps addresses on itself to addresses on a lower layer, for example virtual to physical by walking page tables
-B. Converts the image to a different file format on disk
-C. Translates plugin output into other languages
-D. Downloads symbols from Microsoft
+A. It maps addresses on itself to addresses on a lower layer, for example virtual to physical by walking page tables
+B. It converts the image to a different file format on disk
+C. It translates plugin output into other languages
+D. It downloads symbols from Microsoft
 
-*Answer:* A. Maps addresses on itself to addresses on a lower layer, for example virtual to physical by walking page tables. Data layers hold bytes; translation layers map addresses onto lower layers. The Intel layer, the LiME layer and the swap layer are all translation layers.
+*Answer:* A. It maps addresses on itself to addresses on a lower layer, for example virtual to physical by walking page tables. Data layers hold bytes. Translation layers map addresses onto lower layers. The Intel layer, the LiME layer and the swap layer are all translation layers.
 
 ## Lesson 6: Finding processes: walking the list versus scanning for tags
 
-Windows represents each process with an **EPROCESS** structure, which Microsoft describes as the process object for a process. Its layout is not documented for programmers (an opaque structure), which is why tools rely on symbol files for the offsets.
+Windows represents each process with an **EPROCESS** structure. Microsoft describes EPROCESS as the process object for a process. Microsoft does not document its layout for programmers (EPROCESS is an opaque structure). So tools rely on symbol files for the offsets.
 
-Tiny example: in the Lab 0 kernel, from its symbol table, `UniqueProcessId` is at offset 0xB4, `ActiveProcessLinks` at 0xB8, `CreateTime` at 0xA0, the parent's PID at 0x140 and the 15-byte `ImageFileName` at 0x16C. With those five numbers and the page-table walk from lesson 2, you can list processes yourself.
+Tiny example: the symbol table of the Lab 0 kernel gives these offsets. `UniqueProcessId` is at offset 0xB4, `ActiveProcessLinks` at 0xB8 and `CreateTime` at 0xA0. The parent's PID is at 0x140, and the 15-byte `ImageFileName` is at 0x16C. With those five numbers and the page-table walk from lesson 2, you can list processes yourself.
 
-`ActiveProcessLinks` is a pair of pointers, Flink (forward) and Blink (backward), that chains every live EPROCESS into a circular **doubly linked list**. The kernel global `PsActiveProcessHead` is the list head. Each Flink points to the *links field* of the next process, not to its start, so you subtract 0xB8 to get back to the EPROCESS. This is exactly what `windows.pslist` does. The script below does it by hand on the real image and finds the same 34 processes.
+`ActiveProcessLinks` is a pair of pointers: Flink (forward) and Blink (backward). These pointers chain every live EPROCESS into a circular **doubly linked list**. The kernel global `PsActiveProcessHead` is the list head.
+
+Each Flink points to the *links field* of the next process, not to its start. So you subtract 0xB8 to get back to the start of the EPROCESS. `windows.pslist` does exactly this. The script below does the same walk by hand on the real image, and finds the same 34 processes.
 
 ```
 import struct, sys
@@ -380,7 +437,7 @@ while flink != HEAD:                        # circular list: stop back at the he
     flink = u32(flink)                      # Flink: next entry
 print("processes on the list:", seen)
 ```
-*A hand-made pslist for this one image. Offsets come from its symbol table; the 0x14DD70 offset of PsActiveProcessHead is relative to the kernel base.*
+*A hand-made pslist for this one image. The offsets come from its symbol table. The 0x14DD70 offset of PsActiveProcessHead is relative to the kernel base.*
 
 ```
     4     0 System          08:29:16
@@ -392,9 +449,11 @@ processes on the list: 34
 ```
 *Real output: the same PIDs, parents and times as windows.pslist.*
 
-A list has a weakness: anything with kernel write access can **unlink** an entry by pointing its neighbours' Flink and Blink around it. The process keeps running (the scheduler works with threads, not this list), but list walkers no longer see it.
+A list has a weakness. Any code with kernel write access can **unlink** an entry: it points the Flink and Blink of the neighbours around the entry. The process keeps running, because the scheduler works with threads, not with this list. But list walkers no longer see the process.
 
-`windows.psscan` does not trust the list. Kernel objects are allocated from **pools**, and each pool allocation carries a 4-byte **pool tag** naming its owner. Process objects use `Proc`, and psscan's source searches for `Pro\xe3` and `Proc` (the first is Proc with the high bit of the last byte set). It scans the physical image for the tag and validates what follows. It finds unlinked processes, and also exited ones whose memory has not been reused yet.
+`windows.psscan` does not trust the list. The kernel allocates its objects from **pools**. Each pool allocation carries a 4-byte **pool tag** that names its owner. Process objects use `Proc`. The psscan source searches for `Pro\xe3` and `Proc`. The first is `Proc` with the high bit of the last byte set.
+
+psscan scans the physical image for the tag and validates the data that follows. It finds unlinked processes. It also finds exited processes whose memory Windows has not reused yet.
 
 ```
 import mmap, struct, sys
@@ -418,7 +477,7 @@ for ep, pid, name in procs:
     if name in ("cmd.exe", "dwm.exe"):
         print(f"  physical {ep:#x}  pid {pid}  {name}")
 ```
-*A rough psscan: find the tag, then look nearby for a process object header (type 3, size 0x26) and read the PID and name. Real psscan validates many more fields.*
+*A rough psscan. It finds the tag, then looks nearby for a process object header (type 3, size 0x26) and reads the PID and name. The real psscan validates many more fields.*
 
 ```
 tag hits: 40  plausible processes: 36
@@ -426,7 +485,7 @@ tag hits: 40  plausible processes: 36
   physical 0x3d3a6610  pid 2096  cmd.exe
   physical 0x3d3bc030  pid 1992  dwm.exe
 ```
-*Real output. windows.psscan also reports 36 rows, including two copies each of dwm.exe and VBoxTray.exe. cmd.exe's physical offset matches lesson 2's walk.*
+*Real output. windows.psscan also reports 36 rows, including two copies each of dwm.exe and VBoxTray.exe. The physical offset of cmd.exe matches the walk in lesson 2.*
 
 **Animation: Unlinking hides a process from the walk, not from the scan**
 1. Normal list: head, then 2096, then 5120, then 2412 (a simplified three-process list; PID 5120 is hypothetical, not in Lab 0).
@@ -434,31 +493,40 @@ tag hits: 40  plausible processes: 36
 3. pslist follows Flinks and never reaches 5120.
 4. psscan reads every page looking for process pool tags and finds 5120's object anyway. In pslist but not psscan, or the reverse: explain every difference.
 
-`windows.malware.psxview` (formerly `windows.psxview`) puts several views side by side. Its source says it uses four methods described in *The Art of Memory Forensics* (a standard reference book on the subject): the active list, the pool scan, a scan of threads (thrdscan) and the process table kept by csrss.exe, the Windows subsystem process. On Lab 0, rows for the same process appear twice because the list walk reports virtual offsets and the scan physical ones, and the two extra copies of dwm.exe (Desktop Window Manager, which draws the desktop) and VBoxTray.exe (VirtualBox's in-guest helper) have identical PIDs and times: stale copies of live processes, not hidden ones. Differences need explaining, not alarm.
+`windows.malware.psxview` (formerly `windows.psxview`) puts several views side by side. Its source says that it uses four methods from *The Art of Memory Forensics*, a standard reference book on the subject:
 
-> **warn:** Scanning finds what the list misses, and also things that are no longer true: exited processes and stale copies of live ones. A psscan-only entry with an exit time is history; one without an exit time whose PID is not in the list is the interesting case.
+- the active process list
+- the pool scan
+- a scan of threads (thrdscan)
+- the process table that csrss.exe keeps (csrss.exe is the Windows subsystem process)
 
-**Quiz:** psscan shows two entries for PID 1992 dwm.exe with the same create time and different physical offsets; pslist shows one. What is the most likely explanation?
+On Lab 0, rows for the same process appear twice, because the list walk reports virtual offsets and the scan reports physical ones. There are also two extra copies of dwm.exe (Desktop Window Manager, which draws the desktop) and VBoxTray.exe (the VirtualBox helper inside the guest). These copies have identical PIDs and times. They are stale copies of live processes, not hidden ones. Differences need an explanation, not alarm.
+
+> **warn:** Scanning finds what the list misses. It also finds things that are no longer true: exited processes and stale copies of live ones. A psscan-only entry with an exit time is history. The interesting case is a psscan-only entry with no exit time, whose PID is not in the list.
+
+**Quiz:** psscan shows two entries for PID 1992 dwm.exe, with the same create time and different physical offsets. pslist shows one entry. What is the most likely explanation?
 A. Two different processes share PID 1992
 B. A rootkit cloned dwm.exe
 C. pslist has a bug that drops processes
-D. One is the live object and the other a stale copy left in memory, so there is one process, not a hidden twin
+D. One is the live object and the other is a stale copy left in memory: one process, not a hidden twin
 
-*Answer:* D. One is the live object and the other a stale copy left in memory, so there is one process, not a hidden twin. Windows does not run two live processes with the same PID. Identical PIDs and times at different physical offsets point to leftover memory, which scanners find because they ignore whether memory is in use.
+*Answer:* D. One is the live object and the other is a stale copy left in memory: one process, not a hidden twin. Windows does not run two live processes with the same PID. Identical PIDs and times at different physical offsets point to leftover memory. Scanners find leftover memory because they ignore whether memory is in use.
 
-**Quiz:** Why does walking ActiveProcessLinks require subtracting 0xB8 from each Flink?
+**Quiz:** Why must you subtract 0xB8 from each Flink when you walk ActiveProcessLinks?
 A. Because Windows encrypts pointers with 0xB8
 B. Each Flink points to the links field inside the next EPROCESS, which sits 0xB8 bytes after the start of that structure
 C. Because 0xB8 is the size of a page header
 D. Because PIDs are stored 0xB8 bytes before each list
 
-*Answer:* B. Each Flink points to the links field inside the next EPROCESS, which sits 0xB8 bytes after the start of that structure. Embedded list entries point at each other, not at the structures that contain them. To reach the structure's other fields you step back by the offset of the links field.
+*Answer:* B. Each Flink points to the links field inside the next EPROCESS, which sits 0xB8 bytes after the start of that structure. Embedded list entries point at each other, not at the structures that contain them. To reach the other fields of the structure, you step back by the offset of the links field.
 
 ## Lesson 7: Know normal: the process tree, command lines and the PEB
 
-Most findings in memory are comparisons with normal. A `svchost.exe` is ordinary; a `svchost.exe` whose parent is `explorer.exe`, or which runs from a user's Downloads folder, is not. You learn normal from clean images, and Lab 0 is a benign Windows 7 machine built as a beginner CTF: from a command prompt a user ran a small Python script (the puzzle), then the acquisition tool. Nothing malicious ran, so it serves as a baseline.
+Most findings in memory are comparisons with normal. A `svchost.exe` is ordinary. A `svchost.exe` whose parent is `explorer.exe` is not ordinary, and neither is one that runs from a user's Downloads folder. You learn normal from clean images.
 
-Tiny example from its `windows.pstree`: `wininit.exe` (388) is the parent of `services.exe` (484), `lsass.exe` (492) and `lsm.exe` (500), and every one of the ten `svchost.exe` processes has parent 484, services.exe.
+Lab 0 is a benign Windows 7 machine, built as a beginner CTF (capture the flag) challenge. From a command prompt, a user ran a small Python script (the puzzle), then the acquisition tool. Nothing malicious ran, so Lab 0 serves as a baseline.
+
+Tiny example from its `windows.pstree`: `wininit.exe` (388) is the parent of `services.exe` (484), `lsass.exe` (492) and `lsm.exe` (500). Every one of the ten `svchost.exe` processes has parent 484, services.exe.
 
 **Animation: Lab 0's real process tree (abridged)**
 1. System (PID 4) starts the session manager smss.exe. Its per-session children have exited, so csrss and wininit show a parent PID (332) found in neither pslist nor psscan.
@@ -466,53 +534,54 @@ Tiny example from its `windows.pstree`: `wininit.exe` (388) is the parent of `se
 3. Every svchost.exe here is a child of services.exe and has a -k service-group argument. That pattern is the baseline.
 4. User activity hangs off explorer.exe: cmd.exe and the acquisition tool DumpIt. Both are explained by the collection notes.
 
-Three plugins give the next layer of detail:
+Some plugins give the next layer of detail:
 
-- **windows.cmdline** prints each process's command line. On Lab 0 every svchost has one: `C:\Windows\system32\svchost.exe -k DcomLaunch`, `-k RPCSS`, `-k netsvcs` and so on.
-- **windows.dlllist** lists the DLLs a process has loaded, with base address and path. DumpIt's list has 15 modules: the program itself, run from the user's Desktop, and 14 DLLs, all from `C:\Windows\system32` (the listing writes the folder in two letter cases).
-- **windows.malware.ldrmodules** compares three DLL lists the loader keeps (load order, memory order, initialisation order) with the memory regions that actually map files. A DLL mapped in memory but missing from the lists is a classic sign of hiding or manual loading.
-- **windows.cmdscan** and **windows.consoles** recover typed commands and console output from conhost.exe memory. Volatility 3 2.28.2 does not support them on this Windows 7 build, but the MemLabs walkthrough (Volatility 2) recovers a Python command run from Lab 0's prompt.
+- **windows.cmdline** prints the command line of each process. On Lab 0 every svchost has one: `C:\Windows\system32\svchost.exe -k DcomLaunch`, `-k RPCSS`, `-k netsvcs` and so on.
+- **windows.dlllist** lists the DLLs that a process has loaded, with base address and path. The list for DumpIt has 15 modules. One is the program itself, run from the user's Desktop. The other 14 are DLLs, all from `C:\Windows\system32` (the listing writes the folder in two letter cases).
 
-Where do the command line and DLL lists come from? From the **PEB** (Process Environment Block), a structure in the process's *own* user-mode memory that Microsoft documents as containing process information. Volatility's cmdline plugin reads `ProcessParameters.CommandLine` from it.
+- **windows.malware.ldrmodules** compares three DLL lists that the loader (the Windows code that loads DLLs) keeps: load order, memory order and initialisation order. It compares them with the real memory regions that map files. A DLL that is mapped in memory but missing from the lists is a classic sign of hiding or manual loading.
+- **windows.cmdscan** and **windows.consoles** recover typed commands and console output from conhost.exe memory. Volatility 3 2.28.2 does not support them on this Windows 7 build. But the MemLabs walkthrough (Volatility 2) recovers a Python command run from the Lab 0 prompt.
 
-Because the PEB lives in user memory, the process itself (or anything injected into it) can rewrite it. Volatility's hollowprocesses source says so directly: the image base in the PEB "is writable by process malware". The EPROCESS, in kernel memory, is much harder to change. So defenders compare the two: `windows.malware.pebmasquerade` detects process name spoofing by comparing EPROCESS and PEB data.
+Where do the command line and DLL lists come from? They come from the **PEB** (Process Environment Block). The PEB is a structure in the process's *own* user-mode memory. Microsoft documents the PEB as containing process information. Volatility's cmdline plugin reads `ProcessParameters.CommandLine` from the PEB.
 
-> **key:** Kernel-side data (EPROCESS, and the VADs of the next lesson) is what the process cannot easily edit; user-side data (PEB, loader lists, command line) is what it can. When they disagree, believe the kernel side and ask why the user side was changed.
+The PEB lives in user memory, so the process itself (or anything injected into it) can rewrite the PEB. Volatility's hollowprocesses source says so directly: the image base in the PEB "is writable by process malware". The EPROCESS, in kernel memory, is much harder to change. So defenders compare the two. `windows.malware.pebmasquerade` detects process name spoofing by comparing EPROCESS data with PEB data.
 
-**Predict:** A process named svchost.exe in the image has parent explorer.exe, no -k argument and runs from `C:\Users\ana\AppData\Roaming`. Which single detail would you report first, and why?
+> **key:** Kernel-side data (EPROCESS, and the VADs of the next lesson) is data that the process cannot easily edit. User-side data (PEB, loader lists, command line) is data that the process can edit. When the two sides disagree, believe the kernel side. Then ask why someone changed the user side.
 
-*Answer:* All three break the baseline, but the parent is the strongest: in the clean image every svchost.exe is started by services.exe. The missing -k argument and the user-profile path then support it. Next steps: dlllist and malfind on that PID, netscan for its sockets, and the matching file on disk.
+**Predict:** A process named svchost.exe in the image has parent explorer.exe and no -k argument. It runs from `C:\Users\ana\AppData\Roaming`. Which single detail would you report first, and why?
+
+*Answer:* All three details break the baseline, but the parent is the strongest. In the clean image, services.exe starts every svchost.exe. The missing -k argument and the user-profile path then support the parent finding. Next steps: run dlllist and malfind on that PID, run netscan for its sockets, and find the matching file on disk.
 
 **Quiz:** Why is a command line read from the PEB weaker evidence than a field read from EPROCESS?
 A. The PEB is compressed and loses characters
-B. EPROCESS is copied to disk at every boot
+B. Windows copies EPROCESS to disk at every boot
 C. The PEB sits in the process's own user memory, so code running in that process can rewrite it
-D. The PEB is only present on Linux
+D. The PEB exists only on Linux
 
-*Answer:* C. The PEB sits in the process's own user memory, so code running in that process can rewrite it. Anything running in user mode inside the process can edit its PEB, including the command line and image path. Kernel structures need kernel access to change.
+*Answer:* C. The PEB sits in the process's own user memory, so code running in that process can rewrite it. Anything that runs in user mode inside the process can edit its PEB, including the command line and image path. A change to kernel structures needs kernel access.
 
-**Quiz:** ldrmodules shows a memory region mapping a DLL file that is absent from all three loader lists. What does that suggest?
-A. The DLL may have been loaded or hidden outside the normal loader, so investigate the region and its file
-B. The DLL is a normal system DLL and can be ignored
+**Quiz:** ldrmodules shows a memory region that maps a DLL file. The DLL is absent from all three loader lists. What does that suggest?
+A. Something may have loaded or hidden the DLL outside the normal loader, so investigate the region and its file
+B. The DLL is a normal system DLL, and you can ignore it
 C. The image is from Linux
 D. The process exited before capture
 
-*Answer:* A. The DLL may have been loaded or hidden outside the normal loader, so investigate the region and its file. The normal loader records each DLL in its lists. A file-backed mapping with no list entries means something bypassed or edited them: unlink-to-hide and manual mapping both look like this.
+*Answer:* A. Something may have loaded or hidden the DLL outside the normal loader, so investigate the region and its file. The normal loader records each DLL in its lists. A file-backed mapping with no list entries means that something bypassed or edited the lists. Unlink-to-hide and manual mapping both look like this.
 
 ## Lesson 8: VADs and malfind: finding code that has no file
 
-The kernel tracks every range of a process's user memory with a **VAD** (virtual address descriptor), kept in a tree per process. Each VAD records start and end addresses, whether the range is private (allocated by the process) or a mapped file, and its initial protection.
+The kernel tracks every range of a process's user memory with a **VAD** (virtual address descriptor). Each process has its own tree of VADs. Each VAD records the start and end addresses of its range and the initial protection. It also records whether the range is private (allocated by the process) or a mapped file.
 
-Protection is one of the [memory protection constants](https://learn.microsoft.com/en-us/windows/win32/memory/memory-protection-constants): `PAGE_READONLY`, `PAGE_READWRITE`, `PAGE_EXECUTE_READ`, `PAGE_EXECUTE_READWRITE` and so on. Normal code comes from mapped image files (EXEs and DLLs), which Windows maps with `PAGE_EXECUTE_WRITECOPY`.
+The protection is one of the [memory protection constants](https://learn.microsoft.com/en-us/windows/win32/memory/memory-protection-constants): `PAGE_READONLY`, `PAGE_READWRITE`, `PAGE_EXECUTE_READ`, `PAGE_EXECUTE_READWRITE` and so on. Normal code comes from mapped image files (EXEs and DLLs). Windows maps these files with `PAGE_EXECUTE_WRITECOPY`.
 
-Tiny example: a 4 KB private region, executable and writable, not backed by any file. Legitimate programs rarely need that. Injected code usually does.
+Tiny example: a 4 KB private region that is executable and writable, and not backed by any file. Legitimate programs rarely need such a region. Injected code usually does.
 
-`windows.malware.malfind` (formerly `windows.malfind`), per its documentation, lists process memory ranges that potentially contain injected code. Reading its source, the rule for each VAD is:
+Its documentation says that `windows.malware.malfind` (formerly `windows.malfind`) lists process memory ranges that potentially contain injected code. Its source applies this rule to each VAD:
 
-1. The protection must include EXECUTE and WRITE. (Newer versions also flag an EXECUTE-only region whose pages are marked dirty, meaning written after mapping.)
-2. Then either the VAD is private memory with the short VAD tag `VadS`, or it is mapped memory whose protection is not `PAGE_EXECUTE_WRITECOPY`.
-3. Skip it if it is all zeros or entirely paged out.
-4. Print the first 64 bytes as hex and disassembly, and add a note if they start with `MZ` (a PE header).
+1. The protection must include EXECUTE and WRITE. (Newer versions also flag an EXECUTE-only region whose pages are marked dirty. Dirty means written after mapping.)
+2. Then the VAD must be private memory with the short VAD tag `VadS`. Or it must be mapped memory whose protection is not `PAGE_EXECUTE_WRITECOPY`.
+3. Skip the VAD if it is all zeros or entirely paged out.
+4. Print the first 64 bytes as hex and disassembly. Add a note if they start with `MZ` (a PE header).
 
 **Animation: malfind's decision for one VAD (simplified from the source)**
 1. Lab 0, explorer.exe, VAD 0x3FE0000 to 0x3FE1FFF (two pages). Read its protection.
@@ -529,45 +598,58 @@ PID  Process         Start VPN  End VPN    Tag   Protection
 
 0x3fe0000: b0 00 eb 70 b0 01 eb 6c b0 02 eb 68 b0 03 eb 64 ...
 ```
-*Real windows.malfind output on the clean Lab 0 image, shortened. Three hits, no MZ header, no known-bad code.*
+*Real windows.malfind output on the clean Lab 0 image, shortened. It shows three hits, no MZ header and no known-bad code.*
 
-Three hits on a clean machine. That is normal: just-in-time compilers, small code stubs ("trampolines") that programs create at run time, and some heaps are legitimately executable and writable. malfind is a list of places to look, not a list of infections.
+Three hits on a clean machine is normal. Some memory is legitimately executable and writable, for example:
 
-Triage each hit:
+- memory from just-in-time compilers (which create machine code while a program runs)
+- small code stubs ("trampolines") that programs create at run time
+- some heaps
+
+malfind gives a list of places to look, not a list of infections.
+
+Check each hit like this:
 
 - **What is at the start?** An `MZ` header, or a jump into an otherwise empty region, is far more suspicious than padding or data.
-- **How big is it, and does it fit the process?** A 4 KB stub in explorer is common; a 300 KB private executable region in notepad is not.
-- **Dump and scan it**: extract the region and apply the malware course's YARA rules and static analysis.
-- **Who touched it?** Look for threads starting inside it (next lesson) and for other processes holding handles with write access to this one.
+- **How big is it, and does it fit the process?** A 4 KB stub in explorer is common. A 300 KB private executable region in notepad is not.
+- **Dump and scan it.** Extract the region, and apply the YARA rules and static analysis from the malware course.
+- **Who touched it?** Look for threads that start inside the region (next lesson). Also look for other processes that hold handles with write access to this process.
 - **Compare with a baseline** image of the same build.
 
-> **warn:** A clean malfind proves little too. Code injected into an EXECUTE_READ region with a properly mapped file, or code that hides its pages while sleeping (lesson 12), will not match these rules. Use malfind with the other views, never alone.
+> **warn:** A clean malfind result also proves little. These rules will not match code injected into an EXECUTE_READ region with a properly mapped file. They will also miss code that hides its pages while it sleeps (lesson 12). Use malfind together with the other views, never alone.
 
-**Quiz:** malfind reports a 1 MB private PAGE_EXECUTE_READWRITE region in notepad.exe whose first bytes are MZ. Which is the best next step?
-A. Ignore it; malfind always has false positives
-B. Dump the region, scan it with YARA and parse it as a PE, and check for threads starting inside it
+**Quiz:** malfind reports a 1 MB private PAGE_EXECUTE_READWRITE region in notepad.exe. The first bytes of the region are MZ. Which is the best next step?
+A. Ignore it, because malfind always has false positives
+B. Dump the region, scan it with YARA, parse it as a PE, and check for threads that start inside it
 C. Delete notepad.exe from the disk image
 D. Re-acquire memory until the region disappears
 
-*Answer:* B. Dump the region, scan it with YARA and parse it as a PE, and check for threads starting inside it. A large executable private region starting with a PE header inside a simple program is a strong lead. Extract it and analyse it; threads starting there would confirm it runs.
+*Answer:* B. Dump the region, scan it with YARA, parse it as a PE, and check for threads that start inside it. A large executable private region that starts with a PE header, inside a simple program, is a strong lead. Extract the region and analyse it. Threads that start there would confirm that the code runs.
 
-**Quiz:** Why are code regions from normally loaded DLLs not reported by malfind?
+**Quiz:** Why does malfind not report code regions from normally loaded DLLs?
 A. Because DLLs are never executable
 B. Because malfind only scans the kernel
 C. Because the loader encrypts DLLs in memory
-D. They are mapped image files with PAGE_EXECUTE_WRITECOPY protection, which malfind's rule excludes
+D. They are mapped image files with PAGE_EXECUTE_WRITECOPY protection, which the malfind rule excludes
 
-*Answer:* D. They are mapped image files with PAGE_EXECUTE_WRITECOPY protection, which malfind's rule excludes. Image mappings get EXECUTE_WRITECOPY. malfind wants private executable memory or a mapping with some other protection, which normal loading does not create.
+*Answer:* D. They are mapped image files with PAGE_EXECUTE_WRITECOPY protection, which the malfind rule excludes. Image mappings get EXECUTE_WRITECOPY. malfind looks for private executable memory, or for a mapping with some other protection. Normal loading does not create either of these.
 
 ## Lesson 9: Hollowing, reflective loading and how memory gives them away
 
-Two injection families matter most in memory work. Both run code inside a legitimate-looking process, and both leave kernel-side traces that disagree with the user-side story.
+Two injection families matter most in memory work. Both run code inside a process that looks legitimate. Both also leave traces on the kernel side that disagree with the story on the user side.
 
-**Process hollowing** (ATT&CK T1055.012): per MITRE ATT&CK, the attacker creates a process in a suspended state, unmaps or overwrites its original image, writes new code into it, points the main thread at that code and resumes it. The process keeps its trusted name and path.
+**Process hollowing** (ATT&CK T1055.012) works like this, per MITRE ATT&CK, a public catalogue of attacker techniques:
 
-**Reflective code loading** (T1620): code is allocated and run directly in a process's memory instead of being loaded from a file path on disk, so no DLL file appears in the loader's normal records.
+1. The attacker creates a process in a suspended state.
+2. The attacker unmaps or overwrites its original image.
+3. The attacker writes new code into the process.
+4. The attacker points the main thread at that code and resumes the thread.
 
-Tiny example: `svchost.exe` started suspended, its image replaced. Task Manager shows svchost; the code running is something else.
+The process keeps its trusted name and path.
+
+**Reflective code loading** (T1620): the attacker allocates and runs code directly in a process's memory. The code does not load from a file path on disk. So no DLL file appears in the loader's normal records.
+
+Tiny example: `svchost.exe` starts suspended, and the attacker replaces its image. Task Manager shows svchost, but the code that runs is something else.
 
 **Animation: Normal process versus hollowed process: what the kernel still records**
 1. Normal: the PEB's image base, the kernel's section base and the main thread all point at one VAD that maps the real file with EXECUTE_WRITECOPY.
@@ -575,46 +657,50 @@ Tiny example: `svchost.exe` started suspended, its image replaced. Task Manager 
 3. Many samples also rewrite the PEB's image base to match. Now the PEB (user side) and EPROCESS (kernel side) disagree.
 4. Some variants unmap the original image entirely, so no VAD starts at the section base, or the VAD there has an unexpected protection. Each is a separate check.
 
-Volatility 3 turns each disagreement into a plugin check (read from their source):
+Volatility 3 turns each disagreement into a plugin check. We read these rules from the plugin source:
 
-- **windows.malware.hollowprocesses**: reports when the PEB's ImageBaseAddress does not match the EPROCESS SectionBaseAddress, when no VAD starts at the executable's base, or when that VAD's initial protection is not `PAGE_EXECUTE_WRITECOPY`.
-- **windows.malware.suspicious_threads**: reports threads that started in a VAD not backed by a file, or in a VAD with an unexpected protection.
-- **windows.malware.ldrmodules** and **malfind**: from the last two lessons; reflective DLLs typically show as private executable regions starting with `MZ` and absent from the loader lists.
-- **windows.malware.processghosting**: looks for processes whose image file was marked for deletion, a related trick where the file a process came from no longer exists.
+- **windows.malware.hollowprocesses** reports a process when the PEB's ImageBaseAddress does not match the EPROCESS SectionBaseAddress. It also reports when no VAD starts at the executable's base, or when the initial protection of that VAD is not `PAGE_EXECUTE_WRITECOPY`.
+- **windows.malware.suspicious_threads** reports threads that started in a VAD that no file backs, or in a VAD with an unexpected protection.
+- **windows.malware.ldrmodules** and **malfind** come from the last two lessons. Reflective DLLs typically show as private executable regions that start with `MZ` and are absent from the loader lists.
+- **windows.malware.processghosting** looks for processes whose image file has a mark for deletion. Process ghosting is a related trick: the file that a process came from no longer exists.
 
 On Lab 0, `windows.malware.hollowprocesses` printed only its header: no hits. A clean baseline is worth recording too.
 
-> **tip:** Pair memory with telemetry. The endpoint behaviour behind hollowing (a process created suspended, cross-process memory writes, thread context changes) is what EDR sensors and Sysmon log at run time. Memory confirms what ended up running; telemetry shows who did it and when.
+> **tip:** Pair memory with telemetry. EDR (endpoint detection and response) sensors and Sysmon (a Microsoft tool that logs system activity) record the endpoint behaviour behind hollowing at run time. That behaviour includes a process created suspended, memory writes from one process into another, and thread context changes. Memory confirms what finally ran. Telemetry shows who did it and when.
 
-**Quiz:** hollowprocesses reports that a process's PEB ImageBaseAddress differs from its EPROCESS SectionBaseAddress. Why is that meaningful?
-A. The PEB is writable by code in the process while the section base is kept in kernel memory, so a mismatch suggests the image was replaced and the PEB edited
-B. It means the process is 32-bit on a 64-bit system
-C. It shows the image file was deleted from disk
+**Quiz:** hollowprocesses reports that a process's PEB ImageBaseAddress differs from its EPROCESS SectionBaseAddress. Why does that mismatch matter?
+A. Code in the process can write the PEB, but the kernel keeps the section base in kernel memory. So a mismatch suggests that someone replaced the image and edited the PEB
+B. It means that the process is 32-bit on a 64-bit system
+C. It shows that someone deleted the image file from disk
 D. It is normal for every service
 
-*Answer:* A. The PEB is writable by code in the process while the section base is kept in kernel memory, so a mismatch suggests the image was replaced and the PEB edited. The two values normally agree. Hollowing techniques often rewrite the user-side PEB to cover the swap, which the kernel-side value does not follow.
+*Answer:* A. Code in the process can write the PEB, but the kernel keeps the section base in kernel memory. So a mismatch suggests that someone replaced the image and edited the PEB. The two values normally agree. Hollowing techniques often rewrite the PEB on the user side to hide the swap. The value on the kernel side does not follow that change.
 
-**Quiz:** A thread in lsass.exe started at an address inside a private VAD that maps no file. Which ATT&CK techniques does this fit, and what do you do next?
+**Quiz:** A thread in lsass.exe started at an address inside a private VAD that maps no file. Which ATT&CK techniques does this start address fit, and what do you do next?
 A. Normal LSASS start-up; no action
 B. A disk failure; check SMART data
-C. Process injection or reflective loading; dump the VAD, check malfind and ldrmodules for it, and look for who opened lsass with write access
+C. Process injection or reflective loading; dump the VAD, check malfind and ldrmodules for it, and find who opened lsass with write access
 D. Kerberos ticket renewal; check the domain controller
 
-*Answer:* C. Process injection or reflective loading; dump the VAD, check malfind and ldrmodules for it, and look for who opened lsass with write access. Threads normally start in mapped image code. A start inside unbacked private memory is the footprint of injected or reflectively loaded code, and in lsass it is urgent.
+*Answer:* C. Process injection or reflective loading; dump the VAD, check malfind and ldrmodules for it, and find who opened lsass with write access. Threads normally start in mapped image code. A start inside private memory that no file backs is the footprint of injected or reflectively loaded code. In lsass, this finding is urgent.
 
 ## Lesson 10: Handles, mutexes, sockets and registry hives in memory
 
-A process acts on the system through **handles**: entries in its handle table that point to kernel objects (files, registry keys, other processes, threads, events, mutexes). Each handle records the **granted access**, a bit mask of what the holder may do.
+A process acts on the system through **handles**. A handle is an entry in the process's handle table. It points to a kernel object, such as a file, registry key, other process, thread, event or mutex. Each handle records the **granted access**, a bit mask of what the holder may do.
 
-Tiny example from Lab 0, `windows.handles --pid 2096` (cmd.exe): handle 0x8 is a File object, `\Device\HarddiskVolume2\Users\hello`, the prompt's current directory; handle 0x3c is a Thread object for TID 2100 of PID 2096, the prompt's own thread; several are Key objects under `MACHINE\SYSTEM\CONTROLSET001\CONTROL\NLS`, language settings every console reads.
+Tiny example from Lab 0, `windows.handles --pid 2096` (cmd.exe):
 
-What defenders look for in handles:
+- Handle 0x8 is a File object, `\Device\HarddiskVolume2\Users\hello`, the prompt's current directory.
+- Handle 0x3c is a Thread object for TID 2100 of PID 2096, the prompt's own thread.
+- Several handles are Key objects under `MACHINE\SYSTEM\CONTROLSET001\CONTROL\NLS`. These keys hold language settings that every console reads.
 
-- **Process handles to sensitive processes.** A handle to lsass.exe that includes `PROCESS_VM_READ` (0x0010) lets the holder read its memory (next lesson).
-- **Mutexes** (mutants in kernel terms): a named lock that malware often uses to avoid running twice. A known family's mutex name is a precise indicator; `windows.mutantscan` scans for mutant objects.
-- **Files and keys** open by an unknown process: its working files, persistence keys, staged archives.
+Defenders search handles for three things:
 
-**Network objects.** `windows.netscan` scans memory for TCP and UDP endpoint objects and prints local and remote addresses, state, owning PID and, for many, a creation time. Like psscan, it can find closed connections whose objects remain. On Lab 0 it found only listeners and unconnected UDP sockets: ports 445 and 139 owned by System, 135 owned by svchost 716, and lsass.exe listening on 49154.
+- **Process handles to sensitive processes.** A handle to lsass.exe that includes `PROCESS_VM_READ` (0x0010) lets the holder read the memory of lsass.exe (next lesson).
+- **Mutexes** (mutants in kernel terms). A mutex is a named lock, and malware often uses one to avoid running twice. The mutex name of a known family is a precise indicator. `windows.mutantscan` scans for mutant objects.
+- **Files and keys** that an unknown process has open: its working files, persistence keys and staged archives.
+
+**Network objects.** `windows.netscan` scans memory for TCP and UDP endpoint objects. It prints local and remote addresses, state, owning PID and, for many objects, a creation time. Like psscan, netscan can find closed connections whose objects remain. On Lab 0 it found only listeners and unconnected UDP sockets. System owned ports 445 and 139, svchost 716 owned port 135, and lsass.exe listened on 49154.
 
 **Animation: From a process to the objects it holds**
 1. Each EPROCESS points to its handle table. windows.handles walks it and resolves every entry to an object, a type and a name.
@@ -622,9 +708,11 @@ What defenders look for in handles:
 3. A malware sample would add its own mutex here. A known mutex name, found by handles or mutantscan, is a high-confidence indicator.
 4. Sockets are found by scanning for endpoint objects; each records its owning process, which links network evidence back to a PID.
 
-**Registry in memory.** The registry is stored in **hive** files, and the loaded hives sit in kernel memory. `windows.registry.hivelist` on Lab 0 lists, among others, SYSTEM, SOFTWARE, SAM, SECURITY, DEFAULT, the BCD boot store and the NTUSER.DAT and UsrClass.dat of user `hello`. `windows.registry.printkey` reads a key from them; plugins such as `windows.registry.userassist` and `windows.shimcachemem` decode execution artefacts held in the registry and caches in memory; ShimCache is the one the prereq course met on disk.
+**Registry in memory.** Windows stores the registry in **hive** files, and the loaded hives sit in kernel memory. On Lab 0, `windows.registry.hivelist` lists SYSTEM, SOFTWARE, SAM, SECURITY, DEFAULT and the BCD boot store, among others. It also lists the NTUSER.DAT and UsrClass.dat of user `hello`.
 
-Memory can show keys that were changed but not yet flushed to the hive file, and keys of hives that a disk image would show only in their saved state.
+`windows.registry.printkey` reads a key from these hives. Plugins such as `windows.registry.userassist` and `windows.shimcachemem` decode execution artefacts that the registry and caches in memory hold. ShimCache is the artefact that the prereq course met on disk.
+
+Memory can show keys with changes that Windows has not yet flushed to the hive file. Memory can also show keys of hives that a disk image would show only in their saved state.
 
 ```
 Proto  LocalAddr  LocalPort  ForeignAddr  State      PID  Owner
@@ -634,80 +722,98 @@ TCPv4  0.0.0.0    135        0.0.0.0      LISTENING  716  svchost.exe
 TCPv4  0.0.0.0    49154      0.0.0.0      LISTENING  492  lsass.exe
 UDPv4  0.0.0.0    5355       *            -          1192 svchost.exe
 ```
-*Real windows.netscan rows from Lab 0 (a few of 45). No established connections: nothing was talking out at capture time.*
+*Real windows.netscan rows from Lab 0 (a few of 45). There are no established connections: no process was talking out at capture time.*
 
-> **key:** Every network row in memory names its owning process, and every handle names its holder. That pairing (this PID talked to that address, this PID opened that process) is what turns a list of artefacts into an attribution inside the host.
+> **key:** Every network row in memory names its owning process. Every handle names its holder. That pairing turns a list of artefacts into an attribution inside the host: this PID talked to that address, and this PID opened that process.
 
-**Quiz:** netscan shows a TCP connection to 203.0.113.50:443 in state CLOSED, owned by a PID that is in psscan but not in pslist, with an exit time. What does this tell you?
+**Quiz:** netscan shows a TCP connection to 203.0.113.50:443 in state CLOSED. Its owner PID is in psscan but not in pslist, and has an exit time. What does this evidence tell you?
 A. Nothing: closed connections are always false positives
 B. The analyst's workstation made the connection
 C. The PID is still running and hidden
-D. A process that has since exited made that connection; its objects survived in memory, so hunt the address and investigate the process's history
+D. A process that has since exited made that connection. Its objects survived in memory, so hunt the address and investigate the process's history
 
-*Answer:* D. A process that has since exited made that connection; its objects survived in memory, so hunt the address and investigate the process's history. Scanners recover objects that are no longer in use. An exit time means the process ended normally or was killed; the connection and process are still evidence of what happened.
+*Answer:* D. A process that has since exited made that connection. Its objects survived in memory, so hunt the address and investigate the process's history. Scanners recover objects that are no longer in use. An exit time means that the process ended normally or that something killed it. The connection and the process are still evidence of what happened.
 
 **Quiz:** Why might a registry value found in memory differ from the same value in the hive file on disk?
 A. The disk version is always encrypted
-B. Changes are held in memory and written to the hive file later, so memory can hold newer values
-C. Registry hives are never loaded into memory
+B. Windows holds changes in memory and writes them to the hive file later, so memory can hold newer values
+C. Windows never loads registry hives into memory
 D. Memory stores only deleted keys
 
-*Answer:* B. Changes are held in memory and written to the hive file later, so memory can hold newer values. The loaded hive in kernel memory is the live copy. The file on disk is updated when the system flushes, so recent changes may exist only in RAM.
+*Answer:* B. Windows holds changes in memory and writes them to the hive file later, so memory can hold newer values. The loaded hive in kernel memory is the live copy. Windows updates the file on disk when the system flushes, so recent changes may exist only in RAM.
 
 ## Lesson 11: Credential artefacts: what memory exposes and how to scope it
 
-The Windows course explained why attackers want LSASS: it keeps credential material for signed-in users so they get single sign-on. For a memory analyst the question is different: **whose credentials were exposed on this machine, and did anyone take them?** The answer decides which passwords to reset and which accounts to watch.
+The Windows course explained why attackers want LSASS. LSASS keeps credential material for signed-in users so that they get single sign-on. A memory analyst asks a different question: **whose credentials were exposed on this machine, and did anyone take them?** The answer decides which passwords to reset and which accounts to watch.
 
-Tiny example: an image from a jump server shows that three admins and one service account had sessions there during the intrusion window. Even before you know whether LSASS was read, those four accounts are in scope for resets.
+Tiny example: an image from a jump server shows sessions from three admins and one service account during the intrusion window. Those four accounts are in scope for resets, even before you know whether anything read LSASS.
 
 Where credential material lives in a Windows image, at the level a defender needs:
 
-- **lsass.exe process memory**: material for interactive and cached logons, handled by security packages (the authentication DLLs loaded in LSASS).
+- **lsass.exe process memory**: material for interactive and cached logons. Security packages (the authentication DLLs loaded in LSASS) handle this material.
 - **Registry hives in memory**: SAM (local accounts) and SECURITY (cached domain logons, LSA secrets). Lab 0's hivelist shows both loaded.
-- **With Credential Guard**: Microsoft's documentation says the NTLM hashes and Kerberos ticket-granting tickets move into an isolated LSA process, `LSAIso.exe`, protected by virtualization-based security and not accessible to the rest of the operating system. Microsoft also notes what stays exposed: credentials typed for NTLM authentication, and Kerberos service tickets.
+- **With Credential Guard**: Microsoft's documentation says the NTLM hashes and Kerberos ticket-granting tickets move into an isolated LSA process, `LSAIso.exe`. Virtualization-based security protects that process, and the rest of the operating system cannot access it. Microsoft also notes what stays exposed: credentials typed for NTLM authentication, and Kerberos service tickets.
 
-Volatility includes plugins that decode some of this material. This course does not cover them: scoping needs to know *that* material was present, not what it was.
+Volatility includes plugins that decode some of this material. This course does not cover them. Scoping needs to know *that* material was present, not what it was.
 
 Signs in memory that someone took credentials:
 
-- **A handle to lsass.exe with read access.** On clean Lab 0, the processes holding a Process handle to lsass are only System, csrss.exe, wininit.exe and lsass itself. Any other holder with `PROCESS_VM_READ` (0x0010) in its [access mask](https://learn.microsoft.com/en-us/windows/win32/procthread/process-security-and-access-rights) is a lead. `PROCESS_ALL_ACCESS` includes it.
-- **Dump files.** `windows.filescan` lists file objects in memory; a `.dmp` file named after lsass, or created by an unexpected tool, matters.
-- **An unexpected DLL in lsass.** Security Support Provider DLLs load into LSASS at start-up and see passwords; adding one is ATT&CK [T1547.005](https://attack.mitre.org/techniques/T1547/005/). Lab 0's lsass loads msv1_0, kerberos, wdigest, tspkg, pku2u, schannel and credssp among the 59 modules in its DLL list; compare against a baseline of the same build.
+- **A handle to lsass.exe with read access.** On clean Lab 0, only four processes hold a Process handle to lsass: System, csrss.exe, wininit.exe and lsass itself. Any other holder with `PROCESS_VM_READ` (0x0010) in its [access mask](https://learn.microsoft.com/en-us/windows/win32/procthread/process-security-and-access-rights) is a lead. `PROCESS_ALL_ACCESS` includes that right.
+- **Dump files.** `windows.filescan` lists file objects in memory. A `.dmp` file named after lsass, or one from an unexpected tool, matters.
+- **An unexpected DLL in lsass.** Security Support Provider DLLs load into LSASS at start-up and see passwords. Adding one is ATT&CK [T1547.005](https://attack.mitre.org/techniques/T1547/005/). Lab 0's lsass loads msv1_0, kerberos, wdigest, tspkg, pku2u, schannel and credssp, among the 59 modules in its DLL list. Compare against a baseline of the same build.
 - **Injected code in lsass**: malfind and suspicious_threads results in PID 492 (here) deserve top priority.
 
 **Animation: Lab 0: who holds a Process handle to lsass.exe (handle count)**
 1. Real windows.handles result on the clean image: four handles from System, one each from csrss and wininit, three from lsass to itself.
 2. Hypothetical compromised host: one extra process (say taskmgr.exe, or a renamed tool) holds a handle with VM_READ. That one bar is the finding.
 
-**Case: Ivanti VPN intrusion, 2023 to 2024.** Volexity reports that after entering through the VPN appliance, the attacker (tracked as UTA0178) used stolen credentials to log into workstations and servers and "dump the memory of the LSASS process to disk using Task Manager", then exfiltrated the output to extract more credentials offline. No attack tool was needed: Task Manager is part of Windows. ATT&CK [T1003.001](https://attack.mitre.org/techniques/T1003/001/) describes LSASS memory dumping in general. Memory captured during or soon after such a dump may show a Task Manager process holding a handle to lsass and a .dmp file object; once Task Manager closes, its handle is gone.
+**Case: Ivanti VPN intrusion, 2023 to 2024.** Volexity reports on an attacker that it tracks as UTA0178. After entry through the VPN appliance, the attacker used stolen credentials to log into workstations and servers. On those systems, the next step was to "dump the memory of the LSASS process to disk using Task Manager". The attacker exfiltrated the output to extract more credentials offline.
 
-> **key:** Scope by exposure, not only by proof of theft. Every account with a session or cached logon on a compromised host goes on the reset list. Memory adds who touched LSASS and how, which tells you whether the attacker could also have reached accounts that were not logged on.
+No attack tool was necessary: Task Manager is part of Windows. ATT&CK [T1003.001](https://attack.mitre.org/techniques/T1003/001/) describes LSASS memory dumping in general.
 
-**Quiz:** Lab 0's baseline shows lsass handles held only by System, csrss, wininit and lsass. In a case image, rundll32.exe holds a Process handle to lsass with access 0x1fffff. Why does that matter?
+If you capture memory during or soon after such a dump, the image may show two things. One is a Task Manager process with a handle to lsass. The other is a .dmp file object. Once Task Manager closes, its handle is gone.
+
+> **key:** Scope by exposure, not only by proof of theft. Every account with a session or cached logon on a compromised host goes on the reset list. Memory adds who touched LSASS and how. That detail tells you whether the attacker could also have reached accounts that were not logged on.
+
+**Quiz:** In Lab 0, only System, csrss, wininit and lsass hold handles to lsass. In a case image, rundll32.exe holds a Process handle to lsass with access 0x1fffff. Why does that handle matter?
 A. 0x1fffff means the handle is closed
 B. Any handle to lsass is normal
 C. 0x1fffff is PROCESS_ALL_ACCESS, which includes PROCESS_VM_READ, so rundll32 could read LSASS memory
 D. It means rundll32 is a protected process
 
-*Answer:* C. 0x1fffff is PROCESS_ALL_ACCESS, which includes PROCESS_VM_READ, so rundll32 could read LSASS memory. PROCESS_ALL_ACCESS grants every right including VM_READ. An unexpected holder with that access is a direct lead for credential theft.
+*Answer:* C. 0x1fffff is PROCESS_ALL_ACCESS, which includes PROCESS_VM_READ, so rundll32 could read LSASS memory. PROCESS_ALL_ACCESS grants every right, including VM_READ. An unexpected holder with that access is a direct lead for credential theft.
 
 **Quiz:** A host had Credential Guard enabled. Which statement matches Microsoft's documentation?
-A. NTLM hashes and Kerberos TGTs are isolated in LSAIso.exe, but credentials typed for NTLM authentication and Kerberos service tickets are not protected
-B. All credentials of every kind are removed from memory
+A. LSAIso.exe isolates NTLM hashes and Kerberos TGTs, but Credential Guard does not protect credentials typed for NTLM authentication or Kerberos service tickets
+B. Credential Guard removes all credentials of every kind from memory
 C. Credential Guard has no effect on LSASS
 D. Credential Guard stores passwords on disk instead of in memory
 
-*Answer:* A. NTLM hashes and Kerberos TGTs are isolated in LSAIso.exe, but credentials typed for NTLM authentication and Kerberos service tickets are not protected. Credential Guard narrows exposure; it does not eliminate it. Scope still includes service tickets and anything typed in, so resets and monitoring remain necessary.
+*Answer:* A. LSAIso.exe isolates NTLM hashes and Kerberos TGTs, but Credential Guard does not protect credentials typed for NTLM authentication or Kerberos service tickets. Credential Guard narrows exposure, but it does not remove it. Scope still includes service tickets and anything typed in, so resets and monitoring remain necessary.
 
 ## Lesson 12: Cobalt Strike Beacon in memory: finding and reading its configuration
 
-The malware course introduced Cobalt Strike, the commercial adversary simulation platform whose implant, Beacon, is widely abused in cracked copies. In an intrusion, a Beacon's **configuration** is the most valuable thing in memory: it names the C2 servers to block, the sleep time and jitter that shaped its traffic, the programs named in its spawn-to settings, and a numeric watermark value.
+The malware course introduced Cobalt Strike, the commercial adversary simulation platform. Attackers widely abuse its implant, Beacon, in cracked copies. In an intrusion, a Beacon's **configuration** is the most valuable thing in memory. The configuration names:
 
-Tiny example: a malfind hit in a `rundll32.exe` region, a YARA rule for Beacon matches inside it, and a config parser prints `C2Server 203.0.113.50,/updates` and `SleepTime 60000`. You now have a block, a hunt and a timing signature.
+- the C2 servers to block
+- the sleep time and jitter that shaped its traffic
+- the programs named in its spawn-to settings
+- a numeric watermark value
 
-How the configuration is stored, as defender tools describe it. SentinelOne's open-source [CobaltStrikeParser](https://github.com/Sentinel-One/CobaltStrikeParser) parses Beacon configurations from PE files, URLs or memory dumps. Its source defines the format: a sequence of settings, each with a 2-byte setting number, a 2-byte type (1 short, 2 int, 3 string or blob), a 2-byte length and the value, all big-endian. The whole block is XORed with one byte: 0x69 for version 3 and 0x2E for version 4. Setting 1 is BeaconType, 2 Port, 3 SleepTime, 5 Jitter, 8 C2Server, 37 Watermark.
+Tiny example: a malfind hit lands in a `rundll32.exe` region. A YARA rule for Beacon matches inside that region. A config parser prints `C2Server 203.0.113.50,/updates` and `SleepTime 60000`. You now have a block, a hunt and a timing signature.
 
-Because setting 1 always comes first with type 1 and length 2, an encoded v4 configuration always starts with the same bytes, which is how the parser finds it in a memory dump. It also searches for the decoded start (00 01 00 01 00 02), since a configuration in memory is not always still encoded. Didier Stevens, a security researcher who publishes free analysis tools, maintains another set of blue-team tools, including [1768.py](https://blog.didierstevens.com/programs/cobalt-strike-tools/) for the same job.
+Defender tools describe how Beacon stores its configuration. SentinelOne's open-source [CobaltStrikeParser](https://github.com/Sentinel-One/CobaltStrikeParser) parses Beacon configurations from PE files, URLs or memory dumps. Its source defines the format as a sequence of settings. Each setting has four parts, all big-endian:
+
+- a 2-byte setting number
+- a 2-byte type (1 short, 2 int, 3 string or blob)
+- a 2-byte length
+- the value
+
+The whole block uses a single-byte XOR key: 0x69 for version 3 and 0x2E for version 4. Setting 1 is BeaconType, 2 Port, 3 SleepTime, 5 Jitter, 8 C2Server, 37 Watermark.
+
+Setting 1 always comes first, with type 1 and length 2. So an encoded v4 configuration always starts with the same bytes. The parser uses those bytes to find the configuration in a memory dump. It also searches for the decoded start (00 01 00 01 00 02), since a configuration in memory is not always still encoded.
+
+Didier Stevens, a security researcher who publishes free analysis tools, maintains another set of blue-team tools. These include [1768.py](https://blog.didierstevens.com/programs/cobalt-strike-tools/) for the same job.
 
 ```
 import struct
@@ -737,7 +843,7 @@ while i + 6 <= len(data):
     print(f"  {sid:>2} {NAMES.get(sid, '?'):10} {val}")
     i += 6 + ln
 ```
-*A toy parser on a synthetic, defanged configuration (documentation-only IP, made-up watermark), built with the layout described in CobaltStrikeParser's source. It encodes nothing that runs.*
+*A toy parser on a synthetic, defanged configuration (documentation-only IP, made-up watermark). We built it with the layout that CobaltStrikeParser's source describes. It encodes nothing that runs.*
 
 ```
 in memory: 2e 2f 2e 2f 2e 2c 2e 26 2e 2c 2e 2f
@@ -749,7 +855,7 @@ decoded:   00 01 00 01 00 02 00 08 00 02 00 01
    8 C2Server   203.0.113.50,/updates
   37 Watermark  123456789
 ```
-*Real output. BeaconType 8 is HTTPS in the parser's table; sleep is in milliseconds; jitter is a percentage.*
+*Real output. BeaconType 8 is HTTPS in the parser's table. Sleep is in milliseconds, and jitter is a percentage.*
 
 **Animation: Decoding the first setting of a v4 configuration**
 1. The bytes as they sit in process memory. The repeating 2e makes them look like noise to a string search.
@@ -757,11 +863,25 @@ decoded:   00 01 00 01 00 02 00 08 00 02 00 01
 3. Bytes 0 to 1: setting number 1 (BeaconType). Bytes 2 to 3: type 1, a short.
 4. Bytes 4 to 5: length 2. Bytes 6 to 7: the value, 8, which the parser maps to HTTPS. Then the next setting starts.
 
-Why the configuration is not always readable. Fortra's documentation says that Beacon's built-in **sleep mask**, when the operator's profile enables it, obfuscates Beacon in memory while it sleeps and unmasks it to work. A memory image taken mid-sleep may hold a masked Beacon whose configuration and code do not match signatures. Didier Stevens publishes `cs-analyze-processdump.py` for exactly this case: beacons that use a sleep mask to XOR-encode their writable memory while sleeping.
+Why the configuration is not always readable: Fortra's documentation says that the default **sleep mask** obfuscates Beacon in memory while Beacon sleeps, and unmasks it to work. A memory image taken mid-sleep may hold a masked Beacon. The configuration and code of that Beacon do not match signatures. Didier Stevens publishes `cs-analyze-processdump.py` for exactly this case: beacons that use a sleep mask to XOR-encode their writable memory while they sleep.
 
-What still helps: the masking code itself must stay readable to run; the thread that sleeps still has a start address (suspicious_threads); the process still owns its sockets; and network evidence (the regular check-ins from the malware course) points to the PID. Scanning a process's memory with YARA in Volatility uses `windows.vadyarascan`, which needs yara-python or yara-x installed.
+Some evidence still helps:
 
-> **tip:** Write down what the configuration gives you as response actions: block and hunt the C2 hosts and URIs; search proxy logs for the user agent and the sleep pattern; search other hosts' memory or EDR for the spawn-to programs; and give the watermark and other values to your threat intelligence team to compare across intrusions. A config without actions is trivia.
+- The masking code itself must stay readable to run.
+- The thread that sleeps still has a start address (suspicious_threads).
+- The process still owns its sockets.
+- Network evidence (the regular check-ins from the malware course) points to the PID.
+
+To scan a process's memory with YARA in Volatility, use `windows.vadyarascan`. That plugin needs yara-python or yara-x installed.
+
+> **tip:** Write down what the configuration gives you as response actions:
+> 
+> - Block and hunt the C2 hosts and URIs.
+> - Search proxy logs for the user agent and the sleep pattern.
+> - Search the memory or EDR of other hosts for the spawn-to programs.
+> - Give the watermark and other values to your threat intelligence team to compare across intrusions.
+> 
+> A config without actions is trivia.
 
 **Quiz:** You find the bytes 2e 2f 2e 2f 2e 2c at the start of a block in a rundll32.exe region. What is the most likely reading?
 A. A Cobalt Strike version 4 Beacon configuration: XOR 0x2E gives setting 1, type 1, length 2
@@ -769,21 +889,23 @@ B. A PE header
 C. A Linux ELF file
 D. Random data; config blocks have no fixed start
 
-*Answer:* A. A Cobalt Strike version 4 Beacon configuration: XOR 0x2E gives setting 1, type 1, length 2. Decoded with 0x2E the bytes are 00 01 00 01 00 02: setting 1 (BeaconType), type short, length 2. That fixed start is what parsers search for.
+*Answer:* A. A Cobalt Strike version 4 Beacon configuration: XOR 0x2E gives setting 1, type 1, length 2. Decoded with 0x2E, the bytes are 00 01 00 01 00 02: setting 1 (BeaconType), type short, length 2. Parsers search for that fixed start.
 
-**Quiz:** Your YARA rules for Beacon match nothing in an image, but netscan shows rundll32.exe with regular HTTPS connections to a rare host. What fits Fortra's documentation?
+**Quiz:** Your YARA rules for Beacon match nothing in an image. But netscan shows rundll32.exe with regular HTTPS connections to a rare host. What fits Fortra's documentation?
 A. Beacon never runs in rundll32.exe
 B. YARA cannot read memory images
 C. Sleep masks delete the network objects
-D. The Beacon may have been masked by its sleep mask at capture time, so absence of a match is not absence of Beacon
+D. The sleep mask may have masked the Beacon at capture time, so absence of a match is not absence of Beacon
 
-*Answer:* D. The Beacon may have been masked by its sleep mask at capture time, so absence of a match is not absence of Beacon. When enabled, the sleep mask obfuscates Beacon while sleeping. Pivot to the process's threads, sockets and unmasked code, consider a second capture, and use tools built for masked process dumps.
+*Answer:* D. The sleep mask may have masked the Beacon at capture time, so absence of a match is not absence of Beacon. The default sleep mask obfuscates Beacon while it sleeps. Pivot to the process's threads, sockets and unmasked code. Consider a second capture, and use tools built for masked process dumps.
 
 ## Lesson 13: Linux memory: banners, task lists, bash history and kernel checks
 
-Linux memory analysis follows the same ideas with different structures. Each process (and thread) is a `task_struct`; `linux.pslist` walks the task list starting at the kernel symbol `init_task`, and `linux.psscan` scans for task structures, just like their Windows counterparts.
+Linux memory analysis uses the same ideas as Windows, with different structures. Each process (and thread) is a `task_struct`. `linux.pslist` walks the task list, starting at the kernel symbol `init_task`. `linux.psscan` scans memory for task structures. Both plugins work like their Windows counterparts.
 
-The hard part is usually symbols. Tiny example from the Volatility 3 Linux tutorial, which uses a CTF image (the "Getdents" challenge from the 2020 teaser CTF of Insomni'hack, a Swiss security conference): the `banners` plugin found **two** different kernel versions in one image, `4.15.0-42-generic` once and `4.15.0-72-generic` four times. Leftover copies of old kernel files can hold banners too. The running kernel's banner is the one the ISF must match exactly.
+Symbols are usually the hard part. Here is a tiny example from the Volatility 3 Linux tutorial, which uses a CTF image. The image is the "Getdents" challenge from the 2020 teaser CTF of Insomni'hack, a Swiss security conference. In that image, the `banners` plugin found **two** different kernel versions: `4.15.0-42-generic` once and `4.15.0-72-generic` four times.
+
+Leftover copies of old kernel files can hold banners too. The ISF must match the banner of the running kernel exactly.
 
 ```
 $ python3 vol.py -f memory.vmem banners
@@ -800,17 +922,19 @@ PID   Process  CommandTime                  Command
 1733  bash     2020-01-16 14:00:41.000000   chmod +x meterpreter
 1733  bash     2020-01-16 14:00:42.000000   sudo ./meterpreter
 ```
-*Output shown in the Volatility 3 Linux tutorial for that CTF image, shortened. Meterpreter is the in-memory payload of Metasploit, an open-source penetration testing framework from Rapid7; here it is part of the challenge story.*
+*Output from the Volatility 3 Linux tutorial for that CTF image, shortened. Meterpreter is the in-memory payload of Metasploit, an open-source penetration testing framework from Rapid7. Here it is part of the challenge story.*
 
-Notice two clocks that disagree: bash history times in January 2020, but a boot time in February 2022. The tutorial prints both without comment. When two clocks in one image disagree by two years, find out why before using either: timestamps from memory need the same cross-checking as any others.
+Notice two clocks that disagree. The bash history times are in January 2020, but the boot time is in February 2022. The tutorial prints both times without comment. When two clocks in one image disagree by two years, find the reason before you use either clock. Timestamps from memory need the same cross-checking as any other timestamps.
 
-`linux.bash` recovers history from the heap of running bash processes, so it can find commands even when the `.bash_history` file was never written or has been deleted.
+`linux.bash` recovers history from the heap (the memory area for data created at run time) of running bash processes. So the plugin can find commands even when bash never wrote the `.bash_history` file. It can also find them when someone deleted that file.
 
 Other plugins worth knowing, all in the current release:
 
-- `linux.malware.malfind`: mappings that are read-write-execute, executable with no file, or executable with pages written after mapping.
-- `linux.lsmod`, `linux.malware.hidden_modules` (carves memory for kernel modules missing from the module list) and `linux.malware.modxview`, which combines them.
-- `linux.malware.check_syscall` (system call table hooks), `linux.ebpf` (eBPF, extended Berkeley Packet Filter: small sandboxed programs run in the kernel) and `linux.malware.check_creds` (checks whether any processes share credential structures).
+- `linux.malware.malfind`: finds mappings that are read-write-execute, executable with no file, or executable with pages written after mapping.
+- `linux.lsmod` reads the module list. `linux.malware.hidden_modules` carves memory for kernel modules missing from the module list. `linux.malware.modxview` combines them.
+- `linux.malware.check_syscall` checks for system call table hooks.
+- `linux.ebpf` covers eBPF (extended Berkeley Packet Filter: small sandboxed programs that run in the kernel).
+- `linux.malware.check_creds` checks whether any processes share credential structures.
 
 **Animation: Volexity, Confluence 2022: what memory showed (Linux server)**
 1. Volexity believes one unauthenticated exploit request per server against what became CVE-2022-26134 loads a malicious class into the Java process's memory.
@@ -818,42 +942,51 @@ Other plugins worth knowing, all in the current release:
 3. Volexity had collected memory. Process trees from it showed the web server's unusual children, all running as root.
 4. Heap regions of the Python and bash processes held the typed commands and their output; heap strings about Java classes and methods identified the implant as BEHINDER.
 
-Volexity's write-up describes the method step by step: after spotting the suspicious Python and bash children of the web server, it extracted the memory regions that mapped each process's **heap** (the area for data created at run time). For web servers the heap holds HTTP requests and responses; for shells it holds commands typed by attackers and their output. Volexity then reported the bug to Atlassian on 31 May 2022, and it became CVE-2022-26134. Volexity also noted that the attacker tried to hamper forensic analysis by altering web access logs, yet web requests stored inside the memory samples still helped it rebuild the activity.
+Volexity's write-up describes the method step by step. First, Volexity spotted the suspicious Python and bash children of the web server. Then it extracted the memory regions that mapped the **heap** of each process. For web servers, the heap holds HTTP requests and responses. For shells, the heap holds the commands that attackers typed and their output.
 
-> **warn:** Linux images fail more often than Windows ones because of symbols. Before an incident, build or collect ISF files for the kernels you run (the volatility3-symbols project publishes some pre-generated ones), and record `uname -a` at collection so you know which banner to match. The `-u` (`--remote-isf-url`) option lets Volatility search an online ISF index; `--offline` stops all downloads.
+Volexity then reported the bug to Atlassian on 31 May 2022. The bug became CVE-2022-26134. Volexity also noted that the attacker tried to make forensic analysis harder by altering web access logs. But web requests stored inside the memory samples still helped Volexity rebuild the activity.
+
+> **warn:** Linux images fail more often than Windows images because of symbols. Before an incident, build or collect ISF files for the kernels you run. The volatility3-symbols project publishes some pre-generated ISF files. Also record `uname -a` at collection, so you know which banner to match. The `-u` (`--remote-isf-url`) option lets Volatility search an online ISF index. The `--offline` option stops all downloads.
 
 **Quiz:** The banners plugin shows two different kernel versions in one image. Which one must your ISF match?
 A. The first one printed
-B. The banner of the kernel that was actually running, which you confirm from collection notes such as uname -a
+B. The banner of the running kernel, which you confirm from collection notes such as uname -a
 C. The oldest one
 D. Either; Volatility merges them
 
-*Answer:* B. The banner of the kernel that was actually running, which you confirm from collection notes such as uname -a. Old banners can survive in memory from earlier kernels or cached files. Volatility needs the exact running kernel's banner, so record uname -a when you collect.
+*Answer:* B. The banner of the running kernel, which you confirm from collection notes such as uname -a. Old banners can survive in memory from earlier kernels or cached files. Volatility needs the exact banner of the running kernel. So record uname -a when you collect.
 
 **Quiz:** Why can linux.bash find commands that are not in the user's .bash_history file?
 A. It decrypts the history file
 B. It reads the kernel's audit log
 C. It replays the terminal's keystrokes from the network
-D. It reads history held in the running bash process's heap, which exists before (and even without) bash writing the file
+D. It reads the history in the heap of the running bash process, which exists before (and even without) bash writing the file
 
-*Answer:* D. It reads history held in the running bash process's heap, which exists before (and even without) bash writing the file. Bash keeps each shell's history in its own memory. The file on disk is a separate copy that may never have been written, or may have been deleted; memory holds the live one.
+*Answer:* D. It reads the history in the heap of the running bash process, which exists before (and even without) bash writing the file. Bash keeps the history of each shell in its own memory. The file on disk is a separate copy. Bash may never have written that copy, or someone may have deleted it. Memory holds the live history.
 
 ## Lesson 14: Timelines from memory: what carries a time, and merging it
 
-The prereq course built a super timeline from disk and logs. Memory adds times that disk does not hold: when each running process and thread started, when sockets were created, when a session began, and the system time at capture.
+The prereq course built a super timeline from disk and logs. Memory adds times that the disk does not hold:
 
-Tiny example: Lab 0's pslist gives cmd.exe a create time of 08:30:18 and DumpIt 08:30:48, both started by explorer. Put next to the disk's Prefetch and event log entries for the same programs, they confirm (or contradict) the disk story to the second.
+- when each running process and thread started
+- when sockets were created
+- when a session began
+- the system time at capture
+
+Here is a tiny example. In Lab 0, pslist gives cmd.exe a create time of 08:30:18 and DumpIt a create time of 08:30:48. Explorer started both programs. Compare these times with the Prefetch and event log entries on disk for the same programs. The memory times confirm (or contradict) the disk story to the second.
 
 Sources of time in a Windows image, by plugin:
 
 - **windows.pslist / psscan**: process create and exit times (from EPROCESS).
-- **windows.threads / thrdscan**: thread create and exit times; an injected thread created minutes after its process started stands out.
+- **windows.threads / thrdscan**: thread create and exit times. An injected thread created minutes after its process started stands out.
 - **windows.netscan**: creation times for many socket objects.
 - **windows.sessions**: which user session started each process.
 - **windows.registry.userassist**, **windows.shimcachemem**: execution artefacts decoded from the registry and cache in memory.
 - **windows.info**: `SystemTime`, the clock at the moment that page was copied.
 
-`timeliner`, per its description, runs all relevant plugins that provide time information and orders the results by time. With `--create-bodyfile` it also writes `volatility.body` (pipe-separated: MD5, name, inode, mode, UID, GID, size, then access, modify, change and creation times) to merge into a disk timeline. In Volatility 3 2.28.2 trust the body file, not the printed table: the table stamps rows with other objects' times.
+`timeliner` runs all relevant plugins that provide time information, per its description. Then it orders the results by time. With `--create-bodyfile`, it also writes `volatility.body` to merge into a disk timeline. The body file is pipe-separated, with these fields: MD5, name, inode, mode, UID, GID, size, then access, modify, change and creation times.
+
+In Volatility 3 2.28.2, trust the body file, not the printed table. The table stamps rows with the times of other objects.
 
 **Animation: Lab 0: timeliner rows versus the processes behind them**
 1. pslist on its own: 34 processes with 21 distinct create times, for example cmd.exe at 08:30:18 and DumpIt at 08:30:48.
@@ -874,38 +1007,38 @@ grep -i -E 'cmd.exe|DumpIt' mem.body | head
 
 # Then merge mem.body with the disk super timeline from the prereq course
 ```
-*Run on Lab 0 with Volatility 3 2.28.2. Its timeliner table and CSV copy one object's times onto many rows (see the figure); the body file keeps each object's own times. Rows with identical descriptions merge, so confirm key rows with the plugin itself.*
+*Run on Lab 0 with Volatility 3 2.28.2. Its timeliner table and CSV copy the times of one object onto many rows (see the figure). The body file keeps the times that belong to each object. Rows with identical descriptions merge, so confirm key rows with the plugin itself.*
 
 Rules for memory times:
 
-1. **Know what each time means.** A thread's create time is not the time the code inside it was written there; a socket's creation time is not the time data flowed.
+1. **Know what each time means.** A thread's create time is not the time when the code inside the thread was written there. A socket's creation time is not the time when data flowed.
 2. **Remember smear** (lesson 4): objects in the image can be younger than its SystemTime.
-3. **Convert and record zones**: Volatility prints UTC; check the host's zone and clock offset from collection notes before merging with local-time logs.
-4. **Expect gaps**: exited processes may be gone; a timeline from memory covers hours or days of uptime, not months.
+3. **Convert and record zones.** Volatility prints UTC. Before you merge with local-time logs, check the host's zone and clock offset in the collection notes.
+4. **Expect gaps.** Exited processes may be gone. A timeline from memory covers hours or days of uptime, not months.
 
-> **key:** Memory gives you the start times of what is running now and a few remnants of what ran before. Disk gives you the long history. The overlap, a process in memory whose start matches a Prefetch run and a 4688 event, is where a timeline becomes solid.
+> **key:** Memory gives you the start times of what is running now, and a few remnants of what ran before. Disk gives you the long history. A timeline becomes solid where the two overlap. Example: a process in memory whose start time matches a Prefetch run and a 4688 event. A 4688 event is the Windows Security log event for a new process.
 
-**Quiz:** A thread in explorer.exe was created at 10:42, while explorer itself started at 08:05 and malfind flags the region where the thread starts. What does the thread time add?
+**Quiz:** A thread in explorer.exe was created at 10:42. Explorer itself started at 08:05, and malfind flags the region where the thread starts. What does the thread time add?
 A. Nothing; thread times are random
 B. It proves explorer was restarted at 10:42
-C. It dates when the injected code started running, which you can match against other events around 10:42
+C. It dates when the injected code started running, so you can match it against other events around 10:42
 D. It is the time the image was acquired
 
-*Answer:* C. It dates when the injected code started running, which you can match against other events around 10:42. A thread created long after its process began, starting in a flagged region, dates the injection. Look for what happened just before 10:42 on this host and its neighbours.
+*Answer:* C. It dates when the injected code started running, so you can match it against other events around 10:42. The thread was created long after its process began, and it starts in a flagged region. So the thread time dates the injection. Look for what happened shortly before 10:42 on this host and its neighbours.
 
 **Quiz:** Why must you deduplicate and filter timeliner output before reading it?
-A. Several plugins report the same objects and some report several times per object, so raw rows overstate and repeat events
+A. Several plugins report the same objects, and some report several times per object, so raw rows overstate and repeat events
 B. Because timeliner output is encrypted
 C. Because duplicates mean the image is corrupt
 D. Because body files cannot be sorted
 
-*Answer:* A. Several plugins report the same objects and some report several times per object, so raw rows overstate and repeat events. pslist and psscan both list every process, and in Volatility 3 2.28.2 timeliner also prints earlier rows again after each later plugin: PsList gave 476 rows for 34 processes in a full run, 34 when run alone. Group by object and keep the source plugin.
+*Answer:* A. Several plugins report the same objects, and some report several times per object, so raw rows overstate and repeat events. pslist and psscan both list every process. In Volatility 3 2.28.2, timeliner also prints earlier rows again after each later plugin. In a full run, PsList gave 476 rows for 34 processes. Run alone, it gave 34 rows. Group the rows by object and keep the source plugin.
 
 ## Lesson 15: Anti-forensics against memory analysis, and the cross-view answer
 
-Attackers who expect memory analysis try to make the image lie. As a defender you need the categories and, for each, the view that still tells the truth. This lesson explains how each trick is caught; it does not explain how to perform any of them.
+Attackers who expect memory analysis try to make the image lie. As a defender, you need to know the categories of tricks. For each category, you need the view that still tells the truth. This lesson explains how analysts catch each trick. It does not explain how to perform any of them.
 
-The general answer is **cross-view analysis**: get the same fact from two places that one change cannot alter together. Tiny example from lesson 6: unlinking a process changes the list, but not the pool allocation, so pslist and psscan disagree. The disagreement is the evidence.
+The general answer is **cross-view analysis**: get the same fact from two places that one change cannot alter together. Here is a tiny example from lesson 6. Unlinking a process changes the list, but not the pool allocation. So pslist and psscan disagree. The disagreement is the evidence.
 
 **Animation: Hiding trick (rows) versus the view that still sees it (columns)**
 1. Each 1 marks a view that still exposes the trick. No single view covers every row, which is why analysts run several.
@@ -916,17 +1049,18 @@ The general answer is **cross-view analysis**: get the same fact from two places
 
 The categories, with defender checks:
 
-- **Rootkits** (ATT&CK T1014) hide processes, files, connections and drivers by intercepting or modifying the system's own reporting. Checks: list versus scan for processes (psxview), modules (`windows.modscan` versus `windows.modules`; on Linux `hidden_modules`, `modxview`), and hook checks against the system call table (`windows.ssdt`, which lists the kernel's system call table; `windows.malware.unhooked_system_calls`, which checks ntdll.dll's system call stubs in each process; `linux.malware.check_syscall`) and kernel callbacks (`windows.callbacks`).
-- **Masquerading in user space**: edited PEBs, renamed images, DLLs hidden from loader lists. Checks: kernel-side versus user-side comparisons (lessons 7 to 9).
+- **Rootkits** (ATT&CK T1014) hide processes, files, connections and drivers by intercepting or modifying the system's own reporting. Checks: compare list versus scan for processes (psxview) and for modules (`windows.modscan` versus `windows.modules`; on Linux `hidden_modules`, `modxview`). Also check for hooks in the system call table and in kernel callbacks (`windows.callbacks`). For the system call table, `windows.ssdt` lists the kernel's system call table. `windows.malware.unhooked_system_calls` checks the system call stubs of ntdll.dll in each process. On Linux, use `linux.malware.check_syscall`.
+
+- **Masquerading in user space**: edited PEBs, renamed images, and DLLs hidden from loader lists. Checks: compare the kernel-side view with the user-side view (lessons 7 to 9).
 - **Memory-only code that hides between uses**: sleep masking (lesson 12). Checks: threads, sockets, and repeat captures at different times.
 
-- **Interfering with acquisition**: tampering with the APIs or drivers an acquisition tool relies on. WinPmem's answer is three independent reading methods, chosen so that one should work against kernel-mode rootkits. The strongest answer for virtual machines is capturing from the hypervisor, outside the guest's reach.
-- **Keeping data out of RAM**: pages that are paged out are not in a raw image. Volatility can combine a page file with the image through a swap layer, so collect the page file too when you can.
-- **Destroying the evidence**: attackers who expect analysis also wipe logs, as Volexity saw in the Ivanti case (next lesson). The response is the same as for Duqu 2.0: capture memory early, before restarts and before the attacker knows you are looking.
+- **Interfering with acquisition**: tampering with the APIs or drivers that an acquisition tool relies on. WinPmem answers with three independent reading methods. The methods were chosen so that one of them should work against kernel-mode rootkits. For virtual machines, the strongest answer is to capture memory from the hypervisor, outside the reach of the guest.
+- **Keeping data out of RAM**: pages that are paged out are not in a raw image. Volatility can combine a page file with the image through a swap layer. So collect the page file too when you can.
+- **Destroying the evidence**: attackers who expect analysis also wipe logs. Volexity saw this in the Ivanti case (next lesson). The response is the same as for Duqu 2.0: capture memory early, before restarts and before the attacker knows you are looking.
 
-Note that ATT&CK has moved the log-clearing techniques: Clear Windows Event Logs is now T1685.005 and Clear Linux or Mac System Logs T1685.006.
+Note that ATT&CK has moved the log-clearing techniques. Clear Windows Event Logs is now T1685.005. Clear Linux or Mac System Logs is now T1685.006.
 
-> **warn:** Every hiding trick must leave the hidden thing working, and working things touch the kernel: they have threads, memory, handles and sockets. Look for the part the attacker could not change without breaking their own code.
+> **warn:** Every hiding trick must leave the hidden thing working. Working things touch the kernel: they have threads, memory, handles and sockets. Look for the part that the attacker could not change without breaking their own code.
 
 **Quiz:** A driver appears in windows.modscan but not in windows.modules. What is the most useful interpretation?
 A. modscan is always wrong
@@ -934,7 +1068,7 @@ B. The driver may have been unloaded or unlinked from the module list; check for
 C. The driver belongs to the analysis machine
 D. It proves the image was taken from a hypervisor
 
-*Answer:* B. The driver may have been unloaded or unlinked from the module list; check for an unload record, its memory and any hooks pointing into it. Like psscan, modscan finds structures regardless of the list. A scan-only driver is either history (unloaded) or hidden; hooks into its memory or callbacks registered by it decide which.
+*Answer:* B. The driver may have been unloaded or unlinked from the module list; check for an unload record, its memory and any hooks pointing into it. Like psscan, modscan finds structures regardless of the list. A driver that only the scan finds is either history (unloaded) or hidden. Hooks into its memory, or callbacks that it registered, decide which.
 
 **Quiz:** Which capture method gives the best chance against a kernel rootkit that interferes with acquisition inside a virtual machine?
 A. Running the same acquisition tool twice inside the guest
@@ -942,21 +1076,30 @@ B. Copying the guest's pagefile
 C. Rebooting the guest into safe mode first
 D. Taking the guest's memory from the hypervisor, outside the guest
 
-*Answer:* D. Taking the guest's memory from the hypervisor, outside the guest. The hypervisor holds the guest's RAM and does not depend on the guest's kernel. Rebooting destroys the evidence; inside-guest tools can be interfered with.
+*Answer:* D. Taking the guest's memory from the hypervisor, outside the guest. The hypervisor holds the guest's RAM and does not depend on the guest's kernel. Rebooting destroys the evidence. A rootkit can interfere with tools inside the guest.
 
 ## Lesson 16: Case: Ivanti Connect Secure, and a memory-first workflow
 
-**Ivanti Connect Secure, December 2023 to January 2024.** In the second week of December 2023, Volexity detected suspicious lateral movement on a customer's network and found webshells being placed on internal and external web servers. It suspected a zero-day but lacked evidence. Working with Ivanti, it obtained **disk and memory images** of the customer's Ivanti Connect Secure (ICS) VPN appliance.
+**Ivanti Connect Secure, December 2023 to January 2024.** In the second week of December 2023, Volexity detected suspicious lateral movement on a customer's network. It also found webshells being placed on internal and external web servers. Volexity suspected a zero-day but lacked evidence. Working with Ivanti, Volexity obtained **disk and memory images** of the customer's Ivanti Connect Secure (ICS) VPN appliance.
 
-Volexity writes that it "analyzed one of the collected memory samples and uncovered the exploit chain used by the attacker": two zero-days chained for unauthenticated remote code execution, CVE-2023-46805 (authentication bypass, CVSS 8.2) and CVE-2024-21887 (command injection, CVSS 9.1). From the memory sample it could recreate proof-of-concept exploits. It published on 10 January 2024 and attributed the activity to UTA0178, which it believed to be a Chinese nation-state-level actor.
+Volexity writes that it "analyzed one of the collected memory samples and uncovered the exploit chain used by the attacker". The chain joined two zero-days for unauthenticated remote code execution:
+
+- CVE-2023-46805 (authentication bypass, CVSS 8.2)
+- CVE-2024-21887 (command injection, CVSS 9.1)
+
+From the memory sample, Volexity could recreate proof-of-concept exploits. It published on 10 January 2024. It attributed the activity to UTA0178, which it believed to be a Chinese nation-state-level actor.
 
 Why memory was decisive, from the same report:
 
-- The exploit requests did not appear in the appliance's logs, even with unauthenticated request logging enabled, so "you cannot tell from logs if the server is being exploited."
-- In at least one case the attacker cleared logs and disabled further logging.
-- The attacker modified legitimate components and added entries meant to evade Ivanti's Integrity Checker Tool, and some files run from `/tmp` were no longer on disk.
+- The exploit requests did not appear in the appliance's logs, even with unauthenticated request logging enabled. So "you cannot tell from logs if the server is being exploited."
+- In at least one case, the attacker cleared logs and disabled further logging.
+- The attacker modified legitimate components and added entries meant to evade Ivanti's Integrity Checker Tool. Some files run from `/tmp` were no longer on disk.
 
-Volexity combined memory and disk forensics with the Integrity Checker Tool results to find the malicious files, and its advice for a compromised appliance is: do not simply wipe and rebuild; collect logs, snapshots and memory and disk images first, then hunt for lateral movement from the device.
+Volexity combined memory and disk forensics with the Integrity Checker Tool results to find the malicious files. Its advice for a compromised appliance:
+
+1. Do not simply wipe and rebuild.
+2. First collect logs, snapshots, and memory and disk images.
+3. Then hunt for lateral movement from the device.
 
 **Animation: Ivanti case as Volexity reported it (weeks from 4 Dec 2023)**
 1. Second week of December 2023: Volexity's network monitoring sees lateral movement and webshells being placed on web servers.
@@ -965,24 +1108,24 @@ Volexity combined memory and disk forensics with the Integrity Checker Tool resu
 
 **A memory-first workflow** that ties the course together:
 
-1. **Collect** before anything restarts: memory with the right tool for the platform (lesson 3), page file if possible, then disk. Hash and log everything.
-2. **Identify and verify** the image: `windows.info` or `banners`, symbols, sane process list (lessons 4 and 5).
-3. **Processes**: pslist, psscan, psxview, pstree, cmdline; explain every difference and every odd parent (lessons 6 and 7).
-4. **Code**: malfind, hollowprocesses, suspicious_threads, ldrmodules; dump and YARA-scan what they flag (lessons 8 and 9).
+1. **Collect** before anything restarts. Collect memory with the right tool for the platform (lesson 3), the page file if possible, then disk. Hash and log everything.
+2. **Identify and verify** the image: `windows.info` or `banners`, symbols, and a sane process list (lessons 4 and 5).
+3. **Processes**: pslist, psscan, psxview, pstree, cmdline. Explain every difference and every odd parent (lessons 6 and 7).
+4. **Code**: malfind, hollowprocesses, suspicious_threads, ldrmodules. Dump what they flag and scan it with YARA (lessons 8 and 9).
 5. **Connections and objects**: netscan, handles, mutants, registry (lesson 10).
 6. **Credentials in scope**: sessions, handles to lsass, dump files, lsass DLLs (lesson 11).
-7. **Implant configs** where a family is identified (lesson 12).
-8. **Timeline and anti-forensics checks** (lessons 14 and 15), then feed IOCs back into containment and the hunt.
+7. **Implant configs**, where you have identified a family (lesson 12).
+8. **Timeline and anti-forensics checks** (lessons 14 and 15). Then feed IOCs (indicators of compromise) back into containment and the hunt.
 
-**Practise legally on public training images**, never on systems you do not own or have written permission to examine:
+**Practise legally on public training images.** Never practise on a system unless you own it or have written permission to examine it.
 
-- [MemLabs](https://github.com/stuxnet999/MemLabs): six Windows memory challenges plus a walkthrough (Lab 0, used in this course). Its walkthrough uses Volatility 2; redo it with Volatility 3.
+- [MemLabs](https://github.com/stuxnet999/MemLabs): six Windows memory challenges plus a walkthrough (Lab 0, used in this course). Its walkthrough uses Volatility 2. Redo it with Volatility 3.
 - The [Volatility 3 Linux tutorial](https://volatility3.readthedocs.io/en/latest/getting-started-linux-tutorial.html), which walks through a CTF Linux image.
 - [CyberDefenders](https://cyberdefenders.org/) and [Blue Team Labs Online](https://blueteamlabs.online/): blue-team labs that include memory forensics challenges.
 
-Keep a baseline: run every plugin in this course on a clean image of each Windows and Linux build you defend, and save the outputs. Most findings are differences from that baseline.
+Keep a baseline. Run every plugin in this course on a clean image of each Windows and Linux build you defend. Save the outputs. Most findings are differences from that baseline.
 
-> **key:** Memory is where code without files, decrypted configs, live connections and the attacker's last commands live, and it is the first evidence to disappear. Capture it early, verify it, and trust only what two independent views agree on.
+> **key:** Memory holds code without files, decrypted configs, live connections and the attacker's last commands. Memory is also the first evidence to disappear. Capture it early and verify it. Trust only what two independent views agree on.
 
 **Quiz:** In the Ivanti case, why could Volexity not rely on the appliance's logs to confirm exploitation?
 A. The appliance had no logging feature
@@ -998,7 +1141,7 @@ B. Collect logs, a system snapshot, and memory and disk images before wiping or 
 C. Apply the patch and close the case
 D. Reboot the appliance to clear in-memory implants
 
-*Answer:* B. Collect logs, a system snapshot, and memory and disk images before wiping or rebuilding, then hunt for lateral movement. Patching and rebuilding do not reveal past compromise, and a reboot destroys memory evidence. Collect first, then contain, then hunt from the device inward.
+*Answer:* B. Collect logs, a system snapshot, and memory and disk images before wiping or rebuilding, then hunt for lateral movement. Patching and rebuilding do not reveal past compromise. A reboot destroys memory evidence. Collect first, then contain, then hunt from the device inward.
 
 ## Sources
 

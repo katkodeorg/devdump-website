@@ -1,6 +1,6 @@
 # Smart contract and blockchain security
 
-How blockchains and the EVM run contracts, then each major bug class with vulnerable and fixed toy code, the real incidents behind them, and how auditors and responders find and contain them.
+How blockchains and the EVM run contracts. Then it covers each major bug class with vulnerable and fixed toy code, the real incidents behind it, and how auditors and responders find and contain it.
 
 Security · Core · 18 lessons · about 230 minutes · https://devdump.katkode.com/courses/smart-contract-blockchain-security
 
@@ -11,27 +11,27 @@ Prerequisites: [Cryptography for engineers: primitives and how they fail](https:
 ## What you will learn
 
 - Explain how hash chaining, proof of work and proof of stake resist Sybil, 51 percent and eclipse attacks
-- Trace calls, msg.sender and delegatecall through EVM storage and predict which contract's state changes
-- Spot reentrancy, access-control, arithmetic, unchecked-call and DoS bugs and write the fixed version
-- Explain why spot prices fail under flash loans and how TWAPs, feeds, commit-reveal and slippage limits help
+- Trace calls, msg.sender and delegatecall through EVM storage, and predict which contract's state changes
+- Spot reentrancy, access-control, arithmetic, unchecked-call and DoS bugs, and write the fixed version
+- Explain why spot prices fail under flash loans, and how TWAPs, feeds, commit-reveal and slippage limits help
 - Check signed messages for replay protection: nonce, chain id, EIP-712 domain and deadline
-- Explain proxy storage collisions and how they enabled the Bybit theft
-- Retell the DAO, Parity, Poly Network, Ronin, Wormhole, Nomad, Euler, Curve and Bybit incidents as cause and fix
+- Explain proxy storage collisions and how they made the Bybit theft possible
+- Retell the DAO, Parity, Poly Network, Ronin, Wormhole, Nomad, Euler, Curve and Bybit incidents as a cause and a fix
 - Write an invariant, fuzz a toy contract against it, and plan monitoring and incident response
 
 ## Lesson 1: What a blockchain is: a shared ledger that nobody owns
 
-Plain idea first. Ana wants to pay Bo 5 tokens online. With a bank, the bank's database is the truth: it checks Ana has the money and records the move. A **blockchain** removes that single record keeper. Many computers, called **nodes**, each keep a full copy of the same **ledger** (a list of who paid whom) and follow shared rules to agree on which payments happened and in what order.
+Start with the plain idea. Ana wants to pay Bo 5 tokens online. With a bank, the bank's database is the truth. The bank checks that Ana has the money, and it records the move. A **blockchain** removes that single record keeper. Many computers, called **nodes**, each keep a full copy of the same **ledger** (a list of who paid whom).
 
-The design comes from the Bitcoin paper, *Bitcoin: A Peer-to-Peer Electronic Cash System*, by the pseudonymous Satoshi Nakamoto. Its abstract names the problem: signatures alone are not enough "if a trusted third party is still required to prevent double-spending". **Double-spending** means paying the same coins to two people; with no bank, the network itself must agree on order.
+The nodes follow shared rules to agree on which payments happened and in what order. The design comes from the Bitcoin paper, *Bitcoin: A Peer-to-Peer Electronic Cash System*, by the pseudonymous Satoshi Nakamoto. Its abstract names the problem: signatures alone are not enough "if a trusted third party is still required to prevent double-spending". **Double-spending** means paying the same coins to two people. With no bank, the network itself must agree on the order of payments.
 
-Three words you will use all course:
+You will use three words throughout this course:
 
-- **Transaction**: a signed instruction such as "Ana pays Bo 5". The signature (recall digital signatures from *Cryptography for engineers*) proves Ana's private key approved it.
-- **Block**: a batch of transactions plus the **hash** (the SHA-256-style fingerprint from the same course) of the previous block.
+- **Transaction**: a signed instruction such as "Ana pays Bo 5". The signature proves that Ana's private key approved the transaction. (Recall digital signatures from *Cryptography for engineers*.)
+- **Block**: a batch of transactions plus the **hash** of the previous block. The hash is the SHA-256-style fingerprint from the same course.
 - **Chain**: blocks linked by those hashes. The name *blockchain* is literally a chain of blocks.
 
-Because every block contains its predecessor's hash, changing an old transaction changes that block's hash, which no longer matches the copy stored in the next block. Below is a three-block toy chain in Python; each digest is cut to 6 hex digits so it fits on screen.
+Every block contains the hash of the block before it. So a change to an old transaction changes the hash of its block. The new hash no longer matches the copy stored in the next block. Below is a toy chain of three blocks in Python. We cut each digest to 6 hex digits so it fits on screen.
 
 ```
 import hashlib
@@ -66,7 +66,7 @@ print([b[2] for b in chain], check(chain))
 ['BROKEN', 'ok', 'ok']
 ['b3efbf', '22f688', '5db658'] ['ok', 'BROKEN', 'ok']
 ```
-*Real output: valid chain, then a rewrite detected at block 0, then a 'repaired' block 0 that breaks block 1's link instead.*
+*Real output: first a valid chain, then a rewrite detected at block 0. Last, a 'repaired' block 0 breaks the link in block 1 instead.*
 
 **Animation: Rewriting history breaks a link**
 1. Three valid blocks. Each block stores the previous block's digest (top row) and its own digest (bottom row); every link matches.
@@ -74,21 +74,23 @@ print([b[2] for b in chain], check(chain))
 3. They overwrite block 0's digest with the new value b3efbf. Now block 1 still points to e7a83d: the break simply moves one block later.
 4. To hide the edit they must recompute every later block, and on a real network also outpace honest nodes doing the same work. That race is the next lesson.
 
-A **smart contract** is a program stored on a blockchain that every node runs the same way. [ethereum.org](https://ethereum.org/en/smart-contracts/) credits the term to Nick Szabo, who introduced the concept in 1994, and borrows Szabo's metaphor of a vending machine: with the right inputs, a certain output is guaranteed, with no shopkeeper. **Ethereum** is the blockchain this course focuses on. Its docs describe it as a distributed state machine rather than only a ledger: the shared state holds every account, balance and program, and it changes block by block according to fixed rules.
+A **smart contract** is a program stored on a blockchain. Every node runs the program in the same way. [ethereum.org](https://ethereum.org/en/smart-contracts/) credits the term to Nick Szabo, who introduced the concept in 1994. The page borrows Szabo's metaphor of a vending machine: with the right inputs, a certain output is guaranteed, with no shopkeeper.
 
-That is why contract bugs are severe. The code is public, runs exactly as written, often holds money, and usually cannot be edited after deployment.
+**Ethereum** is the blockchain that this course focuses on. Its docs describe Ethereum as a distributed state machine, not only a ledger. The shared state holds every account, balance and program. The state changes block by block according to fixed rules.
 
-> **warn:** "Private" is not secret. The Solidity docs warn that "everything you use in a smart contract is publicly visible, even local variables and state variables marked private". Every node stores the full state, so never put passwords, keys or unrevealed answers in a contract.
+These facts make contract bugs severe. The code is public and runs exactly as written. The code often holds money, and it usually cannot be edited after deployment.
 
-> **key:** A blockchain makes recorded history very hard to rewrite and makes execution public and deterministic. It does **not** make the code correct, the inputs true, or the keys safe. Almost every incident in this course is one of those three.
+> **warn:** "Private" does not mean secret. The Solidity docs warn that "everything you use in a smart contract is publicly visible, even local variables and state variables marked private". Every node stores the full state. So never put passwords, keys or unrevealed answers in a contract.
 
-**Quiz:** In the toy chain, an attacker edits block 0 and also recomputes block 0's digest. What does the checker report?
-A. Every block is ok, because block 0's digest is correct again
+> **key:** A blockchain makes recorded history very hard to rewrite. It also makes execution public and deterministic. It does **not** make the code correct, the inputs true, or the keys safe. Almost every incident in this course comes from one of those three gaps.
+
+**Quiz:** In the toy chain, an attacker edits block 0. The attacker also recomputes the digest of block 0. What does the checker report?
+A. Every block is ok, because the digest of block 0 is correct again
 B. Block 1 is broken, because it still stores the old digest of block 0
 C. Only block 2 is broken
-D. Nothing can be checked once a digest changes
+D. The checker cannot check anything once a digest changes
 
-*Answer:* B. Block 1 is broken, because it still stores the old digest of block 0. Block 1 stores the previous digest e7a83d, but block 0 now hashes to b3efbf. The attacker would have to rewrite block 1, then block 2, and so on to the tip.
+*Answer:* B. Block 1 is broken, because it still stores the old digest of block 0. Block 1 stores the previous digest e7a83d, but block 0 now hashes to b3efbf. The attacker would have to rewrite block 1, then block 2, and so on to the tip (the newest block).
 
 **Quiz:** Which of these does a working blockchain guarantee by itself?
 A. That a contract's code has no bugs
@@ -96,22 +98,24 @@ B. That a price fed into a contract is true
 C. That an agreed history of transactions is very costly to rewrite
 D. That the private key signing a transaction is held by its rightful owner
 
-*Answer:* C. That an agreed history of transactions is very costly to rewrite. Hash linking plus consensus protects recorded history. Code bugs, false inputs (the oracle problem) and stolen keys are outside that guarantee, and they cause most losses.
+*Answer:* C. That an agreed history of transactions is very costly to rewrite. Hash linking plus consensus (the rules that nodes use to agree) protects recorded history. Code bugs, false inputs (the oracle problem) and stolen keys are outside that guarantee. These three cause most losses.
 
 ## Lesson 2: Consensus under attack: Sybil, 51 percent and eclipse attacks
 
-Who decides the order of transactions when anyone may join? Counting one vote per node fails at once. John Douceur of Microsoft Research named the problem in *The Sybil Attack* (2002): "if a single faulty entity can present multiple identities, it can control a substantial fraction of the system". A **Sybil attack** is exactly that: one party running thousands of fake identities.
+Who decides the order of transactions when anyone may join? A rule of one vote per node fails at once. John Douceur of Microsoft Research named the problem in *The Sybil Attack* (2002): "if a single faulty entity can present multiple identities, it can control a substantial fraction of the system". A **Sybil attack** is exactly that: one party runs thousands of fake identities.
 
-Nakamoto's answer: "If the majority were based on one-IP-address-one-vote, it could be subverted by anyone able to allocate many IPs. Proof-of-work is essentially one-CPU-one-vote." In **proof of work** (PoW), miners vote by spending computation to find a block whose hash meets a target; nodes follow the chain with the most work. Identities are free, but computation is not.
+Nakamoto's answer: "If the majority were based on one-IP-address-one-vote, it could be subverted by anyone able to allocate many IPs. Proof-of-work is essentially one-CPU-one-vote." In **proof of work** (PoW), miners (the nodes that build blocks) vote by spending computation. They search for a block whose hash meets a target. Nodes follow the chain with the most work. Identities are free, but computation is not.
 
-Ethereum today uses **proof of stake** (PoS): votes are weighted by locked money instead of computation. To run a **validator** you deposit 32 ETH (ether, Ethereum's own currency). Time is split into **slots** of 12 seconds and **epochs** of 32 slots; one validator is randomly chosen to propose each block. The first block of each epoch is a **checkpoint**. When a pair of checkpoints gets votes from at least two-thirds of all staked ETH, the earlier one becomes **finalized**: reversing it would require destroying a huge amount of stake. Validators that sign conflicting votes are **slashed** (part of their stake is destroyed).
+Ethereum today uses **proof of stake** (PoS). In PoS, locked money weights the votes, not computation. To run a **validator**, you deposit 32 ETH (ether, the currency of Ethereum). The protocol splits time into **slots** of 12 seconds and **epochs** of 32 slots. It randomly chooses one validator to propose each block. The first block of each epoch is a **checkpoint**.
 
-Both systems turn "how many identities" into "how much scarce resource", which is the general cure for Sybil attacks.
+A pair of checkpoints can get votes from at least two-thirds of all staked ETH. When that happens, the earlier checkpoint becomes **finalized**. To reverse it, an attacker would have to destroy a huge amount of stake. The protocol **slashes** validators that sign conflicting votes: it destroys part of their stake.
+
+Both systems turn "how many identities" into "how much scarce resource". That change is the general cure for Sybil attacks.
 
 $$
 q_z = \begin{cases} 1 & p \le q \\ (q/p)^{z} & p > q \end{cases}
 $$
-*Nakamoto, section 11: probability an attacker with share q of hash power ever catches up from z blocks behind; p = 1 - q is the honest share. It is a gambler's ruin problem.*
+*Nakamoto, section 11. The formula gives the probability that an attacker with share q of hash power ever catches up from z blocks behind. p = 1 - q is the honest share. The math is a gambler's ruin problem.*
 
 **Animation: Chance a minority attacker ever catches up**
 1. With 10 percent of the power, the chance of ever overtaking falls by about 9x per block: after 6 blocks it is about 2 in a million.
@@ -136,9 +140,16 @@ q=0.45  z=1,2,6,12: ['0.82', '0.67', '0.3', '0.09']
 ```
 *Real output of the script above.*
 
-ethereum.org's PoS attack page lists what each share of total stake buys an attacker. **33%**: finality delay (stopping checkpoints from finalizing). **34%**: also double finality (two conflicting checkpoints finalized), which would get the attacker's validators slashed. **51%**: also censorship and "control over blockchain future", meaning the attacker decides which blocks the chain grows from. **66%**: also control over the past, since a two-thirds supermajority can finalize the attacker's own history. The page's last line of defence is social: the community can coordinate out of band to reject a dishonest chain, which would leave the attacker holding stake on a chain nobody uses.
+The ethereum.org page on PoS attacks lists what each share of total stake gives an attacker:
 
-The catch-up formula shows the practical consequence: on a proof-of-work chain where an attacker can cheaply rent a large share of the hash power, a recipient needs many more **confirmations** (blocks built on top of the one holding the payment) before treating a payment as settled.
+- **33%**: finality delay (the attacker stops checkpoints from finalizing).
+- **34%**: also double finality (two conflicting checkpoints finalized). Double finality would get the attacker's validators slashed.
+- **51%**: also censorship and "control over blockchain future". The attacker decides which blocks the chain grows from.
+- **66%**: also control over the past, because a two-thirds supermajority can finalize the attacker's own history.
+
+The last line of defence on the page is social. The community can coordinate out of band (outside the protocol) to reject a dishonest chain. The attacker would then hold stake on a chain that nobody uses.
+
+The catch-up formula has a practical result for proof-of-work chains. On some chains, an attacker can cheaply rent a large share of the hash power. There, a recipient needs many more **confirmations** before treating a payment as settled. A confirmation is a block built on top of the block that holds the payment.
 
 **Animation: An eclipse attack isolates one node**
 1. Normally a node keeps several connections, mostly to honest peers, so it sees the real chain tip.
@@ -146,40 +157,62 @@ The catch-up formula shows the practical consequence: on a proof-of-work chain w
 3. Every connection now goes to the attacker. The victim sees only the blocks the attacker relays: a filtered view of the chain.
 4. Defence: more outbound slots, harder-to-poison peer tables and anchor connections, so at least one honest link survives.
 
-An **eclipse attack** does not beat the whole network; it cuts one node off from it. Ethan Heilman, Alison Kendler, Aviv Zohar and Sharon Goldberg showed at USENIX Security 2015 that an adversary controlling enough IP addresses can "monopolize all connections to and from a victim bitcoin node", enabling double spends against that victim. Yuval Marcus, Ethan Heilman and Sharon Goldberg (2018) did the same against Ethereum nodes "using only two hosts, each with a single IP address"; several countermeasures shipped in geth 1.8 (geth is the Go Ethereum client) on 14 February 2018.
+An **eclipse attack** does not beat the whole network. Instead, it cuts one node off from the network. Ethan Heilman, Alison Kendler, Aviv Zohar and Sharon Goldberg published a paper on this attack at USENIX Security 2015. They showed that an adversary who controls enough IP addresses can "monopolize all connections to and from a victim bitcoin node". That control enables double spends against the victim node.
 
-**Defender view.** Prevent: run patched clients, keep diverse outbound peers, do not trust a single node. Detect: compare your node's chain tip with independent sources; alert on deep reorgs (reorganizations: your node switches to another branch and drops blocks it had accepted). Respond: credit large deposits only after finality (or many confirmations on PoW chains).
+Yuval Marcus, Ethan Heilman and Sharon Goldberg (2018) did the same against Ethereum nodes "using only two hosts, each with a single IP address". Several countermeasures shipped in geth 1.8 on 14 February 2018. (geth is the Go Ethereum client.)
 
-> **key:** Open networks defeat Sybil attacks by making votes cost a scarce resource (work or stake). The attacker's share sets the odds; confirmations and finality are how recipients buy safety.
+**Defender view.**
 
-**Quiz:** An attacker with 30 percent of the hash power is 6 blocks behind the honest chain. Using the catch-up formula, roughly how likely is the attacker to ever catch up?
+- Prevent: run patched clients, keep diverse outbound peers, and do not trust a single node.
+- Detect: compare the chain tip of your node with independent sources. Alert on deep reorgs. A reorg (reorganization) happens when your node switches to another branch and drops blocks that it had accepted.
+- Respond: credit large deposits only after finality (or after many confirmations on PoW chains).
+
+> **key:** Open networks defeat Sybil attacks because each vote costs a scarce resource (work or stake). The attacker's share sets the odds. Recipients buy safety with confirmations and finality.
+
+**Quiz:** An attacker with 30 percent of the hash power is 6 blocks behind the honest chain. Use the catch-up formula. Roughly how likely is the attacker to ever catch up?
 A. About 0.6 percent
 B. About 30 percent
 C. About 2 in a million
-D. Zero, 6 blocks is final
+D. Zero, because 6 blocks is final
 
-*Answer:* A. About 0.6 percent. (0.3/0.7)^6 is about 0.0062. That is the chance from a fixed 6-block deficit. A recipient waiting 6 confirmations faces worse odds, because the attacker mines in secret meanwhile: Nakamoto's full calculation gives about 13 percent at 30 percent and about 0.02 percent at 10 percent. So exchanges raise confirmations where hash power is cheap to rent.
+*Answer:* A. About 0.6 percent. (0.3/0.7)^6 is about 0.0062. That number is the chance from a fixed deficit of 6 blocks. A recipient who waits 6 confirmations faces worse odds, because the attacker mines in secret during the wait. Nakamoto's full calculation gives about 13 percent at 30 percent, and about 0.02 percent at 10 percent. So exchanges raise the number of confirmations where hash power is cheap to rent.
 
-**Quiz:** Why does proof of stake resist Sybil attacks even though creating validator identities is free?
+**Quiz:** Why does proof of stake resist Sybil attacks, even though validator identities are free to create?
 A. Each identity must pass a know-your-customer check
-B. Validators are chosen by IP address
+B. The protocol chooses validators by IP address
 C. Proof of stake uses longer hashes
 D. Voting weight comes from staked ETH, so a thousand identities with no stake have no weight
 
-*Answer:* D. Voting weight comes from staked ETH, so a thousand identities with no stake have no weight. Weight follows the scarce resource, not the count of identities. Splitting 32 ETH into many identities does not add votes, and misbehaviour costs stake through slashing.
+*Answer:* D. Voting weight comes from staked ETH, so a thousand identities with no stake have no weight. Weight follows the scarce resource, not the count of identities. If you split 32 ETH into many identities, you do not get more votes. Also, misbehaviour costs stake through slashing.
 
 ## Lesson 3: Ethereum accounts, transactions and gas
 
-Ethereum has two kinds of **account**, both identified by a 20-byte **address**:
+Ethereum has two kinds of **account**. A 20-byte **address** identifies each account.
 
-- **Externally owned account (EOA)**: controlled by whoever holds its private key. Only EOAs can start transactions.
-- **Contract account**: controlled by its code, with no private key. It acts only when called.
+- **Externally owned account (EOA)**: whoever holds its private key controls it. Only EOAs can start transactions.
+- **Contract account**: its code controls it, and it has no private key. A contract account acts only when something calls it.
 
-Every account has four fields: **nonce** (for an EOA, the number of transactions it has sent), **balance**, **codeHash** (hash of its code; for an EOA, the hash of empty code unless it has delegated to a contract under EIP-7702, an Ethereum Improvement Proposal, one of the numbered documents that define protocol changes, that lets an EOA point at contract code) and **storageRoot** (a hash committing to its storage). ethereum.org notes that only one transaction with a given nonce can run per account, which protects against replaying a signed transaction. A contract's code cannot be changed after deployment (though, as lesson 13 shows, a proxy can point to new code).
+Every account has four fields:
 
-**Units.** Balances are in **wei**, named after Wei Dai, the creator of b-money (an early digital cash proposal). 1 ETH = $10^{18}$ wei. Gas prices are quoted in **gwei** (giga-wei), $10^9$ wei.
+- **nonce**: for an EOA, the number of transactions it has sent.
+- **balance**.
+- **codeHash**: the hash of the account's code. For an EOA, the codeHash is the hash of empty code, unless the EOA has delegated to a contract under EIP-7702.
+- **storageRoot**: a hash that commits to the account's storage.
 
-**A transaction's life.** Ana's **wallet** (software that holds Ana's private key) signs it and broadcasts it; it lands in the **transaction pool** of pending transactions, usually called the **mempool**. A validator picks it up and includes it in a block, which later becomes justified and then finalized. Note the security consequence: pending transactions are public before they run. Lesson 11 builds on this.
+An EIP (Ethereum Improvement Proposal) is one of the numbered documents that define protocol changes. EIP-7702 lets an EOA point at contract code.
+
+ethereum.org notes that only one transaction with a given nonce can run per account. This nonce rule protects against replaying a signed transaction. Nobody can change a contract's code after deployment.
+
+**Units.** Balances are in **wei**, named after Wei Dai, the creator of b-money (an early digital cash proposal). 1 ETH = $10^{18}$ wei. People quote gas prices in **gwei** (giga-wei), $10^9$ wei.
+
+**The life of a transaction.**
+
+1. Ana's **wallet** (software that holds Ana's private key) signs the transaction and broadcasts it.
+2. The transaction lands in the **transaction pool** of pending transactions, usually called the **mempool**.
+3. A validator takes the transaction and includes it in a block.
+4. The block later becomes justified and then finalized.
+
+Note the security result: pending transactions are public before they run. Lesson 11 builds on this fact.
 
 **Animation: From signature to finality**
 1. Ana's wallet signs the transaction with Ana's private key, including the account nonce and the gas price offered.
@@ -187,9 +220,11 @@ Every account has four fields: **nonce** (for an EOA, the number of transactions
 3. The proposer for this 12-second slot orders transactions into a block and every node executes them.
 4. Later, once a checkpoint at or after this block has two-thirds of all stake behind it, the block is finalized.
 
-**Gas** measures computational work. ethereum.org: every operation has a cost so the network "is not vulnerable to spam and cannot get stuck in infinite computational loops". The fee is gas used times the price per gas, where the price is the protocol's **base fee** plus a **priority fee** (tip) to the validator. The sender sets a **gas limit**; if execution runs out, all its state changes are undone, and ethereum.org stresses that the fee "is paid regardless of whether a transaction succeeds or fails".
+**Gas** measures computational work. Every operation has a cost. ethereum.org says the reason: so the network "is not vulnerable to spam and cannot get stuck in infinite computational loops". The fee is the gas used times the price per gas. The price is the protocol's **base fee** plus a **priority fee** (a tip) to the validator.
 
-Costs vary hugely: a plain transfer has a 21,000 gas intrinsic cost, pushing a value on the stack costs 3, and writing a new storage slot costs 22,100.
+The sender sets a **gas limit**. If execution runs out of gas, the network undoes all of the transaction's state changes. ethereum.org stresses that the fee "is paid regardless of whether a transaction succeeds or fails".
+
+Costs vary hugely. A plain transfer has an intrinsic cost of 21,000 gas. Pushing a value on the stack costs 3 gas. Writing a new storage slot costs 22,100 gas.
 
 **Animation: Gas costs from ethereum.org**
 1. A simple transfer pays 21,000 gas before any code runs.
@@ -214,43 +249,48 @@ one new storage slot: 0.0004862 ETH
 ```
 *Real output of the script above.*
 
-> **warn:** Gas is also a security limit. Each block has a gas cap, so a function whose work grows with user-controlled data (a loop over every depositor) can become impossible to call. The Solidity docs warn this "can cause the complete contract to be stalled". Lesson 9 shows the fix.
+> **warn:** Gas is also a security limit. Each block has a gas cap. So a function whose work grows with user-controlled data can become impossible to call. A loop over every depositor is one example. The Solidity docs warn that this pattern "can cause the complete contract to be stalled". Lesson 9 shows the fix.
 
-**Quiz:** A transaction runs out of gas halfway through a function that had already written two storage slots. What is the final state?
-A. Both writes stay; only the rest is skipped
+**Quiz:** A transaction runs out of gas halfway through a function. The function had already written two storage slots. What is the final state?
+A. Both writes stay; only the rest of the function does not run
 B. Both writes are undone, and the sender still pays for the gas used
-C. Both writes are undone and the fee is refunded
-D. The block is rejected by the network
+C. Both writes are undone, and the sender gets the fee back
+D. The network rejects the block
 
-*Answer:* B. Both writes are undone, and the sender still pays for the gas used. Running out of gas reverts the transaction's state changes, but the gas was spent doing real work, so the fee is still paid.
+*Answer:* B. Both writes are undone, and the sender still pays for the gas used. When a transaction runs out of gas, its state changes revert. But the nodes still did real work with that gas, so the sender still pays the fee.
 
-**Quiz:** What does an EOA's nonce protect against?
-A. Someone rebroadcasting the same signed transaction to run it twice
+**Quiz:** What does the nonce of an EOA protect against?
+A. Someone who rebroadcasts the same signed transaction to run it twice
 B. Reentrancy into a contract
 C. Running out of gas
 D. Front-running in the mempool
 
-*Answer:* A. Someone rebroadcasting the same signed transaction to run it twice. Each nonce can be used once per account, so a copy of an already-executed signed transaction is invalid. Contracts that accept signed messages need their own nonces for the same reason (lesson 12).
+*Answer:* A. Someone who rebroadcasts the same signed transaction to run it twice. An account can use each nonce only once. So a copy of a signed transaction that already ran is invalid. Contracts that accept signed messages need their own nonces for the same reason (lesson 12).
 
 ## Lesson 4: Inside the EVM: storage, calls, msg.sender and delegatecall
 
-The **EVM** (Ethereum Virtual Machine) runs contract **bytecode** (compiled low-level instructions called **opcodes**). ethereum.org: it is a stack machine with a depth of 1,024 items, each a 256-bit word, a size chosen to suit 256-bit cryptography such as Keccak-256 hashes (Keccak-256 is the hash function Ethereum uses throughout). It has three places to keep data:
+The **EVM** (Ethereum Virtual Machine) runs contract **bytecode**: compiled low-level instructions called **opcodes**. According to ethereum.org, the EVM is a stack machine with a depth of 1,024 items. Each item is a 256-bit word. The designers chose this word size to suit 256-bit cryptography such as Keccak-256 hashes. (Keccak-256 is the hash function that Ethereum uses throughout.) The EVM has three places to keep data:
 
-- **Stack and memory**: scratch space, cleared when the call ends.
-- **Storage**: the contract's permanent key-value store of 256-bit **slots**. Writes survive the call unless it reverts.
-- **Transient storage** (opcodes TSTORE and TLOAD): per-contract slots that keep their values across every call in one transaction, external calls included, and are cleared when the transaction ends.
+- **Stack and memory**: scratch space that the EVM clears when the call ends.
+- **Storage**: the permanent key-value store of the contract, made of 256-bit **slots**. Writes survive the call unless the call reverts.
+- **Transient storage** (opcodes TSTORE and TLOAD): per-contract slots. They keep their values across every call in one transaction, external calls included. The EVM clears them when the transaction ends.
 
-**Solidity**, the main contract language, compiles to this bytecode. Its docs: state variables are stored "item after item starting with the first state variable, which is stored in slot 0" (small ones may be packed together into one slot). Keep "slot 0" in mind; it decides the Bybit case in lesson 15.
+**Solidity**, the main contract language, compiles to this bytecode. The Solidity docs say that state variables are stored "item after item starting with the first state variable, which is stored in slot 0". Solidity may pack small variables together into one slot. Keep "slot 0" in mind: slot 0 decides the Bybit case in lesson 15.
 
-A contract talks to another with a **message call**. Inside the callee:
+A contract talks to another contract with a **message call**. Inside the callee (the contract that receives the call):
 
 - `msg.sender` is the **immediate** caller (an EOA or a contract).
-- `msg.value` is the ETH sent along.
+- `msg.value` is the ETH sent along with the call.
 - `tx.origin` is the EOA that started the whole transaction.
 
-A call hands over control: the callee runs whatever code it has, which may call back into the caller. The Solidity docs put it bluntly: "Any interaction from a contract (A) with another contract (B) and any transfer of Ether hands over control to that contract (B)." Low-level `.call()`, `.delegatecall()` and `.staticcall()` return `false` on failure instead of throwing, so their result must be checked. **STATICCALL** forbids state changes.
+A call hands over control. The callee runs whatever code it has, and that code may call back into the caller. The Solidity docs say so directly: "Any interaction from a contract (A) with another contract (B) and any transfer of Ether hands over control to that contract (B)." The low-level functions `.call()`, `.delegatecall()` and `.staticcall()` return `false` on failure instead of throwing an error. So your code must check their result. **STATICCALL** forbids state changes.
 
-**DELEGATECALL** runs the callee's **code** inside the caller's **context**: the caller's storage, the caller's ETH balance, and the caller's `msg.sender`. It exists so many contracts can share one copy of code (a **library**) and so a **proxy** can forward to replaceable logic. It also means the called code can overwrite any of the caller's storage slots, which is why the SWC registry (Smart Contract Weakness Classification) lists SWC-112, "Delegatecall to Untrusted Callee".
+**DELEGATECALL** runs the callee's **code** inside the caller's **context**. The context is the caller's storage, the caller's ETH balance, and the caller's `msg.sender`. DELEGATECALL exists for two reasons:
+
+- Many contracts can share one copy of code (a **library**).
+- A **proxy** can forward calls to replaceable logic.
+
+DELEGATECALL also lets the called code overwrite any storage slot of the caller. For that reason, the SWC registry (Smart Contract Weakness Classification) lists SWC-112, "Delegatecall to Untrusted Callee".
 
 **Animation: CALL versus DELEGATECALL**
 1. Ana sends a transaction to Ana's wallet contract. Each contract has its own code and its own storage.
@@ -274,7 +314,7 @@ print("CALL        ", set_slot_0(lib_storage, "wallet", "X"))
 print("DELEGATECALL", set_slot_0(wallet_storage, "ana", "X"))
 print("wallet:", wallet_storage, "| lib:", lib_storage)
 ```
-*Plain-Python model: the function is 'code', the dict it receives is 'storage'.*
+*A plain Python model: the function is the 'code', and the dict it receives is the 'storage'.*
 
 ```
 CALL         msg.sender seen by code: wallet
@@ -283,17 +323,17 @@ wallet: {0: 'X', 1: 'owner=ana'} | lib: {0: 'X', 1: ''}
 ```
 *Real output of the script above.*
 
-> **warn:** Never use `tx.origin` for authorisation. The Solidity docs show why: if the owner is tricked into calling a malicious contract, that contract can call the owner's wallet, and `tx.origin` is still the owner. Check `msg.sender` instead (SWC-115).
+> **warn:** Never use `tx.origin` for authorisation. The Solidity docs show why. Suppose someone tricks the owner into calling a malicious contract. That contract can then call the owner's wallet, and `tx.origin` is still the owner. Check `msg.sender` instead (SWC-115).
 
 > **key:** CALL: their code, their storage. DELEGATECALL: their code, **your** storage and your money. Treat every delegatecall target as if it were your own code, because in effect it is.
 
-**Quiz:** Contract P delegatecalls contract L, and L's code sets slot 0 to 42. Which storage changes?
+**Quiz:** Contract P delegatecalls contract L. L's code sets slot 0 to 42. Which storage changes?
 A. L's slot 0
 B. Both P's and L's slot 0
 C. P's slot 0
-D. Neither: delegatecall is read-only
+D. Neither, because delegatecall is read-only
 
-*Answer:* C. P's slot 0. Delegatecall executes L's code in P's context, so writes land in P's storage. STATICCALL, not DELEGATECALL, is the read-only variant.
+*Answer:* C. P's slot 0. Delegatecall runs L's code in P's context, so the writes land in P's storage. STATICCALL is the read-only variant, not DELEGATECALL.
 
 **Quiz:** Ana calls contract A, which calls contract B. Inside B, what are msg.sender and tx.origin?
 A. msg.sender = Ana, tx.origin = A
@@ -301,19 +341,24 @@ B. Both are Ana
 C. Both are A
 D. msg.sender = A, tx.origin = Ana
 
-*Answer:* D. msg.sender = A, tx.origin = Ana. msg.sender is the immediate caller (A); tx.origin is the EOA that signed the transaction (Ana). Authorising on tx.origin lets any contract Ana calls act as Ana.
+*Answer:* D. msg.sender = A, tx.origin = Ana. msg.sender is the immediate caller (A). tx.origin is the EOA that signed the transaction (Ana). If a contract authorises on tx.origin, any contract that Ana calls can act as Ana.
 
 ## Lesson 5: A toy chain in Python, and thinking in invariants
 
-We will test every bug in this course on a **toy chain**: a small Python model that keeps only what matters for these bugs. It never touches a real network, wallet or key. It models:
+We will test every bug in this course on a **toy chain**. The toy chain is a small Python model that keeps only what matters for these bugs. It never touches a real network, wallet or key. The toy chain models:
 
-- ETH balances per address, and each contract's storage as a dict;
-- calls that move value and then run the callee's function, which may call others;
-- **atomicity**: if anything raises `Revert`, every change made since the call began is undone, just as a reverted EVM call undoes its state changes.
+- ETH balances per address, and the storage of each contract as a dict;
+- calls that move value and then run the callee's function, which may call other functions;
+- **atomicity**: if anything raises `Revert`, the toy chain undoes every change made since the call began. A reverted EVM call undoes its state changes in the same way.
 
-It has no gas, bytecode or blocks, and amounts are whole numbers, so treat it as a model of the logic, not of the EVM. Save it as `toychain.py`; later lessons import it.
+The model has no gas, bytecode or blocks. All amounts are whole numbers. So treat the toy chain as a model of the logic, not of the EVM. Save it as `toychain.py`. Later lessons import it.
 
-Python you need beyond the prereq: `class Bank(Contract)` makes Bank a kind of Contract that inherits its methods and may override them; `getattr(obj, name)` fetches a method by its name string; `copy.deepcopy` copies nested dicts so later writes cannot change the snapshot; and `chain.call(sender, to, fn, value, *extra)` passes any extra arguments on to the called function.
+You need a few Python features beyond the prerequisite course:
+
+- `class Bank(Contract)` makes Bank a kind of Contract. Bank inherits the methods of Contract and may override them.
+- `getattr(obj, name)` fetches a method by its name string.
+- `copy.deepcopy` copies nested dicts, so later writes cannot change the snapshot.
+- `chain.call(sender, to, fn, value, *extra)` passes any extra arguments on to the called function.
 
 ```
 # toychain.py: toy ledger with calls and reverts (no gas, no EVM)
@@ -364,11 +409,11 @@ class Chain:
         except Revert:
             return False
 ```
-*toychain.py: the simulator used for the rest of the course (Python 3, standard library).*
+*toychain.py: the simulator that the rest of the course uses (Python 3, standard library).*
 
-An **invariant** is a property that must be true after every transaction, whatever anyone does. It is the most useful idea in contract security because it turns "is this code safe?" into a checkable question. The Solidity docs suggest self-checks like "Is the sum of the tokens equal to the balance of the contract?". Foundry, an Ethereum development and test framework, uses a vault's **solvency** as its example invariant: the ETH the contract holds must be at least the total it owes depositors.
+An **invariant** is a property that must be true after every transaction, whatever anyone does. Invariants are the most useful idea in contract security. They turn "is this code safe?" into a question that you can check. The Solidity docs suggest self-checks like "Is the sum of the tokens equal to the balance of the contract?". Foundry is an Ethereum framework for development and testing. Its example invariant is the **solvency** of a vault: the ETH the contract holds must be at least the total it owes depositors.
 
-Here is a correct bank with that invariant. Note the order inside `withdraw`: check, then update the books, then pay. Lesson 6 explains why that order matters.
+Here is a correct bank with that invariant. Note the order inside `withdraw`: check, then update the recorded balances, then pay. Lesson 6 explains why that order matters.
 
 ```
 from toychain import Chain, Contract, Revert
@@ -400,13 +445,13 @@ try:
 except Revert as e:
     print("reverted:", e, "| eth unchanged:", chain.eth)
 ```
-*A correct toy bank and its solvency invariant. Run it next to toychain.py.*
+*A correct toy bank and its solvency invariant. Run the code next to toychain.py.*
 
 ```
 eth: {'ana': 6, 'bo': 7, 'bank': 7} owed: {'ana': 4, 'bo': 3} solvent: True
 reverted: not enough deposited | eth unchanged: {'ana': 6, 'bo': 7, 'bank': 7}
 ```
-*Real output: the invariant holds, and an invalid withdrawal reverts with no change to any balance.*
+*Real output: the invariant holds. An invalid withdrawal reverts, and no balance changes.*
 
 **Animation: Stepping through withdraw()**
 1. Before: Ana deposited 6 and Bo 3, so the bank holds 9 and owes 9. Ana asks for 2.
@@ -415,15 +460,15 @@ reverted: not enough deposited | eth unchanged: {'ana': 6, 'bo': 7, 'bank': 7}
 4. Interaction: 2 ETH is paid out last. Holds 7, owes 7: the invariant holds.
 5. Bo asks for 5 but deposited 3. The check raises Revert and the toy chain restores the saved state.
 
-> **key:** Before reading any contract, write down its invariants: "holds at least what it owes", "total shares match total assets", "only the owner can change the owner". Every bug class that follows is a way to break one of them.
+> **key:** Before you read any contract, write down its invariants. Examples: "holds at least what it owes", "total shares match total assets", "only the owner can change the owner". Every bug class that follows is a way to break one of these invariants.
 
-**Quiz:** In the toy chain, a function moves 3 ETH to Bo and then raises Revert. What does Bo end up with?
+**Quiz:** In the toy chain, a function moves 3 ETH to Bo and then raises Revert. How much ETH does Bo have at the end?
 A. The 3 ETH, because the transfer completed before the error
 B. Half, as a partial refund
-C. It depends on whether Bo is a contract
-D. Nothing extra: the revert restores the balances saved when the call began
+C. The answer depends on whether Bo is a contract
+D. Nothing extra, because the revert restores the balances saved when the call began
 
-*Answer:* D. Nothing extra: the revert restores the balances saved when the call began. Calls are atomic: the snapshot taken at the start of the call is restored. The EVM behaves the same way, which is also what makes flash loans possible (lesson 10).
+*Answer:* D. Nothing extra, because the revert restores the balances saved when the call began. Calls are atomic: the toy chain restores the snapshot taken at the start of the call. The EVM behaves the same way. That behaviour is also what makes flash loans possible (lesson 10).
 
 **Quiz:** Which is a useful invariant for a token contract?
 A. The contract has been audited
@@ -431,15 +476,24 @@ B. The sum of all balances equals totalSupply
 C. Gas used per transfer is under 50,000
 D. The owner is an EOA
 
-*Answer:* B. The sum of all balances equals totalSupply. An invariant is a property of the state that every transaction must preserve. Gas use and audits are not properties of the state, and the owner's account type says nothing about correctness.
+*Answer:* B. The sum of all balances equals totalSupply. An invariant is a property of the state that every transaction must preserve. Gas use and audits are not properties of the state. The account type of the owner says nothing about correctness.
 
 ## Lesson 6: Reentrancy: The DAO and checks-effects-interactions
 
-Plain idea: when your contract pays someone, it hands them control. If your books are not yet updated, they can call you again and you will act on stale numbers. That is **reentrancy** (re-entering a function before its first run has finished). It is SWC-107 and SC05 in the OWASP (Open Worldwide Application Security Project) Smart Contract Top 10 for 2025.
+Here is the plain idea. When your contract pays someone, it hands them control. If your books are not up to date yet, they can call you again. Your contract then acts on out-of-date numbers. That is **reentrancy** (re-entering a function before its first run has finished).
 
-The Solidity docs use this exact example. Read the vulnerable version first: it pays, and only then zeroes the share.
+Reentrancy is SWC-107 in the SWC Registry (Smart Contract Weakness Classification, a numbered list of known bugs). It is also SC05 in the OWASP (Open Worldwide Application Security Project) Smart Contract Top 10 for 2025.
 
-Reading Solidity: a `contract` is like a class whose state variables live in storage; `mapping(address => uint256)` is a dict where every key starts at 0; `external` functions are called from outside and `payable` ones accept ETH; `require(cond, "msg")` reverts the whole call when cond is false; a `modifier` wraps a function, with `_` marking where the body runs; `addr.call{value: x}("")` sends ETH and returns `(bool ok, bytes data)`.
+The Solidity docs use this exact example. Read the vulnerable version first. It pays, and only after the payment does it set the share to zero.
+
+How to read the Solidity here:
+
+- A `contract` is like a class whose state variables live in storage.
+- `mapping(address => uint256)` is a dict where every key starts at 0.
+- Code outside the contract calls `external` functions. A `payable` function accepts ETH.
+- `require(cond, "msg")` reverts the whole call when cond is false.
+- A `modifier` wraps a function. The `_` marks where the function body runs.
+- `addr.call{value: x}("")` sends ETH and returns `(bool ok, bytes data)`.
 
 ```
 // SPDX-License-Identifier: MIT
@@ -475,7 +529,7 @@ contract FundFixed {
     }
 }
 ```
-*Solidity 0.8, compiled cleanly with solc 0.8.28. The vulnerable version follows the docs' example; the fixed one applies checks-effects-interactions plus a lock.*
+*Solidity 0.8, compiled cleanly with solc 0.8.28. The vulnerable version follows the example in the docs. The fixed version applies checks-effects-interactions and adds a lock.*
 
 **Animation: How the vulnerable withdraw is drained**
 1. Ana has 5 in the bank and r has 1, so the bank holds 6. r calls withdraw().
@@ -512,7 +566,7 @@ class Reenterer(Contract):   # toy receiver: calls back while being paid
     def receive(self, msg):
         self.chain.try_call(self.addr, msg.sender, "withdraw")
 ```
-*banks.py: the same two contracts in the toy chain, plus a toy receiver that calls back while being paid.*
+*banks.py: the same two contracts in the toy chain. It also has a toy receiver that calls back into the bank while the bank pays it.*
 
 ```
 from toychain import Chain
@@ -530,25 +584,40 @@ for Bank in (VulnerableBank, SafeBank):
     print(f"{Bank.__name__:14} holds {chain.eth['bank']}, owes {owed},",
           f"r has {chain.eth['r']}, solvent: {chain.eth['bank'] >= owed}")
 ```
-*Runs both banks through the same scenario.*
+*This script runs both banks through the same scenario.*
 
 ```
 VulnerableBank holds 0, owes 5, r has 6, solvent: False
 SafeBank       holds 5, owes 5, r has 1, solvent: True
 ```
-*Real output: the vulnerable bank pays 6 and breaks solvency; the fixed bank pays 1 and stays solvent.*
+*Real output. The vulnerable bank pays 6 and is no longer solvent. The fixed bank pays 1 and stays solvent.*
 
-**Why the fix works.** The Solidity docs define **checks-effects-interactions** (CEI): do all checks, then write all state changes, then make external calls last. In `SafeBank` the share is zeroed before the payment, so the re-entrant call reads 0 and reverts; the receiver gets only what it was owed. A **reentrancy guard** adds a second layer: a flag set on entry and cleared on exit, so a nested call to any guarded function fails. OpenZeppelin, a company that publishes widely used audited Solidity contract libraries, provides `ReentrancyGuard` with one `nonReentrant` modifier for this.
+**Why the fix works.** The Solidity docs define **checks-effects-interactions** (CEI), a rule in three steps:
 
-Reentrancy is not only about ETH. The docs warn that it follows "any function call on another contract", across functions (re-enter a *different* function that reads the same state) and across contracts (a called contract changes another contract you depend on). The Vyper team's 2023 post-mortem (lesson 16) also names view-only and cross-contract reentrancy as more complex forms.
+1. Do all checks.
+2. Write all state changes.
+3. Make external calls last.
 
-**Real case: The DAO, June 2016.** The DAO, a decentralized autonomous organization (a member-run group whose rules are contract code), was drained. Ethereum co-founder Vitalik Buterin's Ethereum Foundation post of 17 June 2016 called it "a recursive calling vulnerability": the attacker called the `split` function "and then calls the split function recursively inside of the split, thereby collecting ether many times over in a single transaction". The ether went into a child DAO that could not be withdrawn for about 27 days, which bought time. The paper on Oyente, a bug-finding tool, by Loi Luu and others puts the loss at USD 60 million.
+In `SafeBank`, the bank sets the share to zero before the payment. So the re-entrant call reads 0 and reverts, and the receiver gets only what the bank owed it.
 
-The response was a **hard fork** (a rule change old nodes reject). The Foundation's [post of 20 July 2016](https://blog.ethereum.org/2016/07/20/hard-fork-completed) reports that block 1,920,000 executed "an irregular state change which transferred ~12 million ETH" into a recovery contract, with roughly 85% of miners on the fork. Users of the non-fork chain were warned about transaction replay between the chains, which EIP-155 later fixed (lesson 12).
+A **reentrancy guard** adds a second layer. The guard is a flag that the function sets on entry and clears on exit. So a nested call to any guarded function fails. OpenZeppelin is a company that publishes widely used, audited Solidity contract libraries. It provides `ReentrancyGuard`, with one `nonReentrant` modifier, for this job.
 
-> **warn:** `transfer()` and `send()` forward only a 2,300 gas stipend, which once blocked most re-entry. Do not treat that as the fix: the Solidity docs say the stipend "might change with future hard forks", and recipients that need more gas then break. Use CEI, a guard, or both.
+Reentrancy is not only about ETH. The docs warn that it follows "any function call on another contract". It can work across functions: the attacker re-enters a *different* function that reads the same state. It can also work across contracts: a called contract changes another contract that you depend on. The Vyper team's 2023 post-mortem (lesson 16) also names view-only and cross-contract reentrancy as more complex forms.
 
-**Defender view.** Prevent: CEI everywhere, `nonReentrant` on functions that make external calls, pull payments (lesson 9). Detect before deployment: static analysers (tools that read code without running it, lesson 17) such as Slither flag state written after an external call; an invariant test like lesson 17's finds the drain automatically. Detect in production: alert when a contract's balance falls below what it owes, or when one transaction contains many nested calls into the same function. Respond: pause if the contract has a pause switch (lesson 18); The DAO had no such switch, which is why the fix needed a fork.
+**Real case: The DAO, June 2016.** The DAO was a decentralized autonomous organization (a member-run group whose rules are contract code). An attacker drained it. Ethereum co-founder Vitalik Buterin's Ethereum Foundation post of 17 June 2016 called it "a recursive calling vulnerability". In the post's words, the attacker called the `split` function "and then calls the split function recursively inside of the split, thereby collecting ether many times over in a single transaction".
+
+The ether went into a child DAO, and nobody could withdraw it for about 27 days. That delay bought time. The paper on Oyente, a bug-finding tool, by Loi Luu and others puts the loss at USD 60 million.
+
+The response was a **hard fork** (a rule change that old nodes reject). The Foundation's [post of 20 July 2016](https://blog.ethereum.org/2016/07/20/hard-fork-completed) reports what block 1,920,000 did. It executed "an irregular state change which transferred ~12 million ETH" into a recovery contract. Roughly 85% of miners were on the fork. Users of the non-fork chain got warnings about transaction replay between the chains. EIP-155 later fixed replay (lesson 12).
+
+> **warn:** `transfer()` and `send()` forward only a 2,300 gas stipend (a small, fixed gas allowance). That stipend once blocked most re-entry. Do not treat the stipend as the fix. The Solidity docs say the stipend "might change with future hard forks". Also, a recipient that needs more gas than the stipend breaks. Use CEI, a guard, or both.
+
+**Defender view.**
+
+- Prevent: use CEI everywhere. Put `nonReentrant` on functions that make external calls. Use pull payments (lesson 9).
+- Detect before deployment: static analysers such as Slither flag state that the code writes after an external call. Static analysers are tools that read code without running it (lesson 17). An invariant test like the one in lesson 17 finds the drain automatically.
+- Detect in production: alert when a contract's balance falls below what it owes. Also alert when one transaction contains many nested calls into the same function.
+- Respond: pause the contract if it has a pause switch (lesson 18). The DAO had no such switch, so the fix needed a fork.
 
 **Quiz:** A team says: 'Our withdraw uses a reentrancy guard, so we can update balances after the external call.' What is still at risk?
 A. A different, unguarded function that reads the stale balance during the external call
@@ -556,7 +625,7 @@ B. Nothing: the guard blocks every reentry
 C. Only gas costs
 D. Signature replay
 
-*Answer:* A. A different, unguarded function that reads the stale balance during the external call. A guard protects the functions that carry it. Cross-function reentrancy re-enters an unguarded function that trusts the not-yet-updated state. CEI removes the stale state itself.
+*Answer:* A. A different, unguarded function that reads the stale balance during the external call. A guard protects only the functions that carry it. Cross-function reentrancy re-enters an unguarded function that trusts state that nobody has updated yet. CEI removes the out-of-date state itself.
 
 **Quiz:** In the vulnerable bank above, which single change makes the re-entrant withdraw read zero?
 A. Send with call instead of transfer
@@ -564,17 +633,22 @@ B. Check the call's return value
 C. Move the line that zeroes the balance above the external call
 D. Make the bank's balance mapping private
 
-*Answer:* C. Move the line that zeroes the balance above the external call. That is checks-effects-interactions. Checking the return value is good practice but does not stop re-entry, and private does not change who can call.
+*Answer:* C. Move the line that zeroes the balance above the external call. Moving the line is checks-effects-interactions. Checking the return value is good practice, but it does not stop re-entry. Making the mapping private does not change who can call the bank.
 
-**Predict:** The DAO's loss was 'fixed' by a hard fork. Why is that not a defence a modern protocol can plan on?
+**Predict:** A hard fork 'fixed' The DAO's loss. Why can a modern protocol not plan on that defence?
 
-*Answer:* A hard fork needs the whole community and its node operators to agree to change the chain's history or rules for one application. That happened once, to move about 12 million ETH, and the minority who disagreed kept running the old chain. Protocols today must assume nobody will rewrite the chain for them: prevention, limits, pausing and monitoring have to be built into the contracts.
+*Answer:* A hard fork needs the whole community and its node operators to agree. They must change the chain's history or rules for one application. That happened once, to move about 12 million ETH. The minority who disagreed kept running the old chain. Protocols today must assume that nobody will rewrite the chain for them. So the contracts themselves must contain prevention, limits, pausing and monitoring.
 
 ## Lesson 7: Access control and unprotected initializers: Parity 2017
 
-**Access control** answers one question for every function that changes state: *who is allowed to call this?* Getting it wrong is SC01, the top entry in the OWASP Smart Contract Top 10 for 2025. The SWC registry lists the forms: functions left callable by anyone (SWC-100, default visibility), unprotected withdrawals (SWC-105), unprotected `selfdestruct` (SWC-106) and `tx.origin` checks (SWC-115).
+**Access control** answers one question for every function that changes state: *who may call this function?* Wrong access control is SC01, the top entry in the OWASP Smart Contract Top 10 for 2025. The SWC registry lists its forms:
 
-An **initializer** is a special risk. A constructor runs once, at deployment. Code reached through delegatecall (libraries, proxies) cannot use its constructor for the caller's state, so it uses an ordinary function, often `init` or `initialize`, that sets the owner. If that function can run twice, anyone can make themselves owner.
+- functions that anyone can call (SWC-100, default visibility)
+- unprotected withdrawals (SWC-105)
+- unprotected `selfdestruct` (SWC-106)
+- `tx.origin` checks (SWC-115)
+
+An **initializer** is a special risk. A constructor runs once, at deployment. Some code runs through delegatecall (libraries, proxies). That code cannot use its constructor to set the caller's state. So it uses an ordinary function, often `init` or `initialize`, that sets the owner. If that function can run twice, anyone can make themselves the owner.
 
 ```
 // SPDX-License-Identifier: MIT
@@ -603,9 +677,13 @@ contract WalletFixed {
     }
 }
 ```
-*Vulnerable and fixed wallets (Solidity 0.8, compiles cleanly). The fix runs the initializer once and checks msg.sender, not tx.origin. Initialize in the deploying transaction (or use a constructor in a plain contract), or someone can call it first.*
+*Vulnerable and fixed wallets (Solidity 0.8, compiles cleanly). The fix runs the initializer once and checks msg.sender, not tx.origin. Initialize in the deploying transaction (or use a constructor in a plain contract). Otherwise someone can call it first.*
 
-**Real case: Parity multisig, 19 July 2017.** Parity Technologies (maker of a popular Ethereum client) shipped multi-signature wallets; its wallets (contracts needing several owners to approve a payment) were thin contracts that forwarded every unknown call to a shared `WalletLibrary` by delegatecall. [OpenZeppelin's analysis](https://www.openzeppelin.com/news/on-the-parity-wallet-multisig-hack-405a8c12e8f7) that day explains that this made "all public functions from the library to be callable by anyone, including `initWallet`, which can change the contract's owners", and `initWallet` had "no checks to prevent an attacker from calling it after the contract was initialized". The attacker made themself sole owner with one required confirmation, then moved the funds: 153,037 ETH from three multisigs. The fix was a modifier that refused to run once owners existed.
+**Real case: Parity multisig, 19 July 2017.** Parity Technologies made a popular Ethereum client. It also shipped multi-signature wallets (contracts that need several owners to approve a payment). Each wallet was a thin contract. It forwarded every unknown call to a shared `WalletLibrary` by delegatecall.
+
+[OpenZeppelin's analysis](https://www.openzeppelin.com/news/on-the-parity-wallet-multisig-hack-405a8c12e8f7) that day explains the result. The design made "all public functions from the library to be callable by anyone, including `initWallet`, which can change the contract's owners". Also, `initWallet` had "no checks to prevent an attacker from calling it after the contract was initialized".
+
+The attacker made themself sole owner, with one required confirmation. Then they moved the funds: 153,037 ETH from three multisigs. The fix was a modifier that refused to run once owners existed.
 
 **Animation: Thin wallets, one shared library**
 1. Each wallet holds its own owners and ETH but no logic; every call is forwarded to the one library by delegatecall.
@@ -614,9 +692,11 @@ contract WalletFixed {
 4. November 2017: initWallet is called on the library directly, making the caller its owner, followed by its kill function.
 5. The library self-destructs. Every wallet now delegates to an address with no code: they can no longer move any funds.
 
-**The sequel, 6 November 2017.** OpenZeppelin's "Parity Wallet Hack Reloaded" explains that the library "was never initialized", so its owner count was zero and the July check passed when `initWallet` was called on the library itself. The caller became owner and called `kill`, a `selfdestruct`. All wallets delegating to it were "instantly frozen". A [GitHub issue](https://github.com/openethereum/parity-ethereum/issues/6995) titled "anyone can kill your contract" was opened that day by a user who wrote "I accidentally killed it." [The Register](https://www.theregister.com/2017/11/16/parity_flaw_not_fixed) reported 513,774.16 ETH stuck in wallets created after 20 July, and that Parity said it had been warned of the flaw in August.
+**The sequel, 6 November 2017.** OpenZeppelin's "Parity Wallet Hack Reloaded" explains that the library "was never initialized". So its owner count was zero. The July check passed when someone called `initWallet` on the library itself. The caller became the owner and called `kill`, a `selfdestruct`. All wallets that delegated to the library were "instantly frozen".
 
-The lesson OpenZeppelin drew: library contracts "are still full-fledged contracts with data stores of their own", as attackable as any other.
+A user opened a [GitHub issue](https://github.com/openethereum/parity-ethereum/issues/6995) titled "anyone can kill your contract" that same day. They wrote "I accidentally killed it." [The Register](https://www.theregister.com/2017/11/16/parity_flaw_not_fixed) reported 513,774.16 ETH stuck in wallets created after 20 July. It also reported that Parity said it had received a warning about the flaw in August.
+
+OpenZeppelin drew this lesson: library contracts "are still full-fledged contracts with data stores of their own". They are as open to attack as any other contract.
 
 ```
 from toychain import Chain, Contract, Revert
@@ -648,7 +728,7 @@ for W in (Wallet, GuardedWallet):
         print(W.__name__, "blocked:", e)
     print(W.__name__, "owner:", w.s["owner"], "| wallet ETH:", chain.eth["w"])
 ```
-*The same two mistakes in the toy chain: a re-runnable initializer, and the run-once fix.*
+*The same two mistakes in the toy chain: an initializer that can run again, and the run-once fix.*
 
 ```
 Wallet owner: mallory | wallet ETH: 0
@@ -659,18 +739,19 @@ GuardedWallet owner: ana | wallet ETH: 100
 
 **Fixes and defender view.**
 
-- Run initializers exactly once (OpenZeppelin's `Initializable` and its `initializer` modifier), and call them in the same transaction as deployment.
-- Lock the shared code itself: OpenZeppelin's upgrade docs warn that "an uninitialized implementation contract can be taken over by an attacker" and recommend calling `_disableInitializers()` in its constructor.
-- Keep libraries stateless and without `selfdestruct`. Since EIP-6780 (EIPs are Ethereum Improvement Proposals), `SELFDESTRUCT` only deletes an account when called in the same transaction that created it, which narrows but does not remove this class.
-- Detect: alert on any ownership or role change event; review role assignments before each upgrade. Respond: privileged roles behind a multisig and a timelock (a built-in delay before a change takes effect) give time to react.
+- Run initializers exactly once (OpenZeppelin's `Initializable` and its `initializer` modifier). Call them in the same transaction as deployment.
+- Lock the shared code itself. OpenZeppelin's upgrade docs warn that "an uninitialized implementation contract can be taken over by an attacker". The docs recommend a call to `_disableInitializers()` in its constructor.
+- Keep libraries stateless and without `selfdestruct`. EIP-6780 changed `SELFDESTRUCT` (EIPs are Ethereum Improvement Proposals). Now it only deletes an account when it runs in the same transaction that created the account. That change narrows this bug class but does not remove it.
+- Detect: alert on any event that changes ownership or roles. Review role assignments before each upgrade.
+- Respond: put privileged roles behind a multisig and a timelock (a built-in delay before a change takes effect). That setup gives you time to react.
 
 **Quiz:** The patched Parity check was `if (m_numOwners > 0) throw;`. Why did it not protect the library contract itself?
 A. The modifier was missing from the library's code
-B. The check read the library's own storage, where no owners had ever been set
+B. The check read the library's own storage, where nobody had ever set owners
 C. Libraries cannot hold storage
 D. selfdestruct bypasses all modifiers
 
-*Answer:* B. The check read the library's own storage, where no owners had ever been set. Through a wallet, the check reads the wallet's storage (owners set). Called directly, it reads the library's storage, which was never initialized, so the check passed.
+*Answer:* B. The check read the library's own storage, where nobody had ever set owners. Through a wallet, the check reads the wallet's storage, where the wallet's owners exist. Called directly, the check reads the library's own storage. Nobody ever initialized that storage, so the check passed.
 
 **Quiz:** Which is the right authorisation check for an owner-only function?
 A. require(tx.origin == owner)
@@ -678,13 +759,15 @@ B. require(block.coinbase == owner)
 C. require(gasleft() > 0)
 D. require(msg.sender == owner)
 
-*Answer:* D. require(msg.sender == owner). msg.sender is the direct caller. tx.origin is the transaction's signer, which a malicious contract the owner interacts with can exploit.
+*Answer:* D. require(msg.sender == owner). msg.sender is the direct caller. tx.origin is the account that signed the transaction. A malicious contract that the owner interacts with can exploit a tx.origin check.
 
 ## Lesson 8: Integer overflow, rounding and precision
 
-Solidity integers are fixed-size. A `uint256` holds 0 to $2^{256}-1$; a `uint8` holds 0 to 255. The docs: "Solidity's integer types are not actually integers. They resemble integers when the values are small". Before version 0.8.0, arithmetic **wrapped** silently: 255 + 1 in a `uint8` gave 0, and 3 - 5 in a `uint256` gave a huge number (SWC-101, OWASP SC08). A balance check written as `balance - amount >= 0` was always true.
+Solidity integers have a fixed size. A `uint256` holds 0 to $2^{256}-1$. A `uint8` holds 0 to 255. The docs say: "Solidity's integer types are not actually integers. They resemble integers when the values are small".
 
-Since 0.8.0 arithmetic is **checked** by default: an overflow or underflow reverts with Panic code 0x11. Code inside `unchecked { ... }` wraps again, so every `unchecked` block deserves a careful look in review.
+Before version 0.8.0, arithmetic **wrapped** silently. For example, 255 + 1 in a `uint8` gave 0. Also, 3 - 5 in a `uint256` gave a huge number (SWC-101, OWASP SC08). So a balance check written as `balance - amount >= 0` was always true.
+
+Since 0.8.0, the compiler adds **checks** to arithmetic by default: an overflow or underflow reverts with Panic code 0x11. Code inside `unchecked { ... }` wraps again. So look carefully at every `unchecked` block in review.
 
 ```
 // VULNERABLE
@@ -729,7 +812,7 @@ def shares_for(assets, total_shares, total_assets):
 print("normal vault:  ", shares_for(500, 1_000, 1_000))
 print("skewed vault:  ", shares_for(500, 1, 1_001))   # 1 share worth 1,001 assets
 ```
-*Python models wrapping and checked arithmetic, division order and vault share rounding.*
+*Python models wrapping and checked arithmetic, division order and the rounding of vault shares.*
 
 ```
 wrapping 3 - 5 = 115792089237316195423570985008687907853269984665640564039457584007913129639934
@@ -741,15 +824,22 @@ skewed vault:   0
 ```
 *Real output of the script above.*
 
-**Rounding is the bug class that survived 0.8.** Integer division truncates, so `amount / 10000 * fee` loses everything below 10,000 and charges a fee of 0, while `amount * fee / 10000` gives 5. Rule: multiply before dividing, and check intermediate products cannot overflow.
+**Rounding is the bug class that survived 0.8.** Integer division truncates. So `amount / 10000 * fee` loses everything below 10,000 and charges a fee of 0. In contrast, `amount * fee / 10000` gives 5. The rule: multiply before you divide, and check that intermediate products cannot overflow.
 
-**Vault shares.** A vault (for example an ERC-4626 tokenized vault; ERC means Ethereum Request for Comments, the token standards series) gives depositors shares: `shares = assets * totalShares / totalAssets`. OpenZeppelin's ERC-4626 guide notes the number of shares "is rounded towards zero", which favours the vault. If an attacker makes one share worth a lot, by depositing 1 unit and then sending assets straight to an empty vault, the next depositor's shares round down to zero. This is the **inflation attack**. OpenZeppelin's defence is a **virtual offset**: count extra decimal places of shares so a donation cannot make the rounding loss meaningful. Euler Finance's first-depositor bug, reported through its bug bounty in 2022, was in this family (lesson 16).
+**Vault shares.** A vault gives depositors shares: `shares = assets * totalShares / totalAssets`. One example is an ERC-4626 tokenized vault (ERC means Ethereum Request for Comments, the token standards series). OpenZeppelin's ERC-4626 guide notes that the number of shares "is rounded towards zero", which favours the vault.
+
+An attacker can make one share worth a lot. They deposit 1 unit into an empty vault, then send assets straight to the vault. The next depositor's shares then round down to zero. This is the **inflation attack**.
+
+OpenZeppelin's defence is a **virtual offset**: the vault counts extra decimal places of shares. Then a donation cannot make the rounding loss meaningful. Euler Finance's first-depositor bug, reported through its bug bounty in 2022, was in this family (lesson 16).
 
 **Animation: Shares received for depositing 500**
 1. Normal vault (1,000 shares backed by 1,000 assets): 500 x 1,000 / 1,000 = 500 shares. Fair.
 2. Skewed vault (1 share backed by 1,001 assets): 500 x 1 / 1,001 = 0.4995, truncated to 0. The deposit is absorbed and the depositor owns nothing.
 
-> **key:** Round in the protocol's favour on every path (round down what the user receives and up what the user pays or burns: shares down on deposit, shares burned up on withdrawal), multiply before dividing, and treat `unchecked` blocks and empty-pool states as high-risk review targets. Detect: Slither's divide-before-multiply detector, and fuzz tests with tiny, huge and first deposits. Respond: pause the affected function, fix the rounding in an upgrade, and reconcile share balances before reopening.
+> **key:** Round in the protocol's favour on every path: shares down on deposit, and assets owed up on withdrawal. Multiply before you divide. Treat `unchecked` blocks and empty-pool states as high-risk review targets.
+> 
+> - Detect: use Slither's divide-before-multiply detector. Run fuzz tests (tests that feed many generated inputs) with tiny, huge and first deposits.
+> - Respond: pause the affected function, and fix the rounding in an upgrade. Reconcile share balances before you reopen the function.
 
 **Quiz:** In Solidity 0.8, `uint256 x = 3; x -= 5;` runs outside any unchecked block. What happens?
 A. The transaction reverts with Panic 0x11
@@ -757,23 +847,23 @@ B. x becomes 2^256 - 2
 C. x becomes 0
 D. The compiler rejects the code
 
-*Answer:* A. The transaction reverts with Panic 0x11. Checked arithmetic is the default since 0.8.0. Wrapping (2^256 - 2) is what happens inside unchecked or before 0.8. The compiler cannot know runtime values, so it compiles.
+*Answer:* A. The transaction reverts with Panic 0x11. Checked arithmetic is the default since 0.8.0. Wrapping (2^256 - 2) is what happens inside unchecked or before 0.8. The compiler cannot know runtime values, so it compiles the code.
 
-**Quiz:** A fee is computed as `amount / 10000 * 30`. Which input shows the bug?
+**Quiz:** A contract computes a fee as `amount / 10000 * 30`. Which input shows the bug?
 A. amount = 20,000: fee 60
 B. amount = 0: fee 0
 C. amount = 1,999: fee 0 instead of 5
 D. amount = 2^255: overflow
 
-*Answer:* C. amount = 1,999: fee 0 instead of 5. Dividing first truncates anything below 10,000 to zero, so small amounts pay no fee. Multiplying first gives 1,999 x 30 / 10,000 = 5.
+*Answer:* C. amount = 1,999: fee 0 instead of 5. Division first truncates anything below 10,000 to zero, so small amounts pay no fee. Multiplication first gives 1,999 x 30 / 10,000 = 5.
 
 ## Lesson 9: Unchecked external calls and denial of service
 
 Two failure modes come from one fact: an external call can fail, and the caller decides what happens next.
 
-**Unchecked calls** (SWC-104, OWASP SC06). The Solidity docs: `.send()` does not throw on failure "but rather returns false", and `.call()`, `.delegatecall()` and `.staticcall()` "behave in the same way". Code that ignores the returned boolean records a payment that never happened, and the books stop matching reality.
+**Unchecked calls** (SWC-104, OWASP SC06). The Solidity docs say that `.send()` does not throw on failure "but rather returns false". They add that `.call()`, `.delegatecall()` and `.staticcall()` "behave in the same way". Some code ignores the returned boolean. That code records a payment that never happened, and the books stop matching reality.
 
-**Denial of service (DoS)** (OWASP SC10). If one recipient's failure makes the whole function revert, that recipient can block everyone (SWC-113, DoS with failed call). If a function loops over a list anyone can grow, it eventually needs more gas than a block allows and can never run again (SWC-128, DoS with block gas limit).
+**Denial of service (DoS)** (OWASP SC10). Sometimes one recipient's failure makes the whole function revert. Then that recipient can block everyone (SWC-113, DoS with failed call). Sometimes a function loops over a list that anyone can grow. Then the loop eventually needs more gas than a block allows, and the function can never run again (SWC-128, DoS with block gas limit).
 
 **Animation: One refusing bidder freezes a push-refund auction**
 1. A contract whose receive function always reverts bids 10 and becomes the leader.
@@ -855,13 +945,20 @@ contract AuctionPull {
     }
 }
 ```
-*The pull-payment auction in Solidity (compiles cleanly): refunds are recorded, and each bidder withdraws their own, with the call's result checked.*
+*The pull-payment auction in Solidity (compiles cleanly). The auction records refunds, and each bidder withdraws their own. The code checks the result of the call.*
 
-**Why the fix works.** The docs recommend a "withdraw" pattern instead of a "send" pattern: each person's payout happens in their own transaction. A recipient that reverts only hurts itself, and no function does unbounded work for many users at once. For loops you cannot avoid, cap the length or process in pages, and never let strangers grow an array that a critical function iterates over.
+**Why the fix works.** The docs recommend a "withdraw" pattern instead of a "send" pattern. Each person's payout happens in their own transaction. A recipient that reverts only hurts itself. No function does unbounded work for many users at once.
 
-**Defender view.** Prevent: pull payments, checked return values (`require(ok)`, or OpenZeppelin's SafeERC20, which also handles tokens that return nothing), bounded loops. Detect: Slither has detectors for unchecked low-level calls and for calls inside loops; test with a recipient that always reverts. In review, the vulnerable shape to look for is a refund or payout `call` or `transfer` inside the same function that records the new state, or a bare `addr.call{value: x}("");` whose result is dropped. Respond: a function that has become uncallable usually needs an upgrade or a migration, so find this in review.
+If you cannot avoid a loop, cap its length or process it in pages. Never let strangers grow an array that a critical function iterates over.
 
-> **warn:** Do not "fix" the push auction by ignoring the refund's result. Then the refusing bidder's 10 ETH is silently kept by the auction while the books say it was refunded: you have traded a DoS for an accounting bug.
+**Defender view.**
+
+- Prevent: use pull payments and bounded loops. Check return values (`require(ok)`, or a library that reverts on failure).
+- Detect: Slither has detectors for unchecked low-level calls and for calls inside loops. Test with a recipient that always reverts.
+- In review, look for two vulnerable shapes. The first is a refund or payout `call` or `transfer` inside the same function that records the new state. The second is a bare `addr.call{value: x}("");` that drops its result.
+- Respond: a function that has become uncallable usually needs an upgrade or a migration. So find this bug in review.
+
+> **warn:** Do not "fix" the push auction by ignoring the refund's result. If you do, the auction silently keeps the refusing bidder's 10 ETH. Meanwhile, the books say that the auction refunded it. You have traded a DoS for an accounting bug.
 
 **Quiz:** A payroll function loops over every employee in a storage array and pays each with transfer(). Anyone can add themselves to the array. What are the two DoS risks?
 A. Integer overflow and signature replay
@@ -869,7 +966,7 @@ B. Reentrancy and front-running
 C. One employee whose receive reverts blocks everyone, and a long array exceeds the block gas limit
 D. There is no risk because transfer() limits gas
 
-*Answer:* C. One employee whose receive reverts blocks everyone, and a long array exceeds the block gas limit. transfer() reverts the whole function if any recipient fails (SWC-113), and an attacker-grown loop runs out of gas (SWC-128). Pull payments fix both.
+*Answer:* C. One employee whose receive reverts blocks everyone, and a long array exceeds the block gas limit. transfer() reverts the whole function if any recipient fails (SWC-113). A loop over an array that an attacker grows runs out of gas (SWC-128). Pull payments fix both risks.
 
 **Quiz:** Which line has an unchecked external call?
 A. to.call{value: amt}("");
@@ -877,20 +974,22 @@ B. require(token.transfer(to, amt));
 C. (bool ok, ) = to.call{value: amt}(""); require(ok);
 D. payable(to).transfer(amt);
 
-*Answer:* A. to.call{value: amt}("");. A bare low-level call returns false on failure and execution continues. The other lines either check the result or (transfer) revert automatically.
+*Answer:* A. to.call{value: amt}("");. A bare low-level call returns false on failure, and execution continues. The other lines either check the result or revert automatically (transfer).
 
 ## Lesson 10: Price oracles, spot prices and flash loans
 
-A contract cannot fetch a web page; it only sees chain state. An **oracle** is any service that brings outside facts, such as the ETH price, on chain. ethereum.org calls the risk of wrong or late data "the oracle problem". Lending protocols need prices to decide how much a deposit (**collateral**) lets someone borrow, so a manipulated price means loans that are never repaid. **Price oracle manipulation** is SC02 in the OWASP 2025 list; **flash loan attacks** are SC07.
+A contract cannot fetch a web page: it only sees chain state. An **oracle** is any service that brings outside facts on chain, such as the ETH price. The site ethereum.org calls the risk of wrong or late data "the oracle problem". Lending protocols need prices to decide how much a deposit (**collateral**) lets someone borrow. So a manipulated price means loans that nobody ever repays. **Price oracle manipulation** is SC02 in the OWASP 2025 list, and **flash loan attacks** are SC07.
 
-Many tokens trade on an **automated market maker** (AMM): a contract holding two token reserves that anyone can trade against. [Uniswap's docs](https://docs.uniswap.org/contracts/v2/concepts/protocol-overview/how-uniswap-works) give the pricing rule as the **constant product formula** (Uniswap v2; later versions concentrate liquidity in price ranges, but a single pool's spot price can still be pushed within one transaction):
+Many tokens trade on an **automated market maker** (AMM): a contract that holds two token reserves, which anyone can trade against. [Uniswap's docs](https://docs.uniswap.org/contracts/v2/concepts/protocol-overview/how-uniswap-works) give the pricing rule as the **constant product formula** (Uniswap v2). Later versions concentrate liquidity in price ranges. But a trader can still push a single pool's spot price within one transaction:
 
 $$
 x \cdot y = k \qquad \text{spot price of X} = \frac{y}{x}
 $$
-*x and y are the pool's reserves of the two tokens; k must stay constant (or grow, from fees) after every trade.*
+*x and y are the pool's reserves of the two tokens. k must stay constant after every trade, or grow from fees.*
 
-Worked example: a pool holds 1,000 ETH and 2,000,000 USDC (a dollar-pegged token), so $k = 2 \times 10^9$ and the **spot price** is 2,000 USDC per ETH. Sell 1,000,000 USDC into it: $y$ becomes 3,000,000, so $x = k / y \approx 666.67$ ETH and the pool pays out about 333.33 ETH. The spot price is now $3{,}000{,}000 / 666.67 = 4{,}500$. One large trade moved the "price" by 2.25x. Drag the slider to see how pool depth changes this.
+Worked example: a pool holds 1,000 ETH and 2,000,000 USDC (a dollar-pegged token). So $k = 2 \times 10^9$, and the **spot price** is 2,000 USDC per ETH. Now sell 1,000,000 USDC into the pool. $y$ becomes 3,000,000, so $x = k / y \approx 666.67$ ETH, and the pool pays out about 333.33 ETH. The spot price is now $3{,}000{,}000 / 666.67 = 4{,}500$. One large trade moved the "price" by 2.25x.
+
+Drag the slider to see how pool depth changes this result.
 
 **Animation: Spot price after selling USDC into the pool**
 1. Pool of 1,000 ETH and 2M USDC: selling 1M USDC lifts the spot price from 2,000 to 4,500.
@@ -918,7 +1017,7 @@ usdc, eth = 2_000_000.0, 1_000.0
 start_of_block_prices = [2_000.0] * 10
 print("TWAP over 10 blocks:", sum(start_of_block_prices) / 10)
 ```
-*Constant-product arithmetic with the example's numbers (fees ignored).*
+*Constant-product arithmetic with the numbers from the example (fees ignored).*
 
 ```
 before:      spot = 2,000 USDC per ETH
@@ -926,9 +1025,11 @@ after swap:  spot = 4,500  (pool paid out 333.33 ETH)
 10 ETH collateral 'worth' 45,000 USDC instead of 20,000
 TWAP over 10 blocks: 2000.0
 ```
-*Real output. Simplified: reversing a real swap costs fees and slippage (the worse average price a large trade gets because it moves the pool as it fills); the point is that the start-of-block average never saw the price.*
+*Real output, simplified. To reverse a real swap costs fees and slippage (the worse average price a large trade gets, because it moves the pool as it fills). The point: the start-of-block average never saw the price.*
 
-Where does an attacker get 1M USDC? A **flash loan**. Kaihua Qin, Liyi Zhou, Benjamin Livshits and Arthur Gervais describe them as "loans that are only valid within one transaction and must be repaid by the end of that transaction". Because a transaction is atomic, the lender takes no credit risk: if the money is not back by the end, the whole transaction reverts as if it never happened. The paper analyses two such attacks from February 2020 with returns "beyond 500k%". Our toy chain already has the atomicity needed:
+Where does an attacker get 1M USDC? From a **flash loan**. Kaihua Qin, Liyi Zhou, Benjamin Livshits and Arthur Gervais describe flash loans as "loans that are only valid within one transaction and must be repaid by the end of that transaction". A transaction is atomic, so the lender takes no credit risk. If the money is not back by the end, the whole transaction reverts as if it never happened. The paper analyses two such attacks from February 2020 with returns "beyond 500k%".
+
+Our toy chain already has the atomicity that a flash loan needs:
 
 ```
 from toychain import Chain, Contract, Revert
@@ -958,7 +1059,7 @@ for repay in (True, False):
     except Revert as e:
         print("reverted:", e, chain.eth)
 ```
-*A flash loan in the toy chain: repay with a fee, or everything reverts.*
+*A flash loan in the toy chain: the borrower repays with a fee, or everything reverts.*
 
 ```
 repaid:   {'lender': 1001, 'b': 4}
@@ -966,13 +1067,13 @@ reverted: loan not repaid: whole transaction undone {'lender': 1000, 'b': 5}
 ```
 *Real output of the script above.*
 
-So a spot price read from one pool, inside the same transaction as the trade that moved it, is unsafe whatever the pool's size: capital costs nothing for one transaction. ethereum.org's example: an attacker "could artificially pump the spot price of an asset by taking out a flash loan right before interacting with your lending contract".
+So a spot price from one pool is unsafe when the contract reads it inside the same transaction as the trade that moved it. The pool's size does not matter, because capital costs nothing for one transaction. The site ethereum.org gives an example: an attacker "could artificially pump the spot price of an asset by taking out a flash loan right before interacting with your lending contract".
 
 **Fixes.**
 
-- **Time-weighted average price (TWAP).** Uniswap v2 measures each pair's price "at the beginning of each block, before any trades take place"; to move it an attacker must make "a bad trade at the end of a previous block" with no guarantee of trading back first. Averaging over more blocks raises the cost.
-- **Aggregated feeds** such as Chainlink's (an oracle network's) Data Feeds, "aggregated from many data sources by a decentralized set of independent node operators", read with sanity checks: positive price, and an `updatedAt` time recent enough for that feed's update rules.
-- Cross-check sources, cap how far a price may move per block, and never value assets by a contract's own token balance, which anyone can change by sending tokens.
+- **Time-weighted average price (TWAP).** Uniswap v2 measures each pair's price "at the beginning of each block, before any trades take place". To move that price, an attacker must make "a bad trade at the end of a previous block". They have no guarantee that they can trade back first. An average over more blocks raises the cost.
+- **Aggregated feeds**, such as the Data Feeds of Chainlink (an oracle network). These feeds are "aggregated from many data sources by a decentralized set of independent node operators". Read them with sanity checks: a positive price, and an `updatedAt` time recent enough for that feed's update rules.
+- Cross-check sources. Cap how far a price may move per block. Never value assets by a contract's own token balance, because anyone can change that balance by sending tokens.
 
 ```
 // SPDX-License-Identifier: MIT
@@ -1004,33 +1105,45 @@ contract PriceReader {
     }
 }
 ```
-*Unsafe spot read versus a feed read with sanity and staleness checks (Solidity 0.8, compiles cleanly; the interfaces are minimal stand-ins).*
+*Unsafe spot read versus a feed read with sanity and staleness checks (Solidity 0.8, compiles cleanly). The interfaces are minimal stand-ins.*
 
-> **key:** Ask of every price a contract uses: can someone move it within one transaction? If yes, assume a flash loan will move it as far as is profitable. Detect: alert when the price a contract reads departs sharply from an independent feed. Respond: pause price-dependent functions until the source is fixed.
+> **key:** Ask this about every price a contract uses: can someone move the price within one transaction? If yes, assume a flash loan will move it as far as is profitable.
+> 
+> - Detect: alert when the price a contract reads departs sharply from an independent feed.
+> - Respond: pause price-dependent functions until you fix the source.
 
 **Quiz:** A lending protocol values collateral with the spot price of a deep AMM pool. A reviewer says the pool is too deep to manipulate. What is wrong with that argument?
-A. Deep pools cannot be manipulated at all, so nothing
+A. Nothing, because nobody can manipulate deep pools at all
 B. AMMs have no spot price
 C. Only TWAP oracles can be flash-loaned
 D. Flash loans supply enormous capital for one transaction, so depth raises the cost but does not remove the attack
 
-*Answer:* D. Flash loans supply enormous capital for one transaction, so depth raises the cost but does not remove the attack. Depth sets how much capital a price move needs; flash loans make that capital free for one transaction. The attack works whenever the profit exceeds fees and slippage.
+*Answer:* D. Flash loans supply enormous capital for one transaction, so depth raises the cost but does not remove the attack. Depth sets how much capital a price move needs. Flash loans make that capital free for one transaction. So the attack works whenever the profit exceeds fees and slippage.
 
 **Quiz:** Why is a TWAP built from start-of-block prices harder to manipulate with a flash loan?
-A. Flash loans are banned during TWAP windows
-B. The loan must be repaid within one transaction, but the price is only sampled before any trades in a block
+A. Protocols ban flash loans during TWAP windows
+B. The loan must come back within one transaction, but the TWAP only samples the price before any trades in a block
 C. TWAPs use Chainlink internally
 D. TWAPs ignore large trades
 
-*Answer:* B. The loan must be repaid within one transaction, but the price is only sampled before any trades in a block. A flash-loan trade is reversed inside one transaction, so it never sits at the start of a block. Moving a TWAP means holding a bad price across blocks, at real cost and risk.
+*Answer:* B. The loan must come back within one transaction, but the TWAP only samples the price before any trades in a block. The attacker reverses a flash-loan trade inside one transaction, so the trade never sits at the start of a block. To move a TWAP, the attacker must hold a bad price across blocks, at real cost and risk.
 
 ## Lesson 11: Front-running, MEV and commit-reveal
 
-Lesson 3 showed that pending transactions sit in a public mempool and the block producer chooses their order. **Front-running** means seeing someone's pending transaction and getting your own executed first; the SWC registry calls the weakness **transaction order dependence** (SWC-114). The profit available from ordering has a name: **MEV**, maximal extractable value, "the maximum value that can be extracted from block production in excess of the standard block reward and gas fees by including, excluding, and changing the order of transactions in a block" (ethereum.org). It was first called *miner* extractable value under proof of work.
+Lesson 3 showed that pending transactions sit in a public mempool. The block producer chooses their order. **Front-running** means that someone sees a pending transaction and gets their own transaction executed first. The SWC registry calls this weakness **transaction order dependence** (SWC-114).
 
-Philip Daian and colleagues' paper *Flash Boys 2.0* documented arbitrage bots that, like Wall Street high-frequency traders, "frontrun, i.e., anticipate and exploit, ordinary users' DEX trades" (a DEX is a decentralized exchange). Bots bid fees against each other in **priority gas auctions**. The paper also argues that MEV poses "concrete, measurable, consensus-layer security risks": value from reordering can reward block producers for disrupting consensus.
+The profit from ordering also has a name: **MEV**, maximal extractable value. ethereum.org defines MEV as "the maximum value that can be extracted from block production in excess of the standard block reward and gas fees by including, excluding, and changing the order of transactions in a block". The first name was *miner* extractable value, under proof of work.
 
-Today independent **searchers** run bots that find opportunities and pay validators high fees for placement. ethereum.org's example of **sandwich trading**: a searcher watches the mempool for a large swap, buys just before it (pushing the price up), lets the victim buy at the worse price, then sells just after.
+Philip Daian and colleagues wrote the paper *Flash Boys 2.0*. The paper documented arbitrage bots that act like Wall Street high-frequency traders. The bots "frontrun, i.e., anticipate and exploit, ordinary users' DEX trades". A DEX is a decentralized exchange. The bots bid fees against each other in **priority gas auctions**.
+
+The paper also argues that MEV poses "concrete, measurable, consensus-layer security risks". Value from reordering can reward block producers for disrupting consensus.
+
+Today independent **searchers** run bots. The bots find opportunities and pay validators high fees for placement. ethereum.org gives **sandwich trading** as an example:
+
+1. A searcher watches the mempool for a large swap.
+2. The searcher buys directly before the swap, which pushes the price up.
+3. The victim buys at the worse price.
+4. The searcher sells directly after the swap.
 
 **Animation: Ordering is the attack: a sandwich**
 1. Ana broadcasts a large buy with a loose price limit. It sits publicly in the mempool.
@@ -1040,10 +1153,11 @@ Today independent **searchers** run bots that find opportunities and pay validat
 
 **Defences.**
 
-- **Slippage limits and deadlines** on trades: a minimum output amount and an expiry, so a moved price makes the trade revert rather than fill badly.
-- **Commit-reveal** for anything where seeing others' choices first is an advantage (auctions, votes, games). Phase 1: each participant submits only a hash of (answer, random salt, own address). Phase 2: after the commit deadline, they reveal the answer and salt; the contract recomputes the hash. Including the sender's address stops others from copying a commitment.
-- **Randomness** from chain data is not secret: the Solidity docs warn random numbers are "quite tricky if you do not want block builders to be able to cheat" (block builders assemble the transactions of a block for the proposer) (SWC-120, OWASP SC09). Use commit-reveal schemes or verifiable randomness services.
-- **Detect and respond**: watch for your users' swaps filling at their minimum output, or for the same account trading just before and after them; tighten default slippage limits when it happens.
+- **Slippage limits and deadlines** on trades. Set a minimum output amount and an expiry. Then a moved price makes the trade revert, and the trade does not fill badly.
+- **Commit-reveal** for anything where an early view of other choices is an advantage (auctions, votes, games). In phase 1, each participant submits only a hash of (answer, random salt, own address). In phase 2, after the commit deadline, they reveal the answer and salt. The contract recomputes the hash. The sender's address in the hash stops others from copying a commitment.
+
+- **Randomness** from chain data is not secret. The Solidity docs warn that random numbers are "quite tricky if you do not want block builders to be able to cheat" (SWC-120, OWASP SC09). Block builders assemble the transactions of a block for the proposer. Use commit-reveal schemes or verifiable randomness services.
+- **Detect and respond.** Watch for swaps by your users that fill at their minimum output. Also watch for the same account trading directly before and after those swaps. When you see either sign, tighten the default slippage limits.
 
 ```
 // SPDX-License-Identifier: MIT
@@ -1078,7 +1192,7 @@ contract CommitReveal {
 }
 
 ```
-*Vulnerable plain submission versus commit-reveal (Solidity 0.8, both compile cleanly): the plain answer is readable in the mempool and can be copied; the commitment binds answer, salt and sender.*
+*Vulnerable plain submission versus commit-reveal (Solidity 0.8, both compile cleanly). Anyone can read the plain answer in the mempool and copy it. The commitment binds the answer, the salt and the sender.*
 
 ```
 import hashlib, secrets
@@ -1101,7 +1215,7 @@ print("ana reveals:", reveal("ana", "blue", salt))
 print("eve replays Ana's reveal:", reveal("eve", "blue", salt))
 print("ana switches to another answer:", reveal("ana", "red", salt))
 ```
-*The same scheme in Python; SHA-256 stands in for keccak256.*
+*The same scheme in Python. SHA-256 stands in for keccak256.*
 
 ```
 on chain during commit phase: 64 hex chars, no answer
@@ -1111,15 +1225,15 @@ ana switches to another answer: False
 ```
 *Real output of the script above.*
 
-> **warn:** Commit-reveal hides choices, not existence: observers still see that you committed and when. Without a reveal deadline and a rule for non-revealers (for example, forfeiting a deposit), a participant who dislikes the outcome can simply never reveal.
+> **warn:** Commit-reveal hides choices, not existence. Observers still see that you committed and when. A scheme also needs a reveal deadline and a rule for participants who do not reveal (for example, they forfeit a deposit). Without these, a participant who dislikes the outcome can simply choose not to reveal.
 
-**Quiz:** Why does the commitment include msg.sender, not just hash(answer, salt)?
+**Quiz:** Why does the commitment include msg.sender, and not only hash(answer, salt)?
 A. So another account cannot copy the commitment and later replay the same reveal as its own
 B. To make the hash longer
 C. Because keccak256 needs three inputs
 D. To save gas
 
-*Answer:* A. So another account cannot copy the commitment and later replay the same reveal as its own. Without the sender, Eve can submit Ana's commitment and, once Ana reveals, reveal the same answer and salt. Binding the address makes the commitment valid only for its author.
+*Answer:* A. So another account cannot copy the commitment and later replay the same reveal as its own. Without the sender, Eve can submit Ana's commitment. Once Ana reveals, Eve can reveal the same answer and salt. The address in the hash makes the commitment valid only for its author.
 
 **Quiz:** A swap is submitted with minimum output 0 and no deadline. What does that enable?
 A. Nothing, minimum output 0 is the safest setting
@@ -1127,13 +1241,13 @@ B. A sandwich can fill it at any price, however bad
 C. Reentrancy
 D. Signature replay
 
-*Answer:* B. A sandwich can fill it at any price, however bad. With no minimum, the trade accepts whatever price the front-running transaction creates. A realistic minimum output makes manipulated execution revert.
+*Answer:* B. A sandwich can fill it at any price, however bad. With no minimum, the trade accepts any price that the front-running transaction creates. A realistic minimum output makes manipulated execution revert.
 
 ## Lesson 12: Signatures on chain: replay, nonces and EIP-712 domains
 
-Many protocols let users sign a message off chain and let someone else submit it: a gasless approval, a voucher, an order. Ethereum signatures are ECDSA (recall *Cryptography for engineers*) on the secp256k1 curve (a name from the SEC 2 standard: sec for Standards for Efficient Cryptography, p for a prime field, 256 bits, k for a Koblitz curve, 1 a sequence number). In Solidity, `ecrecover(hash, v, r, s)` recovers the signing address "or return[s] zero on error", so code must also reject address zero.
+Many protocols let a user sign a message off chain and let someone else submit it. Examples are a gasless approval, a voucher and an order. Ethereum signatures use ECDSA (recall *Cryptography for engineers*) on the secp256k1 curve. The curve name comes from the SEC 2 standard: sec for Standards for Efficient Cryptography, p for a prime field, 256 bits, k for a Koblitz curve, 1 a sequence number. In Solidity, `ecrecover(hash, v, r, s)` recovers the signing address "or return[s] zero on error". So code must also reject address zero.
 
-A valid signature proves *someone approved this message*. It does not prove *this is the first time*, *on this chain*, or *for this contract*. That gap is **replay**: SWC-121, "Missing Protection against Signature Replay Attacks".
+A valid signature proves that *someone approved this message*. It does not prove *this is the first time*, *on this chain* or *for this contract*. That gap allows **replay**: someone submits the same signed message again. The SWC registry lists replay as SWC-121, "Missing Protection against Signature Replay Attacks".
 
 **Animation: One signature, three payouts**
 1. Ana signs a voucher 'pay Bo 10' off chain and hands it out. It contains no nonce and no domain.
@@ -1141,12 +1255,13 @@ A valid signature proves *someone approved this message*. It does not prove *thi
 3. The same bytes are submitted again. The signature is still valid, so it pays again.
 4. The same code is deployed on another chain. Nothing in the signed bytes says which chain, so it pays there too.
 
-**The fixes, each closing one replay path:**
+**The fixes. Each fix closes one replay path:**
 
-- **Nonce** per signer (a counter value that may be used only once), marked used before paying: no second use. OpenZeppelin's ECDSA docs: developers "SHOULD NOT use signatures as unique identifiers; use hash invalidation or nonces for replay protection".
-- **Chain id**: EIP-155 (by Vitalik Buterin, 2016) added the chain id to the data a transaction signs, so a mainnet transaction (chain id 1) is invalid elsewhere. Apply the same idea to your own messages.
-- **Domain separator** from **EIP-712**, the standard for signing typed structured data. Its domain fields are `name`, `version`, `chainId`, `verifyingContract` and `salt`; the wallet can show them, and the signature is bound to one app, version, chain and contract. EIP-712 itself warns it "does not include replay protection": you still need the nonce.
-- **Deadline**: an expiry so old approvals die. EIP-2612 `permit` (a token-spending approval given by signature) combines all of these with a `nonces(owner)` counter that each permit increments.
+- **Nonce** per signer: a counter value that may be used only once. The contract marks the nonce as used before it pays, so a second use fails. OpenZeppelin's ECDSA docs say that developers "SHOULD NOT use signatures as unique identifiers; use hash invalidation or nonces for replay protection".
+- **Chain id**: EIP-155 (by Vitalik Buterin, 2016) added the chain id to the data that a transaction signs. So a mainnet transaction (chain id 1) is invalid on other chains. Apply the same idea to your own messages.
+
+- **Domain separator** from **EIP-712**, the standard for signing typed structured data. Its domain fields are `name`, `version`, `chainId`, `verifyingContract` and `salt`. The wallet can show these fields. The domain binds the signature to one app, version, chain and contract. EIP-712 itself warns that it "does not include replay protection", so you still need the nonce.
+- **Deadline**: an expiry, so old approvals stop working. EIP-2612 `permit` is a token-spending approval given by signature. `permit` combines all of these fixes with a `nonces(owner)` counter, and each permit increments that counter.
 
 ```
 // SPDX-License-Identifier: MIT
@@ -1180,7 +1295,7 @@ contract VoucherVault {
     }
 }
 ```
-*An EIP-712 voucher with domain, nonce and deadline (Solidity 0.8, compiles cleanly). Production code should use a vetted library such as OpenZeppelin's ECDSA and EIP712.*
+*An EIP-712 voucher with a domain, a nonce and a deadline (Solidity 0.8, compiles cleanly). Production code should use a vetted library such as OpenZeppelin's ECDSA and EIP712.*
 
 ```
 import hashlib, json
@@ -1220,7 +1335,7 @@ for V, sig in ((NaiveVault, sign(v)), (SafeVault, sign({"domain": dom, **v}))):
             print(f"{V.__name__}: rejected, {type(e).__name__}: {e}")
     print(f"{V.__name__}: paid home={home.paid} other={other.paid}")
 ```
-*Real secp256k1 signatures in a scratch venv (pip install ecdsa). JSON plus SHA-256 is a toy stand-in for EIP-712 hashing; the keys are freshly generated and never used anywhere else.*
+*Real secp256k1 signatures in a scratch venv (pip install ecdsa). JSON plus SHA-256 is a toy stand-in for EIP-712 hashing. The script generates fresh keys and never uses them anywhere else.*
 
 ```
 NaiveVault: paid home=20 other=10
@@ -1228,11 +1343,15 @@ SafeVault: rejected, ValueError: nonce used
 SafeVault: rejected, BadSignatureError: Signature verification failed
 SafeVault: paid home=10 other=0
 ```
-*Real output: the naive vault pays three times from one signature; the safe vault pays once.*
+*Real output. The naive vault pays three times from one signature. The safe vault pays once.*
 
-**Malleability.** For any valid ECDSA signature $(r, s)$ there is a second valid one with $s$ replaced by $n - s$ (where $n$ is the curve order). If a contract stores "signatures already used", an attacker submits the twin (SWC-117). OpenZeppelin's ECDSA library rejects the twin by requiring $s$ in the lower half of the range, but the robust fix is the same as above: track nonces, not signatures.
+**Malleability.** Every valid ECDSA signature $(r, s)$ has a second valid twin, with $s$ replaced by $n - s$ ($n$ is the curve order). Suppose a contract stores "signatures already used". Then an attacker submits the twin (SWC-117). OpenZeppelin's ECDSA library rejects the twin because it requires $s$ in the lower half of the range. But the robust fix is the same as above: track nonces, not signatures.
 
-**Defender view.** Review every signed message for: nonce, chain id, verifying contract, deadline, zero-address check, and the exact fields signed (an unsigned field is attacker-chosen). Detect: alert on the same signer's message used twice or on another chain. Respond: give signers a way to cancel by bumping their nonce. Longer term, ECDSA is not post-quantum: NIST IR 8547 deprecates ECC after 2030 and disallows it after 2035, so plan for key migration in anything meant to last.
+**Defender view.** Review every signed message for these items: nonce, chain id, verifying contract, deadline, zero-address check, and the exact fields signed. An attacker chooses any field that is not signed.
+
+Detect: alert when the same signer's message is used twice or on another chain. Respond: give signers a way to cancel a message by increasing their nonce.
+
+Longer term, ECDSA is not post-quantum. NIST IR 8547 deprecates ECC after 2030 and disallows it after 2035. So plan for key migration in anything meant to last.
 
 **Quiz:** A contract stores `usedSignatures[sig] = true` to stop replay. What is the weakness?
 A. None, storing signatures is the standard method
@@ -1240,21 +1359,21 @@ B. Signatures cannot be stored in a mapping
 C. It only fails on chains other than mainnet
 D. The malleable twin signature (r, n - s) is a different byte string that also verifies
 
-*Answer:* D. The malleable twin signature (r, n - s) is a different byte string that also verifies. The twin is valid for the same message but is not in the mapping. Track a per-signer nonce (or the message hash) instead of the signature bytes.
+*Answer:* D. The malleable twin signature (r, n - s) is a different byte string that also verifies. The twin is valid for the same message, but the twin is not in the mapping. Track a per-signer nonce (or the message hash) instead of the signature bytes.
 
-**Quiz:** Which EIP-712 domain field stops a signature for vault A from being accepted by vault B on the same chain?
+**Quiz:** Which EIP-712 domain field stops vault B from accepting a signature for vault A on the same chain?
 A. chainId
 B. version
 C. verifyingContract
 D. name
 
-*Answer:* C. verifyingContract. verifyingContract binds the signature to one contract address. chainId separates chains; name and version separate apps and releases but two deployments of the same code share them.
+*Answer:* C. verifyingContract. verifyingContract binds the signature to one contract address. chainId separates chains. name and version separate apps and releases, but two deployments of the same code share them.
 
 ## Lesson 13: Upgradeable proxies and storage collisions
 
-Deployed code cannot change, yet teams want to fix bugs. The common answer is a **proxy**: a small contract users talk to, which holds all the state and forwards every call by delegatecall to a separate **implementation** (logic) contract. OpenZeppelin's docs: "the state is in the proxy and the logic is in the particular implementation that the proxy points to". An **upgrade** is just changing the stored implementation address.
+Deployed code cannot change, but teams want to fix bugs. The common answer is a **proxy**: a small contract that users talk to. The proxy holds all the state. It forwards every call by delegatecall to a separate **implementation** (logic) contract. OpenZeppelin's docs say that "the state is in the proxy and the logic is in the particular implementation that the proxy points to". An **upgrade** only changes the stored implementation address.
 
-The danger is that proxy and implementation share one storage space. If the proxy keeps the implementation address in slot 0 and the implementation's first variable is `owner`, then setting `owner` overwrites the implementation address. OpenZeppelin calls this a **storage collision**.
+The danger is that the proxy and the implementation share one storage space. Suppose the proxy keeps the implementation address in slot 0, and the first variable of the implementation is `owner`. Then a write to `owner` overwrites the implementation address. OpenZeppelin calls this problem a **storage collision**.
 
 **Animation: Proxy storage during a delegatecall**
 1. The proxy stores its implementation address in slot 0. The logic contract was compiled with `owner` as its first variable, also slot 0.
@@ -1284,7 +1403,7 @@ for slot in (0, EIP1967_SLOT):
     print(f"impl slot {slot!s:14} -> implementation now:",
           "TokenV1" if impl is TokenV1 else repr(impl))
 ```
-*The collision in plain Python. The EIP-1967 slot value is abbreviated.*
+*The collision in plain Python. The code abbreviates the EIP-1967 slot value.*
 
 ```
 impl slot 0              -> implementation now: 'ana'
@@ -1292,41 +1411,47 @@ impl slot 0x3608...2bbc  -> implementation now: TokenV1
 ```
 *Real output of the script above.*
 
-**EIP-1967** standardises where proxies keep their own data so compilers never allocate there. The implementation lives at the slot `keccak256("eip1967.proxy.implementation") - 1`, which is `0x3608...2bbc` (the EIP gives the full value). OpenZeppelin calls this "unstructured storage": neither contract needs to know the other's layout.
+**EIP-1967** standardises where proxies keep their own data, so compilers never allocate variables there. The implementation address lives at the slot `keccak256("eip1967.proxy.implementation") - 1`. That slot is `0x3608...2bbc` (the EIP gives the full value). OpenZeppelin calls this method "unstructured storage": neither contract needs to know the layout of the other.
 
-Collisions can also happen **between versions** of the implementation. Version 2 must keep every existing variable in the same slot with the same type, adding new ones only at the end; reordering or deleting a variable makes old data appear under new names. OpenZeppelin's docs warn that violating these rules leaves the upgraded contract with "its storage values mixed up"; its upgrade plugins report layout errors.
+Collisions can also happen **between versions** of the implementation. Version 2 must keep every existing variable in the same slot with the same type. Version 2 may add new variables only at the end. If you reorder or delete a variable, old data appears under new names. OpenZeppelin's docs warn that a break of these rules leaves the upgraded contract with "its storage values mixed up". Its upgrade plugins report layout errors.
 
 **The other upgrade risks:**
 
-- **Initializers** instead of constructors (lesson 7): run once, and disable them on the implementation with `_disableInitializers()`.
-- **The upgrade key is the master key.** Whoever can change the implementation can replace all the logic. Put it behind a multisig and a **timelock** (a delay before an upgrade takes effect, so users and monitors can react).
-- **Unreviewed delegatecall paths.** Anything that lets the proxy delegatecall an arbitrary target lets that target write any slot, including the implementation slot.
+- **Initializers** instead of constructors (lesson 7). Make each initializer run only once. Disable initializers on the implementation with `_disableInitializers()`.
+- **The upgrade key is the master key.** Whoever can change the implementation can replace all the logic. Put the upgrade key behind a multisig and a **timelock**. A timelock is a delay before an upgrade takes effect, so users and monitors can react.
+- **Unreviewed delegatecall paths.** Suppose a path lets the proxy delegatecall an arbitrary target. Then that target can write any slot, including the implementation slot.
 
-The last one is exactly how Bybit lost about 1.5 billion US dollars in 2025: the wallet proxy kept its implementation address (`masterCopy`) in slot 0, and one approved delegatecall overwrote it (lesson 15).
+Bybit lost about 1.5 billion US dollars in 2025 in exactly this last way. The wallet proxy kept its implementation address (`masterCopy`) in slot 0. One approved delegatecall overwrote that slot (lesson 15).
 
-> **key:** In a proxy system, storage layout is part of the interface. Any write to the slot that holds the implementation address is an upgrade, whoever makes it. Detect: watch that slot's value every block, not just `Upgraded` events (Bybit's slot-0 overwrite emitted none), and run OpenZeppelin's upgrade-safety checks before each upgrade. Respond: a timelock leaves time to cancel a bad upgrade or let users exit.
+> **key:** In a proxy system, storage layout is part of the interface. Any write to the slot that holds the implementation address is an upgrade, whoever makes the write. Detect: watch the value of that slot every block, and do not rely only on `Upgraded` events. Bybit's slot-0 overwrite emitted no such event. Also run OpenZeppelin's upgrade-safety checks before each upgrade. Respond: a timelock leaves time to cancel a bad upgrade or to let users exit.
 
 **Quiz:** Version 2 of an upgradeable token inserts a new variable `paused` above `balances` in the source. What happens after the upgrade?
-A. Every later variable shifts one slot, so balances and other data are read from the wrong slots
+A. Every later variable shifts one slot, so the contract reads balances and other data from the wrong slots
 B. Nothing, the compiler maps names, not slots
 C. The upgrade reverts automatically
 D. Only the new variable is uninitialised
 
-*Answer:* A. Every later variable shifts one slot, so balances and other data are read from the wrong slots. Storage is addressed by slot number, assigned in declaration order. Inserting a variable shifts everything after it, so existing data is misread. Append new variables at the end.
+*Answer:* A. Every later variable shifts one slot, so the contract reads balances and other data from the wrong slots. Storage uses slot numbers, and the compiler assigns them in declaration order. A new variable in the middle shifts everything after it, so the contract misreads existing data. Append new variables at the end.
 
-**Quiz:** Why does EIP-1967 subtract 1 from the hash when choosing the implementation slot?
+**Quiz:** Why does EIP-1967 subtract 1 from the hash when it chooses the implementation slot?
 A. To make the slot number odd
 B. Because slot numbers start at 1
 C. To fit the value in 255 bits
 D. So nobody knows a preimage of the slot, and a mapping write with a crafted key cannot land on it
 
-*Answer:* D. So nobody knows a preimage of the slot, and a mapping write with a crafted key cannot land on it. Mapping entries live at keccak256-derived slots. EIP-1967 adds the -1 offset so the preimage of the slot cannot be known, which ensures a write to a mapping with a maliciously crafted key could not overwrite it.
+*Answer:* D. So nobody knows a preimage of the slot, and a mapping write with a crafted key cannot land on it. Mapping entries live at slots derived from keccak256. EIP-1967 adds the -1 offset so that nobody can know the preimage of the slot. The offset ensures that a write to a mapping with a maliciously crafted key could not overwrite the slot.
 
 ## Lesson 14: Bridges: where many of the largest DeFi thefts happened
 
-Blockchains cannot read each other's state. A **bridge** moves value between them. ethereum.org lists three designs: **lock and mint** (lock tokens on chain A, mint a wrapped copy on chain B), **burn and mint**, and atomic swaps. Something must tell chain B that the lock on chain A really happened. **Trusted** bridges use an external set of verifiers (a multisig federation, multi-party computation or an oracle network); **trustless** ones verify the other chain's consensus directly.
+Blockchains cannot read each other's state. A **bridge** moves value between them. ethereum.org lists three designs:
 
-Either way, the bridge's vault holds everything currently bridged across, and the release logic is one bug or one key set away from releasing it. ethereum.org notes that bridges account for the top three biggest hacks in DeFi (decentralized finance). Sung-Shine Lee and colleagues' survey of bridge hacks breaks bridges into the components below.
+- **lock and mint**: lock tokens on chain A, and mint a wrapped copy on chain B
+- **burn and mint**
+- atomic swaps
+
+Something must tell chain B that the lock on chain A really happened. **Trusted** bridges use an external set of verifiers: a multisig federation, multi-party computation or an oracle network. **Trustless** bridges verify the consensus of the other chain directly.
+
+In trusted and trustless bridges alike, the bridge's vault holds everything that is currently bridged across. One bug in the release logic, or one key set, can release all of it. ethereum.org notes that bridges account for the top three biggest hacks in DeFi (decentralized finance). Sung-Shine Lee and colleagues wrote a survey of bridge hacks. The survey breaks bridges into the components below.
 
 **Animation: A lock-and-mint bridge and where each case broke**
 1. Normal flow: tokens are locked, verifiers attest to the event, the destination checks the attestation and mints.
@@ -1335,11 +1460,19 @@ Either way, the bridge's vault holds everything currently bridged across, and th
 4. Ronin 2022: five of nine validator keys were in one attacker's hands, so forged withdrawals had valid signatures.
 5. Nomad 2022: an upgrade made the empty root count as trusted, so unproven messages passed the check.
 
-**Poly Network, 10 August 2021.** About USD 600 million was taken. [Halborn](https://www.halborn.com/blog/post/explained-the-poly-network-hack-august-2021), a blockchain security firm: the function that updates the **keeper** role (the keys that sign cross-chain messages) in the `EthCrossChainData` contract "can be executed with a call to verifyHeaderAndExecuteTx in the EthCrossChainManager contract", the entry point that executes incoming cross-chain messages. A specially formatted message made that call and set the keeper to the attacker's key. Poly Network publicly appealed to the attacker, and by 13 August [BankInfoSecurity](https://www.bankinfosecurity.com/poly-network-hacker-reportedly-returns-most-stolen-funds-a-17290) reported all assets returned, with USD 238 million still in a multisig awaiting the attacker's final key. Lesson: a generic "execute this message" path must never reach privileged functions.
+**Poly Network, 10 August 2021.** The attacker took about USD 600 million. [Halborn](https://www.halborn.com/blog/post/explained-the-poly-network-hack-august-2021) is a blockchain security firm. Halborn explains the flaw. The **keeper** role holds the keys that sign cross-chain messages. The function that updates this role in the `EthCrossChainData` contract "can be executed with a call to verifyHeaderAndExecuteTx in the EthCrossChainManager contract". verifyHeaderAndExecuteTx is the entry point that executes incoming cross-chain messages.
 
-**Wormhole, 2 February 2022.** On the bridge's Solana side (Solana is a separate, non-EVM blockchain), signature verification was delegated through several steps. [Halborn explains](https://www.halborn.com/blog/post/explained-the-wormhole-hack-february-2022) that a deprecated function, `load_instruction_at`, did not check that the account passed in was the real system "Instructions" account, so the attacker passed a fake one and a forged message (a VAA, Verified Action Approval: Wormhole's cross-chain message, valid once a two-thirds supermajority of its guardian nodes has signed it) was accepted. About 120,000 wrapped ETH, over USD 320 million, was minted. CertiK, another blockchain security firm, [reports](https://www.certik.com/resources/blog/wormhole-bridge-exploit-incident-analysis) that Jump Trading, the parent company, replaced the ETH the next day.
+A specially formatted message made that call and set the keeper to the attacker's key. Poly Network publicly appealed to the attacker. By 13 August, [BankInfoSecurity](https://www.bankinfosecurity.com/poly-network-hacker-reportedly-returns-most-stolen-funds-a-17290) reported that all assets were returned. USD 238 million was still in a multisig that awaited the attacker's final key. Lesson: a generic "execute this message" path must never reach privileged functions.
 
-**Ronin, 23 March 2022.** Ronin, the chain behind the game Axie Infinity, used nine validators with five signatures needed to move bridge funds. Halborn: the attacker controlled the four validators run by Sky Mavis (Ronin's developer), and got a fifth because in November 2021 the Axie DAO had allowed Sky Mavis to sign on its behalf, and although that ended in December, "the allowlist was never revoked". 173,600 ETH and 25.5 million USDC left the bridge, and the theft went unnoticed for six days, until a user could not withdraw. The [US Treasury](https://home.treasury.gov/news/press-releases/jy0768) attributed it to North Korea's Lazarus Group.
+**Wormhole, 2 February 2022.** The bridge's Solana side delegated signature verification through several steps. Solana is a separate, non-EVM blockchain. [Halborn explains](https://www.halborn.com/blog/post/explained-the-wormhole-hack-february-2022) the flaw. A deprecated function, `load_instruction_at`, did not check that the account passed in was the real system "Instructions" account. So the attacker passed a fake account, and the bridge accepted a forged message.
+
+The forged message was a VAA (Verified Action Approval). A VAA is Wormhole's cross-chain message, valid once a two-thirds supermajority of its guardian nodes has signed it. The attacker minted about 120,000 wrapped ETH, over USD 320 million. CertiK, another blockchain security firm, [reports](https://www.certik.com/resources/blog/wormhole-bridge-exploit-incident-analysis) that Jump Trading, the parent company, replaced the ETH the next day.
+
+**Ronin, 23 March 2022.** Ronin is the chain behind the game Axie Infinity. Ronin used nine validators, and a move of bridge funds needed five signatures. Halborn explains how the attacker reached five.
+
+The attacker controlled the four validators that Sky Mavis (Ronin's developer) ran. In November 2021, the Axie DAO had allowed Sky Mavis to sign on its behalf. That permission ended in December, but "the allowlist was never revoked". So the attacker got a fifth signature.
+
+173,600 ETH and 25.5 million USDC left the bridge. Nobody noticed the theft for six days, until a user could not withdraw. The [US Treasury](https://home.treasury.gov/news/press-releases/jy0768) attributed the theft to North Korea's Lazarus Group.
 
 ```
 validators = [f"skymavis{i}" for i in range(1, 5)] + ["axiedao"] + \
@@ -1364,7 +1497,9 @@ print(len(reachable), "of", len(validators), "after revoking:",
 ```
 *Real output of the script above.*
 
-**Nomad, August 2022.** [Halborn](https://www.halborn.com/blog/post/explained-the-nomad-hack-august-2022): Nomad's `process()` required each message to belong to a trusted root (a Merkle root: one hash committing to a batch of messages), and an unproven message's root defaults to `0x00`. An upgrade initialised the trusted roots with `0x00`, "so all messages are automatically viewed as proven". Once one withdrawal worked, others copied the transaction and only swapped in their own address; about USD 190 million drained in a crowd. Halborn notes the check "could have been detected via fuzzing".
+**Nomad, August 2022.** [Halborn](https://www.halborn.com/blog/post/explained-the-nomad-hack-august-2022) explains the bug. Nomad's `process()` required each message to belong to a trusted root (a Merkle root: one hash that commits to a batch of messages). The root of an unproven message defaults to `0x00`. An upgrade initialised the trusted roots with `0x00`, "so all messages are automatically viewed as proven".
+
+After one withdrawal worked, others copied the transaction and only replaced the address with their own. A crowd drained about USD 190 million. Halborn notes that the check "could have been detected via fuzzing".
 
 ```
 import hashlib
@@ -1391,7 +1526,7 @@ for trust_zero, strict in ((True, False), (True, True)):
     print(f"zero root trusted={trust_zero}, explicit zero check={strict}:",
           r.process("release 100 to anyone", strict))
 ```
-*Nomad's bug class in miniature: a default value equals a trusted value. Simplified: the real contract checked Merkle proofs.*
+*Nomad's bug class in miniature: a default value equals a trusted value. This model is simplified: the real contract checked Merkle proofs.*
 
 ```
 zero root trusted=True, explicit zero check=False: RELEASED
@@ -1399,15 +1534,20 @@ zero root trusted=True, explicit zero check=True: rejected
 ```
 *Real output of the script above.*
 
-**Defender view for bridges.** Prevent: independent verifiers with separate infrastructure and keys; revoke temporary delegations; explicit checks that no default value (zero root, zero address) is ever trusted; strict separation of message execution from admin functions; invariant and fuzz tests on every upgrade. Limit: per-period withdrawal caps and delays for large releases. Detect: continuously compare what the vault holds with what was minted on the other side, and alert on any validator or keeper change. Respond: pause the bridge, which in Nomad's case would have stopped the copycats.
+**Defender view for bridges.**
 
-**Quiz:** A bridge needs 5 of 9 validator signatures. The company runs 4 validators on shared infrastructure, and one partner validator has delegated signing to the company. What is the real number of compromises needed to forge a withdrawal?
+- Prevent: use independent verifiers with separate infrastructure and keys. Revoke temporary delegations. Add explicit checks that no default value (zero root, zero address) is ever trusted. Keep message execution strictly separate from admin functions. Run invariant and fuzz tests on every upgrade.
+- Limit: set per-period withdrawal caps and delays for large releases.
+- Detect: continuously compare what the vault holds with what was minted on the other side. Alert on any validator or keeper change.
+- Respond: pause the bridge. In Nomad's case, a pause would have stopped the copycats.
+
+**Quiz:** A bridge needs 5 of 9 validator signatures. The company runs 4 validators on shared infrastructure. One partner validator has delegated signing to the company. What is the true number of compromises needed to forge a withdrawal?
 A. 5 separate compromises
-B. 1: compromising the company's infrastructure reaches all 5 signatures
+B. 1: one breach of the company's infrastructure reaches all 5 signatures
 C. 9
 D. 0, signatures cannot be forged
 
-*Answer:* B. 1: compromising the company's infrastructure reaches all 5 signatures. This was Ronin's situation: one breach of Sky Mavis reached its four validators and, through the stale allowlist, the Axie DAO validator. Threshold security counts independent parties, not keys.
+*Answer:* B. 1: one breach of the company's infrastructure reaches all 5 signatures. This was Ronin's situation. One breach of Sky Mavis reached its four validators. Through the stale allowlist, the same breach reached the Axie DAO validator. Threshold security counts independent parties, not keys.
 
 **Quiz:** Which change most directly prevents the Nomad failure?
 A. Raising gas limits
@@ -1415,22 +1555,24 @@ B. Adding more validators
 C. Rejecting the zero root explicitly, so a default value can never be a trusted one
 D. Moving to proof of stake
 
-*Answer:* C. Rejecting the zero root explicitly, so a default value can never be a trusted one. The bug was that an unset value equalled a trusted value. Explicitly refusing the zero root (and testing upgrades against 'unproven message' cases) closes it whatever the validator setup.
+*Answer:* C. Rejecting the zero root explicitly, so a default value can never be a trusted one. The bug was that an unset value equalled a trusted value. An explicit refusal of the zero root closes the bug, whatever the validator setup. Also test upgrades against 'unproven message' cases.
 
 ## Lesson 15: Keys, multisigs and blind signing: Bybit 2025
 
-On a blockchain, whoever can sign controls the funds; there is no password reset. Bybit moved funds from a **cold wallet** (keys kept offline or in hardware, used rarely) to a **warm wallet** (an online wallet that feeds day-to-day withdrawals). A **multisig** wallet, such as Safe{Wallet} (whose contract code NCC Group, a cybersecurity consultancy, calls Gnosis Safe), is a contract that executes a transaction only when M of N owners have signed it, so one stolen key is not enough. Safe wallets are proxies that delegate to a shared implementation, the `masterCopy`, stored in slot 0 (NCC Group's analysis).
+On a blockchain, whoever can sign controls the funds. There is no password reset. Bybit moved funds from a **cold wallet** (keys kept offline or in hardware, used rarely) to a **warm wallet** (an online wallet that feeds day-to-day withdrawals).
 
-Multisig moves the weak point to the **signing process**: what the signers see, and whether it matches what they sign. Signing bytes you cannot read is called **blind signing**.
+A **multisig** wallet is a contract that executes a transaction only when M of N owners have signed it. So one stolen key is not enough. Safe{Wallet} is one example. NCC Group, a cybersecurity consultancy, calls its contract code Gnosis Safe. NCC Group's analysis notes that Safe wallets are proxies. They delegate to a shared implementation, the `masterCopy`, stored in slot 0.
 
-**Real case: Bybit, 21 February 2025.** [Sygnia's investigation](https://www.sygnia.co/blog/sygnia-investigation-bybit-hack/) (Sygnia is an incident response firm) reports this chain:
+Multisig moves the weak point to the **signing process**: what the signers see, and whether it matches what they sign. **Blind signing** means that you sign bytes that you cannot read.
 
-1. On 4 February a Safe{Wallet} developer's macOS workstation was compromised, "likely through social engineering". From 5 to 17 February that developer's AWS (Amazon Web Services) access token was used inside Safe's AWS environment.
-2. On 19 February, JavaScript files in the AWS S3 (Simple Storage Service) bucket serving the Safe{Wallet} web app were modified. The code activated only for Bybit's cold wallet.
-3. On 21 February Bybit's signers initiated a routine transfer. The page showed the normal transaction, but the data sent to their wallets for signing was swapped.
-4. Two minutes after the theft, the malicious code was removed.
+**Real case: Bybit, 21 February 2025.** [Sygnia's investigation](https://www.sygnia.co/blog/sygnia-investigation-bybit-hack/) reports this chain of events. Sygnia is an incident response firm.
 
-Attacking the page, not the keys, is not new: in 2018 a BGP (Border Gateway Protocol, internet routing) hijack of Amazon's Route 53 DNS servers sent myetherwallet.com users to a fake copy ([Cloudflare](https://blog.cloudflare.com/bgp-leaks-and-crypto-currencies/)).
+1. On 4 February, the attacker compromised the macOS workstation of a Safe{Wallet} developer, "likely through social engineering". From 5 to 17 February, the attacker used that developer's AWS (Amazon Web Services) access token inside Safe's AWS environment.
+2. On 19 February, the attacker modified JavaScript files in the AWS S3 (Simple Storage Service) bucket that served the Safe{Wallet} web app. The code activated only for Bybit's cold wallet.
+3. On 21 February, Bybit's signers started a routine transfer. The page showed the normal transaction. But the code swapped the data that went to their wallets for signing.
+4. Two minutes after the theft, the attacker removed the malicious code.
+
+An attack on the page, not on the keys, is not new. In 2018, a BGP (Border Gateway Protocol, internet routing) hijack of Amazon's Route 53 DNS servers sent myetherwallet.com users to a fake copy ([Cloudflare](https://blog.cloudflare.com/bgp-leaks-and-crypto-currencies/)).
 
 **Animation: What the signers saw versus what they signed**
 1. A signer opens the Safe web app to approve a routine transfer from the cold wallet to the warm wallet.
@@ -1439,7 +1581,11 @@ Attacking the page, not the keys, is not new: in 2018 a BGP (Border Gateway Prot
 4. With enough signatures, the transaction runs: the proxy delegatecalls attacker code whose 'transfer' writes slot 0.
 5. The proxy's masterCopy now points to attacker code, which moves out the funds.
 
-NCC Group's technical analysis decodes the on-chain step. The signed Safe transaction had `operation: 1` (delegatecall) to an attacker contract, with data whose function selector (the first four bytes of the call data, which name the function to run) matched an ERC-20 (the standard token interface) `transfer(address,uint256)`. The attacker contract's `transfer` simply set storage slot 0 to an address it chose. Running in the proxy's context, that replaced `masterCopy`, giving the attacker's code full control; more than 1.4 billion US dollars of assets, including 401,347 ETH, left the wallet. On 26 February 2025 the US Federal Bureau of Investigation ([FBI](https://www.ic3.gov/PSA/2025/PSA250226)) attributed the theft, about 1.5 billion US dollars, to North Korea and the activity it calls "TraderTraitor".
+NCC Group's technical analysis decodes the on-chain step. The signed Safe transaction had `operation: 1` (delegatecall) to an attacker contract. A function selector is the first four bytes of the call data, which name the function to run. The selector in the data matched the ERC-20 `transfer(address,uint256)`. ERC-20 is the standard token interface. But the attacker contract's `transfer` only set storage slot 0 to an address that it chose.
+
+The code ran in the proxy's context, so the write replaced `masterCopy`. That replacement gave the attacker's code full control. More than 1.4 billion US dollars of assets, including 401,347 ETH, left the wallet.
+
+On 26 February 2025, the US Federal Bureau of Investigation ([FBI](https://www.ic3.gov/PSA/2025/PSA250226)) attributed the theft to North Korea and to the activity that the FBI calls "TraderTraitor". The FBI put the theft at about 1.5 billion US dollars.
 
 No smart contract bug was needed. A web supply-chain compromise plus blind signing turned a sound multisig into a single point of failure.
 
@@ -1466,7 +1612,7 @@ tampered = {"to": "unverified_contract", "operation": 1, "value": 0,
 for name, tx in (("routine", routine), ("tampered", tampered)):
     print(name + ":", review(tx))
 ```
-*An independent pre-signing check: decode the raw fields yourself instead of trusting the page that proposes them.*
+*An independent pre-signing check. Decode the raw fields yourself, and do not trust the page that proposes them.*
 
 ```
 routine: ['looks like a routine transfer']
@@ -1476,35 +1622,42 @@ tampered: ['DELEGATECALL: target code will run AS the wallet', 'unknown target u
 
 **Fixes and defender view.**
 
-- **Clear signing**: NCC notes that hardware wallets that render EIP-712 messages let signers see the fields on the device's own screen, which "can mitigate scenarios with a full compromise of the signer's device". Check `operation`, `to` and `data`, not just the amount.
-- **Independent verification**: recompute the transaction hash on a separate machine and tool, and compare across signers.
-- **Policy**: cold wallets should forbid delegatecall except to a short allowlist, enforced on chain by a guard contract where possible.
-- **Front-end integrity**: the web app is part of the wallet's trust base; protect its build and hosting like signing infrastructure. After the attack, NCC found Safe's backend now checks that a proposal's hash and signature match.
-- **Detect and respond**: alert on any change to an implementation slot and on large outflows; the FBI asked exchanges and services to block the attacker's addresses, which only works if the theft is spotted quickly.
+- **Clear signing**: hardware wallets that render EIP-712 messages show the fields on the device's own screen. NCC notes that this "can mitigate scenarios with a full compromise of the signer's device". Check `operation`, `to` and `data`, not only the amount.
+- **Independent verification**: recompute the transaction hash on a separate machine with a separate tool. Compare the hash across signers.
+- **Policy**: cold wallets should forbid delegatecall except to a short allowlist. Where possible, enforce that rule on chain with a guard contract.
+
+- **Front-end integrity**: the web app is part of the wallet's trust base. Protect its build and hosting like signing infrastructure. After the attack, NCC found that Safe's backend now checks that the hash and signature of a proposal match.
+- **Detect and respond**: alert on any change to an implementation slot and on large outflows. The FBI asked exchanges and services to block the attacker's addresses. That block only works if someone spots the theft quickly.
 
 > **key:** A multisig is only as strong as the independence of its signers' view of the transaction. If every signer reads the transaction from the same web page, that page is the real key.
 
-**Quiz:** Three Bybit signers each used their own device and key. Why did requiring three signatures not stop the theft?
+**Quiz:** Three Bybit signers each used their own device and key. Why did a three-signature requirement not stop the theft?
 A. The attacker had stolen all three private keys
 B. Safe ignores the signature threshold for delegatecall
 C. All three relied on the same compromised web app to show and prepare the transaction, and signed data they could not read
 D. The cold wallet only needed one signature
 
-*Answer:* C. All three relied on the same compromised web app to show and prepare the transaction, and signed data they could not read. The keys were never stolen. The shared front end was, and blind signing meant no signer could see that the transaction was a delegatecall to an unknown contract.
+*Answer:* C. All three relied on the same compromised web app to show and prepare the transaction, and signed data they could not read. The keys were never stolen. The shared front end was compromised. Because of blind signing, no signer could see that the transaction was a delegatecall to an unknown contract.
 
-**Quiz:** A Safe transaction to an unknown contract has operation = 1 and data that decodes as transfer(address,uint256). Why is that a red flag even though it 'looks like a transfer'?
+**Quiz:** A Safe transaction to an unknown contract has operation = 1 and data that decodes as transfer(address,uint256). Why is that a warning sign, even though it 'looks like a transfer'?
 A. With delegatecall, the target's code runs as the wallet and can write any storage slot, whatever the function is named
 B. transfer is never allowed from a multisig
 C. operation = 1 means the transaction is free
 D. Function selectors are unique, so it must be a real token transfer
 
-*Answer:* A. With delegatecall, the target's code runs as the wallet and can write any storage slot, whatever the function is named. A selector names a function, not what it does. Under delegatecall, the unknown contract's 'transfer' can overwrite the proxy's implementation slot, which is exactly what happened.
+*Answer:* A. With delegatecall, the target's code runs as the wallet and can write any storage slot, whatever the function is named. A selector names a function, but it does not say what the function does. Under delegatecall, the 'transfer' of the unknown contract can overwrite the implementation slot of the proxy. That is exactly what happened.
 
 ## Lesson 16: When the fix or the compiler is the bug: Euler and Curve, 2023
 
-Two 2023 incidents show that audited code still fails: once because a careful fix introduced a new path, once because the compiler itself produced wrong code.
+Two incidents from 2023 show that audited code still fails. In the first, a careful fix added a new path. In the second, the compiler itself produced wrong code.
 
-**Euler Finance, 13 March 2023.** Euler, a lending protocol, was exploited for about USD 197 million. Euler Labs' own account explains the cause: a function called `donateToReserves` that had been added in July 2022 to fix a smaller **first-depositor bug** (the empty-pool rounding issue of lesson 8), reported through Euler's bug bounty. The patch was audited. But "the function lacked a health check", so a user could donate collateral until their own account became unhealthy (its collateral no longer covering its debt, which lets others **liquidate** it: repay debt and take collateral at a discount, the liquidation bonus). The attacker donated, became eligible for liquidation, and liquidated themself "to claim a liquidation bonus that was greater than the losses caused by the donation".
+**Euler Finance, 13 March 2023.** An attacker exploited Euler, a lending protocol, for about USD 197 million. Euler Labs' own account explains the cause.
+
+In July 2022, Euler added a function called `donateToReserves`. The function fixed a smaller **first-depositor bug** (the empty-pool rounding issue of lesson 8). Someone had reported that bug through Euler's bug bounty. Auditors checked the patch. But "the function lacked a health check".
+
+So a user could donate collateral until their own account became unhealthy. The collateral of an unhealthy account no longer covers its debt. Other users can then **liquidate** the account: they repay its debt and take its collateral at a discount, called the liquidation bonus.
+
+The attacker donated and became eligible for liquidation. Then they liquidated themself "to claim a liquidation bonus that was greater than the losses caused by the donation".
 
 ```
 # Toy lending account: collateral and debt in USD. Liquidation allowed when
@@ -1525,7 +1678,7 @@ for check in (False, True):
     except ValueError as e:
         print(f"check={check}:", e)
 ```
-*A toy account showing why every path that lowers collateral needs the health check. Simplified: Euler's real accounting was far richer.*
+*A toy account shows why every path that lowers collateral needs the health check. We simplified the model: Euler's real accounting was far richer.*
 
 ```
 check=False: health now 0.81, liquidatable: True
@@ -1533,13 +1686,17 @@ check=True: donation would make health 0.81 < 1: revert
 ```
 *Real output of the script above.*
 
-**The recovery.** Euler kept a communication blackout and negotiated through on-chain messages. On 14 March it warned that unless 90% of funds came back within 24 hours, a USD 1 million reward for information leading to an arrest would launch; it did. On 25 March the attacker returned 51,000 ETH (about USD 90 million), and the rest followed by early April: about USD 240 million in assets in total, which Euler describes as 100% of the stolen funds. Euler later rebuilt the protocol as V2.
+**The recovery.** Euler kept a communication blackout and negotiated through on-chain messages. On 14 March, Euler gave a warning. Unless 90% of funds came back within 24 hours, a USD 1 million reward for information leading to an arrest would launch. The reward did launch.
 
-**Lesson.** A patch is new code with new paths. Re-run invariant tests ("no action a user takes can make their own position liquidatable for profit") on every change, not just the original audit scope.
+On 25 March the attacker returned 51,000 ETH (about USD 90 million). The rest followed by early April. In total, about USD 240 million in assets came back, which Euler describes as 100% of the stolen funds. Euler later rebuilt the protocol as V2.
 
-**Curve and the Vyper compiler, 30 July 2023.** Several Curve Finance liquidity pools were drained because of a latent bug in the **Vyper** compiler (Vyper is a contract-oriented, Python-like language for the EVM). The Vyper team's post-mortem: in versions 0.2.15, 0.2.16 and 0.3.0, the `@nonreentrant` decorator, which takes a key so several functions can share one lock, gave each function "a unique storage offset regardless of their key". Functions meant to share a lock each had their own, so **cross-function reentrancy** was possible. The affected pools sent ETH with a call before updating state, inside functions that relied on that shared lock.
+**Lesson.** A patch is new code with new paths. Re-run invariant tests on every change, not only on the original audit scope. An example invariant: "no action a user takes can make their own position liquidatable for profit".
 
-The bug had been fixed in 0.3.1, but "the impact to protocols using the vulnerable compilers was not realized at the time and they were not explicitly notified". [Halborn](https://www.halborn.com/blog/post/explained-the-vyper-bug-hack-july-2023) estimates about USD 70 million taken, reduced to about USD 52 million after white-hat recoveries (ethical hackers moving at-risk funds to safety and returning them).
+**Curve and the Vyper compiler, 30 July 2023.** Attackers drained several Curve Finance liquidity pools through a latent bug in the **Vyper** compiler. Vyper is a contract-oriented, Python-like language for the EVM.
+
+The Vyper team's post-mortem explains the bug. It affected the `@nonreentrant` decorator in versions 0.2.15, 0.2.16 and 0.3.0. The decorator takes a key, so several functions can share one lock. But the compiler gave each function "a unique storage offset regardless of their key". So functions meant to share a lock each had their own lock, and **cross-function reentrancy** was possible. The affected pools sent ETH with a call before they updated state, inside functions that relied on the shared lock.
+
+Version 0.3.1 had already fixed the bug. But "the impact to protocols using the vulnerable compilers was not realized at the time and they were not explicitly notified". [Halborn](https://www.halborn.com/blog/post/explained-the-vyper-bug-hack-july-2023) estimates that attackers took about USD 70 million. White-hat recoveries reduced the loss to about USD 52 million. White hats are ethical hackers who move at-risk funds to safety and return them.
 
 **Animation: Shared-key lock: what the code meant and what the compiler built**
 1. The source says both functions share key 'lock', so they should use one flag: while one runs, the other is blocked.
@@ -1582,15 +1739,17 @@ buggy compiler:   ['add_liquidity: ran with stale state']
 ```
 *Real output of the script above.*
 
-**Defender view.** Treat the compiler as a dependency: record the exact compiler version of every deployed contract and watch the language's advisories (Solidity publishes a machine-readable list of known compiler bugs; Vyper uses GitHub security advisories). When a compiler bug is announced, scan your deployed bytecode's versions, not just your current source. Defence in depth helps: the affected pools would have been safe had they also followed checks-effects-interactions. Vyper's response included a competitive audit, bug bounties covering all compiler versions, and work toward formally verifying the compiler.
+**Defender view.** Treat the compiler as a dependency. Record the exact compiler version of every deployed contract. Watch the language's advisories: Solidity publishes a machine-readable list of known compiler bugs, and Vyper uses GitHub security advisories. When someone announces a compiler bug, check which compiler versions built your deployed bytecode, not only your current source.
 
-**Quiz:** Euler's donateToReserves was audited and fixed a real bug. What kind of test would most likely have caught the new flaw?
+Defence in depth helps. The affected pools would have been safe if they had also followed checks-effects-interactions. Vyper's response included a competitive audit, bug bounties that cover all compiler versions, and work toward formal verification of the compiler.
+
+**Quiz:** Euler's donateToReserves passed an audit and fixed a real bug. What kind of test would most likely have caught the new flaw?
 A. A gas benchmark
 B. An invariant test that no sequence of a user's own actions makes their position profitably liquidatable
 C. A test that the function emits an event
 D. A front-end test
 
-*Answer:* B. An invariant test that no sequence of a user's own actions makes their position profitably liquidatable. The bug was a missing health check on one path. An invariant over all actions, run by a fuzzer, explores paths a reviewer of the diff did not consider.
+*Answer:* B. An invariant test that no sequence of a user's own actions makes their position profitably liquidatable. The bug was a missing health check on one path. A fuzzer that checks an invariant over all actions explores paths that a reviewer of the diff did not consider.
 
 **Quiz:** The Curve pool source code used a reentrancy lock correctly. Why were the pools still vulnerable?
 A. The developers removed the lock before deployment
@@ -1598,18 +1757,18 @@ B. Vyper has no reentrancy protection
 C. ETH transfers cannot trigger reentrancy
 D. The compiler version used generated separate lock slots for functions sharing a key
 
-*Answer:* D. The compiler version used generated separate lock slots for functions sharing a key. Vyper 0.2.15, 0.2.16 and 0.3.0 compiled the shared-key guard incorrectly. Reviewing source alone could not show it; knowing which compiler built which contract could.
+*Answer:* D. The compiler version used generated separate lock slots for functions sharing a key. Vyper 0.2.15, 0.2.16 and 0.3.0 compiled the shared-key guard incorrectly. A review of the source alone could not show the bug. Knowledge of which compiler built which contract could show it.
 
 ## Lesson 17: Finding bugs early: review, static analysis, fuzzing, formal methods
 
-Because deployed code is hard to change and attacks are public and instant, contract teams invest heavily before launch. A typical **audit** (an independent security review) runs:
+Deployed code is hard to change, and attacks are public and instant. So contract teams invest heavily before launch. A typical **audit** (an independent security review) runs these steps:
 
-1. **Scope and threat model**: which contracts, which version, who holds which roles, what must never happen (the invariants).
-2. **Manual review**, line by line, against checklists such as the SWC registry and the OWASP Smart Contract Top 10. The SWC registry itself now notes it "has not been thoroughly updated since 2020" and points to the EEA (Enterprise Ethereum Alliance) EthTrust Security Levels specification and the SCSVS (Smart Contract Security Verification Standard) for maintained guidance.
+1. **Scope and threat model**: which contracts, which version, who holds which roles, and what must never happen (the invariants).
+2. **Manual review**, line by line, against checklists such as the SWC registry and the OWASP Smart Contract Top 10. The SWC registry itself now notes it "has not been thoroughly updated since 2020". For maintained guidance, it points to the EEA (Enterprise Ethereum Alliance) EthTrust Security Levels specification and the SCSVS (Smart Contract Security Verification Standard).
 3. **Tools**: static analysis, fuzzing, sometimes formal verification.
 4. **Report** with severities, then a **fix review** of the changes.
 
-An audit is a point-in-time opinion on a fixed version. Euler was audited many times; Nomad's and Euler's failures were introduced by later changes.
+An audit is a point-in-time opinion on a fixed version. Auditors reviewed Euler many times. Later changes introduced the failures at Nomad and Euler.
 
 **Animation: Layers that catch bugs before and after launch**
 1. Static analysis reads code without running it and flags known patterns: state written after an external call, unchecked calls, tx.origin.
@@ -1619,11 +1778,11 @@ An audit is a point-in-time opinion on a fixed version. Euler was audited many t
 
 **Tools, and what their output means.**
 
-- [Slither](https://github.com/crytic/slither) (from the Crytic project): "a Solidity & Vyper static analysis framework written in Python3" that "runs a suite of vulnerability detectors". Output is a list of findings with a detector name, severity and code location; expect false positives and triage each.
-- [Echidna](https://github.com/crytic/echidna): "a Haskell program designed for fuzzing/property-based testing of Ethereum smart contracts" (its README calls the echidna "a weird creature that eats bugs"). You write properties; it searches for a call sequence that falsifies one and reports that sequence.
-- **Foundry invariant tests**: "Forge runs random sequences of function calls and checks invariants after each call"; its docs' first example is the solvency check from lesson 5.
+- [Slither](https://github.com/crytic/slither) (from the Crytic project): "a Solidity & Vyper static analysis framework written in Python3" that "runs a suite of vulnerability detectors". Its output is a list of findings, each with a detector name, severity and code location. Expect false positives, and triage each finding.
+- [Echidna](https://github.com/crytic/echidna): "a Haskell program designed for fuzzing/property-based testing of Ethereum smart contracts" (its README calls the echidna "a weird creature that eats bugs"). You write properties. Echidna searches for a call sequence that falsifies one, and reports that sequence.
+- **Foundry invariant tests**: "Forge runs random sequences of function calls and checks invariants after each call". The first example in its docs is the solvency check from lesson 5.
 
-Here is the same idea as a 30-line Python fuzzer over lesson 6's banks:
+The code below shows the same idea as a 30-line Python fuzzer over the banks from lesson 6:
 
 ```
 import random
@@ -1659,19 +1818,21 @@ def fuzz(Bank, runs=200, steps=8, seed=1):
 print("VulnerableBank:", fuzz(VulnerableBank))
 print("SafeBank:      ", fuzz(SafeBank))
 ```
-*A seeded invariant fuzzer over the toy chain: random actors, random deposits and withdrawals, solvency checked after every step.*
+*A seeded invariant fuzzer over the toy chain. It picks random actors, random deposits and withdrawals, and checks solvency after every step.*
 
 ```
 VulnerableBank: run 0: BROKEN after [('ana', 'withdraw', 0), ('ana', 'deposit', 4), ('bo', 'deposit', 4), ('ana', 'deposit', 1), ('bo', 'deposit', 1), ('r', 'deposit', 2), ('r', 'withdraw', 0)]
 SafeBank:       200 runs x 8 steps: invariant held
 ```
-*Real output: the fuzzer finds the reentrancy drain in the first run, with the exact call sequence; the fixed bank survives 1,600 random steps.*
+*Real output: the fuzzer finds the reentrancy drain in the first run, with the exact call sequence. The fixed bank survives 1,600 random steps.*
 
-Read the failing sequence as a bug report: deposits from Ana and Bo, then the receiver deposits and withdraws, and solvency breaks. Real fuzzers also **shrink** a failing sequence to the shortest one that still fails. A pass is evidence, not proof: 200 runs only cover what the random generator happened to try.
+Read the failing sequence as a bug report. Ana and Bo make deposits. Then the receiver deposits and withdraws, and solvency breaks. Real fuzzers also **shrink** a failing sequence to the shortest one that still fails. A pass is evidence, not proof: 200 runs only cover what the random generator happened to try.
 
-**Formal verification**, per ethereum.org, is "evaluating the correctness of a system with respect to a formal specification". A prover or model checker reasons about all inputs, so it can show "balance is never below total owed" holds for every possible call, not just the ones tried. Solidity ships one such tool, the **SMTChecker** (SMT: satisfiability modulo theories, the solver family it uses), which can prove assertions or produce a counterexample. Its limits: the guarantee is only as good as the specification, and properties about economics (what a price oracle reports) are hard to state.
+**Formal verification**, per ethereum.org, is "evaluating the correctness of a system with respect to a formal specification". A prover or model checker reasons about all inputs. So it can show that "balance is never below total owed" holds for every possible call, not only for the calls tried.
 
-> **tip:** Write invariants first, as plain sentences, before choosing a tool. The same list feeds the fuzzer, the formal spec, the auditor's checklist and the production monitor.
+Solidity ships one such tool, the **SMTChecker**. SMT means satisfiability modulo theories, the solver family that the tool uses. The SMTChecker can prove assertions or produce a counterexample. It has limits. The guarantee is only as good as the specification. Also, properties about economics (what a price oracle reports) are hard to state.
+
+> **tip:** Write invariants first, as plain sentences, before you choose a tool. The same list feeds the fuzzer, the formal spec, the auditor's checklist and the production monitor.
 
 **Quiz:** The fuzzer reports '200 runs x 8 steps: invariant held' for a new contract. What can you conclude?
 A. No sequence the fuzzer tried broke the invariant; untested sequences and properties remain open
@@ -1679,7 +1840,7 @@ B. The contract is proven safe
 C. The contract needs no audit
 D. The invariant must be wrong
 
-*Answer:* A. No sequence the fuzzer tried broke the invariant; untested sequences and properties remain open. Fuzzing samples the input space. It raises confidence and finds bugs fast, but only formal verification against a correct specification covers all inputs, and neither checks properties nobody wrote.
+*Answer:* A. No sequence the fuzzer tried broke the invariant; untested sequences and properties remain open. Fuzzing samples the input space. It raises confidence and finds bugs fast. But only formal verification against a correct specification covers all inputs. Neither method checks properties that nobody wrote.
 
 **Quiz:** Which question is a static analyser like Slither best suited to answer?
 A. Is this oracle's price economically manipulable?
@@ -1687,14 +1848,14 @@ B. Are the signers' laptops compromised?
 C. Does any function write state after an external call?
 D. Will users like the protocol?
 
-*Answer:* C. Does any function write state after an external call?. Static analysis matches code patterns such as state written after a call. Economic manipulability and operational security need human review and threat modelling.
+*Answer:* C. Does any function write state after an external call?. Static analysis matches code patterns, such as state written after a call. Economic manipulability and operational security need human review and threat modelling.
 
 ## Lesson 18: Incident response on chain, and where to practise
 
-Ordinary incident response patches the server. On chain you usually cannot: the code is immutable and the attacker's transactions settle in seconds. So response is mostly **prepared in advance**, in the contracts themselves:
+Ordinary incident response patches the server. On chain you usually cannot do that. The code is immutable, and the attacker's transactions settle in seconds. So teams mostly **prepare the response in advance**, inside the contracts themselves:
 
 - **Pause switch**: OpenZeppelin's `Pausable` is "a common emergency response mechanism that can pause functionality while a remediation is pending". The Solidity docs suggest a fail-safe mode that triggers when self-checks fail.
-- **Limits**: the docs' advice to "restrict the amount of Ether" a contract holds; withdrawal caps per period.
+- **Limits**: the docs advise you to "restrict the amount of Ether" a contract holds. Another limit is a cap on withdrawals per period.
 - **Upgrade path** behind a multisig and timelock, plus a faster emergency role that can only pause, never move funds.
 - **Monitoring** of the invariants from lesson 17 on every block, with alerts that reach a person. Ronin's theft went unseen for six days.
 
@@ -1725,22 +1886,22 @@ def run(monitoring):
 print("lost without monitoring:", run(False))
 print("lost with invariant monitor + pause:", run(True))
 ```
-*Monitoring plus a pause in the toy chain, against a Nomad-style bug that copycats repeat once per block.*
+*Monitoring plus a pause in the toy chain. The bug is Nomad-style, and copycats repeat it once per block.*
 
 ```
 lost without monitoring: 60
 lost with invariant monitor + pause: 10
 ```
-*Real output: without monitoring the copycats drain 60; with an invariant alert and a guardian pause, the loss stops at the first 10.*
+*Real output: without monitoring, the copycats drain 60. With an invariant alert and a guardian pause, the loss stops at the first 10.*
 
-**When it happens anyway**, the playbook from post-mortems:
+**When an attack happens anyway**, post-mortems suggest this playbook:
 
-1. **Confirm and contain**: pause, revoke compromised roles and token approvals, stop dependent integrations.
-2. **Get help**: SEAL 911, run by [the Security Alliance](https://securityalliance.org/) (SEAL), offers "24/7 cryptocurrency incident response for the crypto ecosystem"; independent researchers often join a "war room", as in Euler's case.
-3. **Freeze where possible**: ask exchanges and token issuers to freeze stolen funds; during Poly Network, Tether (issuer of a dollar-pegged token) froze the attacker's tokens with a built-in freeze function. Report to law enforcement; the FBI's Bybit notice asked services to block attacker addresses.
-4. **Negotiate**: on-chain messages and a bounty offer (Poly Network offered USD 500,000; Euler combined messages with a reward for information).
+1. **Confirm and contain**: pause, revoke compromised roles and token approvals, and stop dependent integrations.
+2. **Get help**: SEAL 911, run by [the Security Alliance](https://securityalliance.org/) (SEAL), offers "24/7 cryptocurrency incident response for the crypto ecosystem". Independent researchers often join a "war room", as for Euler.
+3. **Freeze where possible**: ask exchanges and token issuers to freeze stolen funds. During Poly Network, Tether (issuer of a dollar-pegged token) froze the attacker's tokens with a built-in freeze function. Report to law enforcement. The FBI's Bybit notice asked services to block attacker addresses.
+4. **Negotiate**: send on-chain messages and a bounty offer. Poly Network offered USD 500,000. Euler combined messages with a reward for information.
 5. **Rescue**: white hats sometimes move vulnerable funds to safety first, as in the Curve incident, but only in coordination with the project.
-6. **Communicate and publish a post-mortem**, the sources this course is built on.
+6. **Communicate and publish a post-mortem**. This course uses such reports as its sources.
 
 **Animation: Euler Finance, March to April 2023**
 1. 13 March: the exploit drains about USD 197 million. Researchers quickly trace it to the missing health check.
@@ -1748,23 +1909,23 @@ lost with invariant monitor + pause: 10
 3. 18 March: a small part comes back. The team keeps investigating and messaging the attacker.
 4. 25 March: 51,000 ETH (about USD 90 million) is returned. By early April the rest follows: about USD 240 million in all.
 
-> **warn:** The legal line. Testing, "rescuing" or front-running a live contract you do not own is still accessing someone else's system, and moving others' funds can be theft even with good intent. Report through the project's bug bounty or security contact (Euler's bounty and Vyper's post-incident bounty both run on Immunefi), or SEAL 911 during an active incident. Practise only on your own local chains and the platforms below.
+> **warn:** The legal line. Testing, "rescuing" or front-running a live contract you do not own still means access to someone else's system. Moving other people's funds can be theft, even with good intent. Report through the project's bug bounty or security contact (Euler and Vyper both used the Immunefi bounty platform). During an active incident, contact SEAL 911. Practise only on your own local chains and the platforms below.
 
-**Practise legally** (all run against contracts made to be broken, on test networks or your own machine):
+**Practise legally.** All of these run against contracts made to be broken, on test networks or on your own machine:
 
 - [Ethernaut](https://ethernaut.openzeppelin.com/) by OpenZeppelin: "a Web3/Solidity based wargame inspired by overthewire", where "each level is a smart contract that needs to be 'hacked'". It can also run on a local test network.
 - [Damn Vulnerable DeFi](https://www.damnvulnerabledefi.xyz/): challenges built around flash loans, oracles and DeFi logic.
 - [CyLab Security Academy](https://cylabacademy.org/): Carnegie Mellon's free capture-the-flag practice, for the general security skills this track builds.
 
-For everything else in this course, the toy chain is enough: write the invariant, break it in a toy, fix it, and let a fuzzer argue with you.
+For everything else in this course, the toy chain is enough. Write the invariant, break it in a toy, fix it, and let a fuzzer challenge your fix.
 
-**Quiz:** A team's lending contract has no pause function and no upgrade path. A bug is found that lets anyone drain 1% of funds per transaction. What can the team still do quickly?
+**Quiz:** A team's lending contract has no pause function and no upgrade path. Someone finds a bug that lets anyone drain 1% of funds per transaction. What can the team still do quickly?
 A. Patch the contract in place
 B. Little on chain: warn users to withdraw, ask exchanges and issuers to freeze, and coordinate with researchers; the missing pause is the real failure
 C. Roll back the chain
 D. Nothing at all is possible
 
-*Answer:* B. Little on chain: warn users to withdraw, ask exchanges and issuers to freeze, and coordinate with researchers; the missing pause is the real failure. Without a pause or upgrade path the code keeps running. Response falls back to off-chain actions, which is why pause roles, caps and monitoring belong in the design.
+*Answer:* B. Little on chain: warn users to withdraw, ask exchanges and issuers to freeze, and coordinate with researchers; the missing pause is the real failure. Without a pause or upgrade path, the code keeps running. The response falls back to off-chain actions. That is why pause roles, caps and monitoring belong in the design.
 
 **Quiz:** Why does monitoring the bridge's invariant matter even after the bug is already being exploited?
 A. It reverses the stolen transactions
@@ -1772,7 +1933,7 @@ B. It identifies the attacker's real name
 C. It is required for an audit
 D. Many exploits repeat over many transactions or blocks (Nomad's copycats); detecting the first one and pausing stops the rest
 
-*Answer:* D. Many exploits repeat over many transactions or blocks (Nomad's copycats); detecting the first one and pausing stops the rest. On-chain theft is often spread over many transactions. Fast detection plus a pause turns a total loss into a partial one, as the toy run shows (60 versus 10).
+*Answer:* D. Many exploits repeat over many transactions or blocks (Nomad's copycats); detecting the first one and pausing stops the rest. Attackers often spread on-chain theft over many transactions. Fast detection plus a pause turns a total loss into a partial one, as the toy run shows (60 versus 10).
 
 ## Sources
 

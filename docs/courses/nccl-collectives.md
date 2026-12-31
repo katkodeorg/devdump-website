@@ -1,6 +1,6 @@
 # Multi-GPU communication: NCCL, all-reduce and NVLink
 
-How GPUs combine data: the collectives, the alpha-beta cost model, ring, tree and in-switch all-reduce, NVLink and network topology, and how NCCL and PyTorch run, overlap and debug them.
+How GPUs combine data: the collectives, the alpha-beta cost model, ring, tree and in-switch all-reduce, NVLink and network topology. Also how NCCL and PyTorch run, overlap and debug collectives.
 
 GPU and accelerators · Advanced · 15 lessons · about 150 minutes · https://devdump.katkode.com/courses/nccl-collectives
 
@@ -10,31 +10,35 @@ Prerequisites: [CUDA and Metal programming model: threads, blocks, warps](https:
 
 ## What you will learn
 
-- Explain what each collective (all-reduce, all-gather, reduce-scatter, all-to-all, broadcast) computes and where training uses it
-- Compute ring, tree and recursive-doubling all-reduce times with the alpha-beta model and pick one for a message size
-- Explain why the ring is bandwidth-optimal, why its latency grows with GPU count, and how double binary trees fix that
-- Compare NVLink, NVSwitch, PCIe and NIC bandwidth per direction and design a hierarchical all-reduce across servers
-- Explain how NVLink SHARP beats the ring's bound by reducing inside the switch
+- Explain what each collective (all-reduce, all-gather, reduce-scatter, all-to-all, broadcast) computes, and where training uses it
+- Use the alpha-beta model to compute ring, tree and recursive-doubling all-reduce times, and pick one for a message size
+- Explain why the ring is bandwidth-optimal, why its latency grows with GPU count, and how double binary trees fix that latency growth
+- Compare the bandwidth per direction of NVLink, NVSwitch, PCIe and NICs, and design a hierarchical all-reduce across servers
+- Explain how NVLink SHARP reduces data inside the switch to beat the ring's bound
 - Describe NCCL communicators, channels and the Simple, LL and LL128 protocols
 - Call collectives correctly from NCCL and torch.distributed: streams, groups, async handles and gradient bucketing
-- Read nccl-tests bus bandwidth and diagnose slow or hung collectives
+- Read the bus bandwidth that nccl-tests reports, and diagnose slow or hung collectives
 
 ## Lesson 1: Why multi-GPU training is a communication problem
 
-Start with four GPUs training one model together. Each GPU holds a full copy of the weights, takes its own quarter of the batch, and runs the forward and backward pass on it. This is *data parallelism*. After the backward pass, GPU 0 has a gradient computed from its quarter, GPU 1 from its quarter, and so on.
+Start with four GPUs training one model together. Each GPU holds a full copy of the weights. Each GPU takes its own quarter of the batch and runs the forward and backward pass on it. This setup is *data parallelism*. After the backward pass, GPU 0 has a gradient computed from its quarter, GPU 1 from its quarter, and so on.
 
-For one weight, say the four gradients are 0.4, -0.2, 0.1 and 0.3. The gradient of the whole batch is their average, 0.15, and every GPU must apply exactly 0.15 in the optimizer step. If each GPU applied its own number, the four copies of the model would drift apart after the first step.
+For one weight, say the four gradients are 0.4, -0.2, 0.1 and 0.3. The gradient of the whole batch is their average, 0.15. Every GPU must apply exactly 0.15 in the optimizer step. If each GPU applied its own number, the four copies of the model would drift apart after the first step.
 
-A real model has billions of weights, so this "average across GPUs" step moves a gradient as large as the model on every training step. A model with 1 billion parameters whose gradients are kept in BF16 (2 bytes each) has a 2 GB gradient.
+A real model has billions of weights. So this "average across GPUs" step moves a gradient as large as the model on every training step. Take a model with 1 billion parameters that stores its gradients in BF16 (2 bytes each). Its gradient is 2 GB.
 
-Two words used in the whole course:
+The whole course uses two words:
 
 - A **rank** is one process in the job, numbered 0, 1, 2, ... Usually each rank drives one GPU.
-- A **collective** is an operation that every rank in a group calls together, each one contributing data, receiving data, or both. "Sum these buffers and give everyone the result" is the collective called **all-reduce**.
+- A **collective** is an operation that every rank in a group calls together. Each rank contributes data, receives data, or both. "Sum these buffers and give everyone the result" is the collective called **all-reduce**.
 
-The obvious way to all-reduce: every GPU sends its gradient to GPU 0, GPU 0 adds them up, then sends the sum back to everyone.
+The obvious way to all-reduce has three parts:
 
-The arithmetic is trivial. The problem is GPU 0's link. With $p$ GPUs it must receive $p-1$ full gradients and then send $p-1$ full gradients, one after another, while every other link sits idle. Double the GPUs and GPU 0's work doubles. The figure contrasts this with a ring, where every GPU sends to its neighbour at the same time.
+1. Every GPU sends its gradient to GPU 0.
+2. GPU 0 adds the gradients.
+3. GPU 0 sends the sum back to everyone.
+
+The arithmetic is trivial. The problem is GPU 0's link. With $p$ GPUs, GPU 0 must receive $p-1$ full gradients and then send $p-1$ full gradients, one after another. During that time, every other link sits idle. Double the GPUs and GPU 0's work doubles. The figure contrasts this naive scheme with a ring, where every GPU sends to its neighbour at the same time.
 
 **Animation: Two ways to combine four gradients**
 1. Naive step 1: GPUs 1, 2 and 3 each send a full gradient to GPU 0. GPU 0's one incoming link carries all three, so they queue up behind each other.
@@ -44,15 +48,19 @@ The arithmetic is trivial. The problem is GPU 0's link. With $p$ GPUs it must re
 All-reduce is not only for gradients. You will meet these collectives throughout large-model work:
 
 - **Data parallelism**: all-reduce of gradients after every backward pass.
-- **Tensor parallelism**: each GPU holds a slice of a layer and produces a partial sum that must be all-reduced inside every layer (the course *Megatron-Core performance: TP, PP, CP, MoE, FP8 and MFU* walks through the layout).
-- **Sharded data parallelism (FSDP, ZeRO)**: weights are spread over GPUs and gathered just before use.
-- **Mixture of experts**: tokens are shuffled to the GPUs that hold their experts.
+- **Tensor parallelism**: each GPU holds a slice of a layer and produces a partial sum. The GPUs must all-reduce that partial sum inside every layer. The course *Megatron-Core performance: TP, PP, CP, MoE, FP8 and MFU* explains the layout.
+- **Sharded data parallelism (FSDP, ZeRO)**: the framework spreads the weights over the GPUs and gathers them right before use.
+- **Mixture of experts**: the framework moves each token to the GPUs that hold its experts.
 
-On NVIDIA GPUs these operations come from **NCCL**, the NVIDIA Collective Communication Library. Its documentation describes it as a library of "inter-GPU communication primitives that are topology-aware". It supports PCIe, NVLink, InfiniBand verbs and IP sockets, and PyTorch's `nccl` backend calls it underneath.
+On NVIDIA GPUs these operations come from **NCCL**, the NVIDIA Collective Communication Library. Its documentation describes NCCL as a library of "inter-GPU communication primitives that are topology-aware". NCCL supports PCIe, NVLink, InfiniBand verbs and IP sockets. PyTorch's `nccl` backend calls NCCL internally.
 
-You have met this problem in miniature. In the prerequisite course *CUDA and Metal programming model: threads, blocks, warps*, a block summed values held by many threads with a tree of partial sums. Here the "threads" are whole GPUs, and the scarce resource is not shared memory but the links between them.
+You have already met this problem in a small form. In the prerequisite course *CUDA and Metal programming model: threads, blocks, warps*, a block summed values from many threads. The block used a tree of partial sums. Here the "threads" are whole GPUs. The scarce resource is the links between the GPUs, not shared memory.
 
-> **key:** Combining gradients is cheap arithmetic but expensive data movement. Every algorithm in this course is a way to keep **all** links busy at once, send as few bytes as possible over the slowest links, and take as few sequential steps as possible.
+> **key:** Combining gradients is cheap arithmetic but expensive data movement. Every algorithm in this course tries to do three things:
+> 
+> - keep **all** links busy at once;
+> - send as few bytes as possible over the slowest links;
+> - take as few sequential steps as possible.
 
 **Quiz:** With the naive gather-to-GPU-0 scheme, what happens to the all-reduce time when you go from 8 to 16 GPUs with the same model?
 A. It stays the same, because each GPU still sends one gradient
@@ -60,31 +68,31 @@ B. It roughly halves, because each GPU's batch slice is smaller
 C. It roughly doubles, because GPU 0's link must carry twice as many full gradients in and out
 D. It grows only by the time of one extra addition per element
 
-*Answer:* C. It roughly doubles, because GPU 0's link must carry twice as many full gradients in and out. The gradient size depends on the model, not on the batch slice. GPU 0 receives p - 1 gradients and sends p - 1 back over one link, so time grows linearly with p. The additions are negligible next to the transfers.
+*Answer:* C. It roughly doubles, because GPU 0's link must carry twice as many full gradients in and out. The gradient size depends on the model, not on the batch slice. GPU 0 receives p - 1 gradients and sends p - 1 back over one link. So the time grows linearly with p. The additions are negligible next to the transfers.
 
 **Quiz:** Why must all data-parallel GPUs apply the same averaged gradient rather than their own local gradient?
 A. Otherwise the replicas diverge after the first step and stop being copies of one model
 B. NCCL refuses to run if gradients differ between ranks
 C. Local gradients are always zero on all but one GPU
-D. The optimizer state can only be stored on GPU 0
+D. Only GPU 0 can store the optimizer state
 
-*Answer:* A. Otherwise the replicas diverge after the first step and stop being copies of one model. Data parallelism means every GPU holds the same model. If each applied a different update, the weights would differ after one step, and the job would be training several different models on fractions of the data.
+*Answer:* A. Otherwise the replicas diverge after the first step and stop being copies of one model. Data parallelism means every GPU holds the same model. If each GPU applied a different update, the weights would differ after one step. The job would then train several different models on fractions of the data.
 
 ## Lesson 2: The collective vocabulary, shown on four GPUs
 
-NCCL offers eight collectives plus point-to-point operations. Learn them on one tiny example: four ranks, each with a 4-element buffer. Rank 0 holds [1, 2, 3, 4], rank 1 holds [5, 6, 7, 8], rank 2 holds [9, 10, 11, 12], rank 3 holds [13, 14, 15, 16].
+NCCL offers eight collectives plus point-to-point operations. Learn them on one tiny example: four ranks, each with a 4-element buffer. Rank 0 holds [1, 2, 3, 4] and rank 1 holds [5, 6, 7, 8]. Rank 2 holds [9, 10, 11, 12] and rank 3 holds [13, 14, 15, 16].
 
-The NCCL docs define each one. With $p$ ranks and $N$ elements per rank:
+The NCCL docs define each collective. With $p$ ranks and $N$ elements per rank:
 
 - **AllReduce**: every rank gets the element-wise reduction, $out[i] = in_0[i] + in_1[i] + \dots + in_{p-1}[i]$.
 - **Broadcast**: copies $N$ elements from one *root* rank to all ranks. The root is a rank, not a device number.
 - **Reduce**: like AllReduce, but only the root receives the result.
-- **AllGather**: each rank contributes $N$ values and every rank receives all $pN$, ordered by rank index.
+- **AllGather**: each rank contributes $N$ values, and every rank receives all $pN$, ordered by rank index.
 
-- **ReduceScatter**: the same reduction as Reduce, but the result is cut into $p$ equal blocks and rank $i$ receives block $i$.
-- **AlltoAll**: each rank provides $p$ chunks; chunk $j$ goes to rank $j$. Rank $i$ receives chunk $i$ from every rank, and chunk $j$ of its output comes from rank $j$.
-- **Gather** and **Scatter**: rooted versions; Gather collects everyone's data on the root, Scatter splits the root's buffer across ranks.
-- **Send / Recv**: point-to-point transfers between two ranks, both of which must call (lesson 12). Since NCCL 2.29 there are also one-sided `ncclPutSignal` and `ncclWaitSignal`, which write into a peer's pre-registered memory without a matching call.
+- **ReduceScatter**: the same reduction as Reduce, but NCCL cuts the result into $p$ equal blocks, and rank $i$ receives block $i$.
+- **AlltoAll**: each rank provides $p$ chunks, and chunk $j$ goes to rank $j$. Rank $i$ receives chunk $i$ from every rank. Chunk $j$ of its output comes from rank $j$.
+- **Gather** and **Scatter**: rooted versions. Gather collects everyone's data on the root. Scatter splits the root's buffer across ranks.
+- **Send / Recv**: point-to-point transfers between two ranks, and both ranks must call (lesson 12). Since NCCL 2.29 there are also one-sided `ncclPutSignal` and `ncclWaitSignal`. These calls write into a peer's pre-registered memory without a matching call.
 
 The reduction can be a sum, product, minimum, maximum or average. The figure applies each collective to the same starting buffers.
 
@@ -97,28 +105,32 @@ The reduction can be a sum, product, minimum, maximum or average. The figure app
 6. AllGather of the ReduceScatter result: each rank contributes its block, ordered by rank. Everyone ends with [28, 32, 36, 40]: ReduceScatter then AllGather equals AllReduce.
 7. AlltoAll: rank i sends its chunk j to rank j. Rank 0 receives element 0 from everyone: [1, 5, 9, 13]. The data is transposed across ranks; nothing is added.
 
-Two identities from the NCCL docs are worth memorising, because the fast algorithms are built on them:
+Two identities from the NCCL docs are worth memorising. The fast algorithms rest on them:
 
 - Reduce followed by Broadcast is equivalent to AllReduce.
 - ReduceScatter followed by AllGather is equivalent to AllReduce.
 
-The second one is the more useful. ReduceScatter leaves each rank owning one fully reduced piece; AllGather then hands every piece to everyone. Sharded training (FSDP, ZeRO) uses the two halves separately: it keeps only the reduce-scattered gradient shard and all-gathers weights only when a layer needs them.
+The second identity is the more useful one. ReduceScatter leaves each rank owning one fully reduced piece. AllGather then gives every piece to everyone. Sharded training (FSDP, ZeRO) uses the two halves separately. It keeps only the reduce-scattered gradient shard (the slice of the gradient that one rank owns). It all-gathers weights only when a layer needs them.
 
-> **warn:** Every rank must call the same collective with the same count and the same datatype. The NCCL docs say a mismatch is undefined behaviour, "including hangs, crashes, or data corruption". There is no error message telling you rank 3 passed a different size; the job usually just stops making progress.
+> **warn:** Every rank must call the same collective with the same count and the same datatype. The NCCL docs say a mismatch is undefined behaviour, "including hangs, crashes, or data corruption". No error message tells you that rank 3 passed a different size. Usually the job only stops making progress.
 
-A practical note on reductions. PyTorch's `ReduceOp` includes SUM, PRODUCT, MIN, MAX and PREMUL_SUM, plus AVG, which is only available with the NCCL backend (NCCL 2.10 or later) and divides by the world size. PREMUL_SUM multiplies each input by a scalar before summing, which lets a framework fold gradient scaling into the collective. The bitwise operations BAND, BOR and BXOR are not available with NCCL.
+A practical note on reductions. PyTorch's `ReduceOp` includes SUM, PRODUCT, MIN, MAX and PREMUL_SUM. It also includes AVG, which divides by the world size (the number of ranks). AVG is only available with the NCCL backend (NCCL 2.10 or later).
+
+PREMUL_SUM multiplies each input by a scalar before the sum. So a framework can fold gradient scaling into the collective. The bitwise operations BAND, BOR and BXOR are not available with NCCL.
 
 **Predict:** Four ranks each hold 4 tokens' worth of data, one token per destination expert, and run AlltoAll. Before looking at the figure's last scene: how many of its own 4 chunks does each rank keep?
 
-*Answer:* **One.** Chunk $j$ of every rank goes to rank $j$, so rank $i$ keeps only its own chunk $i$ and sends the other 3 away, receiving 3 in return. In general each rank sends $(p-1)/p$ of its buffer. Unlike AllReduce, nothing is combined, so the output is the same size as the input; it is a distributed transpose. Mixture-of-experts layers use exactly this to send each token to the GPU that holds its expert.
+*Answer:* **One.** Chunk $j$ of every rank goes to rank $j$. So rank $i$ keeps only its own chunk $i$. It sends the other 3 away and receives 3 in return. In general each rank sends $(p-1)/p$ of its buffer.
 
-**Quiz:** In sharded data parallelism, each of 4 GPUs stores only a quarter of a layer's weights. Just before the layer runs, every GPU needs the full weights. Which collective is that?
+Unlike AllReduce, AlltoAll combines nothing, so the output is the same size as the input. AlltoAll is a distributed transpose. Mixture-of-experts layers use exactly this collective to send each token to the GPU that holds its expert.
+
+**Quiz:** In sharded data parallelism, each of 4 GPUs stores only a quarter of a layer's weights. Right before the layer runs, every GPU needs the full weights. Which collective is that?
 A. ReduceScatter
 B. AllReduce
 C. Broadcast from rank 0
 D. AllGather
 
-*Answer:* D. AllGather. Each GPU contributes its quarter and every GPU receives all four quarters, ordered by rank: AllGather. AllReduce would add the quarters together, which is wrong for disjoint shards, and Broadcast would need one rank to hold everything.
+*Answer:* D. AllGather. Each GPU contributes its quarter, and every GPU receives all four quarters, ordered by rank. That is AllGather. AllReduce would add the quarters together, which is wrong for disjoint shards. Broadcast would need one rank to hold everything.
 
 **Quiz:** Which pair of collectives, run one after the other, gives the same result as an AllReduce?
 A. AllGather then Reduce
@@ -126,41 +138,46 @@ B. ReduceScatter then AllGather
 C. Broadcast then ReduceScatter
 D. AlltoAll then Broadcast
 
-*Answer:* B. ReduceScatter then AllGather. ReduceScatter leaves each rank with one fully reduced block; AllGather then gives every rank all the blocks. The NCCL docs state this equivalence, and ring AllReduce is implemented exactly this way.
+*Answer:* B. ReduceScatter then AllGather. ReduceScatter leaves each rank with one fully reduced block. AllGather then gives every rank all the blocks. The NCCL docs state this equivalence, and ring AllReduce works exactly this way.
 
 ## Lesson 3: Counting the cost: latency, bandwidth and the alpha-beta model
 
-To compare algorithms we need a cost model. Take two numbers for one link: sending a 4 KB message takes about 5.16 microseconds, and sending a 100 MB message takes about 4 milliseconds. A message about 24,000 times larger took only about 776 times longer. Why?
+To compare algorithms we need a cost model. Take two numbers for one link. Sending a 4 KB message takes about 5.16 microseconds. Sending a 100 MB message takes about 4 milliseconds. A message about 24,000 times larger took only about 776 times longer. Why?
 
-Because every message pays a fixed startup cost before the first byte arrives, plus a cost per byte. The standard model, used by Roger Hockney (1994) and in Thakur, Rabenseifner and Gropp's study of MPI collectives, writes the time to send $n$ bytes between two nodes as:
+Every message pays a fixed startup cost before the first byte arrives. It also pays a cost per byte. Roger Hockney (1994) used the standard model for this, and so did Thakur, Rabenseifner and Gropp in their study of MPI collectives. The model writes the time to send $n$ bytes between two nodes as:
 
 $$
 T(n) = \alpha + n\beta, \qquad \beta = \frac{1}{B}
 $$
-*alpha is the latency (startup time) per message, independent of size. beta is the transfer time per byte, the inverse of the link bandwidth B.*
+*In this formula, alpha is the latency (startup time) per message, and it does not depend on size. Beta is the transfer time per byte, the inverse of the link bandwidth B.*
 
 The numbers above came from assumed values $\alpha = 5\,\mu s$ and $B = 25$ GB/s, roughly one 200 Gb/s InfiniBand port (200 Gb/s divided by 8 bits per byte). Then:
 
 - 4 KB: $5 + 4096 / 25000 = 5.16\,\mu s$. About 97% of it is latency.
 - 100 MB: $5\,\mu s + 4$ ms. Latency is about 0.1%.
 
-A useful crossover is the size where both terms are equal: $n_{1/2} = \alpha B = 125{,}000$ bytes. Well below it a message is **latency-bound** and more bandwidth does nothing; well above it the message is **bandwidth-bound** and a lower latency does nothing. Drag the sliders to see how the crossover moves.
+A useful crossover is the size where both terms are equal: $n_{1/2} = \alpha B = 125{,}000$ bytes. Well below this size, a message is **latency-bound**: more bandwidth does nothing. Well above it, the message is **bandwidth-bound**: a lower latency does nothing. Drag the sliders to see how the crossover moves.
 
 **Animation: Time to send one message: latency plus size over bandwidth**
 1. With 5 us and 25 GB/s, the total curve hugs the flat latency line until about 125 KB, then follows the bandwidth line. Small messages cost alpha no matter how fast the link is.
 2. Raise bandwidth to 450 GB/s (an H100's NVLink in one direction). Large messages get 18 times faster, but messages under about 10 KB barely change: they were latency-bound.
 3. Now cut latency to 1 us at 25 GB/s. Small messages get about 5 times faster and large ones not at all. Which knob matters depends entirely on message size.
 
-Two more assumptions complete the model as Thakur et al. use it. A node can send one message and receive another at the same time at full speed (a full-duplex link), and transfers between disjoint pairs of nodes do not slow each other down. Reductions add a compute cost $\gamma$ per byte; it is usually small next to $\beta$ on GPUs, so this course mostly leaves it out, as many analyses do.
+Thakur et al. use two more assumptions to complete the model:
 
-Now price the naive all-reduce from lesson 1. Gathering $p-1$ messages of $n$ bytes into GPU 0 over one link takes $(p-1)(\alpha + n\beta)$, and sending the sum back takes the same again:
+- A node can send one message and receive another at the same time at full speed. Such a link is full-duplex.
+- Transfers between disjoint pairs of nodes do not slow each other down.
+
+Reductions add a compute cost $\gamma$ per byte. On GPUs this cost is usually small next to $\beta$. So this course mostly omits it, as many analyses do.
+
+Now price the naive all-reduce from lesson 1. GPU 0 gathers $p-1$ messages of $n$ bytes over one link, which takes $(p-1)(\alpha + n\beta)$. GPU 0 then sends the sum back, which takes the same time again:
 
 $$
 T_{\text{naive}} = 2(p-1)(\alpha + n\beta)
 $$
 *For p = 8 GPUs and a 100 MB gradient at 5 us and 25 GB/s: 2 x 7 x (5 us + 4 ms) = 56.07 ms. Every term grows linearly with p.*
 
-> **warn:** Misconception: "communication speed is about bandwidth." Many real collectives are small. Tensor-parallel decoding of one sequence all-reduces one hidden vector per layer; 4,096 BF16 values is 8 KB, far below $n_{1/2}$, so its cost is almost entirely latency multiplied by the number of sequential steps. For those, an algorithm with fewer steps wins even if it sends more bytes.
+> **warn:** Misconception: "communication speed is about bandwidth." Many real collectives are small. Take tensor-parallel decoding of one sequence: it all-reduces one hidden vector per layer. 4,096 BF16 values is 8 KB, far below $n_{1/2}$. So its cost is almost entirely latency multiplied by the number of sequential steps. For those small collectives, an algorithm with fewer steps wins even if it sends more bytes.
 
 **Quiz:** With alpha = 5 us and B = 25 GB/s, roughly where does a single message switch from latency-bound to bandwidth-bound?
 A. Around 125 bytes
@@ -168,7 +185,7 @@ B. Around 125 KB
 C. Around 125 MB
 D. There is no crossover; time is always proportional to size
 
-*Answer:* B. Around 125 KB. Set alpha = n/B and solve: n = alpha x B = 5e-6 s x 25e9 B/s = 125,000 bytes. Below that, the fixed startup dominates; above it, the per-byte term does.
+*Answer:* B. Around 125 KB. Set alpha = n/B and solve: n = alpha x B = 5e-6 s x 25e9 B/s = 125,000 bytes. Below that size, the fixed startup dominates. Above it, the per-byte term dominates.
 
 **Quiz:** You upgrade a cluster's links from 25 GB/s to 50 GB/s with the same latency. Which workload sees close to a 2x speedup in its collectives?
 A. A data-parallel job all-reducing a 2 GB gradient every step
@@ -176,16 +193,16 @@ B. Tensor-parallel decoding that all-reduces 8 KB per layer
 C. A barrier that sends zero-byte messages
 D. All three get the same 2x speedup
 
-*Answer:* A. A data-parallel job all-reducing a 2 GB gradient every step. The 2 GB transfer is bandwidth-bound, so halving beta nearly halves its time. An 8 KB message is below n1/2 = 125 KB and is dominated by alpha, and a barrier is pure latency.
+*Answer:* A. A data-parallel job all-reducing a 2 GB gradient every step. The 2 GB transfer is bandwidth-bound, so halving beta nearly halves its time. An 8 KB message is below n1/2 = 125 KB, so alpha dominates its time. A barrier is pure latency.
 
 ## Lesson 4: Ring all-reduce, step by step
 
-The ring fixes the naive scheme's bottleneck by giving every GPU the same job. Arrange the $p$ GPUs in a logical circle: each one sends only to its right-hand neighbour and receives only from its left-hand neighbour. Cut each buffer into $p$ equal chunks.
+The ring fixes the bottleneck of the naive scheme. It gives every GPU the same job. Arrange the $p$ GPUs in a logical circle. Each GPU sends only to its right-hand neighbour and receives only from its left-hand neighbour. Cut each buffer into $p$ equal chunks.
 
 The algorithm is the identity from lesson 2, run on the ring:
 
-1. **Reduce-scatter**, $p-1$ steps. In each step every GPU sends one chunk to the right and adds the chunk arriving from the left into its own copy. After $p-1$ steps each GPU holds one chunk that contains contributions from all $p$ GPUs.
-2. **All-gather**, $p-1$ more steps. Every GPU passes complete chunks to the right, and the receiver copies them over its stale partial sums.
+1. **Reduce-scatter**, $p-1$ steps. In each step, every GPU sends one chunk to the right. It adds the chunk that arrives from the left into its own copy. After $p-1$ steps, each GPU holds one chunk with contributions from all $p$ GPUs.
+2. **All-gather**, $p-1$ more steps. Every GPU passes complete chunks to the right. The receiver copies them over its stale partial sums.
 
 **Animation: Ring all-reduce on 4 GPUs (values from the simulator below)**
 1. Start: rank r holds [1, 2, 3, 4] x 10^r, so each digit of a sum shows who contributed. The target is [1111, 2222, 3333, 4444] on every rank. Each buffer is cut into 4 chunks, one per column.
@@ -196,16 +213,16 @@ The algorithm is the identity from lesson 2, run on the ring:
 6. All-gather step 2: complete chunks keep moving one hop per step. Uncoloured cells like rank 0's 3303 are leftover partials that will be overwritten.
 7. Step 3: after 2(p - 1) = 6 steps, every rank holds [1111, 2222, 3333, 4444]. Each rank sent 6 chunks of 1 element: 1.5 times its buffer, which is 2(p-1)/p.
 
-Now count. In every one of the $2(p-1)$ steps, each GPU sends one chunk of $n/p$ bytes and receives one chunk at the same time, and all links are busy in parallel. So the time is $2(p-1)$ message latencies plus $2(p-1)$ chunk transfers:
+Now count. In every one of the $2(p-1)$ steps, each GPU sends one chunk of $n/p$ bytes. At the same time it receives one chunk, and all links are busy in parallel. So the time is $2(p-1)$ message latencies plus $2(p-1)$ chunk transfers:
 
 $$
 T_{\text{ring}} = 2(p-1)\,\alpha + 2\,\frac{p-1}{p}\,n\beta
 $$
-*Each GPU sends (and receives) 2(p-1)/p times its buffer in total. With the reduction cost included, Thakur et al. add (p-1)/p n gamma.*
+*Each GPU sends (and receives) 2(p-1)/p times its buffer in total. Thakur et al. include the reduction cost and add (p-1)/p n gamma.*
 
-With the lesson 3 numbers ($p = 8$, $n = 100$ MB, $\alpha = 5\,\mu s$, $B = 25$ GB/s): latency $2 \times 7 \times 5 = 70\,\mu s$, bandwidth $2 \times \tfrac{7}{8} \times 4$ ms $= 7.0$ ms, total **7.07 ms**. The naive scheme took 56.07 ms. Nothing got faster; the ring just stopped wasting seven of the eight links.
+With the lesson 3 numbers ($p = 8$, $n = 100$ MB, $\alpha = 5\,\mu s$, $B = 25$ GB/s): latency $2 \times 7 \times 5 = 70\,\mu s$, bandwidth $2 \times \tfrac{7}{8} \times 4$ ms $= 7.0$ ms, total **7.07 ms**. The naive scheme took 56.07 ms. Nothing got faster. The ring stopped wasting seven of the eight links.
 
-The simulator that produced the figure is below. It runs the two phases exactly as described and counts what each rank sends.
+The simulator below produced the figure. It runs the two phases exactly as described and counts what each rank sends.
 
 ```
 import numpy as np
@@ -241,7 +258,7 @@ for p in (2, 4, 8, 16):
     ok = all((o == sum(bufs)).all() for o in out)
     print(f"p={p:2d} correct={ok} sent/n={sent / n:.4f} 2(p-1)/p={2*(p-1)/p:.4f}")
 ```
-*Python 3 with NumPy. Each step builds all messages first, then delivers them, so every rank sends before any rank receives, as on real links.*
+*Python 3 with NumPy. Each step first builds all messages and then delivers them. So every rank sends before any rank receives, as on real links.*
 
 ```
 [1111, 2222, 3333, 4444] on every rank: True
@@ -253,21 +270,23 @@ p=16 correct=True sent/n=1.8750 2(p-1)/p=1.8750
 ```
 *Output of the run.*
 
-NCCL's ring kernel follows the same plan. The *Demystifying NCCL* paper (Hu et al., with NVIDIA's Sylvain Jeaugey among the authors) lists the primitives one loop of Ring AllReduce runs on $p$ GPUs, as $2p-1$ entries:
+NCCL's ring kernel follows the same plan. The *Demystifying NCCL* paper is by Hu et al., with NVIDIA's Sylvain Jeaugey among the authors. The paper lists the primitives that one loop of Ring AllReduce runs on $p$ GPUs, as $2p-1$ entries:
 
 - step 0: `send` (push one chunk to the next GPU);
 - steps 1 to $p-2$: `recvReduceSend` (receive, add, forward);
-- step $p-1$: `recvReduceCopySend` (the final add produces a complete chunk, which is copied to the output and forwarded);
+- step $p-1$: `recvReduceCopySend` (the final add produces a complete chunk; the GPU copies it to the output and forwards it);
 - steps $p$ to $2p-3$: `recvCopySend` (store a finished chunk and forward it);
 - step $2p-2$: `recv`.
 
-That list has $2p-1$ entries because the first send and the last receive are counted separately; there are still $2(p-1)$ transfers per chunk. The same comments appear in NCCL's source, `src/device/all_reduce.h`.
+The list has $2p-1$ entries because it counts the first send and the last receive separately. There are still $2(p-1)$ transfers per chunk. The same comments appear in NCCL's source, `src/device/all_reduce.h`.
 
-> **tip:** PyTorch's docs promise that after `all_reduce` the tensor is bitwise identical on all ranks. The ring explains why: each chunk is summed once, on one GPU, then only copied. But different chunks are summed in different orders (chunk 2 started at rank 2), so the result can differ in the last bits from a single-GPU sum. The course *Deterministic inference: bitwise equivalence and reproducibility* follows that thread.
+> **tip:** PyTorch's docs promise that after `all_reduce` the tensor is bitwise identical on all ranks. The ring explains why. One GPU sums each chunk once, and after that the GPUs only copy the chunk. But the ring sums different chunks in different orders (chunk 2 started at rank 2). So the result can differ in the last bits from a single-GPU sum. The course *Deterministic inference: bitwise equivalence and reproducibility* covers that question.
 
-**Predict:** A ring of 8 GPUs where one link runs at half speed because it crosses a slower connection. Roughly how long does a large all-reduce take compared with an all-fast ring?
+**Predict:** A ring of 8 GPUs has one link that runs at half speed, because the link crosses a slower connection. Roughly how long does a large all-reduce take, compared with an all-fast ring?
 
-*Answer:* **About twice as long.** Every step moves one chunk over every link at once, and the next step cannot start until the slowest transfer has arrived. So the ring runs at the speed of its slowest link, for all $2(p-1)$ steps. This is why ring order matters: NCCL searches the topology for rings that avoid slow hops, and lesson 9 shows how multi-node jobs keep the slow network hops carrying as little as possible.
+*Answer:* **About twice as long.** Every step moves one chunk over every link at once. The next step cannot start until the slowest transfer has arrived. So the ring runs at the speed of its slowest link, for all $2(p-1)$ steps.
+
+That is why ring order matters. NCCL searches the topology for rings that avoid slow hops. Lesson 9 shows how multi-node jobs keep the traffic on slow network hops as small as possible.
 
 **Quiz:** In the reduce-scatter phase on p GPUs, how many bytes does each GPU send per step, for an n-byte buffer?
 A. n, the whole buffer
@@ -275,7 +294,7 @@ B. n/2
 C. n/p, one chunk
 D. n x (p - 1)
 
-*Answer:* C. n/p, one chunk. Each buffer is cut into p chunks and each step moves exactly one chunk per link. Over 2(p-1) steps that adds up to 2(p-1)/p x n bytes sent per GPU.
+*Answer:* C. n/p, one chunk. We cut each buffer into p chunks, and each step moves exactly one chunk per link. Over 2(p-1) steps, each GPU sends 2(p-1)/p x n bytes in total.
 
 **Quiz:** Why does the all-gather phase copy arriving chunks instead of adding them?
 A. Copying is faster on GPUs than adding
@@ -283,24 +302,32 @@ B. NCCL only supports addition in the first phase
 C. The receiving GPU has no local copy of that chunk
 D. Arriving chunks are already complete sums; adding again would count contributions twice
 
-*Answer:* D. Arriving chunks are already complete sums; adding again would count contributions twice. After reduce-scatter each chunk circulating in phase 2 already contains all p contributions. The receiver's own copy is a stale partial sum, so it must be overwritten. Adding would double-count.
+*Answer:* D. Arriving chunks are already complete sums; adding again would count contributions twice. After reduce-scatter, each chunk that circulates in phase 2 already contains all p contributions. The receiver's own copy is a stale partial sum, so the receiver overwrites it. Adding would count contributions twice.
 
 ## Lesson 5: Why the ring is bandwidth-optimal, and where it breaks
 
-Look at the ring's bandwidth term again: $2\frac{p-1}{p} n\beta$. With 2 GPUs it is $1 \times n\beta$; with 8, $1.75\,n\beta$; with 1,000, about $2\,n\beta$. It barely grows. Andrew Gibiansky's 2017 post on Baidu's work, which brought the ring from high-performance computing into deep learning, put it this way: the communication cost "is constant and independent of the number of GPUs". The Horovod library (Sergeev and Del Balso, 2018) then built on ring reduction.
+Look at the ring's bandwidth term again: $2\frac{p-1}{p} n\beta$. With 2 GPUs it is $1 \times n\beta$; with 8, $1.75\,n\beta$; with 1,000, about $2\,n\beta$. So the term barely grows.
+
+Andrew Gibiansky wrote a 2017 post on Baidu's work, which brought the ring from high-performance computing into deep learning. The post put it this way: the communication cost "is constant and independent of the number of GPUs". The Horovod library (Sergeev and Del Balso, 2018) then built on ring reduction.
 
 Can any algorithm send less? Patarasuk and Yuan (2009) proved it cannot.
 
-Their argument, for a reduction that is associative and commutative:
+Their argument applies to a reduction that is associative and commutative:
 
-1. Consider an all-reduce of a single item on $p$ processes. They prove at least $2(p-1)$ partial results must be communicated. Intuitively, $p-1$ messages are needed to fold $p$ contributions into one sum, and $p-1$ more to deliver it to everyone else.
-2. With $X$ independent items and no compression, that becomes $2(p-1)X$ item transfers in total, shared among $p$ processes. So at least one process must send at least $2\frac{p-1}{p}X$ items.
+1. Consider an all-reduce of a single item on $p$ processes. They prove that the processes must communicate at least $2(p-1)$ partial results. Intuitively, $p-1$ messages are necessary to fold $p$ contributions into one sum. Then $p-1$ more messages are necessary to deliver the sum to everyone else.
+2. With $X$ independent items and no compression, the total becomes $2(p-1)X$ item transfers, shared among $p$ processes. So at least one process must send at least $2\frac{p-1}{p}X$ items.
 
-The ring makes every process send exactly that, so in this model it is **bandwidth-optimal**. Patarasuk and Yuan also show a ring can be laid out on any tree-shaped network without two transfers sharing a link, and they note that it is "only optimal in the bandwidth term, but not the latency term".
+The ring makes every process send exactly that amount. So in this model the ring is **bandwidth-optimal**. Patarasuk and Yuan also show that you can lay out a ring on any tree-shaped network so that no two transfers share a link. They note that the ring is "only optimal in the bandwidth term, but not the latency term".
 
-That last point is the catch. The latency term $2(p-1)\alpha$ grows linearly with $p$. NVIDIA's NCCL 2.4 announcement says it plainly: "latency scales linearly with the number of GPUs, preventing scaling above hundreds of GPUs."
+That last point is the weakness of the ring. The latency term $2(p-1)\alpha$ grows linearly with $p$. NVIDIA's NCCL 2.4 announcement states the problem directly: "latency scales linearly with the number of GPUs, preventing scaling above hundreds of GPUs."
 
-From the model with $\alpha = 5\,\mu s$ and $B = 25$ GB/s, for a 100 MB all-reduce: 8 GPUs take 7.07 ms, of which latency is 1%; 512 GPUs take 13.09 ms, 39% latency; 4,096 GPUs take 48.95 ms, 84% latency. For a 64 KB all-reduce, latency is already 94% of the time at 8 GPUs. Use the sliders to find where your own message sizes fall.
+The model with $\alpha = 5\,\mu s$ and $B = 25$ GB/s gives these times for a 100 MB all-reduce:
+
+- 8 GPUs take 7.07 ms, of which latency is 1%.
+- 512 GPUs take 13.09 ms, with 39% latency.
+- 4,096 GPUs take 48.95 ms, with 84% latency.
+
+For a 64 KB all-reduce, latency is already 94% of the time at 8 GPUs. Use the sliders to find where your own message sizes fall.
 
 **Animation: Ring all-reduce time as the GPU count grows**
 1. 100 MB: the bandwidth term (flat at about 8 ms) dominates up to a few hundred GPUs. The latency line, rising linearly, crosses it near p = 800.
@@ -309,9 +336,9 @@ From the model with $\alpha = 5\,\mu s$ and $B = 25$ GB/s, for a 100 MB all-redu
 
 **Predict:** Using the same model (100 MB, 5 us, 25 GB/s), a job grows from 512 to 1,024 GPUs. The 512-GPU ring all-reduce takes 13.09 ms. What does the 1,024-GPU one take?
 
-*Answer:* **18.22 ms.** The bandwidth term barely moves ($2 \times \tfrac{1023}{1024} \times 4$ ms $= 7.99$ ms against 7.98 ms), but the latency term doubles from $2 \times 511 \times 5\,\mu s = 5.11$ ms to $2 \times 1023 \times 5\,\mu s = 10.23$ ms. "Constant bandwidth cost" did not mean constant time. Lessons 6 and 7 attack the latency term.
+*Answer:* **18.22 ms.** The bandwidth term barely moves. It is $2 \times \tfrac{1023}{1024} \times 4$ ms $= 7.99$ ms, against 7.98 ms before. But the latency term doubles, from $2 \times 511 \times 5\,\mu s = 5.11$ ms to $2 \times 1023 \times 5\,\mu s = 10.23$ ms. "Constant bandwidth cost" did not mean constant time. Lessons 6 and 7 reduce the latency term.
 
-> **warn:** "The ring's cost is independent of the number of GPUs" is true only for the bytes each GPU sends. The number of sequential steps, and so the latency paid, grows with every GPU you add. At scale, or for small messages, that term dominates.
+> **warn:** "The ring's cost is independent of the number of GPUs" is true only for the bytes each GPU sends. The number of sequential steps grows with every GPU you add, and so does the latency paid. At scale, or for small messages, the latency term dominates.
 
 **Quiz:** The lower bound says some process must send at least 2(p-1)/p of the data. Which assumption, if broken, would let a system beat it?
 A. That GPUs have more than 1 GB of memory
@@ -323,9 +350,15 @@ D. That only the endpoints combine data: if a switch in the network adds partial
 
 ## Lesson 6: Fewer steps: recursive doubling, halving and trees
 
-The ring takes $2(p-1)$ steps because data only moves one hop per step. If ranks may talk to partners farther away, $\log_2 p$ steps are enough.
+The ring takes $2(p-1)$ steps because data moves only one hop per step. If ranks can talk to partners farther away, $\log_2 p$ steps are enough.
 
-**Recursive doubling**, tiny example: 8 ranks each hold one number, 1 to 8. In step 1, rank $i$ swaps its whole buffer with rank $i \oplus 1$ (XOR: 0 with 1, 2 with 3, ...) and both add. In step 2 the partner is $i \oplus 2$, in step 3 it is $i \oplus 4$. Each step doubles the number of contributions every rank holds, so after $\log_2 8 = 3$ steps everyone has 36.
+**Recursive doubling** works this way. Take a tiny example: 8 ranks each hold one number, 1 to 8.
+
+1. In step 1, rank $i$ swaps its whole buffer with rank $i \oplus 1$ (XOR: 0 with 1, 2 with 3, ...). Both ranks add.
+2. In step 2, the partner is $i \oplus 2$.
+3. In step 3, the partner is $i \oplus 4$.
+
+Each step doubles the number of contributions that every rank holds. After $\log_2 8 = 3$ steps, every rank has 36.
 
 **Animation: Recursive doubling all-reduce on 8 ranks**
 1. Start: rank i holds i + 1. Every rank needs the total, 36.
@@ -333,12 +366,12 @@ The ring takes $2(p-1)$ steps because data only moves one hop per step. If ranks
 3. Step 2, partner = rank XOR 2: rank 0 swaps with rank 2 (3 + 7), rank 4 with rank 6 (11 + 15). Each rank holds 4 contributions.
 4. Step 3, partner = rank XOR 4: 10 + 26 = 36 everywhere after log2(8) = 3 steps. A ring would need 14. But every step moved the whole buffer.
 
-The price: every step sends the **whole** buffer, so the bandwidth term is $n \log_2 p\,\beta$ instead of the ring's $2\frac{p-1}{p}n\beta$. Thakur, Rabenseifner and Gropp list the costs of the main all-reduce algorithms (ignoring the compute term):
+The price is bandwidth. Every step sends the **whole** buffer, so the bandwidth term is $n \log_2 p\,\beta$ instead of the ring's $2\frac{p-1}{p}n\beta$. Thakur, Rabenseifner and Gropp list the costs of the main all-reduce algorithms. Their list ignores the compute term:
 
 - Ring: $2(p-1)\alpha + 2\frac{p-1}{p}n\beta$.
 - Recursive doubling: $\log_2 p\,\alpha + n\log_2 p\,\beta$.
-- **Rabenseifner's algorithm**: a reduce-scatter by *recursive halving* (exchange half the buffer with a partner, keep the other half, halve the partner distance each step) followed by an all-gather by recursive doubling: $2\log_2 p\,\alpha + 2\frac{p-1}{p}n\beta$.
-- Binomial-tree reduce then broadcast: $2\log_2 p\,(\alpha + n\beta)$.
+- **Rabenseifner's algorithm**: a reduce-scatter by *recursive halving*, then an all-gather by recursive doubling: $2\log_2 p\,\alpha + 2\frac{p-1}{p}n\beta$. In recursive halving, a rank exchanges half the buffer with a partner and keeps the other half. The partner distance halves each step.
+- Binomial-tree reduce, then broadcast: $2\log_2 p\,(\alpha + n\beta)$.
 
 ```
 from math import log2
@@ -358,7 +391,7 @@ lp = log2(p)   # where recursive doubling and ring cost the same
 n_eq = (2*(p-1) - lp) * a / ((lp - 2*(p-1)/p) / B)
 print(f"recursive doubling beats ring below {n_eq/1e6:.2f} MB")
 ```
-*Python 3. Same assumed link as before: 5 us per message, 25 GB/s. Formulas from Thakur et al. (2005), with the compute term left out.*
+*Python 3. We use the same assumed link as before: 5 us per message, 25 GB/s. The formulas come from Thakur et al. (2005), without the compute term.*
 
 ```
       bytes     ring  rec-dbl    raben   b-tree  (ms)
@@ -371,11 +404,13 @@ recursive doubling beats ring below 3.72 MB
 ```
 *Output of the run.*
 
-Read the table. For 1 KB and 64 KB, recursive doubling is 14 to 21 times faster than the ring: 6 steps instead of 126. At 100 MB it is almost 3 times slower, because it sends the full buffer 6 times. On paper Rabenseifner's algorithm beats the ring at every size: ring bandwidth with logarithmic latency.
+Read the table. For 1 KB and 64 KB, recursive doubling is 14 to 21 times faster than the ring: 6 steps instead of 126. At 100 MB it is almost 3 times slower, because it sends the full buffer 6 times. On paper, Rabenseifner's algorithm beats the ring at every size: it has ring bandwidth with logarithmic latency.
 
-In practice it does not, for two reasons the sources give. It is built for powers of two, and non-power-of-two counts need extra steps that Thakur et al. estimate roughly double its bandwidth term. And its butterfly pattern makes every rank talk to a distant partner at the same moment, which causes network contention on real clusters (the central point of Patarasuk and Yuan). MPICH's own measurements found the ring faster than recursive doubling for long-message all-gather (the second half of an all-reduce), which Thakur et al. attribute to its nearest-neighbour pattern.
+In practice it does not, and the sources give two reasons. First, the algorithm is built for powers of two. Other process counts need extra steps, and Thakur et al. estimate that these steps roughly double its bandwidth term. Second, its butterfly pattern makes every rank talk to a distant partner at the same moment. On real clusters, this pattern causes network contention (the central point of Patarasuk and Yuan).
 
-> **key:** No single algorithm is best. Few steps win for small messages, few bytes win for large ones, and the network's shape decides whether the model's assumptions hold. Real libraries pick an algorithm per call: MPICH by message size and process count, NCCL with a tuning model over message size, topology and GPU type (lesson 11).
+MPICH's own measurements found the ring faster than recursive doubling for long-message all-gather (the second half of an all-reduce). Thakur et al. attribute this result to the ring's nearest-neighbour pattern.
+
+> **key:** No single algorithm is best. Few steps win for small messages, and few bytes win for large ones. The network's shape decides whether the model's assumptions hold. Real libraries pick an algorithm per call. MPICH picks by message size and process count. NCCL uses a tuning model over message size, topology and GPU type (lesson 11).
 
 **Quiz:** Why does recursive doubling lose to the ring for a 100 MB all-reduce on 64 GPUs?
 A. It needs more sequential steps than the ring
@@ -383,7 +418,7 @@ B. Each of its log2(p) steps sends the full buffer, so each GPU sends 6 x 100 MB
 C. It cannot handle floating-point sums
 D. It only works for 8 or fewer GPUs
 
-*Answer:* B. Each of its log2(p) steps sends the full buffer, so each GPU sends 6 x 100 MB instead of 1.97 x 100 MB. Recursive doubling has fewer steps (6 versus 126), which is why it wins for small messages. But its bandwidth term is n log2 p beta: 600 MB per GPU here, against the ring's 2(p-1)/p x 100 MB = 197 MB.
+*Answer:* B. Each of its log2(p) steps sends the full buffer, so each GPU sends 6 x 100 MB instead of 1.97 x 100 MB. Recursive doubling has fewer steps (6 versus 126), so it wins for small messages. But its bandwidth term is n log2 p beta. Here that term is 600 MB per GPU, against the ring's 2(p-1)/p x 100 MB = 197 MB.
 
 **Quiz:** A job uses 48 GPUs and all-reduces 4 KB messages. Which concern would make you hesitate to use plain recursive doubling?
 A. 48 is not a power of two, so the exchange pattern needs extra steps to fold in the leftover ranks
@@ -391,17 +426,17 @@ B. 4 KB is too large for a latency-optimal algorithm
 C. Recursive doubling cannot run on NVLink
 D. It uses more GPU memory than the ring
 
-*Answer:* A. 48 is not a power of two, so the exchange pattern needs extra steps to fold in the leftover ranks. Recursive doubling and halving pair ranks by XOR, which is exact only for powers of two. Thakur et al. handle other counts with extra preliminary and final steps, which add latency.
+*Answer:* A. 48 is not a power of two, so the exchange pattern needs extra steps to fold in the leftover ranks. Recursive doubling and halving pair ranks by XOR, and XOR pairing is exact only for powers of two. Thakur et al. handle other counts with extra preliminary and final steps. These extra steps add latency.
 
 ## Lesson 7: NCCL's double binary tree: log latency at ring bandwidth
 
-A tree is the natural shape for low latency. Reduce up the tree (each node adds its children's data to its own and passes the result to its parent), then broadcast the total back down. With pipelining, the buffer is cut into many small chunks that flow up the tree one behind another, so the latency is about $\log_2 p$ hops rather than $p$.
+A tree is the natural shape for low latency. First, reduce up the tree: each node adds its children's data to its own and passes the result to its parent. Then broadcast the total back down. With pipelining, the buffer moves as many small chunks that flow up the tree one behind another. So the latency is about $\log_2 p$ hops rather than $p$.
 
-But a single binary tree wastes bandwidth. A leaf sends its data up once and receives once. An interior node receives from two children and sends to its parent, then receives from its parent and sends to two children: it handles about twice as much as a leaf, and leaves leave half their link capacity unused.
+But a single binary tree wastes bandwidth. A leaf sends its data up once and receives once. An interior node receives from two children and sends to its parent. Then it receives from its parent and sends to two children. So an interior node handles about twice as much as a leaf. The leaves leave half their link capacity unused.
 
-NCCL 2.4 (Sylvain Jeaugey, NVIDIA, 2019) fixed this with **two** binary trees, building on Sanders, Speck and Träff's two-tree algorithms. They are complementary: "each rank is at most a node in one tree and a leaf in the other". Each tree carries half of the data. So each rank "will at most receive half of the data twice and send half of the data twice, which is as optimal as rings in terms of data sent/received", while the latency stays logarithmic.
+NCCL 2.4 (Sylvain Jeaugey, NVIDIA, 2019) fixed the bandwidth problem with **two** binary trees. The design builds on the two-tree algorithms of Sanders, Speck and Träff. The two trees are complementary: "each rank is at most a node in one tree and a leaf in the other". Each tree carries half of the data. So each rank "will at most receive half of the data twice and send half of the data twice, which is as optimal as rings in terms of data sent/received", while the latency stays logarithmic.
 
-NVIDIA measured up to 180 times lower latency than flat rings at 24,576 GPUs on the Summit supercomputer, and NCCL "automatically switches back to rings" for large messages when rings give more bandwidth.
+NVIDIA measured up to 180 times lower latency than flat rings at 24,576 GPUs on the Summit supercomputer. For large messages, NCCL "automatically switches back to rings" when rings give more bandwidth.
 
 **Animation: The two trees NCCL builds for 8 nodes**
 1. Tree 0, from NCCL's ncclGetBtree: root 0 has one child, 4. Interior nodes are 0, 2, 4, 6; the odd nodes are leaves. This tree carries half of the buffer.
@@ -409,7 +444,7 @@ NVIDIA measured up to 180 times lower latency than flat rings at 24,576 GPUs on 
 3. Tree 1 is tree 0 mirrored (rank r becomes 7 - r) because 8 is even. Now the odd nodes 7, 3, 1, 5 are interior and the even nodes are leaves.
 4. Tree 1 (drawn) runs at the same time as tree 0, on the other half of the data. No node is interior in both, so every node's links carry roughly equal traffic: ring-like bandwidth with about log2(p) hops of latency.
 
-The construction is a few lines of bit manipulation in NCCL's `src/graph/trees.cc`. For tree 0 with root 0, a rank's parent and children come from its lowest set bit. The second tree reuses the same function: it is the **mirror** of the first ($r \to n-1-r$) when the node count is even, or the first **shifted by one** rank when it is odd. The Python port below reproduces the source and prints the 8-node trees drawn above.
+The construction is a few lines of bit manipulation in NCCL's `src/graph/trees.cc`. In tree 0, with root 0, a rank's parent and children come from its lowest set bit. The second tree reuses the same function. When the node count is even, the second tree is the **mirror** of the first ($r \to n-1-r$). When the count is odd, the second tree is the first tree **shifted by one** rank. The Python port below reproduces the source and prints the 8-node trees drawn above.
 
 ```
 # Python port of ncclGetBtree / ncclGetDtree (NCCL src/graph/trees.cc)
@@ -446,7 +481,7 @@ for r in range(n):
 inner = [{r for r in range(n) if dtree(n, r)[t][1]} for t in (0, 1)]
 print("interior in both trees:", inner[0] & inner[1] or "none")
 ```
-*Python 3 port of ncclGetBtree and ncclGetDtree. Checked against a line-by-line port for every node count from 1 to 199.*
+*Python 3 port of ncclGetBtree and ncclGetDtree. We checked it against a line-by-line port for every node count from 1 to 199.*
 
 ```
 node 0: tree0 up=-1 kids=[4]  tree1 up= 1 kids=[]
@@ -461,13 +496,19 @@ interior in both trees: none
 ```
 *Output of the run.*
 
-Two details from the *Demystifying NCCL* analysis. First, the branching tree is built only **across nodes**; inside a node NCCL links the local GPUs in a simple chain, because NVLink inside the node is fast and a chain needs no extra fan-in. Second, the per-role primitives: a leaf runs `send` then `recv`; a middle GPU runs `recvReduceSend` (up) then `recvCopySend` (down); the root runs `recvReduceCopySend`. Tree AllReduce is a *pipelined* pattern, so consecutive chunks overlap across levels.
+The *Demystifying NCCL* analysis adds two details. First, NCCL builds the branching tree only **across nodes**. Inside a node, NCCL links the local GPUs in a simple chain. The reason: NVLink inside the node is fast, and a chain needs no extra fan-in. Second, each role runs its own primitives:
 
-Trees serve AllReduce. For AllGather and ReduceScatter at scale, NCCL 2.23 added **PAT** (Parallel Aggregated Trees, Jeaugey 2025), a logarithmic algorithm built on the Bruck algorithm, initially for one GPU per node.
+- A leaf runs `send` then `recv`.
+- A middle GPU runs `recvReduceSend` (up) then `recvCopySend` (down).
+- The root runs `recvReduceCopySend`.
+
+Tree AllReduce is a *pipelined* pattern, so consecutive chunks overlap across levels.
+
+Trees serve AllReduce. For AllGather and ReduceScatter at scale, NCCL 2.23 added **PAT** (Parallel Aggregated Trees, Jeaugey 2025). PAT is a logarithmic algorithm built on the Bruck algorithm. At first, PAT was for one GPU per node.
 
 **Predict:** In tree 0 above, node 4 is interior. In tree 1, what is node 4, and why does that matter for its links?
 
-*Answer:* **A leaf** (its parent in tree 1 is node 5). In tree 0, node 4 receives from two children and sends to one parent for its half of the data; in tree 1 it only sends its half up and receives the result down. Every node is interior in one tree and a leaf in the other, so summed over both trees every node carries the same load, which is what keeps every link evenly loaded. With one tree, interior nodes would carry about twice the traffic of leaves and set the pace for everyone.
+*Answer:* **A leaf** (its parent in tree 1 is node 5). In tree 0, node 4 is interior for its half of the data: it receives from two children and sends to one parent. In tree 1, it only sends its half up and receives the result down. Every node is interior in one tree and a leaf in the other. So, summed over both trees, every node carries the same load, and every link stays evenly loaded. With one tree, interior nodes would carry about twice the traffic of leaves, and they would limit the speed of everyone.
 
 **Quiz:** Why does NCCL use two binary trees instead of one?
 A. A single tree loads interior nodes with about twice the traffic of leaves; two complementary trees, each with half the data, balance every rank
@@ -475,33 +516,40 @@ B. One tree cannot reach all ranks when the count is odd
 C. Two trees halve the number of steps compared with one tree
 D. The second tree is a backup in case a node fails
 
-*Answer:* A. A single tree loads interior nodes with about twice the traffic of leaves; two complementary trees, each with half the data, balance every rank. Interior nodes handle data from two children plus a parent. Making every rank interior in at most one tree and giving each tree half the data evens the load, so per-rank traffic matches the ring while latency stays logarithmic.
+*Answer:* A. A single tree loads interior nodes with about twice the traffic of leaves; two complementary trees, each with half the data, balance every rank. Interior nodes handle data from two children plus a parent. NCCL makes every rank interior in at most one tree and gives each tree half the data. That design evens the load, so per-rank traffic matches the ring while latency stays logarithmic.
 
-**Quiz:** For a 2 GB gradient all-reduce on the 8 GPUs of one NVLink server without NVLink SHARP (an A100 server, say), which algorithm would you expect NCCL's tuner to choose, and why?
+**Quiz:** Take a 2 GB gradient all-reduce on the 8 GPUs of one NVLink server without NVLink SHARP (an A100 server, say). Which algorithm would you expect NCCL's tuner to choose, and why?
 A. Tree, because trees always beat rings
 B. Recursive doubling, because 8 is a power of two
 C. Ring, because the message is large and bandwidth-bound and 8 ranks add little latency
 D. No collective at all, since the GPUs share memory
 
-*Answer:* C. Ring, because the message is large and bandwidth-bound and 8 ranks add little latency. Large messages are bandwidth-bound, where the ring's simple neighbour pattern reaches peak bandwidth; its latency term with 8 ranks is tiny next to the transfer time. The NCCL blog and the Demystifying NCCL benchmarks both find rings best for large messages and trees for small ones. On Hopper and later NVSwitch systems NCCL would usually pick NVLink SHARP instead (lesson 10).
+*Answer:* C. Ring, because the message is large and bandwidth-bound and 8 ranks add little latency. Large messages are bandwidth-bound. For such messages, the ring's simple neighbour pattern reaches peak bandwidth. Its latency term with 8 ranks is tiny next to the transfer time. The NCCL blog and the Demystifying NCCL benchmarks both find rings best for large messages and trees for small ones. On Hopper and later NVSwitch systems, NCCL would usually pick NVLink SHARP instead (lesson 10).
 
 ## Lesson 8: The wires: PCIe, NVLink, NVSwitch and the network card
 
-The cost model needs real $\alpha$ and $B$, and those come from the wires. One rule of thumb: inside a server GPUs are connected by links roughly ten times faster than the network that connects servers. That gap shapes every multi-GPU design.
+The cost model needs real $\alpha$ and $B$, and those values come from the wires. Here is a simple guide: inside a server, GPUs connect through links roughly ten times faster than the network between servers. That gap shapes every multi-GPU design.
 
-Inside a server there are two kinds of GPU-to-GPU path. **PCIe** is the general-purpose bus that also connects NICs and SSDs; GPUs can read each other's memory over it (*GPUDirect peer-to-peer*), through PCIe switches or through the CPU. **NVLink** is NVIDIA's dedicated GPU-to-GPU link. The course *RDMA: kernel-bypass networking with verbs* covers PCIe topology and GPUDirect RDMA for the NIC side; this lesson stays with the numbers.
+Inside a server, there are two kinds of GPU-to-GPU path:
 
-From NVIDIA's Hopper architecture post: an H100 has **18 NVLink links**, each giving 25 GB/s in each direction, for **900 GB/s total**. An A100 has 12 links and 600 GB/s total. NVIDIA's NVLink page lists 1,800 GB/s per GPU for Blackwell (fifth-generation NVLink) and 3,000 GB/s over 36 links for Vera Rubin (sixth generation, preliminary). The Hopper post gives a x16 PCIe Gen 5 slot as 128 GB/s total, 64 GB/s each way, so H100 NVLink is 7 times PCIe Gen 5.
+- **PCIe** is the general-purpose bus that also connects NICs (network interface cards) and SSDs. GPUs can read each other's memory over PCIe (*GPUDirect peer-to-peer*), through PCIe switches or through the CPU.
+- **NVLink** is NVIDIA's dedicated GPU-to-GPU link.
 
-Between servers, each GPU typically gets a network card. A DGX H100 has 8 H100 GPUs, 4 NVSwitch chips and 8 ConnectX-7 InfiniBand cards at up to 400 Gb/s each, which is 50 GB/s per direction.
+The course *RDMA: kernel-bypass networking with verbs* covers PCIe topology and GPUDirect RDMA for the NIC side. This lesson stays with the numbers.
 
-> **warn:** "900 GB/s" is the sum of both directions: 18 links x 25 GB/s x 2. A ring sends and receives at the same time, and nccl-tests' bus bandwidth (lesson 15) is meant to be compared with the hardware's bottleneck speed, so for H100 NVLink the number to compare against is about 450 GB/s per direction. Comparing a measured 400 GB/s with 900 makes a healthy system look broken.
+From NVIDIA's Hopper architecture post: an H100 has **18 NVLink links**, each giving 25 GB/s in each direction, for **900 GB/s total**. An A100 has 12 links and 600 GB/s total. NVIDIA's NVLink page lists 1,800 GB/s per GPU for Blackwell (fifth-generation NVLink). It lists 3,000 GB/s over 36 links for Vera Rubin (sixth generation, preliminary). The Hopper post gives a x16 PCIe Gen 5 slot as 128 GB/s total, 64 GB/s each way. So H100 NVLink is 7 times PCIe Gen 5.
+
+Between servers, each GPU typically gets a network card. A DGX H100 has 8 H100 GPUs, 4 NVSwitch chips and 8 ConnectX-7 InfiniBand cards. Each card runs at up to 400 Gb/s, which is 50 GB/s per direction.
+
+> **warn:** "900 GB/s" is the sum of both directions: 18 links x 25 GB/s x 2. A ring sends and receives at the same time. Also, nccl-tests' bus bandwidth (lesson 15) is a number to compare with the hardware's bottleneck speed. So for H100 NVLink, compare against about 450 GB/s per direction. If you compare a measured 400 GB/s with 900, a healthy system looks broken.
 
 **Animation: Bandwidth per GPU, one direction (GB/s)**
 1. Per-direction bandwidth, halved from NVIDIA's bidirectional totals. One H100's NVLink is 9 times its 400 Gb/s network card, so traffic that leaves the server is the expensive part.
 2. The lesson 3 rule applies here too: these are only the bandwidth term. Small collectives on any of these links are still latency-bound.
 
-With 8 GPUs, direct links between every pair would split each GPU's 18 links seven ways. Instead an **NVSwitch** sits in the middle: each GPU connects all its links to the switches, and any GPU can then talk to any other at full NVLink speed. The third-generation NVSwitch has 64 NVLink ports and, importantly for lesson 10, hardware for multicast and in-network reductions. NVIDIA's larger systems extend one NVLink domain beyond one server; the NVLink page lists domains of 8 or 72 GPUs for Blackwell and for Vera Rubin.
+With 8 GPUs, direct links between every pair would split each GPU's 18 links seven ways. Instead, an **NVSwitch** sits in the middle. Each GPU connects all its links to the switches, and then any GPU can talk to any other at full NVLink speed. The third-generation NVSwitch has 64 NVLink ports. Importantly for lesson 10, it also has hardware for multicast and in-network reductions.
+
+NVIDIA's larger systems extend one NVLink domain (a group of GPUs that all connect over NVLink) beyond one server. The NVLink page lists domains of 8 or 72 GPUs for Blackwell and for Vera Rubin.
 
 **Animation: One server and the paths NCCL can choose (simplified)**
 1. Simplified: a DGX H100 has 8 GPUs, 4 NVSwitch chips and 8 NICs; 4 GPUs and 1 NIC are drawn. Each GPU's NVLinks go to the switch fabric, so any pair talks at full speed.
@@ -509,13 +557,13 @@ With 8 GPUs, direct links between every pair would split each GPU's 18 links sev
 3. GPU 0 to another server with GPUDirect RDMA: the NIC under the same PCIe switch reads GPU memory directly. A CPU proxy thread posts the RDMA work but does not copy the data.
 4. Without GPUDirect RDMA (for example, when the platform does not support it), data is staged through a host buffer in CPU memory: one extra trip over PCIe on this side.
 
-NCCL picks a **transport** per pair of GPUs from the topology it detects at startup. The *Demystifying NCCL* paper describes them:
+NCCL picks a **transport** (the type of path for data) per pair of GPUs. It bases the choice on the topology it detects at startup. The *Demystifying NCCL* paper describes the transports:
 
 - **P2P**: direct GPU-to-GPU copies over NVLink or PCIe.
-- **SHM**: through a shared buffer in host memory, used when P2P is unavailable or slow, for example PCIe peer-to-peer across CPU sockets.
-- **NET**: InfiniBand or RoCE verbs, or plain TCP sockets, with GPUDirect RDMA when the NIC and GPU share a PCIe switch.
+- **SHM**: copies through a shared buffer in host memory. NCCL uses SHM when P2P is unavailable or slow, for example PCIe peer-to-peer across CPU sockets.
+- **NET**: InfiniBand or RoCE verbs, or plain TCP sockets. NET uses GPUDirect RDMA when the NIC and GPU share a PCIe switch.
 
-`NCCL_P2P_LEVEL` caps how far apart two GPUs may be for P2P: `LOC` (never), `NVL` (NVLink only), `PIX` (same PCIe switch), `PXB` (through PCIe switches), `PHB` (same NUMA node, through the CPU) or `SYS` (across sockets). Left unset, NCCL chooses.
+`NCCL_P2P_LEVEL` sets how far apart two GPUs can be and still use P2P: `LOC` (never), `NVL` (NVLink only), `PIX` (same PCIe switch), `PXB` (through PCIe switches), `PHB` (same NUMA node, through the CPU) or `SYS` (across sockets). If you leave it unset, NCCL chooses.
 
 **Quiz:** nccl-tests reports an all-reduce bus bandwidth of 400 GB/s on an 8 x H100 NVLink server. What is the right reading?
 A. Poor: less than half of the 900 GB/s NVLink figure
@@ -523,7 +571,7 @@ B. About 89% of the roughly 450 GB/s per-direction NVLink bandwidth, which is he
 C. Impossible: NVLink cannot exceed PCIe Gen 5 speed
 D. It means only 4 of the 8 GPUs participated
 
-*Answer:* B. About 89% of the roughly 450 GB/s per-direction NVLink bandwidth, which is healthy. 900 GB/s counts both directions. Bus bandwidth is meant to be compared with the bottleneck link's speed, about 450 GB/s per direction for H100 NVLink. 400 / 450 is 89%.
+*Answer:* B. About 89% of the roughly 450 GB/s per-direction NVLink bandwidth, which is healthy. 900 GB/s counts both directions. Bus bandwidth is a number to compare with the bottleneck link's speed. For H100 NVLink, that speed is about 450 GB/s per direction. 400 / 450 is 89%.
 
 **Quiz:** A team spreads an 8-way tensor-parallel group across two DGX H100 servers, 4 GPUs in each. What is the main cost?
 A. NVSwitch cannot route between 4-GPU groups
@@ -531,21 +579,21 @@ B. NCCL refuses communicators that span servers
 C. Tensor parallelism needs exactly 8 GPUs in one server or it computes wrong results
 D. Half of the per-layer all-reduce traffic must cross 50 GB/s network cards instead of 450 GB/s NVLink, and the ring runs at its slowest hop
 
-*Answer:* D. Half of the per-layer all-reduce traffic must cross 50 GB/s network cards instead of 450 GB/s NVLink, and the ring runs at its slowest hop. Results stay correct, but each all-reduce step is paced by its slowest link. The ring's network hops are 9 times slower than NVLink, which is why tensor parallelism is usually kept inside one NVLink domain.
+*Answer:* D. Half of the per-layer all-reduce traffic must cross 50 GB/s network cards instead of 450 GB/s NVLink, and the ring runs at its slowest hop. Results stay correct, but the slowest link paces each all-reduce step. The ring's network hops are 9 times slower than NVLink. That is why teams usually keep tensor parallelism inside one NVLink domain.
 
 ## Lesson 9: Across servers: hierarchical all-reduce and network rails
 
-Now 4 servers with 8 GPUs each, 32 GPUs in all, all-reduce a 100 MB gradient. Inside a server: NVLink, assumed 450 GB/s and 2 us per step. Between servers: one 400 Gb/s NIC per GPU, 50 GB/s and an assumed 5 us per step.
+Now take 4 servers with 8 GPUs each, 32 GPUs in all. They all-reduce a 100 MB gradient. Inside a server, GPUs use NVLink, at an assumed 450 GB/s and 2 us per step. Between servers, each GPU has one 400 Gb/s NIC: 50 GB/s and an assumed 5 us per step.
 
-A **flat ring** through all 32 GPUs, ordered server by server, has 28 fast NVLink hops and 4 slow network hops. Every step waits for the slowest hop, so the whole ring runs at network speed. And only 8 of the 32 NICs carry anything (on each server, one sends and one receives); the other 24 sit idle.
+A **flat ring** goes through all 32 GPUs, ordered server by server. It has 28 fast NVLink hops and 4 slow network hops. Every step waits for the slowest hop, so the whole ring runs at network speed. Also, only 8 of the 32 NICs carry anything (on each server, one sends and one receives). The other 24 sit idle.
 
-The **hierarchical** (two-dimensional) version uses the lesson 2 identity in layers. NVIDIA's NCCL 2.4 post describes it:
+The **hierarchical** (two-dimensional) version applies the lesson 2 identity in layers. NVIDIA's NCCL 2.4 post describes it:
 
 1. **Reduce-scatter inside each server** over NVLink. Each GPU now owns a fully reduced 1/8 of the server's gradient (12.5 MB).
-2. **All-reduce across servers**, separately for each slice: GPU $i$ of every server all-reduces its 12.5 MB slice with GPU $i$ of the other servers. Eight of these run at once, each over its own NIC.
+2. **All-reduce across servers**, separately for each slice. GPU $i$ of every server all-reduces its 12.5 MB slice with GPU $i$ of the other servers. Eight of these all-reduces run at once, each over its own NIC.
 3. **All-gather inside each server** over NVLink, so every GPU gets the full result.
 
-The set of NICs with the same local index on every server, wired to the same network switches, is called a **rail**. Step 2 keeps each slice on its own rail.
+A **rail** is the set of NICs with the same local index on every server, wired to the same network switches. Step 2 keeps each slice on its own rail.
 
 ```
 # 4 nodes x 8 GPUs. Assumed: NVLink 450 GB/s and 2 us per step inside a node;
@@ -566,7 +614,7 @@ ag = rs                                      # 3. all-gather inside each node
 print(f"hierarchical: RS {rs*1e3:.3f} + AR {ar*1e3:.3f} + AG {ag*1e3:.3f} = {(rs+ar+ag)*1e3:.3f} ms")
 print(f"network bytes per GPU = {2*(nodes-1)/nodes*n/g/1e6:.2f} MB, all 8 NICs busy")
 ```
-*Python 3, ring formulas from lesson 4 applied to each phase. The link numbers are assumptions stated in the comments, not measurements.*
+*Python 3. The ring formulas from lesson 4 apply to each phase. The comments state the link numbers, which are assumptions, not measurements.*
 
 ```
 flat ring over 32 GPUs: 4.185 ms, network bytes per crossing GPU = 193.8 MB
@@ -580,13 +628,15 @@ network bytes per GPU = 18.75 MB, all 8 NICs busy
 2. Hierarchical: reduce-scatter on NVLink (0.21 ms), then an all-reduce of only 12.5 MB per GPU across servers on all 8 rails at once (0.41 ms), then all-gather on NVLink (0.21 ms).
 3. Side by side: 0.82 ms against 4.19 ms in this model. The network now carries 18.75 MB per GPU spread over all NICs, instead of 194 MB through each of a few.
 
-> **warn:** Simplified: NCCL does not run one flat ring. It splits each collective over several **channels**, each with its own ring or tree, and different channels can leave the server through different NICs (lesson 11). That recovers much of the gain shown here, so treat the model's 5x gap as an upper bound. The three-phase picture explains *why* it works: keep the large volumes on NVLink, and spread a small, equal share over every NIC.
+> **warn:** Our model simplifies one thing: NCCL does not run one flat ring. NCCL splits each collective over several **channels**, each with its own ring or tree. Different channels can leave the server through different NICs (lesson 11). Channels recover much of the gain shown here, so treat the model's 5x gap as an upper bound.
+> 
+> The three-phase picture explains *why* the hierarchical version works. Keep the large volumes on NVLink, and spread a small, equal share over every NIC.
 
-A few NCCL settings exist because of rails:
+Some NCCL settings exist because of rails:
 
-- `NCCL_CROSS_NIC` decides whether one ring or tree may use different NICs on different servers. Its default, 2, tries to keep the same NIC but allows others; 0 always uses the same NIC "to avoid crossing network rails".
-- **PXN** (since NCCL 2.12) lets a GPU send through a NIC that is not its own by first moving data over NVLink to a GPU near that NIC. `NCCL_PXN_DISABLE=1` turns it off.
-- For trees, the double binary tree of lesson 7 spans servers, while each server's GPUs form a chain over NVLink.
+- `NCCL_CROSS_NIC` decides whether one ring or tree can use different NICs on different servers. The default, 2, tries to keep the same NIC but allows others. The value 0 always uses the same NIC "to avoid crossing network rails".
+- **PXN** (since NCCL 2.12) lets a GPU send through a NIC that is not its own. The GPU first moves the data over NVLink to a GPU near that NIC. `NCCL_PXN_DISABLE=1` turns PXN off.
+- For trees, the double binary tree of lesson 7 spans servers. Inside each server, the GPUs form a chain over NVLink.
 
 **Quiz:** In the hierarchical scheme above, how much data does each GPU send over the network for the 100 MB all-reduce?
 A. 100 MB
@@ -594,7 +644,7 @@ B. 175 MB
 C. 18.75 MB
 D. 12.5 MB
 
-*Answer:* C. 18.75 MB. Step 2 all-reduces a 12.5 MB slice among 4 servers with a ring, so each GPU sends 2 x 3/4 x 12.5 MB = 18.75 MB. The full 100 MB never crosses the network from any one GPU.
+*Answer:* C. 18.75 MB. Step 2 all-reduces a 12.5 MB slice among 4 servers with a ring. So each GPU sends 2 x 3/4 x 12.5 MB = 18.75 MB. The full 100 MB never crosses the network from any one GPU.
 
 **Quiz:** Why does the cross-server phase operate on only 1/8 of the data?
 A. Because the reduce-scatter inside the server already summed the 8 local gradients and left each GPU owning a distinct 1/8 of the result
@@ -602,79 +652,107 @@ B. Because NCCL compresses gradients 8 to 1 before sending them
 C. Because only 1 GPU per server takes part in the cross-server phase
 D. Because the network can only carry 1/8 of NVLink's bandwidth
 
-*Answer:* A. Because the reduce-scatter inside the server already summed the 8 local gradients and left each GPU owning a distinct 1/8 of the result. After the intra-server reduce-scatter, the server's 8 GPUs jointly hold one fully reduced copy, split into 8 disjoint slices. Each slice only needs combining with the same slice on other servers, and all 8 slices travel in parallel over 8 NICs.
+*Answer:* A. Because the reduce-scatter inside the server already summed the 8 local gradients and left each GPU owning a distinct 1/8 of the result. After the reduce-scatter inside the server, the server's 8 GPUs together hold one fully reduced copy. The copy consists of 8 disjoint slices. Each slice only needs combining with the same slice on other servers. All 8 slices travel in parallel over 8 NICs.
 
 ## Lesson 10: Letting the switch add: NVLink SHARP and in-network reduction
 
-Lesson 5's lower bound has an assumption in it: the processes that hold the data do all the adding. Drop it. If the switch between the GPUs could add, each GPU would send its buffer into the switch once, the switch would sum the contributions as they pass through, and each GPU would receive the result once. That is about $n$ bytes each way, instead of $2\frac{p-1}{p}n$.
+Lesson 5's lower bound contains an assumption: the processes that hold the data do all the adding. Now drop that assumption. Suppose the switch between the GPUs could add:
 
-The third-generation NVSwitch does this. NVIDIA's Hopper post says it "provides hardware acceleration of collective operations with multicast and NVIDIA SHARP in-network reductions" (SHARP: Scalable Hierarchical Aggregation and Reduction Protocol), with "up to 2x throughput gain" for small collectives over NCCL on the previous-generation A100, and a much lighter load on the GPUs' SMs.
+1. Each GPU sends its buffer into the switch once.
+2. The switch sums the contributions as they pass through.
+3. Each GPU receives the result once.
+
+That is about $n$ bytes each way, instead of $2\frac{p-1}{p}n$.
+
+The third-generation NVSwitch does this in-switch reduction. NVIDIA's Hopper post says it "provides hardware acceleration of collective operations with multicast and NVIDIA SHARP in-network reductions". SHARP stands for Scalable Hierarchical Aggregation and Reduction Protocol. The post reports "up to 2x throughput gain" for small collectives over NCCL on the previous-generation A100. It also reports a much lighter load on the GPUs' SMs (streaming multiprocessors, the GPU's compute units).
 
 **Animation: All-reduce with the switch doing the sum (idealized)**
 1. Each GPU pushes its buffer into the switch once. With values 1, 10, 100 and 1000 for one element, nothing is added on any GPU.
 2. The switch's reduction engine adds the four contributions as they arrive.
 3. Multicast: the switch writes the one result to all four GPUs. Each GPU sent n and received n: about 1 x n each way, against 1.5 x n for a 4-GPU ring.
 
-How does a kernel reach the switch's adder? Through **multimem** addresses: one virtual address that maps to the same buffer on several GPUs. The PTX instruction set has three operations on them:
+How does a kernel reach the switch's adder? It uses **multimem** addresses. A multimem address is one virtual address that maps to the same buffer on several GPUs. The PTX instruction set has three operations on these addresses:
 
-- `multimem.ld_reduce` loads from all the memory locations the address points to and returns their reduction (for example the sum);
-- `multimem.st` stores one value to all of those locations;
+- `multimem.ld_reduce` loads from all the memory locations the address points to and returns their reduction (for example the sum).
+- `multimem.st` stores one value to all of those locations.
 - `multimem.red` performs a reduction into all of them.
 
-In NCCL's implementation each GPU pulls the reduced value for its own slice with `multimem.ld_reduce`, then multicasts it with `multimem.st`; the bytes per GPU are the same as in the figure. NCCL wraps this as the **NVLS** algorithm (NVLink SHARP, since NCCL 2.17) and **NVLSTree** (2.18), which combines it with trees across servers. Its docs say both "enable NVLink SHARP offload". On the InfiniBand side, the **CollNet** algorithms offload reductions to SHARP-capable network switches through a plugin (`NCCL_COLLNET_ENABLE=1`).
+In NCCL's implementation, each GPU pulls the reduced value for its own slice with `multimem.ld_reduce`. Then it multicasts the value with `multimem.st`. The bytes per GPU are the same as in the figure.
+
+NCCL wraps this method as the **NVLS** algorithm (NVLink SHARP, since NCCL 2.17) and **NVLSTree** (2.18). NVLSTree combines NVLS with trees across servers. NCCL's docs say both "enable NVLink SHARP offload". On the InfiniBand side, the **CollNet** algorithms offload reductions to SHARP-capable network switches through a plugin (`NCCL_COLLNET_ENABLE=1`).
 
 **Animation: Bytes each GPU sends per all-reduce, as a multiple of n**
 1. Ring traffic per GPU is 2(p-1)/p x n: 1.0, 1.5, 1.75 and 1.97. It approaches 2 as p grows.
 2. Idealized in-switch reduction: each GPU sends its n bytes once, whatever p is. The ratio approaches 2 for large p. (NVIDIA's 'up to 2x' is versus NCCL on A100, a different GPU.) Simplified: real kernels move a little more and pay switch latency.
 
-The second benefit is SMs. NCCL's ring kernels run on the GPU's own streaming multiprocessors, one CUDA block per channel (lesson 11), and those SMs are taken from compute while communication overlaps it. NVIDIA's NCCL 2.27 post: "Traditional ring-based implementations can consume 16 or more SMs", while "with NVLink and IB SHARP, this demand is reduced to 6 SMs or fewer". That release brought SHARP to AllGather and ReduceScatter as well, end to end when NVLink SHARP and InfiniBand SHARP are combined.
+The second benefit is SMs. NCCL's ring kernels run on the GPU's own streaming multiprocessors, one CUDA block per channel (lesson 11). While communication overlaps compute, those SMs are not available for compute. NVIDIA's NCCL 2.27 post says: "Traditional ring-based implementations can consume 16 or more SMs", while "with NVLink and IB SHARP, this demand is reduced to 6 SMs or fewer".
 
-NCCL's docs say `NCCL_NVLS_ENABLE` defaults to using NVLink SHARP on third-generation NVSwitch systems (Hopper and later) where it is supported; set it to 0 to compare runs without it. NCCL 2.27 also added low-latency kernels for *symmetric memory*: buffers registered collectively with `ncclCommWindowRegister` so they have identical virtual addresses on every GPU, which NVIDIA reports cut small-message latency by up to 9 times inside one NVLink domain.
+That release also brought SHARP to AllGather and ReduceScatter. With NVLink SHARP and InfiniBand SHARP together, the support is end to end.
 
-> **key:** "Bandwidth-optimal" is only optimal under its assumptions. When the network itself reduces, each GPU's traffic drops from about $2n$ to about $n$, and the GPU stops spending SMs on additions and copies. Hardware changes the best algorithm, which is why NCCL re-tunes for every system it runs on.
+NCCL's docs say that `NCCL_NVLS_ENABLE` defaults to using NVLink SHARP on third-generation NVSwitch systems (Hopper and later) where the system supports it. Set it to 0 to compare runs without it. NCCL 2.27 also added low-latency kernels for *symmetric memory*. Symmetric memory is buffers registered collectively with `ncclCommWindowRegister`, so they have identical virtual addresses on every GPU. NVIDIA reports that these kernels cut small-message latency by up to 9 times inside one NVLink domain.
+
+> **key:** "Bandwidth-optimal" is only optimal under its assumptions. When the network itself reduces, each GPU's traffic drops from about $2n$ to about $n$. The GPU also stops spending SMs on additions and copies. Hardware changes the best algorithm. That is why NCCL re-tunes for every system it runs on.
 
 **Predict:** On an 8-GPU NVSwitch server, a large all-reduce is bandwidth-bound. In the idealized model, how much faster can in-switch reduction be than the ring?
 
-*Answer:* **About 1.75 times.** The ring makes each GPU send $2 \times 7/8 = 1.75\,n$; in-switch reduction needs about $1\,n$. At 72 GPUs the ratio would be about 1.97. Real gains depend on message size, switch latency and the kernel's exact access pattern, and NVIDIA's "up to 2x" was measured against NCCL on A100, not against a ring on the same switch; the bigger practical win for many jobs is freeing SMs for compute.
+*Answer:* **About 1.75 times.** The ring makes each GPU send $2 \times 7/8 = 1.75\,n$, but in-switch reduction needs about $1\,n$. At 72 GPUs the ratio would be about 1.97. Real gains depend on message size, switch latency and the kernel's exact access pattern. Also, NVIDIA measured its "up to 2x" against NCCL on A100, not against a ring on the same switch. For many jobs, the bigger practical win is the SMs that it frees for compute.
 
-**Quiz:** Why can in-switch reduction beat the ring, which Patarasuk and Yuan proved bandwidth-optimal?
+**Quiz:** Patarasuk and Yuan proved that the ring is bandwidth-optimal. Why can in-switch reduction beat the ring?
 A. It compresses gradients to FP8 before sending
 B. The proof assumes the endpoints do the reducing; when the switch adds, each GPU only sends its data once and receives the result once
 C. The ring proof only covers CPUs, not GPUs
 D. It skips GPUs whose gradients are zero
 
-*Answer:* B. The proof assumes the endpoints do the reducing; when the switch adds, each GPU only sends its data once and receives the result once. The lower bound counts partial results exchanged among the reducing processes. An adder inside the switch is outside that model, so the per-GPU traffic can drop from 2(p-1)/p x n toward n.
+*Answer:* B. The proof assumes the endpoints do the reducing; when the switch adds, each GPU only sends its data once and receives the result once. The lower bound counts partial results exchanged among the reducing processes. An adder inside the switch is outside that model. So the per-GPU traffic can drop from 2(p-1)/p x n toward n.
 
 ## Lesson 11: Inside NCCL: communicators, channels and protocols
 
-Everything in NCCL happens inside a **communicator**: an object that names a fixed set of GPUs, gives each one a rank from 0 to $p-1$, and holds the rings, trees and connections built for them. Each participating GPU has its own communicator object and passes it to every call.
+Everything in NCCL happens inside a **communicator**. A communicator is an object that names a fixed set of GPUs and gives each one a rank from 0 to $p-1$. It also holds the rings, trees and connections that NCCL builds for those GPUs. Each participating GPU has its own communicator object and passes it to every call.
 
-Creating one is a small distributed handshake. One rank calls `ncclGetUniqueId`, which returns an ID that "has to be broadcast to all participating threads and processes" by any CPU-side mechanism: passing a pointer between threads, MPI, or a launcher's key-value store. Then every rank calls `ncclCommInitRank(&comm, nranks, id, rank)`. Inside one process, `ncclCommInitAll` creates all the communicators at once, but it "does not permit inter-node communication".
+Creating a communicator is a small distributed handshake:
+
+1. One rank calls `ncclGetUniqueId`. The call returns an ID that "has to be broadcast to all participating threads and processes".
+2. Any CPU-side mechanism can carry the ID: a pointer passed between threads, MPI, or a launcher's key-value store.
+3. Every rank calls `ncclCommInitRank(&comm, nranks, id, rank)`.
+
+Inside one process, `ncclCommInitAll` creates all the communicators at once. But `ncclCommInitAll` "does not permit inter-node communication".
 
 **Animation: Bootstrapping a 3-rank communicator**
 1. Rank 0 creates the unique ID and publishes it through a CPU-side channel; here, a launcher's key-value store.
 2. The other ranks fetch the same ID. NCCL itself does not care how it travels, only that every rank gets identical bytes.
 3. All three call ncclCommInitRank with the ID and their rank. NCCL exchanges addresses, detects the topology, and builds rings and trees that it reuses for every later call.
 
-Rules worth knowing from the docs. One CUDA device may not appear as two ranks of the same communicator ("not supported and may lead to hangs"; NCCL 2.30 added an experimental opt-in, `NCCL_MULTI_RANK_GPU_ENABLE`). `ncclCommSplit` carves sub-communicators out of an existing one, which is how frameworks build separate groups for tensor and data parallelism. When something fails, `ncclCommAbort` cancels outstanding work so the communicator can be destroyed and re-created; `ncclCommDestroy` is for clean shutdown.
+The docs give some rules that are worth knowing:
 
-Then each collective call is split into **channels**. The *Demystifying NCCL* paper explains why: one SM cannot saturate NVLink or InfiniBand on its own, so NCCL partitions the buffer across channels, and each channel runs as a separate CUDA block on its own SM, with its own ring or tree and possibly its own NIC. Inside a channel, data moves through a buffer split into slots (usually 8), so receiving, reducing and sending different chunks overlap.
+- One CUDA device may not appear as two ranks of the same communicator ("not supported and may lead to hangs"). NCCL 2.30 added an experimental opt-in, `NCCL_MULTI_RANK_GPU_ENABLE`.
+- `ncclCommSplit` makes sub-communicators from an existing communicator. Frameworks use it to build separate groups for tensor parallelism and data parallelism.
+- When something fails, `ncclCommAbort` cancels outstanding work. Then you can destroy the communicator and create it again. `ncclCommDestroy` is for clean shutdown.
 
-Each transfer also uses one of three **protocols**, which trade latency for bandwidth by how the receiver learns that data has arrived:
+NCCL then splits each collective call into **channels**. The *Demystifying NCCL* paper explains why. One SM cannot saturate NVLink or InfiniBand on its own, so NCCL divides the buffer across channels. Each channel runs as a separate CUDA block on its own SM, with its own ring or tree and possibly its own NIC.
 
-- **Simple**: large chunks, with memory fences to make data visible before a flag is set. Near peak bandwidth, but each handoff is slow.
-- **LL** (low latency): every 8-byte store carries 4 bytes of data and a 4-byte flag, written together, so the receiver polls the flag and needs no fence. Fast handoffs, but at most half the bytes are data.
-- **LL128**: the same idea in 128-byte units: 120 bytes of data plus an 8-byte flag. It relies on 128-byte writes that are never split or reordered, so NCCL enables it only where the hardware guarantees that.
+Inside a channel, data moves through a buffer split into slots (usually 8). So receiving, reducing and sending different chunks overlap.
+
+Each transfer also uses one of three **protocols**. A protocol sets how the receiver learns that data has arrived. The three protocols trade latency for bandwidth in different ways:
+
+- **Simple**: large chunks, with memory fences that make data visible before NCCL sets a flag. Bandwidth is near peak, but each handoff is slow.
+- **LL** (low latency): every 8-byte store carries 4 bytes of data and a 4-byte flag, written together. The receiver polls the flag and needs no fence. Handoffs are fast, but at most half the bytes are data.
+- **LL128**: the same idea in 128-byte units, with 120 bytes of data plus an 8-byte flag. LL128 relies on 128-byte writes that are never split or reordered. So NCCL enables LL128 only where the hardware guarantees that property.
 
 **Animation: NCCL's three protocols**
 1. Approximate latency per hop in microseconds, from the table in Demystifying NCCL: about 6 for Simple, 1 for LL, 2 for LL128.
 2. Share of each transfer unit that is payload, in percent: Simple about 100, LL 4 of 8 bytes = 50, LL128 120 of 128 = 93.75. The paper (citing Jeaugey's 2019 Summit talk) reports LL at 25 to 50% of peak and LL128 near 95%.
 
-For every call NCCL picks an (algorithm, protocol) pair and a channel count with a tuning model of message size, topology and GPU architecture. The *Demystifying NCCL* benchmarks on 16 GH200 nodes show the pattern: across nodes, LL and LL128 were best below about 64 KiB and Simple won for very large messages; inside a node LL128 stayed strong at all sizes over NVLink; and rings won large messages while trees won small ones. The paper's advice for most cases is to rely on NCCL's autotuning.
+For every call, NCCL picks an (algorithm, protocol) pair and a channel count. A tuning model makes the choice from the message size, the topology and the GPU architecture. The *Demystifying NCCL* benchmarks on 16 GH200 nodes show the pattern:
 
-`NCCL_BUFFSIZE` sets the per-channel buffer for Simple (default 4 MiB). Older knobs such as `NCCL_NTHREADS` are discouraged; the paper notes recent versions typically ignore them.
+- Across nodes, LL and LL128 were best below about 64 KiB, and Simple won for very large messages.
+- Inside a node, LL128 stayed strong at all sizes over NVLink.
+- Rings won large messages, and trees won small ones.
 
-> **warn:** `NCCL_ALGO` and `NCCL_PROTO` restrict NCCL's choices; they do not make it faster. The docs discourage setting `NCCL_PROTO` except to disable a protocol when a bug is suspected, and warn that "enabling LL128 on platforms that don't support it can lead to data corruption". Use them to debug or to test a hypothesis, then remove them.
+For most cases, the paper advises you to rely on NCCL's autotuning.
+
+`NCCL_BUFFSIZE` sets the per-channel buffer for Simple (default 4 MiB). Older knobs such as `NCCL_NTHREADS` are discouraged. The paper notes that recent versions typically ignore them.
+
+> **warn:** `NCCL_ALGO` and `NCCL_PROTO` restrict NCCL's choices. They do not make NCCL faster. The docs discourage setting `NCCL_PROTO`, except to disable a protocol when you suspect a bug. The docs also warn that "enabling LL128 on platforms that don't support it can lead to data corruption". Use these variables to debug or to test a hypothesis, then remove them.
 
 **Quiz:** Why can the LL protocol never exceed about half of a link's bandwidth?
 A. It only uses half of the GPU's SMs
@@ -682,7 +760,7 @@ B. Each 8-byte store carries 4 bytes of data and a 4-byte flag, so half of every
 C. It sends every message twice for reliability
 D. It is limited to PCIe links
 
-*Answer:* B. Each 8-byte store carries 4 bytes of data and a 4-byte flag, so half of every transfer is flag. LL pairs each 4-byte data word with a 4-byte flag in one 8-byte write so the receiver can poll without a fence. That halves the payload rate; LL128 recovers most of it by using one 8-byte flag per 128 bytes.
+*Answer:* B. Each 8-byte store carries 4 bytes of data and a 4-byte flag, so half of every transfer is flag. LL pairs each 4-byte data word with a 4-byte flag in one 8-byte write. The receiver can then poll without a fence. The flags halve the payload rate. LL128 recovers most of the rate with one 8-byte flag per 128 bytes.
 
 **Quiz:** What does one NCCL channel map to on the GPU?
 A. One CUDA block running on its own SM, handling a slice of the buffer with its own ring or tree
@@ -690,7 +768,7 @@ B. One CUDA stream
 C. One NVLink link
 D. One process
 
-*Answer:* A. One CUDA block running on its own SM, handling a slice of the buffer with its own ring or tree. Per the Demystifying NCCL analysis, the kernel grid has one block per active channel, and each block processes a contiguous part of the buffer. More channels means more SMs moving data in parallel, and more SMs taken from compute.
+*Answer:* A. One CUDA block running on its own SM, handling a slice of the buffer with its own ring or tree. The Demystifying NCCL analysis says that the kernel grid has one block per active channel. Each block processes a contiguous part of the buffer. More channels means more SMs that move data in parallel. But more channels also take more SMs away from compute.
 
 ## Lesson 12: Calling collectives: streams, groups and torch.distributed
 
@@ -698,12 +776,14 @@ An NCCL collective looks like this:
 
 `ncclAllReduce(sendbuff, recvbuff, count, datatype, op, comm, stream)`
 
-The last argument is a CUDA stream, and it is the key to the whole API. The docs: "The NCCL call returns when the operation has been effectively enqueued to the given stream", and the collective "is then executed asynchronously on the CUDA device". So a returned call means *queued*, not *done*. Synchronize as with any GPU work, with `cudaStreamSynchronize` or CUDA events. The overview adds that each collective runs as a single kernel that does both the communication and the reduction arithmetic.
+The last argument is a CUDA stream, and the stream is the key to the whole API. The docs say: "The NCCL call returns when the operation has been effectively enqueued to the given stream". The collective "is then executed asynchronously on the CUDA device". So a returned call means *queued*, not *done*.
+
+Synchronize as with any GPU work, with `cudaStreamSynchronize` or CUDA events. The overview adds that each collective runs as a single kernel. That kernel does both the communication and the reduction arithmetic.
 
 **Group calls.** `ncclGroupStart()` and `ncclGroupEnd()` bracket several NCCL calls that should start as one. The docs give three uses:
 
-1. One thread driving several GPUs must group its per-GPU calls; otherwise the first call can block waiting for ranks whose calls the same thread has not issued yet.
-2. Aggregation: several collectives in one group become "a single NCCL launch", cutting launch overhead.
+1. One thread that drives several GPUs must group its per-GPU calls. Without a group, the first call can block. That call waits for ranks whose calls the same thread has not issued yet.
+2. Aggregation: several collectives in one group become "a single NCCL launch". The single launch cuts launch overhead.
 3. Point-to-point: sends and receives that must progress together have to be in one group.
 
 **Animation: Two ranks exchange buffers: why send/recv need a group**
@@ -720,11 +800,11 @@ for (int r = 0; r < nranks; r++) {
 }
 ncclGroupEnd();
 ```
-*Every rank posts a send to and a receive from every rank inside one group. Calls to the same peer within a group run in order; calls to different peers progress concurrently.*
+*Every rank posts a send to every rank and a receive from every rank, inside one group. Calls to the same peer within a group run in order. Calls to different peers progress concurrently.*
 
-**From PyTorch.** `torch.distributed` wraps NCCL as the `nccl` backend, which its docs recommend for distributed training on CUDA GPUs ("the only backend that currently supports InfiniBand and GPUDirect"). `dist.all_reduce(tensor, op=ReduceOp.SUM)` works in place: the tensor is the input and the output.
+**From PyTorch.** `torch.distributed` wraps NCCL as the `nccl` backend. Its docs recommend this backend for distributed training on CUDA GPUs ("the only backend that currently supports InfiniBand and GPUDirect"). `dist.all_reduce(tensor, op=ReduceOp.SUM)` works in place: the tensor is both the input and the output.
 
-The sync rules mirror NCCL's. In the default mode, "In the case of CUDA operations, it is not guaranteed that the CUDA operation is completed" when the function returns; work on the same stream will see the result. With `async_op=True` you get a work handle, and for NCCL, "calling wait() is the same as calling synchronize(): letting the current stream block on the completion of the NCCL work". The CPU does not wait, only the stream.
+The sync rules mirror the NCCL rules. In the default mode, "In the case of CUDA operations, it is not guaranteed that the CUDA operation is completed" when the function returns. Work on the same stream will see the result. With `async_op=True`, you get a work handle. For NCCL, "calling wait() is the same as calling synchronize(): letting the current stream block on the completion of the NCCL work". The CPU does not wait, only the stream.
 
 **Animation: An async all-reduce as seen by rank 2 of 4 (not run here)**
 1. torchrun starts 4 processes and sets RANK, WORLD_SIZE, LOCAL_RANK and the store address. init_process_group reads them and creates the NCCL process group.
@@ -734,37 +814,39 @@ The sync rules mirror NCCL's. In the default mode, "In the case of CUDA operatio
 5. work.wait() makes the current stream wait for the collective. The sum is 1 + 2 + 3 + 4 = 10 on every rank.
 6. Dividing by the world size gives the average, 2.5. tolist() copies to the CPU, which waits for the stream, so the printed values are final.
 
-> **tip:** Calling `torch.cuda.set_device` before the first collective matters: the PyTorch docs warn that batched point-to-point calls with the NCCL backend can hang without it. Passing `device_id` to `init_process_group` also makes the communicator form immediately (rather than lazily on the first collective) and lets sub-groups use `ncclCommSplit`.
+> **tip:** Call `torch.cuda.set_device` before the first collective. The PyTorch docs warn that batched point-to-point calls with the NCCL backend can hang without that call. You can also pass `device_id` to `init_process_group`. Then the communicator forms immediately, not lazily on the first collective. The `device_id` argument also lets sub-groups use `ncclCommSplit`.
 
-**Quiz:** You time an all-reduce with time.time() right before and after dist.all_reduce(t) on CUDA tensors and get 0.05 ms for 1 GB. What happened?
+**Quiz:** You time an all-reduce with time.time() right before and after dist.all_reduce(t) on CUDA tensors. You get 0.05 ms for 1 GB. What happened?
 A. NVLink really moves 1 GB in 0.05 ms
 B. The call only enqueued the collective on a stream and returned; the transfer had not finished, so the timer measured launch overhead
 C. NCCL skipped the all-reduce because the tensors were equal
 D. The tensor was too large and NCCL silently truncated it
 
-*Answer:* B. The call only enqueued the collective on a stream and returned; the transfer had not finished, so the timer measured launch overhead. NCCL calls return once the work is enqueued. Time GPU work with CUDA events, or synchronize the stream before reading the clock. 1 GB in 0.05 ms would be 20,000 GB/s.
+*Answer:* B. The call only enqueued the collective on a stream and returned; the transfer had not finished, so the timer measured launch overhead. NCCL calls return once the work is in the queue. Time GPU work with CUDA events, or synchronize the stream before you read the clock. 1 GB in 0.05 ms would be 20,000 GB/s.
 
-**Quiz:** Rank 0 and rank 1 each call ncclSend to the other, then ncclRecv from the other, on one stream, with no group. What is the risk?
+**Quiz:** Rank 0 and rank 1 each call ncclSend to the other, then ncclRecv from the other. Both ranks use one stream and no group. What is the risk?
 A. None: NCCL buffers every send
 B. Data corruption from both sends writing at once
 C. A deadlock: each send waits for its peer's receive, which is queued behind the peer's own send
 D. NCCL reorders the calls automatically
 
-*Answer:* C. A deadlock: each send waits for its peer's receive, which is queued behind the peer's own send. The docs say calls that must progress concurrently have to be merged in one group to avoid deadlocks. Putting the send and receive in a group lets both progress independently.
+*Answer:* C. A deadlock: each send waits for its peer's receive, which is queued behind the peer's own send. The docs say that calls that must progress concurrently have to be merged in one group to avoid deadlocks. When the send and the receive are in one group, both can progress independently.
 
 ## Lesson 13: Hiding communication behind the backward pass
 
-The backward pass computes gradients from the last layer to the first. The last layer's gradient is ready long before the first layer's, so its all-reduce could start while the rest of the backward pass is still running. Done well, most communication disappears behind compute.
+The backward pass computes gradients from the last layer to the first. The last layer's gradient is ready long before the first layer's gradient. So the all-reduce for the last layer could start while the rest of the backward pass is still running. If the overlap works well, most communication disappears behind compute.
 
-PyTorch's DistributedDataParallel (DDP) is built on this idea. Li et al.'s 2020 paper on it starts from a measurement: all-reducing 60M parameters takes much less total time in a few large calls than in many small ones (on two NVLink-connected GPUs, NCCL showed "no clear saturation signal" even at 20M parameters per call). That is lesson 3's $\alpha$ at work: every call pays the fixed cost.
+PyTorch's DistributedDataParallel (DDP) builds on this idea. Li et al.'s 2020 paper on DDP starts from a measurement. All-reducing 60M parameters takes much less total time in a few large calls than in many small ones. On two NVLink-connected GPUs, NCCL showed "no clear saturation signal" even at 20M parameters per call. That measurement is lesson 3's $\alpha$ at work: every call pays the fixed cost.
 
-So DDP groups gradients into **buckets** (default 25 MB, `bucket_cap_mb`), filled in the reverse order of `model.parameters()`, and launches an asynchronous all-reduce on each bucket as soon as all its gradients are ready. The course *Distributed training: data, tensor and pipeline parallelism, ZeRO and FSDP* teaches how DDP does this (hooks, bucket order, `no_sync`). Here we look only at the communication side: one giant bucket would wait for the whole backward pass, so "no communication can start before the computation is over", and every rank must launch the buckets in the same order, because a collective pairs up whatever each rank passes in.
+So DDP groups gradients into **buckets** (default 25 MB, `bucket_cap_mb`). DDP fills the buckets in the reverse order of `model.parameters()`. DDP launches an asynchronous all-reduce on each bucket as soon as all of the bucket's gradients are ready. The course *Distributed training: data, tensor and pipeline parallelism, ZeRO and FSDP* teaches how DDP does this (hooks, bucket order, `no_sync`).
+
+Here we look only at the communication side. One giant bucket would wait for the whole backward pass, so "no communication can start before the computation is over". Also, every rank must launch the buckets in the same order. The reason is that a collective pairs whatever each rank passes in.
 
 **Animation: Backward pass and gradient all-reduce, 1 bucket versus 4 (toy model)**
 1. One bucket: the backward pass (12 ms) must finish before the single all-reduce (8 ms of bandwidth time plus 0.3 ms fixed cost) starts. The step's tail ends at 20.3 ms.
 2. Four buckets: each 2.3 ms all-reduce starts as soon as its 3 ms of backward is done, and runs while the next bucket is computed. Only the last one sticks out: 14.3 ms.
 
-More buckets is not always better. Each collective pays a fixed cost (launch plus latency), and once the per-bucket all-reduce takes longer than the per-bucket compute, communication becomes the critical path and the fixed costs pile up. The toy model below makes this concrete with 12 ms of backward compute, 8 ms of all-reduce bandwidth time and an assumed 0.3 ms fixed cost per collective.
+More buckets is not always better. Each collective pays a fixed cost (launch plus latency). At some point, the per-bucket all-reduce takes longer than the per-bucket compute. Then communication becomes the critical path (the chain of steps that sets the total step time), and the fixed costs accumulate. The toy model below shows the effect with concrete numbers: 12 ms of backward compute, 8 ms of all-reduce bandwidth time and an assumed 0.3 ms fixed cost per collective.
 
 ```
 # Toy model: backward takes C ms and produces gradients at a steady rate.
@@ -784,7 +866,7 @@ for k in (1, 2, 4, 8, 12, 16, 32):
     print(f"k={k:2d} buckets: backward+comm ends at {step_time(k):6.2f} ms")
 print(f"no overlap at all: {C + W + a0:.2f} ms")
 ```
-*Python 3. A toy model, not DDP's code: buckets become ready at a steady rate and their all-reduces run one at a time.*
+*Python 3. A toy model, not DDP's code. Buckets become ready at a steady rate, and their all-reduces run one at a time.*
 
 ```
 k= 1 buckets: backward+comm ends at  20.30 ms
@@ -803,17 +885,21 @@ no overlap at all: 20.30 ms
 2. Make the fixed cost tiny (0.05 ms) and many small buckets become cheap: the optimum moves right and the tail approaches the 12 ms of compute.
 3. If communication takes longer than compute (W = 16 ms), no bucketing can hide it all: the tail can never fall below about W.
 
-Two practical limits on overlap. First, communication and compute share the GPU: NCCL's kernels occupy SMs (one block per channel), so overlapping kernels compete for them. The course *CPU and GPU co-scheduling: streams, pinned memory and overlap* covers streams, priorities and why a second kernel only runs where SMs are free. Second, overlap needs independent work: the optimizer step needs every gradient, so the last bucket's all-reduce is always exposed.
+Overlap has two practical limits.
 
-How sharded data parallelism (FSDP, ZeRO) extends this pattern to weights, with all-gathers before each layer and reduce-scatters after, is taught in *Distributed training: data, tensor and pipeline parallelism, ZeRO and FSDP*.
+First, communication and compute share the GPU. NCCL's kernels occupy SMs (one block per channel), so overlapping kernels compete for those SMs. The course *CPU and GPU co-scheduling: streams, pinned memory and overlap* covers streams and priorities. That course also explains why a second kernel only runs where SMs are free.
 
-**Quiz:** A custom training loop builds buckets in the order parameters are registered on each rank, and one rank registers modules in a different order. What goes wrong?
+Second, overlap needs independent work. The optimizer step needs every gradient, so the all-reduce of the last bucket is always exposed.
+
+Sharded data parallelism (FSDP, ZeRO) extends this pattern to weights, with all-gathers before each layer and reduce-scatters after. The course *Distributed training: data, tensor and pipeline parallelism, ZeRO and FSDP* teaches how.
+
+**Quiz:** A custom training loop builds buckets in the order that parameters are registered on each rank. One rank registers modules in a different order. What goes wrong?
 A. Nothing; NCCL matches buckets by name
 B. Ranks all-reduce different buckets against each other, so gradients are mixed up or the job hangs on mismatched sizes
 C. Only that rank trains more slowly
 D. The model trains correctly but uses more memory
 
-*Answer:* B. Ranks all-reduce different buckets against each other, so gradients are mixed up or the job hangs on mismatched sizes. A collective pairs up whatever each rank passes in, position by position. Li et al. stress that all processes must use the same bucketing order. Different orders sum unrelated gradients, or hang if the bucket sizes differ.
+*Answer:* B. Ranks all-reduce different buckets against each other, so gradients are mixed up or the job hangs on mismatched sizes. A collective pairs whatever each rank passes in, position by position. Li et al. stress that all processes must use the same bucketing order. With different orders, the ranks sum unrelated gradients, or the job hangs if the bucket sizes differ.
 
 **Quiz:** In the toy model, why does going from 12 to 32 buckets make the step slower?
 A. Smaller buckets use more GPU memory
@@ -821,11 +907,11 @@ B. NCCL cannot run more than 16 collectives per step
 C. Each all-reduce pays a fixed cost, and once a bucket's all-reduce takes longer than its compute, the fixed costs add up on the critical path
 D. The backward pass itself slows down with more buckets
 
-*Answer:* C. Each all-reduce pays a fixed cost, and once a bucket's all-reduce takes longer than its compute, the fixed costs add up on the critical path. With 32 buckets each all-reduce takes 8/32 + 0.3 = 0.55 ms but each bucket's compute is only 0.375 ms, so communication becomes the bottleneck and the 32 fixed costs (9.6 ms) are paid in series.
+*Answer:* C. Each all-reduce pays a fixed cost, and once a bucket's all-reduce takes longer than its compute, the fixed costs add up on the critical path. With 32 buckets, each all-reduce takes 8/32 + 0.3 = 0.55 ms per bucket. But each bucket has only 0.375 ms of compute. So communication becomes the bottleneck, and the step pays the 32 fixed costs (9.6 ms) in series.
 
 ## Lesson 14: Which collectives real models run, and what they cost
 
-Every parallelism strategy maps to collectives. A one-line map, each pointing to the course that owns the strategy:
+Every parallelism strategy maps to collectives. Here is a one-line map. Each line points to the course that owns the strategy:
 
 - **Data parallelism**: all-reduce of gradients (lesson 13).
 - **FSDP / ZeRO-3**: all-gather of weight shards before a layer runs, reduce-scatter of gradients after (*Distributed training: data, tensor and pipeline parallelism, ZeRO and FSDP*).
@@ -833,7 +919,7 @@ Every parallelism strategy maps to collectives. A one-line map, each pointing to
 - **Expert parallelism (MoE)**: all-to-all to send tokens to their experts and back (*Fine-grained MoE, shared experts, aux-loss-free load balancing*).
 - **Pipeline parallelism and ring-style context parallelism**: point-to-point send and receive between neighbours.
 
-Their costs differ in who talks to whom. Picture a **traffic matrix**: row $i$, column $j$ holds the bytes rank $i$ sends to rank $j$ in one collective. For an $n$-byte buffer on 4 ranks:
+Their costs differ in who talks to whom. Picture a **traffic matrix**: row $i$, column $j$ holds the bytes that rank $i$ sends to rank $j$ in one collective. For an $n$-byte buffer on 4 ranks:
 
 - Ring all-reduce: each rank sends $2 \times 3/4 \times n = 1.5n$, all to its right neighbour.
 - Recursive doubling: $n$ to each of $\log_2 4 = 2$ partners.
@@ -844,21 +930,21 @@ Their costs differ in who talks to whom. Picture a **traffic matrix**: row $i$, 
 2. Recursive doubling: n to the XOR 1 partner and n to the XOR 2 partner. Fewer steps, but more bytes, and partners at distance 2 may sit across a slower link.
 3. All-to-all: n/4 to every other rank, 0.75n in total. Little data per pair, but every pair talks, so the traffic crosses whatever links separate the ranks.
 
-The everyone-talks shape is what makes all-to-all hard at scale. On servers of 8 GPUs, a rank's partners on other servers get $(p-8)/p$ of its buffer. With 2 servers ($p = 16$) that is half the buffer crossing the network; with 8 servers ($p = 64$) it is 87.5%. The ring and the hierarchical schemes of lesson 9 can keep most traffic on NVLink; all-to-all cannot, which is why where expert-parallel groups are placed matters so much.
+The everyone-talks shape is what makes all-to-all hard at scale. On servers of 8 GPUs, a rank's partners on other servers get $(p-8)/p$ of its buffer. With 2 servers ($p = 16$), half the buffer crosses the network. With 8 servers ($p = 64$), 87.5% of the buffer crosses. The ring and the hierarchical schemes of lesson 9 can keep most traffic on NVLink, but all-to-all cannot. For this reason, the placement of expert-parallel groups matters so much.
 
-There is also an implementation reason. The *Demystifying NCCL* paper notes that NCCL's primitives are tuned for one source and one destination (up to three in trees), and are "less effective for patterns like all-to-all, which require handling N sources and N destinations".
+There is also an implementation reason. The *Demystifying NCCL* paper notes that NCCL's primitives are tuned for one source and one destination (up to three in trees). The paper says the primitives are "less effective for patterns like all-to-all, which require handling N sources and N destinations".
 
-For comparing measurements, nccl-tests converts each collective's speed into a **bus bandwidth** with a per-collective factor (lesson 15): $2(p-1)/p$ for all-reduce, $(p-1)/p$ for reduce-scatter, all-gather and all-to-all, and 1 for broadcast and reduce. The factors are the per-rank traffic counts from this lesson, so a healthy system shows a similar bus bandwidth for every collective on the same links, except all-to-all, which usually reads lower.
+To compare measurements, nccl-tests converts the speed of each collective into a **bus bandwidth**. The conversion uses a per-collective factor (lesson 15): $2(p-1)/p$ for all-reduce, $(p-1)/p$ for reduce-scatter, all-gather and all-to-all, and 1 for broadcast and reduce. The factors are the per-rank traffic counts from this lesson. So a healthy system shows a similar bus bandwidth for every collective on the same links. The exception is all-to-all, which usually reads lower.
 
-> **key:** A collective's cost is its per-rank bytes and its communication pattern. Ring all-reduce and all-gather keep traffic between neighbours; all-to-all sends a slice to every rank, so at scale most of it crosses the slowest links.
+> **key:** A collective's cost comes from its per-rank bytes and its communication pattern. Ring all-reduce and all-gather keep traffic between neighbours. All-to-all sends a slice to every rank, so at scale most of the all-to-all traffic crosses the slowest links.
 
-**Quiz:** FSDP all-gathers each layer's weights in the forward pass, again in the backward pass, and reduce-scatters the gradients. Compared with plain data parallelism's one gradient all-reduce, roughly how many bytes per GPU does that move, for weights and gradients of the same size?
+**Quiz:** FSDP all-gathers each layer's weights in the forward pass, again in the backward pass, and reduce-scatters the gradients. Plain data parallelism runs one gradient all-reduce. For weights and gradients of the same size, roughly how many bytes per GPU does FSDP move in comparison?
 A. The same
 B. About 1.5 times as much
 C. About 3 times as much
 D. About half as much
 
-*Answer:* B. About 1.5 times as much. Each all-gather or reduce-scatter sends (p-1)/p of the data per GPU, so three of them send 3(p-1)/p, against 2(p-1)/p for one all-reduce: a ratio of 1.5. The distributed training course covers the memory saved in exchange.
+*Answer:* B. About 1.5 times as much. Each all-gather or reduce-scatter sends (p-1)/p of the data per GPU. So three of them send 3(p-1)/p, against 2(p-1)/p for one all-reduce: a ratio of 1.5. The distributed training course covers the memory that FSDP saves in exchange.
 
 **Quiz:** An MoE model runs expert-parallel all-to-all over 64 GPUs on 8 servers of 8. Roughly what fraction of each GPU's all-to-all buffer crosses the network?
 A. 1/8
@@ -866,17 +952,25 @@ B. Half
 C. 7/8
 D. None, NCCL routes all-to-all over NVLink
 
-*Answer:* C. 7/8. Each rank sends equal slices to all 64 ranks; 56 of them are on other servers, so 56/64 = 87.5% of the buffer leaves the server. That is why all-to-all scales worse than ring-based collectives.
+*Answer:* C. 7/8. Each rank sends equal slices to all 64 ranks. 56 of those ranks are on other servers, so 56/64 = 87.5% of the buffer leaves the server. That is why all-to-all scales worse than ring-based collectives.
 
 ## Lesson 15: Measuring, tuning and debugging NCCL
 
-Before tuning anything, measure the collectives alone. NVIDIA's **nccl-tests** sweeps message sizes and reports time and bandwidth. From its README, on one node with 8 GPUs:
+Measure the collectives alone before you tune anything. NVIDIA's **nccl-tests** sweeps message sizes and reports time and bandwidth. Its README gives this example for one node with 8 GPUs:
 
 `./build/all_reduce_perf -b 8 -e 128M -f 2 -g 8`
 
-`-b` and `-e` set the smallest and largest message, `-f 2` doubles the size each step, `-g 8` uses 8 GPUs per thread. With MPI, `mpirun -np 64 -N 8 ./build/all_reduce_perf -b 8 -e 8G -f 2 -g 1` runs one process per GPU over 8 nodes.
+- `-b` and `-e` set the smallest and largest message.
+- `-f 2` doubles the size each step.
+- `-g 8` uses 8 GPUs per thread.
 
-nccl-tests prints two bandwidths. **Algorithm bandwidth** is the buffer size over the time, $S/t$. **Bus bandwidth** multiplies it by the collective's factor, $2(p-1)/p$ for all-reduce, which its documentation derives exactly as lesson 5 did: each element needs $2(p-1)$ transfers spread over $p$ links. The point of bus bandwidth is that it "should reflect the speed of the hardware bottleneck" (NVLink, PCI, the network) whatever the rank count, so you can compare it straight against the link's speed. With NVLink SHARP the switch does part of the work, so all-reduce bus bandwidth can read above the link speed; set `NCCL_NVLS_ENABLE` to 0 for the ring baseline. The code converts model times for an 8-GPU, 450 GB/s system.
+With MPI, `mpirun -np 64 -N 8 ./build/all_reduce_perf -b 8 -e 8G -f 2 -g 1` runs one process per GPU over 8 nodes.
+
+nccl-tests prints two bandwidths. **Algorithm bandwidth** is the buffer size over the time, $S/t$. **Bus bandwidth** multiplies the algorithm bandwidth by the collective's factor, $2(p-1)/p$ for all-reduce. The nccl-tests documentation derives this factor exactly as lesson 5 did: each element needs $2(p-1)$ transfers spread over $p$ links.
+
+The point of bus bandwidth is that it "should reflect the speed of the hardware bottleneck" (NVLink, PCI, the network) whatever the rank count. So you can compare bus bandwidth straight against the link's speed.
+
+With NVLink SHARP, the switch does part of the work, so all-reduce bus bandwidth can read above the link speed. Set `NCCL_NVLS_ENABLE` to 0 for the ring baseline. The code below converts model times for an 8-GPU, 450 GB/s system.
 
 ```
 # nccl-tests reports time t for a collective on S bytes, then
@@ -907,13 +1001,13 @@ S=  1024 MiB  t=  4203.7 us  algbw= 255.4 GB/s  busbw= 447.0 GB/s
 ```
 *Output of the run.*
 
-**Predict:** In that output, bus bandwidth climbs from 57 GB/s at 1 MiB to 447 GB/s at 1 GiB. If a real H100 server plateaued at 150 GB/s bus bandwidth for large all-reduces, what would you suspect first?
+**Predict:** In that output, bus bandwidth climbs from 57 GB/s at 1 MiB to 447 GB/s at 1 GiB. Suppose a real H100 server plateaued at 150 GB/s bus bandwidth for large all-reduces. What would you suspect first?
 
-*Answer:* **A transport or topology problem, not the algorithm.** Large all-reduces should approach the per-direction NVLink speed (about 450 GB/s) minus overheads. A plateau near PCIe speeds suggests traffic is not using NVLink, for example P2P disabled (`NCCL_P2P_DISABLE`, `NCCL_P2P_LEVEL`) or data staged through host memory (SHM). Run with `NCCL_DEBUG=INFO` and read which transport each connection chose. The low numbers at 1 MiB are normal: the per-step latency dominates.
+*Answer:* **A transport or topology problem, not the algorithm.** Large all-reduces should approach the per-direction NVLink speed (about 450 GB/s) minus overheads. A plateau near PCIe speeds suggests that traffic is not using NVLink. For example, P2P may be disabled (`NCCL_P2P_DISABLE`, `NCCL_P2P_LEVEL`), or data may be staged through host memory (SHM). Run with `NCCL_DEBUG=INFO` and read which transport each connection chose. The low numbers at 1 MiB are normal: the per-step latency dominates.
 
-**Logs.** `NCCL_DEBUG=INFO` prints debug information, including the detected topology and the rings, trees and transports chosen; `WARN` prints only errors and `TRACE` prints replayable traces of every call. `NCCL_DEBUG_SUBSYS` filters by subsystem (the default is INIT, BOOTSTRAP and ENV; others include GRAPH for topology search, TUNING, NET and COLL). `NCCL_TOPO_DUMP_FILE` writes the detected topology to a file.
+**Logs.** `NCCL_DEBUG=INFO` prints debug information, including the detected topology and the rings, trees and transports that NCCL chose. `WARN` prints only errors, and `TRACE` prints replayable traces of every call. `NCCL_DEBUG_SUBSYS` filters by subsystem. The default is INIT, BOOTSTRAP and ENV; others include GRAPH for topology search, TUNING, NET and COLL. `NCCL_TOPO_DUMP_FILE` writes the detected topology to a file.
 
-**Hangs.** The most common multi-GPU failure is not a crash but a hang. Lesson 2's rule is the usual cause: ranks issued different collectives, in a different order, or with different sizes, which NCCL treats as undefined behaviour.
+**Hangs.** The most common multi-GPU failure is not a crash but a hang. Lesson 2's rule is the usual cause. The ranks issued different collectives, in a different order, or with different sizes. NCCL treats that case as undefined behaviour.
 
 **Animation: How a mismatched collective becomes a crash 10 minutes later**
 1. Rank 0 takes one code path and all-reduces gradient A; rank 1, after a data-dependent branch, all-reduces gradient B, a different size. Both calls return at once: they are only enqueued.
@@ -922,12 +1016,19 @@ S=  1024 MiB  t=  4203.7 us  algbw= 255.4 GB/s  busbw= 447.0 GB/s
 
 Tools for finding the culprit:
 
-- `init_process_group(timeout=...)` sets that watchdog timeout; with `TORCH_NCCL_BLOCKING_WAIT` set, the process instead blocks and waits for the timeout.
-- `TORCH_DISTRIBUTED_DEBUG` (with `TORCH_CPP_LOG_LEVEL=INFO`) adds logging and collective synchronization checks that ranks are in step; `DETAIL` is the most verbose and can slow the job.
-- PyTorch's **Flight Recorder** keeps a ring buffer of recent collectives on each rank, with metadata and timing. Its debug server can collect these records from every rank at once, so you can see which rank issued which call last.
-- In NCCL itself, `ncclCommAbort` cancels a stuck communicator so it can be re-created, NCCL 2.27 added `ncclCommShrink` to drop failed GPUs from a communicator, and `ncclCommGrow` now adds new ranks to a running one.
+- `init_process_group(timeout=...)` sets that watchdog timeout. With `TORCH_NCCL_BLOCKING_WAIT` set, the process instead blocks and waits for the timeout.
+- `TORCH_DISTRIBUTED_DEBUG` (with `TORCH_CPP_LOG_LEVEL=INFO`) adds logging and collective synchronization checks that ranks are in step. `DETAIL` is the most verbose level and can slow the job.
+- PyTorch's **Flight Recorder** keeps a ring buffer of recent collectives on each rank, with metadata and timing. Its debug server can collect these records from every rank at once. So you can see which rank issued which call last.
+- In NCCL itself, `ncclCommAbort` cancels a stuck communicator so that you can create it again. NCCL 2.27 added `ncclCommShrink` to drop failed GPUs from a communicator. `ncclCommGrow` now adds new ranks to a running communicator.
 
-> **tip:** A short checklist when collectives are slow: (1) run nccl-tests on the same nodes and compare bus bandwidth with the per-direction link speed; (2) read `NCCL_DEBUG=INFO` for the transport and NIC each connection uses; (3) check that ring or group members sit inside one NVLink domain where you expect; (4) profile whether NCCL kernels overlap compute or sit on the critical path. Change `NCCL_ALGO` or `NCCL_PROTO` only to test a hypothesis.
+> **tip:** Use this short checklist when collectives are slow:
+> 
+> 1. Run nccl-tests on the same nodes. Compare bus bandwidth with the per-direction link speed.
+> 2. Read `NCCL_DEBUG=INFO` for the transport and NIC that each connection uses.
+> 3. Check that ring or group members sit inside one NVLink domain where you expect.
+> 4. Profile whether NCCL kernels overlap compute or sit on the critical path.
+> 
+> Change `NCCL_ALGO` or `NCCL_PROTO` only to test a hypothesis.
 
 **Quiz:** nccl-tests shows an all-gather on 8 GPUs taking t = 1 ms for S = 400 MB total. What bus bandwidth does it report?
 A. 400 GB/s
@@ -943,7 +1044,7 @@ B. The model's loss became NaN
 C. NVLink bandwidth dropped by half
 D. NCCL ran out of channels
 
-*Answer:* A. One rank took a data-dependent branch and issued a different collective (or size) than the others. A collective only completes when every rank calls the matching operation. One rank on a different code path leaves the others waiting inside a kernel until the watchdog timeout (10 minutes by default for NCCL in PyTorch) aborts them. Flight Recorder dumps show which rank diverged.
+*Answer:* A. One rank took a data-dependent branch and issued a different collective (or size) than the others. A collective only completes when every rank calls the matching operation. Suppose one rank takes a different code path. The other ranks then wait inside a kernel until the watchdog timeout aborts them (10 minutes by default for NCCL in PyTorch). Flight Recorder dumps show which rank diverged.
 
 ## Sources
 

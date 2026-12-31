@@ -1,6 +1,6 @@
 # Wireless and mobile security
 
-Wi-Fi from WEP to WPA3, KRACK and evil twins, Bluetooth pairing and KNOB, then iOS and Android security models, mobile app storage and TLS bugs, MDM, and zero-click spyware.
+Wi-Fi from WEP to WPA3, KRACK and evil twins, and Bluetooth pairing and KNOB. Then the iOS and Android security models, storage and TLS bugs in mobile apps, MDM, and zero-click spyware.
 
 Security · Core · 18 lessons · about 205 minutes · https://devdump.katkode.com/courses/wireless-mobile-security
 
@@ -10,31 +10,33 @@ Prerequisites: [Network attacks and defences](https://devdump.katkode.com/course
 
 ## What you will learn
 
-- Explain why WEP failed and walk through the WPA2 4-way handshake, from passphrase to PMK to PTK
-- Compute WPA2's PMK and explain why a captured handshake allows offline guessing while WPA3-SAE does not
-- Configure WPA2/WPA3-Enterprise clients to validate the RADIUS server, and detect rogue APs and evil twins
-- Explain KRACK, FragAttacks, KNOB and BlueBorne at advisory level, with their fixes
+- Explain why WEP failed, and walk through the WPA2 4-way handshake from passphrase to PMK to PTK
+- Compute WPA2's PMK, and explain why a captured handshake allows offline guessing but WPA3-SAE does not
+- Configure WPA2/WPA3-Enterprise clients to check the RADIUS server, and detect rogue APs and evil twins
+- Explain KRACK, FragAttacks, KNOB and BlueBorne at the level of the advisories, with their fixes
 - Describe the iOS and Android security models layer by layer, including permissions and least privilege
-- Spot and fix insecure storage, hardcoded secrets and broken certificate validation in Kotlin and Swift apps
-- Explain how zero-click chains work and how Lockdown Mode, MVT and tracker alerts help defenders
+- Find and fix insecure storage, hardcoded secrets and broken certificate validation in Kotlin and Swift apps
+- Explain how zero-click chains work, and how Lockdown Mode, MVT and tracker alerts help defenders
 
 ## Lesson 1: Why wireless is different: a medium anyone in range can hear
 
-On a wired network an attacker has to get a cable into a port. On a wireless network the signal leaves the building by itself. Every frame your laptop sends is a radio transmission, and any receiver in range hears it, wanted or not. That one fact, a **shared medium**, explains most of this course: Wi-Fi security is mostly about making overheard frames useless and forged frames detectable.
+On a wired network, an attacker has to get a cable into a port. On a wireless network, the signal leaves the building by itself. Every frame your laptop sends is a radio transmission. Any receiver in range hears it, wanted or not. That one fact, a **shared medium**, explains most of this course. Wi-Fi security is mostly about two goals: make overheard frames useless, and make forged frames detectable.
 
-A tiny example: Ana sits in a cafe and joins the network `CafeLab`. Bo sits in a car outside with a laptop. Bo does not need to join anything to receive Ana's frames; the radio waves reach the car anyway. Whether Bo can *read* them depends entirely on the encryption, which is what lessons 2 to 7 are about.
+A small example: Ana sits in a cafe and joins the network `CafeLab`. Bo sits in a car outside with a laptop. Bo does not need to join anything to receive Ana's frames, because the radio waves reach the car anyway. Can Bo *read* those frames? That depends entirely on the encryption, which is the topic of lessons 2 to 7.
 
-Some vocabulary first. **Wi-Fi** is the Wi-Fi Alliance's brand for products that implement **IEEE 802.11**, the wireless LAN standard from the IEEE (Institute of Electrical and Electronics Engineers). The pieces:
+First, some vocabulary. **Wi-Fi** is the Wi-Fi Alliance's brand for products that implement **IEEE 802.11**. IEEE 802.11 is the wireless LAN standard from the IEEE (Institute of Electrical and Electronics Engineers). The parts:
 
-- An **access point** (AP) is the base station that bridges radio clients onto the wired network. A client device is called a **station** (STA) in the standard.
-- The **SSID** (service set identifier) is the network's human-readable name, such as `CafeLab`. The **BSSID** (basic service set identifier) is the MAC address of one AP radio, so one SSID served by five APs has five BSSIDs.
-- Frames come in three kinds: **data** frames carry your traffic, **management** frames run the network (beacons that announce an SSID, association, deauthentication), and **control** frames handle the radio channel.
+- An **access point** (AP) is the base station that bridges radio clients onto the wired network. The standard calls a client device a **station** (STA).
+- The **SSID** (service set identifier) is the network's human-readable name, such as `CafeLab`. The **BSSID** (basic service set identifier) is the MAC address of one AP radio. So one SSID served by five APs has five BSSIDs.
+- Frames come in three kinds. **Data** frames carry your traffic. **Management** frames run the network: beacons that announce an SSID, association and deauthentication. **Control** frames handle the radio channel.
 
-**Monitor mode.** A normal Wi-Fi adapter filters what it hands to the operating system: frames addressed to that computer, plus broadcasts. The Wireshark project's [WLAN capture guide](https://wiki.wireshark.org/CaptureSetup/WLAN) explains that to see other stations' traffic, or management and control frames, the adapter must be put into **monitor mode** (also called rfmon mode), which switches that filter off and delivers every frame the radio receives. Defenders use the same mode in wireless sensors and site surveys.
+**Monitor mode.** A normal Wi-Fi adapter filters what it gives to the operating system: only frames addressed to this machine, plus broadcasts. The Wireshark project's [WLAN capture guide](https://wiki.wireshark.org/CaptureSetup/WLAN) explains how to see more. To see other stations' traffic, or management and control frames, you must put the adapter into **monitor mode** (also called rfmon mode). Monitor mode switches that filter off and delivers every frame the radio receives. Defenders use the same mode in wireless sensors and site surveys.
 
-The consequence for defence is stark. NIST SP 800-153 (the US National Institute of Standards and Technology's guide to securing wireless LANs) notes that **passive attacks** only listen and transmit nothing, so "there is nothing for an organization to monitor electronically". You cannot detect eavesdropping; you can only make it pointless.
+The consequence for defence is stark. NIST SP 800-153 is the US National Institute of Standards and Technology's guide to securing wireless LANs. It notes that **passive attacks** only listen and transmit nothing, so "there is nothing for an organization to monitor electronically". You cannot detect eavesdropping. You can only make eavesdropping pointless.
 
-**How far does the signal go?** Further than the walls suggest, and the listener decides. Radio engineers reason in **decibels** (dB, a logarithmic scale where each 10 dB is a factor of 10 in power). Power is given in **dBm** (decibels relative to one milliwatt, so 20 dBm is 100 mW) and antenna gain in **dBi** (decibels relative to an ideal antenna that radiates equally in every direction). The transmitter's power, plus antenna gains, minus the **path loss** along the way, gives the received power. In empty space the loss follows the free-space formula in ITU-R Recommendation [P.525](https://www.itu.int/rec/R-REC-P.525/en) (the International Telecommunication Union's radio standard): it grows by 6 dB every time the distance doubles. An attacker cannot change your transmitter, but they can add receive gain with a directional antenna, and every dB of gain buys distance.
+**How far does the signal go?** Further than the walls suggest, and the listener decides how far. Radio engineers reason in **decibels** (dB). The decibel is a logarithmic scale where each 10 dB is a factor of 10 in power. Engineers give power in **dBm** (decibels relative to one milliwatt, so 20 dBm is 100 mW). They give antenna gain in **dBi** (decibels relative to an ideal antenna that radiates equally in every direction).
+
+To get the received power, start with the transmitter's power. Add the antenna gains, then subtract the **path loss** along the way. In empty space, the loss follows the free-space formula in ITU-R Recommendation [P.525](https://www.itu.int/rec/R-REC-P.525/en), the radio standard of the International Telecommunication Union. The loss grows by 6 dB every time the distance doubles. An attacker cannot change your transmitter. But they can add receive gain with a directional antenna, and every dB of gain adds distance.
 
 $$
 L_{\text{fs}} = 32.4 + 20\log_{10} f_{\text{MHz}} + 20\log_{10} d_{\text{km}} \quad \text{dB}
@@ -60,40 +62,49 @@ for gain in (0, 15):   # laptop antenna vs a directional antenna
 # gain  0 dBi: 3.1 km in free space
 # gain 15 dBi: 17.5 km in free space
 ```
-*Run with Python 3. Assumptions stated in the code: 20 dBm transmitter on channel 6 (2437 MHz), a receiver that can decode down to -90 dBm. Free space is an upper bound; walls and bodies cut real range sharply, but the gain still adds directly.*
+*Run with Python 3. The code states its assumptions: a 20 dBm transmitter on channel 6 (2437 MHz), and a receiver that can decode down to -90 dBm. Free space is an upper bound. Walls and bodies cut real range sharply, but the gain still adds directly.*
 
 **Animation: Received signal vs distance, and what antenna gain buys**
 1. With a laptop's ordinary antenna (0 dBi here) the free-space signal stays above the assumed -90 dBm decode limit out to about 3 km. Real buildings absorb much of that.
 2. A 15 dBi directional antenna lifts the whole curve by 15 dB. The crossing point moves out by a factor of about 5.6 (10 to the power 15/20). The defender did nothing different.
 3. Takeaway: your network's reach is set by the best receiver in the area, not by where your office walls are.
 
-**Two things that are not security.** In 2001 William Arbaugh and colleagues at the University of Maryland showed, in [Your 802.11 Wireless Network has No Clothes](https://www.cs.umd.edu/~waa/wireless.pdf), that "closed" networks fail because management messages carry the SSID in the clear, and that MAC address allow-lists fail because MAC addresses "MUST appear in the clear even when WEP is enabled", so an attacker sniffs a permitted address and uses it. Hiding the SSID and filtering MACs are still common advice; neither survives a listener in monitor mode.
+**Two things that are not security.** In 2001, William Arbaugh and colleagues at the University of Maryland published [Your 802.11 Wireless Network has No Clothes](https://www.cs.umd.edu/~waa/wireless.pdf). They showed two failures:
 
-> **key:** Wireless security starts from one assumption: an attacker in radio range receives every frame, and can transmit frames of their own. Only cryptography (encryption plus authentication of every frame and of the network itself) changes what they can do with that position.
+- "Closed" networks fail, because management messages carry the SSID in the clear.
+- MAC address allow-lists fail, because MAC addresses "MUST appear in the clear even when WEP is enabled". An attacker sniffs a permitted address and uses it.
+
+Hiding the SSID and filtering MACs are still common advice. Neither control survives a listener in monitor mode.
+
+> **key:** Wireless security starts from one assumption. An attacker in radio range receives every frame, and can transmit frames of their own. Only cryptography changes what they can do from that position: encryption, plus authentication of every frame and of the network itself.
 
 **Quiz:** Your office network hides its SSID and allows only a list of known MAC addresses. A visitor in the car park runs a laptop in monitor mode. What do these two controls stop?
 A. Both stop the visitor from joining, because the SSID is secret
-B. Neither: the SSID appears in management frames from legitimate clients and permitted MAC addresses travel in the clear, ready to be copied
+B. Neither: legitimate clients send the SSID in management frames, and permitted MAC addresses travel in the clear, ready to copy
 C. MAC filtering stops them, hiding the SSID does not
 D. They stop eavesdropping but not joining
 
-*Answer:* B. Neither: the SSID appears in management frames from legitimate clients and permitted MAC addresses travel in the clear, ready to be copied. Arbaugh and colleagues showed both fail against a passive listener: clients reveal the SSID when they associate, and every frame carries source MAC addresses unencrypted. Use real authentication (WPA3 or 802.1X) instead.
+*Answer:* B. Neither: legitimate clients send the SSID in management frames, and permitted MAC addresses travel in the clear, ready to copy. Arbaugh and colleagues showed that both controls fail against a passive listener. Clients reveal the SSID when they associate. Every frame carries source MAC addresses unencrypted. Use real authentication (WPA3 or 802.1X) instead.
 
-**Quiz:** Why can't a wireless intrusion detection system alert on someone quietly recording your Wi-Fi traffic?
+**Quiz:** Why can a wireless intrusion detection system not alert on someone who quietly records your Wi-Fi traffic?
 A. Because a passive receiver transmits nothing, so there is no signal to detect
 B. It can: every receiver sends an acknowledgement
 C. Because recording requires joining the network first
 D. Because monitor mode is illegal
 
-*Answer:* A. Because a passive receiver transmits nothing, so there is no signal to detect. NIST SP 800-153 makes this point: passive attacks only intercept radio transmissions, so there is nothing to monitor. Defences against eavesdropping are cryptographic, not detective.
+*Answer:* A. Because a passive receiver transmits nothing, so there is no signal to detect. NIST SP 800-153 makes this point. Passive attacks only intercept radio transmissions, so there is nothing to monitor. Defences against eavesdropping are cryptographic, not detective.
 
 ## Lesson 2: WEP: how a 24-bit IV broke Wi-Fi's first encryption
 
-The original 802.11 standard (1997) protected data with **WEP**, Wired Equivalent Privacy: the name states the goal, privacy equal to a cable. It failed so completely that its failure is the best introduction to why every later design looks the way it does.
+The original 802.11 standard (1997) protected data with **WEP**, Wired Equivalent Privacy. The name states the goal: privacy equal to a cable. WEP failed so completely that its failure is the best introduction to this topic. The failure explains why every later design looks the way it does.
 
-WEP used **RC4**, a **stream cipher**: it turns a key into a long pseudorandom **keystream** and combines it with the plaintext using **XOR** (exclusive or: an output bit is 1 when the two input bits differ, so XORing the same keystream in a second time removes it again). Every station on the network shared one secret WEP key, 40 bits in the standard (104 bits in common vendor extensions). Because a stream cipher must never reuse a keystream, WEP added a per-frame **initialization vector** (IV): a 24-bit value sent in the clear and prepended to the secret key to form the RC4 key for that frame. NIST SP 800-97 sums it up: "a 104-bit WEP key with a 24-bit IV becomes a 128-bit RC4 key".
+WEP used **RC4**, a **stream cipher**. A stream cipher turns a key into a long pseudorandom **keystream**. It then combines the keystream with the plaintext using **XOR** (exclusive or). In XOR, an output bit is 1 when the two input bits differ. So if you XOR the same keystream in a second time, you remove it again.
 
-**Flaw 1: 24 bits are too few.** There are only $2^{24}$, about 16.8 million, IVs. Once an IV repeats, the keystream repeats, and (as with a reused one-time pad, the cipher that XORs a random key as long as the message and is unbreakable only if that key is never reused) XORing two ciphertexts cancels the keystream and leaves the XOR of the two plaintexts. Network traffic is full of predictable headers, so one known plaintext reveals the other. NIST SP 800-97 notes that a busy network exhausts a sequential IV space "in a few hours", and with random IVs the birthday paradox gives a 50% chance of a repeat after about $2^{12}$ frames.
+Every station on the network shared one secret WEP key: 40 bits in the standard, and 104 bits in common vendor extensions. A stream cipher must never reuse a keystream, so WEP added a per-frame **initialization vector** (IV): a 24-bit value sent in the clear. WEP prepended the IV to the secret key to form the RC4 key for that frame. NIST SP 800-97 sums it up: "a 104-bit WEP key with a 24-bit IV becomes a 128-bit RC4 key".
+
+**Flaw 1: 24 bits are too few.** There are only $2^{24}$ IVs, about 16.8 million. Once an IV repeats, the keystream repeats, as with a reused one-time pad. A one-time pad XORs a random key as long as the message. It is unbreakable only if that key is never reused.
+
+If you XOR two ciphertexts made with the same keystream, the keystream cancels. The result is the XOR of the two plaintexts. Network traffic is full of predictable headers, so one known plaintext reveals the other. NIST SP 800-97 notes that a busy network exhausts a sequential IV space "in a few hours". With random IVs, the birthday paradox gives a 50% chance of a repeat after about $2^{12}$ frames.
 
 ```
 import math
@@ -123,21 +134,27 @@ print("counter wraps after", round(IVS / 1000 / 3600, 1), "hours at 1,000 frames
 2. The listener never sees the keystream, but XORs the two ciphertexts it did capture. Because both used the same keystream, it cancels out: 7d XOR 6a = 17, and so on.
 3. c1 XOR c2 equals p1 XOR p2, and zeros show where the plaintexts match. Guess p1 = 'GET ' (a common header) and XOR it in: out comes 'PUT ', plus the keystream for IV 7, enough to forge frames with that IV.
 
-**Flaw 2: the integrity check was not cryptographic.** WEP appended a CRC-32 checksum (cyclic redundancy check, an error-detecting code) and encrypted it. SP 800-97 explains why that fails: CRC-32 is linear, so an attacker knows which checksum bits flip when message bits flip, and "bit flipping survives the encryption process". Frames could be modified in flight without detection.
+**Flaw 2: the integrity check was not cryptographic.** WEP appended a CRC-32 checksum (cyclic redundancy check, an error-detecting code) and encrypted it. SP 800-97 explains why this design fails. CRC-32 is linear, so an attacker knows which checksum bits flip when message bits flip. In the words of SP 800-97, "bit flipping survives the encryption process". An attacker could modify frames in flight, and nobody would detect the change.
 
-**Flaw 3: RC4's key schedule leaks the key.** In 2001 the cryptographers Scott Fluhrer, Itsik Mantin and Adi Shamir (the FMS attack) showed that with the public IV placed in front of the secret key, certain "weak" IVs make the first keystream byte leak key bytes. Adam Stubblefield, John Ioannidis and Aviel Rubin turned it into a [practical key recovery](https://www.ndss-symposium.org/ndss2002/using-fluhrer-mantin-and-shamir-attack-break-wep/) in 2002, and Erik Tews, Ralf-Philipp Weinmann and Andrei Pyshkin [recovered a 104-bit key](https://eprint.iacr.org/2007/120) from fewer than 40,000 frames in half of their runs, gathering the frames in under a minute.
+**Flaw 3: RC4's key schedule leaks the key.** In 2001, the cryptographers Scott Fluhrer, Itsik Mantin and Adi Shamir published the FMS attack. WEP placed the public IV in front of the secret key. They showed that with this layout, certain "weak" IVs make the first keystream byte leak key bytes.
 
-> **warn:** A longer WEP key does not help. SP 800-97: the technique "has known flaws that are not mitigated by longer keys". The problems are the tiny IV, the linear checksum and RC4's key schedule, none of which depend on key length. If a device only supports WEP, treat its traffic as unencrypted and isolate it.
+In 2002, Adam Stubblefield, John Ioannidis and Aviel Rubin turned the attack into a [practical key recovery](https://www.ndss-symposium.org/ndss2002/using-fluhrer-mantin-and-shamir-attack-break-wep/). Later, Erik Tews, Ralf-Philipp Weinmann and Andrei Pyshkin [recovered a 104-bit key](https://eprint.iacr.org/2007/120) from fewer than 40,000 frames. They succeeded in half of their runs, and gathered the frames in under a minute.
 
-**Defender view.** Prevention is simple: no WEP and no TKIP (WEP's stopgap successor, lesson 3) anywhere. Detection: a wireless sensor or a site survey lists every BSSID and its security mode, and any WEP network is a finding. Response: replace or isolate the device on its own VLAN, behind a firewall, and run sensitive traffic over TLS or a VPN.
+> **warn:** A longer WEP key does not help. SP 800-97 says the technique "has known flaws that are not mitigated by longer keys". The problems are the tiny IV, the linear checksum and RC4's key schedule. None of them depend on key length. If a device only supports WEP, treat its traffic as unencrypted and isolate the device.
 
-**Quiz:** Two WEP frames are sent with the same IV and the same shared key. What does an eavesdropper gain by XORing the two ciphertexts?
+**Defender view.**
+
+- Prevention is simple: allow no WEP and no TKIP anywhere. (TKIP is WEP's stopgap successor, covered in lesson 3.)
+- Detection: a wireless sensor or a site survey lists every BSSID and its security mode. Any WEP network is a finding.
+- Response: replace the device, or isolate it on its own VLAN behind a firewall. Run sensitive traffic over TLS or a VPN.
+
+**Quiz:** Two WEP frames use the same IV and the same shared key. What does an eavesdropper gain if they XOR the two ciphertexts?
 A. The CRC-32 values of both frames, but nothing else
 B. The shared WEP key directly
 C. The XOR of the two plaintexts, because the identical keystreams cancel
 D. Nothing, because the IV is encrypted
 
-*Answer:* C. The XOR of the two plaintexts, because the identical keystreams cancel. Same IV plus same key means the same RC4 keystream. XORing the ciphertexts removes it and leaves p1 XOR p2; one guessed plaintext then reveals the other and the keystream itself.
+*Answer:* C. The XOR of the two plaintexts, because the identical keystreams cancel. The same IV plus the same key gives the same RC4 keystream. XORing the ciphertexts removes the keystream and leaves p1 XOR p2. One guessed plaintext then reveals the other plaintext and the keystream itself.
 
 **Quiz:** A vendor offers 'WEP-256' with a 232-bit secret key. Does this fix WEP?
 A. Partly: it fixes IV reuse but not bit flipping
@@ -149,11 +166,19 @@ D. Yes, the key is now too long to brute force
 
 ## Lesson 3: WPA2: from passphrase to PMK to the 4-way handshake
 
-While the IEEE wrote a proper fix (the **802.11i** amendment), the Wi-Fi Alliance, the industry group that certifies Wi-Fi products, published **WPA** (Wi-Fi Protected Access) in October 2002. Per NIST SP 800-97 it was a subset of the 802.11i draft designed to run on existing hardware; its cipher, **TKIP** (Temporal Key Integrity Protocol), still used RC4 but with per-packet keys and a real message integrity check. When 802.11i was ratified, the Alliance named compliant products **WPA2**. WPA2's cipher is **CCMP** (Counter Mode with CBC-MAC Protocol, CBC-MAC being an integrity tag computed with the cipher), built on **AES**, the Advanced Encryption Standard block cipher. CCMP is **authenticated encryption**: it hides each frame and attaches a tag that reveals any change to it.
+The IEEE wrote a proper fix: the **802.11i** amendment. While that work went on, the Wi-Fi Alliance published **WPA** (Wi-Fi Protected Access) in October 2002. The Wi-Fi Alliance is the industry group that certifies Wi-Fi products. Per NIST SP 800-97, WPA was a subset of the 802.11i draft, designed to run on existing hardware. Its cipher, **TKIP** (Temporal Key Integrity Protocol), still used RC4. But TKIP added per-packet keys and a real message integrity check.
 
-WPA2 has two ways to get the shared starting secret. In **WPA2-Personal** (also called PSK, pre-shared key) everyone types the same passphrase. In **WPA2-Enterprise** each user logs in through 802.1X (lesson 5).
+When the IEEE ratified 802.11i, the Alliance named compliant products **WPA2**. WPA2's cipher is **CCMP** (Counter Mode with CBC-MAC Protocol). CBC-MAC is an integrity tag computed with the cipher. CCMP uses **AES**, the Advanced Encryption Standard block cipher. CCMP is **authenticated encryption**: it hides each frame and attaches a tag that reveals any change to the frame.
 
-**Step 1: passphrase to PMK.** The root secret of a session is the **PMK** (Pairwise Master Key; pairwise because it belongs to one client and one AP). In PSK mode it comes straight from the passphrase. hostapd's configuration file (hostapd is the open-source AP software used by Linux and Android hotspots) says the passphrase is 8 to 63 characters and that "this conversion uses SSID so the PSK changes when ASCII passphrase is used and the SSID is changed". The mapping is **PBKDF2** (Password-Based Key Derivation Function 2, a deliberately slow function that turns a password into a key by repeating a keyed hash many times), with HMAC-SHA1 (a keyed hash built on SHA-1), the SSID as the **salt** (an extra input, so one password gives different keys on different networks) and 4,096 iterations.
+WPA2 has two ways to get the shared starting secret. In **WPA2-Personal** (also called PSK, pre-shared key), everyone types the same passphrase. In **WPA2-Enterprise**, each user logs in through 802.1X (lesson 5).
+
+**Step 1: passphrase to PMK.** The root secret of a session is the **PMK** (Pairwise Master Key: pairwise because it belongs to one client and one AP). In PSK mode, the PMK comes straight from the passphrase. hostapd is the open-source AP software used by Linux and Android hotspots. Its configuration file says the passphrase is 8 to 63 characters. It also says that "this conversion uses SSID so the PSK changes when ASCII passphrase is used and the SSID is changed".
+
+The mapping is **PBKDF2** (Password-Based Key Derivation Function 2). PBKDF2 is a deliberately slow function that turns a password into a key by repeating a keyed hash many times. WPA2 runs PBKDF2 with these settings:
+
+- HMAC-SHA1 (a keyed hash built on SHA-1) as the hash.
+- The SSID as the **salt**: an extra input, so one password gives different keys on different networks.
+- 4,096 iterations.
 
 ```
 import hashlib, time
@@ -179,16 +204,29 @@ print(f"{per * 1000:.2f} ms per passphrase on one CPU core, about {1 / per:,.0f}
 # 882f0ba34935af1a3208a25260ca51aff9f6124e17e8f557107d6100dc628a99
 # 0.54 ms per passphrase on one CPU core, about 1,867 per second
 ```
-*Real output (timing varies by machine). The first line matches the passphrase test vector in hostap's crypto module tests. Changing only the SSID gives a completely different PMK.*
+*Real output on the author's laptop (timing varies by machine). The first line matches the passphrase test vector in hostap's crypto module tests. A change to only the SSID gives a completely different PMK.*
 
-**Step 2: PMK to session keys.** Every client already shares the PMK with the AP in PSK mode, so the PMK is not used to encrypt traffic directly. Instead, each time a client joins, the two sides run the **4-way handshake** to derive a fresh **PTK** (Pairwise Transient Key, transient because it lasts one session). Each side contributes a 32-byte random number: the AP's **ANonce** (authenticator nonce) and the client's **SNonce** (supplicant nonce; in 802.1X terms the AP is the authenticator and the client the supplicant). The derivation, as documented in wpa_supplicant's source (`wpa_pmk_to_ptk`), is:
+**Step 2: PMK to session keys.** In PSK mode, every client already shares the PMK with the AP, so the PMK does not encrypt traffic directly. Instead, the two sides run the **4-way handshake** each time a client joins. The handshake derives a fresh **PTK** (Pairwise Transient Key: transient because it lasts one session). Each side contributes a 32-byte random number:
+
+- the AP's **ANonce** (authenticator nonce)
+- the client's **SNonce** (supplicant nonce)
+
+In 802.1X terms, the AP is the authenticator and the client is the supplicant. wpa_supplicant's source documents the derivation in `wpa_pmk_to_ptk`:
 
 $$
-\begin{aligned}\text{PTK} = \text{PRF}\big(&\text{PMK},\ \text{``Pairwise key expansion''},\\ &\min(AA,SPA)\,\|\,\max(AA,SPA)\,\|\,\min(AN,SN)\,\|\,\max(AN,SN)\big)\end{aligned}
+\text{PTK} = \text{PRF}\big(\text{PMK},\ \text{``Pairwise key expansion''},\ \min(AA,SPA)\,\|\,\max(AA,SPA)\,\|\,\min(AN,SN)\,\|\,\max(AN,SN)\big)
 $$
-*AA and SPA are the AP's and client's MAC addresses, AN and SN the two nonces. PRF is a pseudorandom function built on HMAC. Sorting with min and max makes both sides compute the same input.*
+*AA and SPA are the AP's and client's MAC addresses. AN and SN are the two nonces. PRF is a pseudorandom function built on HMAC. Both sides sort with min and max, so they compute the same input.*
 
-The PTK is then split three ways, per the KRACK paper by Mathy Vanhoef and Frank Piessens (KU Leuven): the **KCK** (Key Confirmation Key) computes a **MIC** (Message Integrity Check: a short tag computed from the message and a secret key, which nobody without the key can forge; cryptographers call it a message authentication code, a different MAC from a MAC address) on handshake messages; the **KEK** (Key Encryption Key) encrypts keys sent inside the handshake; the **TK** (Temporal Key) encrypts actual data frames with CCMP. Broadcast traffic uses a separate **GTK** (Group Temporal Key) that the AP hands to each client inside message 3. Every message carries a **replay counter** so old messages can be rejected.
+Each side then splits the PTK into three keys. The KRACK paper by Mathy Vanhoef and Frank Piessens (KU Leuven) describes them:
+
+- The **KCK** (Key Confirmation Key) computes a **MIC** on handshake messages.
+- The **KEK** (Key Encryption Key) encrypts keys sent inside the handshake.
+- The **TK** (Temporal Key) encrypts actual data frames with CCMP.
+
+A **MIC** (Message Integrity Check) is a short tag computed from the message and a secret key. Nobody without the key can forge a MIC. Cryptographers call it a message authentication code, which is a different MAC from a MAC address.
+
+Broadcast traffic uses a separate **GTK** (Group Temporal Key). The AP hands the GTK to each client inside message 3. Every message carries a **replay counter**, so the receiver can reject old messages.
 
 **Animation: The WPA2 4-way handshake**
 1. Both sides already hold the PMK (from the passphrase, or from 802.1X in Enterprise mode). The AP starts: message 1 carries its fresh ANonce and replay counter r. It is the only message with no MIC.
@@ -196,13 +234,13 @@ The PTK is then split three ways, per the KRACK paper by Mathy Vanhoef and Frank
 3. The AP derives the same PTK and checks the MIC. Message 3 proves the AP also knows the PMK (its own MIC) and delivers the GTK encrypted under the KEK. Replay counter is now r+1.
 4. The client acknowledges with message 4 and installs the keys; the AP installs the PTK when message 4 arrives. Data frames are now encrypted with the TK under CCMP.
 
-> **key:** Messages 1 and 2 move the nonces; messages 3 and 4 deliver the group key and confirm the keys, which is also how the handshake protects against downgrades. The PMK itself never crosses the air, but everything else that goes into the PTK does.
+> **key:** Messages 1 and 2 move the nonces. Messages 3 and 4 deliver the group key and confirm the keys. That confirmation is also how the handshake protects against downgrades. The PMK itself never crosses the air, but everything else that goes into the PTK does.
 
 **Predict:** Two people on the same WPA2-Personal network both know the passphrase. One of them records the other's 4-way handshake. Can they decrypt the other person's traffic?
 
-*Answer:* Yes. The PMK depends only on the passphrase and SSID, which both know. The other inputs to the PTK (two nonces and two MAC addresses) were sent in the clear in messages 1 and 2. So anyone holding the passphrase who captured the handshake can compute that session's PTK.
+*Answer:* Yes. The PMK depends only on the passphrase and SSID, and both people know them. The other inputs to the PTK are two nonces and two MAC addresses. Messages 1 and 2 sent those inputs in the clear. So anyone who holds the passphrase and captured the handshake can compute that session's PTK.
 
-The Wireshark project's [decryption guide](https://wiki.wireshark.org/HowToDecrypt802.11) relies on exactly this: give it the passphrase and SSID, and it decrypts any session whose four handshake messages are in the capture. A shared passphrase means shared confidentiality among everyone who knows it. WPA3 changes this (lesson 6).
+The Wireshark project's [decryption guide](https://wiki.wireshark.org/HowToDecrypt802.11) relies on exactly this. Give Wireshark the passphrase and SSID, and it decrypts any session whose four handshake messages are in the capture. A shared passphrase means shared confidentiality among everyone who knows it. WPA3 changes this (lesson 6).
 
 **Quiz:** In WPA2-Personal, which inputs to a client's PTK travel over the air in the clear during the 4-way handshake?
 A. Only the GTK
@@ -210,7 +248,7 @@ B. None; all are encrypted
 C. Only the PMK
 D. Both nonces and both MAC addresses
 
-*Answer:* D. Both nonces and both MAC addresses. The ANonce and SNonce are in messages 1 and 2, and MAC addresses are in every frame header. Only the PMK stays secret, which is why the strength of the passphrase is everything in PSK mode.
+*Answer:* D. Both nonces and both MAC addresses. The ANonce and SNonce are in messages 1 and 2. MAC addresses are in every frame header. Only the PMK stays secret. That is why the strength of the passphrase is everything in PSK mode.
 
 **Quiz:** Why does the client's message 2 carry a MIC?
 A. To prove to the AP that the client knows the PMK, using the KCK derived from it
@@ -218,13 +256,15 @@ B. To carry the GTK
 C. To reset the replay counter
 D. To encrypt the SNonce
 
-*Answer:* A. To prove to the AP that the client knows the PMK, using the KCK derived from it. Only someone who knows the PMK can derive the right KCK and compute a MIC the AP will accept. That is the client's half of mutual authentication; message 3's MIC is the AP's half.
+*Answer:* A. To prove to the AP that the client knows the PMK, using the KCK derived from it. Only someone who knows the PMK can derive the right KCK and compute a MIC that the AP accepts. That MIC is the client's half of mutual authentication. Message 3's MIC is the AP's half.
 
 ## Lesson 4: Why a captured handshake allows offline password guessing
 
-Lesson 3 ended with a worrying fact: in WPA2-Personal every input to the PTK except the passphrase is sent in the clear. Now turn that around. Someone who does *not* know the passphrase records one client joining. They now hold the SSID, both MAC addresses, both nonces, and message 2 with its MIC. The MIC is a yes or no answer to the question "was this the passphrase?", and they can ask it as often as they like, on their own computers, without talking to the network again.
+Lesson 3 ended with a worrying fact. In WPA2-Personal, every input to the PTK except the passphrase travels in the clear. Now turn that fact around. Someone who does *not* know the passphrase records one client joining. They now hold the SSID, both MAC addresses, both nonces, and message 2 with its MIC.
 
-This is **offline guessing**: the attacker holds something that can check a guess (a verifier) and tests guesses on their own hardware as fast as it allows, with no lockout and no log entry on your side. Stolen password hashes are attacked the same way.
+The MIC is a yes or no answer to the question "was this the passphrase?". The attacker can ask that question as often as they like. They ask on their own computers, and they never talk to the network again.
+
+This attack is **offline guessing**. The attacker holds something that can check a guess (a **verifier**). They test guesses on their own hardware as fast as the hardware allows. Your side sees no lockout and no log entry. Stolen password hashes face the same attack.
 
 **Animation: One captured handshake becomes a guess-checking oracle**
 1. Simplified concept view. One recorded join gives a listener the SSID, both MAC addresses, both nonces and message 2 with its MIC. Only the passphrase behind them is secret.
@@ -233,9 +273,14 @@ This is **offline guessing**: the attacker holds something that can check a gues
 4. The KCK recomputes message 2's MIC. A wrong passphrase gives a different MIC; the right one reproduces it. The recording answers yes or no to any guess.
 5. The access point takes no part: no lockout, no log, no rate limit. Only the size of the passphrase space and the cost of each guess set how long this takes (next figure).
 
-How long does that take? It depends on only two numbers: how many passphrases are possible, and how fast the attacker tests them. The size of the space is measured in **bits of entropy**: a passphrase chosen uniformly at random from $N$ possibilities has $\log_2 N$ bits. Eight random digits give $10^8$, about 26.6 bits; eight random lowercase letters give $26^8$, about 37.6 bits; four words picked at random from a 7,776-word list ($6^5$, one word per five dice rolls) give about 51.7 bits; ten random letters and digits give about 59.5 bits.
+How long does offline guessing take? The time depends on only two numbers: how many passphrases are possible, and how fast the attacker tests them. We measure the size of the space in **bits of entropy**. A passphrase chosen uniformly at random from $N$ possibilities has $\log_2 N$ bits. Some examples:
 
-The attacker's speed is the assumption you must state. One CPU core managed about 1,900 guesses per second. A single modern graphics card running a cracking tool such as hashcat tests more than a million WPA2 guesses per second. Rented clusters do far more; the plot lets you slide that number.
+- Eight random digits give $10^8$, about 26.6 bits.
+- Eight random lowercase letters give $26^8$, about 37.6 bits.
+- Four words picked at random from a 7,776-word list give about 51.7 bits. The list has $6^5$ words, so five dice rolls pick one word.
+- Ten random letters and digits give about 59.5 bits.
+
+The attacker's speed is the assumption you must state. Our one CPU core managed about 1,900 guesses per second. Graphics cards and rented clusters do far more. The plot lets you slide that number.
 
 **Animation: Days to try every passphrase, by entropy and attacker speed**
 1. At 1,000 guesses per second (10^3, about one CPU core) 8 random digits fall in about 1.2 days and 8 random lowercase letters take about 6.6 years. Average time to success is half of these.
@@ -243,53 +288,71 @@ The attacker's speed is the assumption you must state. One CPU core managed abou
 3. At an assumed 10 million per second (10^7) 8 lowercase letters fall in under 6 hours. 10 random letters and digits still need about 2,700 years. Each extra bit doubles the attacker's work.
 4. Real passphrases are not random: people pick words, names and patterns, which attackers try first. A human-chosen 12-character phrase can sit far to the left of where its length suggests.
 
-**Why the SSID salt only half helps.** A salt stops one precomputed table (passwords and their derived keys, computed once in advance and reused against every target) from working against every network. But the WPA2 salt is the SSID, not a random value. Two networks with the same name and the same passphrase have the same PMK, so a table computed once for a very common network name works against every network that kept that name. Renaming the network from the factory default costs nothing and removes that shortcut.
+**Why the SSID salt only half helps.** A salt stops one precomputed table from working against every network. A precomputed table lists passwords and their derived keys. An attacker computes the table once in advance and reuses it against every target.
 
-**What PBKDF2's 4,096 iterations buy.** Each guess costs 8,192 HMAC-SHA1 computations (4,096 for each of the two output blocks) instead of one. That is a constant factor fixed when the standard was written, while hardware keeps getting faster; it does not change the shape of the curve above.
+But the WPA2 salt is the SSID, not a random value. Two networks with the same name and the same passphrase have the same PMK. So a table computed once for a very common network name works against every network that kept that name. A new name, instead of the factory default, costs nothing and removes that shortcut.
 
-**WPS skips the passphrase entirely.** Wi-Fi Protected Setup's PIN mode checks an 8-digit PIN in two halves and the last digit is a checksum, so [CERT/CC VU#723755](https://www.kb.cert.org/vuls/id/723755) counts at most 11,000 online tries, after which the AP hands over the network password. Turn WPS PIN off.
+**What PBKDF2's 4,096 iterations add.** Each guess costs 4,096 HMAC computations instead of one. That factor is a constant, fixed when the standard was written, while hardware keeps getting faster. A constant factor does not change the shape of the curve above.
 
-> **warn:** Changing the passphrase does not protect recordings already made: if an old passphrase is later guessed, every handshake recorded under it can be replayed into the PTK computation. With WPA2-Personal, the passphrase protects the past as well as the future.
+**WPS skips the passphrase entirely.** WPS (Wi-Fi Protected Setup) has a PIN mode. It checks an 8-digit PIN in two halves, and the last digit is a checksum. So [CERT/CC VU#723755](https://www.kb.cert.org/vuls/id/723755) counts at most 11,000 online tries. After those tries, the AP hands over the network password. Turn WPS PIN off.
+
+> **warn:** A new passphrase does not protect recordings already made. Suppose someone later guesses an old passphrase. They can replay every handshake recorded under that passphrase into the PTK computation. With WPA2-Personal, the passphrase protects the past as well as the future.
 
 **Defender view.**
 
-- *Prevent:* use a long, randomly generated passphrase (NIST SP 800-97: it "must be a long and complex, possibly randomly generated" value), or better, move to WPA3-SAE (lesson 6), which removes the offline oracle, or to WPA2/WPA3-Enterprise (lesson 5), where each user has their own credentials and session keys.
-- *Detect:* you cannot see the recording itself, and sometimes there is nothing else to see: the 2018 [PMKID technique](https://hashcat.net/forum/thread-7717.html) gets a guess-checking value from a single frame that many APs send to anyone who starts to join, with no client and no disconnection. When an attacker does need a client's handshake, watch for bursts of disconnections that force clients to rejoin, and for unknown radios advertising your SSID (lesson 8).
-- *Respond:* if a passphrase may be known outside its intended group, rotate it, and treat past traffic on that network as readable.
+*Prevent:* use a long, randomly generated passphrase. NIST SP 800-97 says the passphrase "must be a long and complex, possibly randomly generated" value. Better, move to WPA3-SAE (lesson 6), which removes the offline oracle. Or move to WPA2/WPA3-Enterprise (lesson 5), where each user has their own credentials and session keys.
 
-**Quiz:** An attacker has recorded one WPA2-Personal handshake. Which defence actually slows their offline guessing?
+*Detect:* you cannot see the recording itself, and sometimes there is nothing else to see. The 2018 [PMKID technique](https://hashcat.net/forum/thread-7717.html) gets a guess-checking value from a single frame. Many APs send that frame to anyone who starts to join. The technique needs no client and no disconnection.
+
+An attacker sometimes does need a client's handshake. In that case, watch for bursts of disconnections that force clients to rejoin. Also watch for unknown radios that advertise your SSID (lesson 8).
+
+*Respond:* if people outside the intended group may know a passphrase, rotate the passphrase. Treat past traffic on that network as readable.
+
+**Quiz:** An attacker has recorded one WPA2-Personal handshake. Which defence slows their offline guessing?
 A. Turning on the AP's lockout after 5 failed logins
 B. Hiding the SSID
 C. Having chosen a passphrase with many more bits of randomness
 D. Rebooting the AP
 
-*Answer:* C. Having chosen a passphrase with many more bits of randomness. Offline guessing never touches the AP, so lockouts and reboots do nothing, and the SSID is already in the recording. Only the size of the space the passphrase was drawn from, and the per-guess cost, set the attacker's time.
+*Answer:* C. Having chosen a passphrase with many more bits of randomness. Offline guessing never touches the AP. So lockouts and reboots do nothing, and the SSID is already in the recording. Only two things set the attacker's time: the size of the space the passphrase was drawn from, and the cost of each guess.
 
-**Quiz:** Why is a network named after the router's factory default slightly easier to attack than a uniquely named one, even with the same passphrase strength?
+**Quiz:** Why is a network with the router's factory default name slightly easier to attack than a uniquely named one, even with the same passphrase strength?
 A. Default names disable encryption
 B. The SSID is the PBKDF2 salt, so work precomputed for that common name can be reused across all networks with that name
 C. Default names use WEP
 D. It is not; the SSID has no effect on the PMK
 
-*Answer:* B. The SSID is the PBKDF2 salt, so work precomputed for that common name can be reused across all networks with that name. The PMK depends on both passphrase and SSID. A shared SSID across many networks lets an attacker amortise precomputation, the problem salts were meant to prevent.
+*Answer:* B. The SSID is the PBKDF2 salt, so work precomputed for that common name can be reused across all networks with that name. The PMK depends on both the passphrase and the SSID. When many networks share an SSID, an attacker can spread the cost of precomputation across all of them. Salts were meant to prevent exactly that problem.
 
 ## Lesson 5: WPA2-Enterprise: 802.1X, EAP and the certificate check that matters
 
-Lesson 4's problem was one shared secret for everyone. **WPA2-Enterprise** (and WPA3-Enterprise) gives each user their own credentials and each session its own PMK. You met the machinery in network-attacks-defenses: **IEEE 802.1X** port-based access control, where the authenticator (here the AP) blocks a device until a **RADIUS** server says yes, and **EAP** (Extensible Authentication Protocol) carries the actual login method between the device and that server. On Wi-Fi, a successful EAP run produces key material that becomes the PMK, and then the same 4-way handshake from lesson 3 runs on top.
+Lesson 4's problem was one shared secret for everyone. **WPA2-Enterprise** (and WPA3-Enterprise) gives each user their own credentials and each session its own PMK. You met the machinery in network-attacks-defenses:
+
+- **IEEE 802.1X** is port-based access control. The authenticator (here the AP) blocks a device until a **RADIUS** server says yes.
+- **EAP** (Extensible Authentication Protocol) carries the actual login method between the device and that server.
+
+On Wi-Fi, a successful EAP run produces key material that becomes the PMK. Then the same 4-way handshake from lesson 3 runs on top.
 
 The EAP methods you will meet:
 
-- **EAP-TLS**: both sides present certificates; no password at all.
-- **PEAP** (Protected EAP) and **EAP-TTLS** (Tunneled TLS): the server presents a certificate, a TLS tunnel is built, and inside it the user sends a password-based login such as **MSCHAPv2** (Microsoft's challenge-response protocol, version 2).
+- **EAP-TLS**: both sides present certificates. There is no password at all.
+- **PEAP** (Protected EAP) and **EAP-TTLS** (Tunneled TLS): the server presents a certificate, and the two sides build a TLS tunnel. Inside the tunnel, the user sends a password-based login such as **MSCHAPv2** (Microsoft's challenge-response protocol, version 2).
 
-**The pitfall: the client must check who it is talking to.** In PEAP and TTLS the *only* thing that authenticates the network to the user is the RADIUS server's certificate. A server proves who it is with a **certificate**: a signed statement binding its name to its public key. The signer is a **certification authority** (CA), an organisation the client already trusts to vouch for names, and operating systems ship with many CAs preinstalled. NIST SP 800-97 describes the trap: clients are commonly configured "to accept certificates signed by any certification authority" they trust, and many CAs are preinstalled. An attacker then sets up an AP with your SSID and a valid certificate from any of those CAs, and clients associate and hand over their login exchange. The wpa_supplicant documentation is blunter about the empty case: "If ca_cert and ca_path are not included, server certificate will not be verified. This is insecure".
+**The pitfall: the client must check who it is talking to.** In PEAP and TTLS, the *only* thing that authenticates the network to the user is the RADIUS server's certificate. A server proves who it is with a **certificate**: a signed statement that binds its name to its public key. The signer is a **certification authority** (CA). A CA is an organisation that the client already trusts to vouch for names. Operating systems ship with many CAs preinstalled.
 
-The fix in SP 800-97 is two controls together: trust only the CA that signed your RADIUS certificate, and check the server's name.
+NIST SP 800-97 describes the trap. Clients are commonly configured "to accept certificates signed by any certification authority" they trust, and many CAs come preinstalled. An attacker then sets up an AP with your SSID and a valid certificate from any of those CAs. Clients associate and hand over their login exchange.
+
+The wpa_supplicant documentation is blunter about the empty case: "If ca_cert and ca_path are not included, server certificate will not be verified. This is insecure".
+
+The fix in SP 800-97 is two controls together:
+
+- Trust only the CA that signed your RADIUS certificate.
+- Check the server's name.
 
 **Animation: PEAP without a server name check: the user logs in to the wrong server**
 1. Simplified. An attacker in the lobby broadcasts SSID CorpNet with an 802.1X configuration, using a certificate from a public CA for a domain they own. The laptop's profile trusts any public CA and checks no name.
 2. The laptop starts PEAP. The fake server presents its certificate. It chains to a trusted public CA, so a misconfigured client accepts it.
-3. Inside a tunnel that ends at the attacker, the laptop runs its MSCHAPv2 exchange. The attacker records the challenge and response. Known MSCHAPv2 weaknesses let them recover a password-equivalent hash of Ana's password from it, however strong the password is.
+3. Inside a tunnel that ends at the attacker, the laptop runs its MSCHAPv2 exchange. The attacker records the challenge and response. Known MSCHAPv2 weaknesses let them recover Ana's credentials from it, however strong the password is.
 4. Correct profile: trust only the company CA and require the name radius.corp.example. The fake certificate fails both checks and the laptop aborts before sending any credential.
 5. At work, the real server presents radius.corp.example signed by the company CA. Checks pass, the login runs inside a tunnel to the right server, and a per-user PMK results.
 
@@ -318,19 +381,23 @@ network={
     private_key="/etc/cert/ana.key"
 }
 ```
-*wpa_supplicant.conf, the Linux and Android Wi-Fi client. ca_cert, domain_match (full-name match; domain_suffix_match allows subdomains) and ieee80211w are documented options. Laptops and phones expose the same two checks as 'CA certificate' and 'domain' fields, or through MDM profiles.*
+*`wpa_supplicant.conf`, the Linux and Android Wi-Fi client. `ca_cert`, `domain_match` (full-name match; `domain_suffix_match` allows subdomains) and `ieee80211w` are documented options. Laptops and phones expose the same two checks as 'CA certificate' and 'domain' fields, or through MDM profiles.*
 
-**Why EAP-TLS is preferred.** With PEAP-MSCHAPv2 a misconfigured client hands the fake server its MSCHAPv2 exchange, and Microsoft's [2012 advisory](https://learn.microsoft.com/en-us/security-updates/securityadvisories/2012/2743314) warns that published tools turn captured MSCHAPv2 traffic into the user's credentials, so a strong password does not save it; with EAP-TLS the client proves itself with a private key that never leaves the device, so a fake server learns nothing reusable. Certificates need a PKI (public key infrastructure, the CA and the processes around it), which is why organisations usually issue them through device management (lesson 16).
+**Why EAP-TLS is the better choice.** Consider a misconfigured client that uses PEAP-MSCHAPv2. The client hands the fake server its MSCHAPv2 exchange. Microsoft's [2012 advisory](https://learn.microsoft.com/en-us/security-updates/securityadvisories/2012/2743314) warns that published tools turn captured MSCHAPv2 traffic into the user's credentials. So a strong password does not help.
 
-**Defender view.** Push Wi-Fi profiles from MDM with the CA and server name pinned, so users never see a "trust this certificate?" prompt they could click through. On the RADIUS server, log every authentication with client MAC, user and AP; a user who authenticates successfully but whose laptop also appears in WIDS alerts near an unknown AP (lesson 8) is a lead worth following.
+With EAP-TLS, the client proves itself with a private key that never leaves the device. So a fake server learns nothing reusable. Certificates need a PKI (public key infrastructure: the CA and the processes around it). That is why organisations usually issue certificates through device management (lesson 16).
 
-**Quiz:** A company uses PEAP-MSCHAPv2. Laptops trust the operating system's whole CA store and have no server name configured. What can an attacker with a public certificate for their own domain do?
-A. Stand up an AP with the company SSID and receive users' MSCHAPv2 exchanges inside a tunnel that ends at the attacker
+**Defender view.** Push Wi-Fi profiles from MDM (mobile device management) with the CA and server name pinned. Then users never see a "trust this certificate?" prompt that they could click through. On the RADIUS server, log every authentication with the client MAC, the user and the AP.
+
+Suppose a user authenticates successfully, but their laptop also appears in WIDS (wireless intrusion detection system) alerts near an unknown AP (lesson 8). That pattern is a lead worth following.
+
+**Quiz:** A company uses PEAP-MSCHAPv2. Laptops trust the operating system's whole CA store and have no server name configured. An attacker has a public certificate for their own domain. What can the attacker do?
+A. Set up an AP with the company SSID and receive users' MSCHAPv2 exchanges inside a tunnel that ends at the attacker
 B. Decrypt the company's past traffic
 C. Only cause a denial of service
 D. Nothing; PEAP encrypts everything
 
-*Answer:* A. Stand up an AP with the company SSID and receive users' MSCHAPv2 exchanges inside a tunnel that ends at the attacker. The client accepts any certificate chaining to a trusted CA, so the TLS tunnel happily terminates at the attacker. NIST SP 800-97 describes this exact scenario and its fix: a specific CA plus a server name check.
+*Answer:* A. Set up an AP with the company SSID and receive users' MSCHAPv2 exchanges inside a tunnel that ends at the attacker. The client accepts any certificate that chains to a trusted CA. So the client happily completes the TLS tunnel to the attacker. NIST SP 800-97 describes this exact scenario and its fix: a specific CA plus a server name check.
 
 **Quiz:** Which two client settings together implement SP 800-97's advice for EAP server validation in wpa_supplicant?
 A. identity and password
@@ -338,15 +405,27 @@ B. eap=MD5 and phase2
 C. ssid and psk
 D. ca_cert pointing to the company CA, and domain_match (or domain_suffix_match) naming the RADIUS server
 
-*Answer:* D. ca_cert pointing to the company CA, and domain_match (or domain_suffix_match) naming the RADIUS server. ca_cert limits trust to your CA; domain_match checks the certificate's name. Either alone leaves a gap: a CA alone accepts any certificate that CA issued, a name alone accepts any CA.
+*Answer:* D. ca_cert pointing to the company CA, and domain_match (or domain_suffix_match) naming the RADIUS server. ca_cert limits trust to your CA. domain_match checks the certificate's name. Either setting alone leaves a gap. A CA alone accepts any certificate that CA issued. A name alone accepts any CA.
 
 ## Lesson 6: WPA3: SAE, protected management frames and Enhanced Open
 
-**WPA3** is the Wi-Fi Alliance's successor to WPA2 (a certification that, per the Dragonblood paper, mandates existing protocols rather than defining new ones). Its Personal mode replaces the PSK handshake's front end with **SAE**, Simultaneous Authentication of Equals: "equals" because there are no fixed client and server roles: RFC 7664 notes that either party may start the exchange and both may run it simultaneously. SAE is the Wi-Fi version of **Dragonfly**, a password-authenticated key exchange designed by Dan Harkins in 2008 and later published as RFC 7664.
+**WPA3** is the Wi-Fi Alliance's successor to WPA2. Per the Dragonblood paper, WPA3 is a certification that mandates existing protocols instead of defining new ones. Its Personal mode replaces the front end of the PSK handshake with **SAE**, Simultaneous Authentication of Equals.
 
-The goal is in RFC 7664's definition of resistance to dictionary attack: "any advantage an adversary can gain must be directly related to the number of interactions she makes with an honest protocol participant and not through computation". In plain terms: a recording of an SAE exchange gives an eavesdropper nothing they can test guesses against. To try a password they must actually attempt a handshake with the AP, one guess per attempt, which the AP can see and rate-limit.
+The name says "equals" because there are no fixed client and server roles. RFC 7664 notes that either party may start the exchange, and both may run it simultaneously. SAE is the Wi-Fi version of **Dragonfly**. Dragonfly is a password-authenticated key exchange that Dan Harkins designed in 2008. It was later published as RFC 7664.
 
-How, at concept level: each side mixes the password into a fresh elliptic-curve (computed with points on a mathematical curve, which allows short keys) **Diffie-Hellman** exchange ([named](https://www.rfc-editor.org/rfc/rfc2631) after Whitfield Diffie and Martin Hellman: each party picks a random secret, sends a public value derived from it, and both compute the same shared key, which a listener cannot). Each run picks new random secrets, sends a **commit** (values derived from the password and those secrets), then a **confirm** proving it computed the same key. What crosses the air depends on random secrets the eavesdropper never sees, so a wrong guess cannot be checked against it. The resulting PMK is different for every connection. The Wireshark guide notes the practical consequence: in WPA3 "a different PMK is used for each connection in order to achieve forward secrecy", so knowing the password and capturing a handshake is no longer enough to decrypt it, unlike lesson 3's predict question.
+The goal of SAE is in RFC 7664's definition of resistance to dictionary attack: "any advantage an adversary can gain must be directly related to the number of interactions she makes with an honest protocol participant and not through computation".
+
+In plain terms, a recording of an SAE exchange gives an eavesdropper nothing to test guesses against. To try a password, the eavesdropper must attempt a real handshake with the AP. Each attempt tests one guess. The AP can see these attempts and rate-limit them.
+
+Here is how SAE works, at concept level. Each side mixes the password into a fresh elliptic-curve **Diffie-Hellman** exchange. "Elliptic-curve" means that the maths uses points on a mathematical curve, which allows short keys.
+
+Diffie-Hellman is [named](https://www.rfc-editor.org/rfc/rfc2631) after Whitfield Diffie and Martin Hellman. Each party picks a random secret and sends a public value derived from that secret. Both parties compute the same shared key, but a listener cannot.
+
+In each SAE run, a side picks new random secrets. It sends a **commit**: values derived from the password and those secrets. Then it sends a **confirm**, which proves that it computed the same key.
+
+The messages on the air depend on random secrets that the eavesdropper never sees. So the eavesdropper cannot check a wrong guess against them. The resulting PMK is different for every connection.
+
+The Wireshark guide notes the practical result: in WPA3 "a different PMK is used for each connection in order to achieve forward secrecy". So a person who knows the password and captures a handshake can no longer decrypt the traffic. In lesson 3's predict question, those two things were enough.
 
 **Animation: What an eavesdropper can test: WPA2-PSK vs WPA3-SAE**
 1. WPA2-PSK: the PMK is a fixed function of passphrase and SSID, and the MIC on the air is keyed from it. That makes the recording a verifier.
@@ -354,14 +433,19 @@ How, at concept level: each side mixes the password into a fresh elliptic-curve 
 3. WPA3-SAE: the password is folded into a Diffie-Hellman exchange with fresh secrets on both sides. The eavesdropper records the commit and confirm messages too.
 4. But those messages cannot confirm or refute a guess without the secret random values. The only way to test a password is to run SAE with the real AP, one try at a time, visibly.
 
-**Dragonblood: implementations and transitions matter.** In April 2019 Mathy Vanhoef (then at NYU Abu Dhabi) and Eyal Ronen (Tel Aviv University) published [Dragonblood](https://wpa3.mathyvanhoef.com/). Two classes of problem:
+**Dragonblood: implementations and transitions matter.** In April 2019, Mathy Vanhoef (then at NYU Abu Dhabi) and Eyal Ronen (Tel Aviv University) published [Dragonblood](https://wpa3.mathyvanhoef.com/). The paper found two classes of problem:
+- **Downgrade.** In **transition mode**, an AP accepts both WPA3-SAE and WPA2-PSK with the same password, so older clients still work. An attacker can set up a rogue copy that offers only WPA2. WPA3-capable clients connect to the copy and leave a WPA2 handshake. The attacker can guess the password from that handshake offline, exactly as in lesson 4.
+- **Side channels.** RFC 7664 calls the original way of turning a password into a curve point **hunting and pecking**. The method keeps trying candidate values until one lands on the curve. The number of loops depends on the password. So timing and cache behaviour leak information that narrows the password.
 
-- **Downgrade.** In **transition mode** an AP accepts both WPA3-SAE and WPA2-PSK with the same password, so older clients still work. An attacker can set up a WPA2-only rogue copy; WPA3-capable clients connect to it and leave a WPA2 handshake, which is guessable offline exactly as in lesson 4.
-- **Side channels.** The original way of turning a password into a curve point, called **hunting and pecking** in RFC 7664 (it keeps trying candidate values until one lands on the curve), loops a password-dependent number of times, so timing and cache behaviour leak information that narrows the password. The paper's proposed design changes went into a new draft of the protocols; hostapd now offers a replacement password-to-element method called **hash-to-element** (H2E), selected with `sae_pwe`.
+The paper's proposed design changes went into a new draft of the protocols. hostapd now offers a replacement password-to-element method called **hash-to-element** (H2E), selected with `sae_pwe`.
 
-**PMF (Protected Management Frames, IEEE 802.11w).** 802.11i encrypted data frames but, as NIST SP 800-97 notes, "does not offer protection to control or management frames", so anyone could forge a deauthentication frame and knock a client off (and make it rejoin, producing a fresh handshake to record). PMF protects disconnection frames and certain action frames: unicast ones against eavesdropping and forgery, broadcast ones against forgery. It does not cover beacons or the frames sent before keys exist, so it does not stop an evil twin. The Wi-Fi Alliance requires PMF on all WPA3 networks and for all new certified devices.
+**PMF (Protected Management Frames, IEEE 802.11w).** 802.11i encrypted data frames. But as NIST SP 800-97 notes, 802.11i "does not offer protection to control or management frames". So anyone could forge a deauthentication frame to disconnect a client. The client then rejoined and produced a fresh handshake for the attacker to record.
 
-**OWE (Opportunistic Wireless Encryption, RFC 8110), marketed as Wi-Fi Enhanced Open.** For cafes and airports with no password at all: client and AP run a Diffie-Hellman exchange during association, so each client gets its own encryption keys and a passive listener sees only ciphertext. RFC 8110 is explicit that it "provides encryption of the wireless medium but no authentication": it stops eavesdropping, not an evil twin (lesson 8).
+PMF protects unicast management frames against eavesdropping and forgery. It protects broadcast management frames against forgery. PMF does not cover beacons or the frames sent before keys exist. So PMF does not stop an evil twin (an attacker's AP that imitates a real network). The Wi-Fi Alliance requires PMF on all WPA3 networks and for all new certified devices.
+
+**OWE (Opportunistic Wireless Encryption, RFC 8110)** is marketed as Wi-Fi Enhanced Open. OWE is for cafes and airports with no password at all. The client and the AP run a Diffie-Hellman exchange during association. So each client gets its own encryption keys, and a passive listener sees only ciphertext.
+
+RFC 8110 is explicit that it "provides encryption of the wireless medium but no authentication". OWE stops eavesdropping, but it does not stop an evil twin (lesson 8).
 
 ```
 # hostapd.conf, WPA3 transition mode: old WPA2 clients still work, but a
@@ -381,17 +465,17 @@ sae_pwe=2                   # 2 = both hunting-and-pecking and hash-to-element
 sae_password=use-a-long-random-passphrase
 transition_disable=0x01     # tell clients: stop accepting WPA2-PSK here
 ```
-*Option names and meanings from hostapd's documented hostapd.conf. transition_disable bit 0 tells clients that have connected with SAE to disable WPA2-Personal for this network in future.*
+*Option names and meanings come from the documented hostapd.conf file of hostapd. Bit 0 of transition_disable tells clients that connected with SAE to disable WPA2-Personal for this network in future.*
 
-> **key:** SAE moves password guessing from offline (unlimited, invisible) to online (one try per handshake, visible to the AP). PMF stops forged disconnections. OWE encrypts open networks but does not authenticate them. None of them makes a weak password strong against online guessing.
+> **key:** SAE moves password guessing from offline to online. Offline guessing is unlimited and invisible. Online guessing allows one try per handshake, and the AP can see each try. PMF stops forged disconnections. OWE encrypts open networks but does not authenticate them. None of them makes a weak password strong against online guessing.
 
-**Quiz:** A network runs WPA3 transition mode (SAE and WPA2-PSK with the same password). What is the main residual risk Dragonblood identified?
+**Quiz:** A network runs WPA3 transition mode: SAE and WPA2-PSK with the same password. What main residual risk did Dragonblood identify?
 A. Transition mode leaks the password in beacons
-B. SAE can be decrypted passively
-C. An attacker can lure WPA3-capable clients to a WPA2-only rogue network and record a handshake that allows offline guessing
-D. PMF is disabled by WPA3
+B. A passive listener can decrypt SAE
+C. An attacker can lure WPA3-capable clients to a WPA2-only rogue network and record a handshake for offline guessing
+D. WPA3 disables PMF
 
-*Answer:* C. An attacker can lure WPA3-capable clients to a WPA2-only rogue network and record a handshake that allows offline guessing. Transition mode exists for backwards compatibility, and that compatibility is the attack: the WPA2 half reintroduces lesson 4's offline oracle. Moving to WPA3-only, or using transition_disable once all clients support SAE, closes it.
+*Answer:* C. An attacker can lure WPA3-capable clients to a WPA2-only rogue network and record a handshake for offline guessing. Transition mode exists for backward compatibility, and that compatibility is the attack. The WPA2 half brings back the offline oracle of lesson 4: a recording that confirms or rejects each guess. Two steps close the gap: move to WPA3-only, or use transition_disable once all clients support SAE.
 
 **Quiz:** An airport switches its open Wi-Fi to OWE (Enhanced Open). Which threat does this remove?
 A. Passive eavesdroppers reading other passengers' unencrypted traffic
@@ -399,25 +483,32 @@ B. Phishing pages on the captive portal
 C. All man-in-the-middle attacks
 D. An attacker running a fake 'Airport-Free' access point
 
-*Answer:* A. Passive eavesdroppers reading other passengers' unencrypted traffic. OWE gives each client its own keys from an unauthenticated Diffie-Hellman exchange, which defeats passive listening. With no authentication, a client cannot tell the real AP from a fake one.
+*Answer:* A. Passive eavesdroppers reading other passengers' unencrypted traffic. OWE gives each client its own keys from an unauthenticated Diffie-Hellman exchange. These keys defeat passive listening. But OWE has no authentication, so a client cannot tell the real AP from a fake one.
 
 **Quiz:** Why did attackers like forged deauthentication frames on WPA2 networks without PMF?
 A. They decrypt data frames
-B. They disconnect clients, which then rejoin and run a new 4-way handshake that a listener can record
+B. They disconnect clients, which rejoin and run a new 4-way handshake that a listener can record
 C. They change the passphrase
 D. They disable CCMP
 
-*Answer:* B. They disconnect clients, which then rejoin and run a new 4-way handshake that a listener can record. Without PMF, management frames are unauthenticated, so anyone can forge a disconnection. The rejoin produces a fresh handshake for offline guessing. PMF makes such forged frames detectable and ignored.
+*Answer:* B. They disconnect clients, which rejoin and run a new 4-way handshake that a listener can record. Without PMF, management frames are unauthenticated, so anyone can forge a disconnection. The rejoin produces a fresh handshake for offline guessing. With PMF, devices detect such forged frames and ignore them.
 
 ## Lesson 7: KRACK and FragAttacks: when the standard itself is wrong
 
-Lessons 3 to 6 were about guessing passwords. **KRACK** (Key Reinstallation Attacks), published by Mathy Vanhoef and Frank Piessens in October 2017, needed no password at all. Its target was the 4-way handshake's state machine, and it affected, in Vanhoef's words, "all modern protected Wi-Fi networks", personal and enterprise, WPA and WPA2, every cipher. The handshake had formal security proofs; the proofs did not model when keys get installed.
+Lessons 3 to 6 were about guessing passwords. **KRACK** (Key Reinstallation Attacks) needed no password at all. Mathy Vanhoef and Frank Piessens published KRACK in October 2017. Its target was the state machine of the 4-way handshake. In Vanhoef's words, KRACK affected "all modern protected Wi-Fi networks": personal and enterprise, WPA and WPA2, every cipher. The handshake had formal security proofs, but the proofs did not model when keys get installed.
 
-Authenticated ciphers like AES-CCMP and GCMP (Galois/Counter Mode Protocol, another AES-based Wi-Fi cipher) need a **nonce** (number used once) per message. Inside, they run AES in counter mode, which turns key plus nonce into a keystream much like lesson 2's RC4, so reusing a nonce with the same key repeats the keystream. In WPA2 the nonce is a packet counter that starts at 1 when the TK is installed and increases with each frame.
+Authenticated ciphers like AES-CCMP and GCMP need a **nonce** (number used once) per message. GCMP (Galois/Counter Mode Protocol) is another AES-based Wi-Fi cipher. Inside, these ciphers run AES in counter mode. Counter mode turns the key plus the nonce into a keystream, much like RC4 in lesson 2. So a reused nonce with the same key repeats the keystream. In WPA2, the nonce is a packet counter that starts at 1 when the device installs the TK and increases with each frame.
 
-**The bug.** Radio messages get lost, so the standard says the AP retransmits message 3 if it receives no message 4. The client, on receiving message 3, installs the PTK, and the CCS 2017 paper found that clients reinstall it each time message 3 arrives, which resets the incremental transmit packet number (the nonce) and the receive replay counter. An attacker who can delay frames (the paper uses a **channel-based man-in-the-middle**: they clone the AP on a different radio channel and relay frames between the two) blocks message 4, lets the AP retransmit message 3, and forwards it. The client reinstalls the same key with the counter back at 1, and starts reusing nonces.
+**The bug.** Radio messages get lost. So the standard says that the AP retransmits message 3 if it receives no message 4. When the client receives message 3, it installs the PTK. The CCS 2017 paper found that clients reinstall the PTK each time message 3 arrives. The reinstall "reset[s] the incremental transmit packet number (nonce) and receive replay counter".
 
-wpa_supplicant 2.4 and later (and so Android 6.0 and later) had a worse variant: following a remark in the standard, it cleared the key from memory after installing it, so the reinstall installed an **all-zero key**.
+The attack needs an attacker who can delay frames. The paper uses a **channel-based man-in-the-middle**: the attacker clones the AP on a different radio channel and relays frames between the two. The attacker then does these steps:
+1. Block message 4.
+2. Let the AP retransmit message 3.
+3. Forward the retransmitted message 3 to the client.
+
+The client reinstalls the same key with the counter back at 1. Then the client starts to reuse nonces.
+
+wpa_supplicant 2.4 and later (and so Android 6.0 and later) had a worse variant. Following a remark in the standard, wpa_supplicant cleared the key from memory after installing it. So the reinstall installed an **all-zero key**.
 
 **Animation: KRACK against the 4-way handshake (simplified)**
 1. The attacker relays the handshake between client and AP from a cloned AP on another channel, so they can choose which frames arrive. Messages 1 to 3 pass normally.
@@ -431,38 +522,53 @@ wpa_supplicant 2.4 and later (and so Android 6.0 and later) had a worse variant:
 2. After the forced reinstall, frames D, E, F are encrypted under the same key with nonces 1, 2, 3 again.
 3. A and D share a keystream, as do B and E. If A's content is known or guessable (many frames have predictable headers), D can be decrypted, just like WEP's IV reuse in lesson 2.
 
-What KRACK did and did not do, from the disclosure site: it did not reveal the Wi-Fi password or the PTK; it let the attacker decrypt (and with TKIP or GCMP, forge) frames, replay frames, and hijack unencrypted TCP connections. "Changing the password of your Wi-Fi network does not prevent (or mitigate) the attack." The fix was software: install a key only once. Clients needed the patch for attacks on clients; APs needed it mainly if they supported fast roaming (802.11r) or acted as clients themselves. The coordinated advisory is [CERT/CC VU#228519](https://www.kb.cert.org/vuls/id/228519), with ten CVEs.
+The disclosure site lists what KRACK did and did not do. KRACK did not reveal the Wi-Fi password or the PTK. It let the attacker decrypt frames, and with TKIP or GCMP also forge them. It also let the attacker replay frames and hijack unencrypted TCP connections. "Changing the password of your Wi-Fi network does not prevent (or mitigate) the attack."
 
-**FragAttacks** (fragmentation and aggregation attacks, Vanhoef, May 2021) found three more design flaws dating back to 1997, plus widespread implementation bugs. The design flaws: the flag saying a frame contains several aggregated frames was not authenticated (CVE-2020-24588); receivers would reassemble fragments decrypted under different keys (CVE-2020-24587); and fragments were not cleared from memory on reconnect (CVE-2020-24586). The site judged the design flaws hard to abuse; the bigger practical risk was implementation bugs such as devices accepting plaintext frames on a protected network.
+The fix was in software: install a key only once. Clients needed the patch against attacks on clients. APs needed it mainly if they supported fast roaming (802.11r) or acted as clients themselves. The coordinated advisory is [CERT/CC VU#228519](https://www.kb.cert.org/vuls/id/228519), with ten CVEs.
 
-> **tip:** Both disclosures make the same point about layering. KRACK's and FragAttacks' demos stole data only from connections that were not otherwise encrypted; the FragAttacks site notes that sites using HSTS (always-HTTPS, lesson 9) were protected. Wi-Fi encryption protects the hop to the AP. TLS protects the whole path. Design as if the Wi-Fi layer can fail.
+**FragAttacks** (fragmentation and aggregation attacks, Vanhoef, May 2021) found three more design flaws, dating back to 1997. It also found widespread implementation bugs. The three design flaws were:
+- The flag that says a frame contains several aggregated frames was not authenticated (CVE-2020-24588).
+- Receivers would reassemble fragments decrypted under different keys (CVE-2020-24587).
+- Receivers did not clear fragments from memory on reconnect (CVE-2020-24586).
 
-**Defender view.** Prevention is patching, and the hard part is inventory: the FragAttacks site points out that smart-home and other internet-of-things devices "are rarely updated", and for them Wi-Fi security is the last line of defence. Keep a list of every Wi-Fi device and its firmware status, put devices that cannot be patched on an isolated network, and require TLS for everything sensitive. Detection is limited: a channel-based man-in-the-middle shows up to wireless sensors as a cloned BSSID on a second channel, which is lesson 8's rogue-AP detection.
+The site judged the design flaws hard to abuse. The bigger practical risk was implementation bugs, such as devices that accept plaintext frames on a protected network.
+
+> **tip:** Both disclosures make the same point about layering. The KRACK and FragAttacks demos stole data only from connections that had no other encryption. The FragAttacks site notes that sites using HSTS (always-HTTPS, lesson 9) were protected. Wi-Fi encryption protects the hop to the AP. TLS protects the whole path. Design as if the Wi-Fi layer can fail.
+
+**Defender view.** Prevention means patching, and the hard part is inventory. The FragAttacks site points out that smart-home and other internet-of-things devices "are rarely updated". For those devices, Wi-Fi security is the last line of defence. Take these steps:
+- Keep a list of every Wi-Fi device and its firmware status.
+- Put devices that cannot be patched on an isolated network.
+- Require TLS for everything sensitive.
+
+Detection is limited. Wireless sensors see a channel-based man-in-the-middle as a cloned BSSID on a second channel. That signal is the rogue-AP detection of lesson 8.
 
 **Quiz:** After KRACK was announced, a home user changed their Wi-Fi password but did not update their phone. Are they protected?
-A. No: KRACK never needed the password; the unpatched phone still reinstalls keys and reuses nonces
+A. No: KRACK never needed the password, and the unpatched phone still reinstalls keys and reuses nonces
 B. Yes, if the new password is long
 C. Only if they also hid the SSID
 D. Yes, the attacker now lacks the password
 
-*Answer:* A. No: KRACK never needed the password; the unpatched phone still reinstalls keys and reuses nonces. The attack manipulates when an already-negotiated key gets installed. The password is irrelevant, as the KRACK FAQ says. Only patching the client's handshake logic fixes it.
+*Answer:* A. No: KRACK never needed the password, and the unpatched phone still reinstalls keys and reuses nonces. The attack manipulates when an already-negotiated key gets installed. The password is irrelevant, as the KRACK FAQ says. Only a patch to the handshake logic of the client fixes the attack.
 
 **Quiz:** Why does reinstalling an in-use key break CCMP's security, even though the key itself stays secret?
 A. It disables the MIC
 B. The reinstall reveals the key on the air
-C. It resets the packet counter used as the nonce, so frames are encrypted under the same key and nonce again, repeating keystream
+C. It resets the packet counter used as the nonce, so frames reuse the same key and nonce, which repeats keystream
 D. It downgrades CCMP to WEP
 
-*Answer:* C. It resets the packet counter used as the nonce, so frames are encrypted under the same key and nonce again, repeating keystream. CCMP (like any counter-mode scheme) is safe only while key and nonce pairs never repeat. Resetting the counter to 1 under the same key repeats them. It is the same keystream reuse that broke WEP in lesson 2.
+*Answer:* C. It resets the packet counter used as the nonce, so frames reuse the same key and nonce, which repeats keystream. CCMP, like any counter-mode scheme, is safe only while key and nonce pairs never repeat. A reset of the counter to 1 under the same key repeats those pairs. That is the same keystream reuse that broke WEP in lesson 2.
 
 ## Lesson 8: Rogue access points, evil twins and how enterprises find them
 
 Two different threats share the label "fake access point":
 
-- A **rogue AP** is an unauthorised access point attached to *your* wired network: an employee's travel router plugged into a desk port, or a device planted by an attacker. NIST SP 800-153 warns it "can provide a backdoor into the wired network, bypassing perimeter security mechanisms, such as firewalls".
-- An **evil twin** is an attacker's AP that *imitates* your network (same SSID, sometimes the same BSSID) so that clients connect to it instead. It sits between the clients and the internet: the on-path position from network-attacks-defenses.
+- A **rogue AP** is an unauthorised access point attached to *your* wired network. One example is an employee's travel router plugged into a desk port. Another is a device that an attacker planted. NIST SP 800-153 warns that a rogue AP "can provide a backdoor into the wired network, bypassing perimeter security mechanisms, such as firewalls".
+- An **evil twin** is an attacker's AP that *imitates* your network, with the same SSID and sometimes the same BSSID. Clients then connect to the twin instead of your network. The twin sits between the clients and the internet: the on-path position from network-attacks-defenses.
 
-How easily clients fall for a twin depends on the security mode. Devices remember networks by name. For an **open** network any twin works. For **WPA2/WPA3-Personal** the twin must know the passphrase to complete the handshake, so a shared passphrase that leaks (posted on a wall, say) is enough. For **Enterprise** networks it works only against clients that skip server certificate validation (lesson 5).
+The security mode decides how easily clients fall for a twin. Devices remember networks by name.
+- For an **open** network, any twin works.
+- For **WPA2/WPA3-Personal**, the twin must know the passphrase to complete the handshake. So a shared passphrase that leaks (posted on a wall, say) is enough.
+- For **Enterprise** networks, a twin works only against clients that skip server certificate validation (lesson 5).
 
 **Animation: Where fake access points sit, and where sensors see them**
 1. Normal state: two inventoried APs serve CorpNet from the corporate LAN. Each radio has a known BSSID.
@@ -470,9 +576,17 @@ How easily clients fall for a twin depends on the security mode. Devices remembe
 3. An evil twin outside the building advertises CorpNet with a stronger signal. A client that cannot tell them apart may roam to it.
 4. Detection: a sensor in monitor mode hears every beacon and reports to the WIDS server. An unknown BSSID claiming CorpNet is an alert; so is a rogue device whose MAC shows up on a switch port.
 
-**WIDS and WIPS.** A **wireless intrusion detection system** (WIDS; with active blocking, a WIPS, and NIST writes WIDPS for both) uses sensors placed around a site that listen on all channels. SP 800-153 lists what continuous monitoring should detect: unauthorised devices including rogue APs; misconfigured devices or weak protocols; unusual usage (many failed joins, huge client counts); active scanning tools; denial of service ("a large number of events involving the termination of WLAN sessions"); and impersonation, such as a device spoofing another's identity. Sensors can also locate a threat by comparing its signal strength at several sensors, so someone can walk over and find it.
+**WIDS and WIPS.** A **wireless intrusion detection system** (WIDS) uses sensors placed around a site that listen on all channels. A system that also blocks threats actively is a WIPS, and NIST writes WIDPS for both. SP 800-153 lists what continuous monitoring should detect:
+- unauthorised devices, including rogue APs
+- misconfigured devices or weak protocols
+- unusual usage (many failed joins, huge client counts)
+- active scanning tools
+- denial of service ("a large number of events involving the termination of WLAN sessions")
+- impersonation, such as a device that spoofs the identity of another device
 
-The core logic is a comparison against an inventory, which you can write yourself.
+Sensors can also locate a threat. They compare its signal strength at several sensors, so a person can go there and find it.
+
+The core logic is a comparison against an inventory, and you can write it yourself.
 
 ```
 # Inventory of the APs we own: BSSID (radio MAC) -> SSID and security
@@ -505,39 +619,51 @@ for bssid, ssid, sec, rssi in observed:
 # ALERT spoofed BSSID a4:3e:51:10:00:02: CorpNet/Open, expected WPA3-Enterprise
 # info  neighbour CoffeeShop 6c:5a:b0:22:31:7e
 ```
-*Run with Python 3 on made-up sensor data. The second alert is a twin that copied a real BSSID but advertises an open network: the security mode gives it away. Real WIDS products add signal-strength location and wired-side checks.*
+*Run with Python 3 on made-up sensor data. The second alert is a twin that copied a real BSSID but advertises an open network: the security mode reveals the twin. Real WIDS products add signal-strength location and wired-side checks.*
 
-**Detecting rogue APs from the wired side.** A rogue AP often uses its own SSID, so SSID matching misses it. Wired signals help: a new MAC address appearing on an access port, a device answering DHCP that should not, or the same vendor MAC prefix seen both on a switch port and as a BSSID in the air. 802.1X on wired ports (network-attacks-defenses) stops an unknown router from getting onto the LAN at all.
+**Rogue AP detection from the wired side.** A rogue AP often uses its own SSID, so SSID matching misses it. Wired signals help:
+- A new MAC address appears on an access port.
+- A device answers DHCP when it should not.
+- The same vendor MAC prefix appears both on a switch port and as a BSSID in the air.
 
-**Response.** Locate the device with signal strength, remove it, and find out how it got there. SP 800-153 cautions against active scans of devices that might belong to someone else: identify and locate rather than attack. Never send forged frames against neighbouring networks; interfering with other people's radio networks can break the law.
+802.1X on wired ports (network-attacks-defenses) stops an unknown router from joining the LAN at all.
 
-> **warn:** An evil twin of an *open* network is indistinguishable from the real one at the Wi-Fi layer: there is nothing to authenticate. Users on open or OWE networks must rely on TLS (lesson 9) for everything that matters.
+**Response.**
+1. Locate the device by its signal strength.
+2. Remove the device.
+3. Investigate how it got there.
 
-**Quiz:** A sensor hears a BSSID that is in your inventory, but it now advertises CorpNet as an open network instead of WPA3-Enterprise. What is the most likely explanation?
+SP 800-153 cautions against active scans of devices that might belong to someone else. Identify and locate such devices, but do not attack them. Never send forged frames against neighbouring networks. Interference with other people's radio networks can break the law.
+
+> **warn:** At the Wi-Fi layer, a client cannot tell an evil twin of an *open* network from the real one: there is nothing to authenticate. Users on open or OWE networks must rely on TLS (lesson 9) for everything that matters.
+
+**Quiz:** A sensor hears a BSSID from your inventory. But the BSSID now advertises CorpNet as an open network, not WPA3-Enterprise. What is the most likely explanation?
 A. The AP was upgraded
-B. An attacker is spoofing that AP's BSSID to look legitimate, but cannot copy the Enterprise authentication
+B. An attacker spoofs that BSSID to look legitimate but cannot copy the Enterprise authentication
 C. Normal roaming behaviour
 D. A KRACK attack in progress
 
-*Answer:* B. An attacker is spoofing that AP's BSSID to look legitimate, but cannot copy the Enterprise authentication. Copying a MAC address is trivial; copying the RADIUS server's certificate and keys is not. A security-mode mismatch on a known BSSID is a classic impersonation signal.
+*Answer:* B. An attacker spoofs that BSSID to look legitimate but cannot copy the Enterprise authentication. A MAC address is trivial to copy. The certificate and keys of the RADIUS server are not. A security-mode mismatch on a known BSSID is a classic sign of impersonation.
 
-**Quiz:** An employee plugs a cheap travel router into their desk port to get better Wi-Fi, with its own SSID 'Jo-Hotspot' and WPA2-PSK. Which control would have stopped this from opening a path into the LAN?
+**Quiz:** An employee plugs a cheap travel router into their desk port to get better Wi-Fi. The router has its own SSID 'Jo-Hotspot' and uses WPA2-PSK. Which control would have stopped the router from opening a path into the LAN?
 A. Hiding the CorpNet SSID
 B. OWE on the guest network
 C. WPA3 on the corporate APs
 D. 802.1X on the wired access port, so an unauthenticated device gets no network access
 
-*Answer:* D. 802.1X on the wired access port, so an unauthenticated device gets no network access. The rogue AP's risk is on the wired side: it bridges radio clients onto your LAN. Port-based authentication blocks unknown devices at the switch. WIDS would detect it; 802.1X prevents it.
+*Answer:* D. 802.1X on the wired access port, so an unauthenticated device gets no network access. The risk of a rogue AP is on the wired side: it bridges radio clients onto your LAN. Port-based authentication blocks unknown devices at the switch. WIDS would detect the router, but 802.1X prevents the problem.
 
 ## Lesson 9: Public Wi-Fi and captive portals in the HTTPS era
 
-"Never use public Wi-Fi" was sound advice when most sites used plain HTTP: anyone on the same open network could read and change pages. Today most traffic is HTTPS, which changes what a hostile hotspot can do. A precise picture of what remains is more useful than blanket fear.
+"Never use public Wi-Fi" was sound advice when most sites used plain HTTP. Back then, anyone on the same open network could read and change pages. Today most traffic is HTTPS, and HTTPS changes what a hostile hotspot can do. A precise picture of what remains is more useful than blanket fear.
 
-First, the thing every hotel and airport network has: a **captive portal**, a network that, in RFC 8952's definition, limits access "until some requirements have been fulfilled", such as accepting terms or entering a room number, usually in a web page.
+First, look at the thing that every hotel and airport network has: a **captive portal**. In RFC 8952's definition, a captive portal is a network that limits access "until some requirements have been fulfilled". Examples are accepting terms or entering a room number, usually in a web page.
 
-**How portals work, and why that is ugly.** RFC 8952 (Captive Portal Architecture, from the IETF, the Internet Engineering Task Force) states that current portals "typically implement some variations of forging DNS or HTTP responses", and some even attempt a man-in-the-middle proxy of HTTPS. In other words, the legitimate network behaves exactly like an attacker so it can show you its login page. Operating systems cope by fetching a known **canary URL** over plain HTTP when they join a network; if the answer is not the expected one, they assume a portal and open a mini browser.
+**How portals work, and why that is ugly.** RFC 8952 (Captive Portal Architecture) comes from the IETF, the Internet Engineering Task Force. It states that current portals "typically implement some variations of forging DNS or HTTP responses". Some portals even attempt a man-in-the-middle proxy of HTTPS. In other words, the legitimate network behaves exactly like an attacker so that it can show you its login page.
 
-RFC 8952 sets the requirement that new solutions "MUST NOT require the forging of responses", with the network instead advertising a portal API through DHCP or router advertisements ([RFC 8910](https://www.rfc-editor.org/rfc/rfc8910)) served over HTTPS. Until that is universal, the habit "a certificate warning on public Wi-Fi is normal" is exactly what an attacker exploits.
+Operating systems cope with portals in a simple way. When they join a network, they fetch a known **canary URL** over plain HTTP. If the answer is not the expected one, they assume a portal and open a mini browser.
+
+RFC 8952 sets a requirement: new solutions "MUST NOT require the forging of responses". Instead, the network advertises a portal API through DHCP or router advertisements ([RFC 8910](https://www.rfc-editor.org/rfc/rfc8910)), served over HTTPS. Until that approach is universal, the habit "a certificate warning on public Wi-Fi is normal" is exactly what an attacker exploits.
 
 **Animation: Joining a hotspot: the portal, then HTTPS with HSTS**
 1. The phone joins the open network and fetches the operating system's canary URL over plain HTTP to test for a portal.
@@ -554,54 +680,64 @@ Strict-Transport-Security: max-age=31536000; includeSubDomains
 <!-- for one year, the browser will only ever contact this host,
      and all its subdomains, over HTTPS -->
 ```
-*An HTTPS response that sets HSTS (HTTP Strict Transport Security, RFC 6797). max-age is in seconds (one year here). RFC 6797 says browsers must ignore it if it arrives over plain HTTP, and should give users no option to click through certificate errors for such a host.*
+*An HTTPS response that sets HSTS (HTTP Strict Transport Security, RFC 6797). max-age is in seconds (one year here). RFC 6797 says browsers must ignore the header if it arrives over plain HTTP. It also says browsers should give users no option to click through certificate errors for such a host.*
 
 **What a hostile hotspot can still do in the HTTPS era**, roughly in order of practical risk:
-
-- Exploit the *first* plain-HTTP request to a site with no HSTS. RFC 6797 calls this the "Bootstrap MITM Vulnerability"; browsers mitigate it with built-in preload lists of HSTS sites.
+- Exploit the *first* plain-HTTP request to a site with no HSTS. RFC 6797 calls this weakness the "Bootstrap MITM Vulnerability". Browsers mitigate it with built-in preload lists of HSTS sites.
 - Phish through the portal page itself ("log in with your email account to get Wi-Fi").
-- Attack apps that do not validate certificates properly (lesson 15). A browser warns; a buggy app may silently accept the attacker's certificate.
-- See metadata: which IP addresses you contact, DNS queries unless encrypted DNS is used, and server names in TLS unless Encrypted Client Hello is used.
+- Attack apps that do not validate certificates properly (lesson 15). A browser warns, but a buggy app may silently accept the attacker's certificate.
+- See metadata: which IP addresses you contact, DNS queries unless you use encrypted DNS, and server names in TLS unless you use Encrypted Client Hello.
 - Attack the device itself over the local network, for example through exposed services or wireless stack bugs (lessons 7 and 10).
 
-**Defender view.** For users: prefer networks with real authentication; treat a certificate warning on public Wi-Fi as an attack, not a portal quirk; use a VPN where policy requires it. For organisations: HSTS with preload on every web property; managed devices that use encrypted DNS and an always-on VPN; and for the hotspot operator, OWE plus the RFC 8910 portal API.
+**Defender view.** For users:
+- Prefer networks with real authentication.
+- Treat a certificate warning on public Wi-Fi as an attack, not a portal quirk.
+- Use a VPN where policy requires it.
 
-> **key:** On public Wi-Fi, TLS with correct certificate validation is what protects you, not the Wi-Fi layer. The risks that remain are the places where TLS is missing (first HTTP request, portal page) or broken (apps that skip validation).
+For organisations:
+- Put HSTS with preload on every web property.
+- Use managed devices with encrypted DNS and an always-on VPN.
+- For the hotspot operator, use OWE plus the RFC 8910 portal API.
 
-**Quiz:** A user on hotel Wi-Fi types `bank.example` (no https://) into a browser that has never visited it, and the site is not on the HSTS preload list. Where is the risk?
+> **key:** On public Wi-Fi, TLS with correct certificate validation protects you, not the Wi-Fi layer. The remaining risks are the places where TLS is missing (first HTTP request, portal page) or broken (apps that skip validation).
+
+**Quiz:** A user on hotel Wi-Fi types `bank.example` (no https://) into a browser that has never visited it. The site is not on the HSTS preload list. Where is the risk?
 A. The first request goes out as plain HTTP, so a hostile network can answer it and keep the user on an attacker-controlled HTTP page
 B. Only the DNS lookup is exposed
 C. The bank's certificate will be stolen
-D. None; the bank uses HTTPS
+D. None, because the bank uses HTTPS
 
-*Answer:* A. The first request goes out as plain HTTP, so a hostile network can answer it and keep the user on an attacker-controlled HTTP page. This is RFC 6797's bootstrap MITM problem: HSTS only helps after the browser has seen the header over HTTPS, or if the site is preloaded. Preloading moves the protection to the very first visit.
+*Answer:* A. The first request goes out as plain HTTP, so a hostile network can answer it and keep the user on an attacker-controlled HTTP page. This is the bootstrap MITM problem of RFC 6797. HSTS helps only after the browser has seen the header over HTTPS, or if the site is preloaded. Preloading moves the protection to the very first visit.
 
 **Quiz:** Why do RFC 8952's authors want captive portals to stop forging DNS and HTTP responses?
 A. Because portals need IPv6
-B. It is slow
-C. Because it makes the legitimate network indistinguishable from an attacker, breaks DNSSEC and non-browser apps, and trains users to accept interception
+B. Because forged responses are slow
+C. Because forged responses make the legitimate network impossible to tell apart from an attacker, break DNSSEC and non-browser apps, and train users to accept interception
 D. Because HTTP is deprecated
 
-*Answer:* C. Because it makes the legitimate network indistinguishable from an attacker, breaks DNSSEC and non-browser apps, and trains users to accept interception. The architecture's first requirement is that solutions must not require forging responses, and should let clients detect TLS interception without human exceptions. Interception by design teaches the wrong habit.
+*Answer:* C. Because forged responses make the legitimate network impossible to tell apart from an attacker, break DNSSEC and non-browser apps, and train users to accept interception. The first requirement of the architecture is that solutions must not require forged responses. Solutions should also let clients detect TLS interception without human exceptions. Interception by design teaches the wrong habit.
 
 ## Lesson 10: Bluetooth and BLE: pairing, KNOB and BlueBorne
 
-**Bluetooth** is named after Harald "Bluetooth" Gormsson, the tenth-century king who united Denmark and Norway; per the [Bluetooth SIG](https://www.bluetooth.com/about-us/bluetooth-origin/) (Special Interest Group, the body that runs the standard), Jim Kardach of Intel proposed it in 1996 as a placeholder code name because the project aimed to unite the PC and mobile industries, and the placeholder stuck. It is not an acronym.
+**Bluetooth** takes its name from Harald "Bluetooth" Gormsson, the tenth-century king who united Denmark and Norway. The [Bluetooth SIG](https://www.bluetooth.com/about-us/bluetooth-origin/) (Special Interest Group) is the body that runs the standard. Per the SIG, Jim Kardach of Intel proposed the name in 1996 as a placeholder code name. Kardach chose it because the project aimed to unite the PC and mobile industries. The placeholder name stayed. Bluetooth is not an acronym.
 
-There are two radio families. **BR/EDR** (Basic Rate / Enhanced Data Rate, often called Bluetooth Classic) carries headsets and car audio. **BLE** (Bluetooth Low Energy) carries fitness bands, locks, medical sensors and item trackers. Both are short range by design, but lesson 1's radio maths applies: a better antenna extends range.
+There are two radio families. **BR/EDR** (Basic Rate / Enhanced Data Rate, often called Bluetooth Classic) carries headsets and car audio. **BLE** (Bluetooth Low Energy) carries fitness bands, locks, medical sensors and item trackers. Both are short range by design. But the radio maths of lesson 1 applies: a better antenna extends range.
 
 Security starts with **pairing**: two devices that have never met create a shared long-term key. Everything later (encryption, reconnecting without asking) depends on how well pairing resisted eavesdroppers and men-in-the-middle.
 
-NIST SP 800-121 (Guide to Bluetooth Security) describes the modern method, **Secure Simple Pairing** (SSP), which added elliptic-curve Diffie-Hellman (ECDH) so that a passive eavesdropper cannot compute the key. SSP chooses an **association model** from what each device can display or type:
+NIST SP 800-121 (Guide to Bluetooth Security) describes the modern method, **Secure Simple Pairing** (SSP). SSP added elliptic-curve Diffie-Hellman (ECDH), so a passive eavesdropper cannot compute the key. SSP chooses an **association model** from what each device can display or type:
+- **Numeric Comparison**: both screens show a six-digit number, and the user confirms that the numbers match. This model protects against a man-in-the-middle (MITM).
+- **Passkey Entry**: one device shows six digits, and the user types them on the other. This model protects against MITM.
+- **Just Works**: for devices with no screen or keyboard (a headset). The exchange is the same, but nobody compares anything. So "Just Works provides no MITM protection".
+- **Out of Band** (OOB): the devices exchange keys over another channel, such as NFC (near-field communication, the tap-to-pair radio).
 
-- **Numeric Comparison**: both screens show a six-digit number and the user confirms they match. Protects against a man-in-the-middle (MITM).
-- **Passkey Entry**: one device shows six digits, the user types them on the other. Protects against MITM.
-- **Just Works**: for devices with no screen or keyboard (a headset). Same exchange, but nobody compares anything, so "Just Works provides no MITM protection".
-- **Out of Band** (OOB): keys are exchanged over another channel such as NFC (near-field communication, the tap-to-pair radio).
+BLE's older **LE Legacy Pairing** was weaker. In its Just Works mode, the temporary key is all zeros, so an eavesdropper "does not need to guess" it. **LE Secure Connections** (Bluetooth 4.2) brought ECDH to BLE. A **Secure Connections Only** mode refuses anything older.
 
-BLE's older **LE Legacy Pairing** was weaker: in its Just Works mode the temporary key is all zeros, so an eavesdropper "does not need to guess" it. **LE Secure Connections** (Bluetooth 4.2) brought ECDH to BLE, and a **Secure Connections Only** mode refuses anything older.
+**KNOB (Key Negotiation of Bluetooth), 2019.** Three researchers looked past pairing to the next step: Daniele Antonioli (Singapore University of Technology and Design), Nils Ole Tippenhauer (CISPA) and Kasper Rasmussen (University of Oxford). After two BR/EDR devices authenticate, their Bluetooth chips negotiate how many bytes of entropy the encryption key will have. The specification allowed any value from 1 to 16.
 
-**KNOB (Key Negotiation of Bluetooth), 2019.** Daniele Antonioli (Singapore University of Technology and Design), Nils Ole Tippenhauer (CISPA) and Kasper Rasmussen (University of Oxford) looked past pairing to the next step. After two BR/EDR devices authenticate, their Bluetooth chips negotiate how many bytes of entropy the encryption key will have: any value from 1 to 16, as the specification allowed. The negotiation runs over **LMP** (Link Manager Protocol, chip-to-chip control messages) and is "neither encrypted nor authenticated", and the operating system above the chip never sees it. An attacker in range rewrites the proposals so both sides agree on **one byte**, then tries all 256 keys. It worked even with Secure Connections, and every device they tested was vulnerable: the paper lists more than 14 chips across 21 devices, all accepting a 1-byte key except Apple's W1 chip, which still accepted 7 bytes.
+The negotiation runs over **LMP** (Link Manager Protocol, chip-to-chip control messages). The negotiation is "neither encrypted nor authenticated", and the operating system above the chip never sees it. An attacker in range rewrites the proposals so that both sides agree on **one byte**. Then the attacker tries all 256 keys.
+
+KNOB worked even with Secure Connections, and every device the researchers tested was vulnerable. The paper lists more than 14 chips across 21 devices. All of them accepted a 1-byte key, except Apple's W1 chip, which still accepted 7 bytes.
 
 **Animation: KNOB: rewriting the key-length negotiation**
 1. Simplified. After pairing and authentication, the phone's Bluetooth chip proposes a 16-byte encryption key. LMP messages carry no integrity protection.
@@ -624,47 +760,69 @@ for n in (1, 7, 16):
 #  7 bytes: 7.21e+16 keys, 2.28 years to try all
 # 16 bytes: 3.4e+38 keys, 1.08e+22 years to try all
 ```
-*Python 3. The rate is an assumption to make the comparison concrete. The SIG's 7-byte minimum is a floor that blocks KNOB's instant break, not a recommended strength; full 16-byte keys are the norm.*
+*Python 3. The rate is an assumption that makes the comparison concrete. The SIG's 7-byte minimum is a floor that blocks KNOB's instant break, not a recommended strength. Full 16-byte keys are the norm.*
 
 The SIG's [statement](https://www.bluetooth.com/security/statement-key-negotiation-of-bluetooth) updated the Core Specification "to recommend a minimum encryption key length of 7 octets for BR/EDR connections". The CERT/CC note is [VU#918987](https://www.kb.cert.org/vuls/id/918987) (CVE-2019-9506).
 
-**BlueBorne, 2017.** Ben Seri and Gregory Vishnepolsky of the security firm Armis found eight vulnerabilities across the Bluetooth stacks of Android, Linux, Windows and iOS. Their white paper stresses two misconceptions: that Bluetooth connections need paired devices ("which they do not") and that a device's Bluetooth address is hidden when not discoverable ("which they are not"). The attack did not need the target to be discoverable or paired, or the user to approve anything. One example from CERT/CC's [VU#240311](https://www.kb.cert.org/vuls/id/240311): Linux's L2CAP configuration code (L2CAP, the Logical Link Control and Adaptation Protocol, is Bluetooth's packet multiplexing layer) did not check a length before unpacking, overflowing "a 64 byte buffer on the kernel stack" (CVE-2017-1000251). Bluetooth stacks run inside the kernel or as highly privileged processes, so a parser bug there is a remote path to full control.
+**BlueBorne, 2017.** Ben Seri and Gregory Vishnepolsky of the security firm Armis found eight vulnerabilities across the Bluetooth stacks of Android, Linux, Windows and iOS. Their white paper stresses two misconceptions:
+- that Bluetooth connections need paired devices ("which they do not")
+- that a device's Bluetooth address is hidden when not discoverable ("which they are not")
 
-> **key:** Bluetooth has two separate risk classes. Protocol design (pairing models, KNOB's unauthenticated negotiation) decides what a nearby listener or MITM can do to a correct implementation. Implementation bugs (BlueBorne) let a nearby attacker run code, with no pairing at all. Updates fix both; turning Bluetooth off removes the second.
+The attack did not need the target to be discoverable or paired. It did not need the user to approve anything.
 
-**Defender view.** Prevent: patch phones, laptops and especially embedded devices; prefer devices that support Secure Connections and use Numeric Comparison or Passkey Entry; turn Bluetooth off on servers and kiosks that do not need it; for high-assurance environments, Secure Connections Only mode. Detect: Bluetooth is rarely monitored, so inventory what is enabled, and where policy requires, survey for unexpected devices. Respond: when a stack bug like BlueBorne is announced, the exposure is every device with the radio on, which makes radio inventory part of patch triage.
+One example comes from CERT/CC's [VU#240311](https://www.kb.cert.org/vuls/id/240311). It involves L2CAP, the Logical Link Control and Adaptation Protocol, which is Bluetooth's packet multiplexing layer. The L2CAP configuration code in Linux did not check a length before unpacking. So the code overflowed "a 64 byte buffer on the kernel stack" (CVE-2017-1000251).
+
+Bluetooth stacks run inside the kernel or as highly privileged processes. So a parser bug there is a remote path to full control.
+
+> **key:** Bluetooth has two separate risk classes. Protocol design (pairing models, KNOB's unauthenticated negotiation) decides what a nearby listener or MITM can do to a correct implementation. Implementation bugs (BlueBorne) let a nearby attacker run code, with no pairing at all. Updates fix both classes. With Bluetooth turned off, the second class is gone.
+
+**Defender view.** To prevent attacks:
+- Patch phones, laptops and especially embedded devices.
+- Prefer devices that support Secure Connections and use Numeric Comparison or Passkey Entry.
+- Turn Bluetooth off on servers and kiosks that do not need it.
+- For high-assurance environments, use Secure Connections Only mode.
+
+To detect attacks: Bluetooth is rarely monitored. So inventory what is enabled, and where policy requires it, survey for unexpected devices.
+
+To respond: when a stack bug like BlueBorne is announced, the exposure is every device with the radio on. So radio inventory becomes part of patch triage.
 
 **Quiz:** A smart lock pairs with phones using BLE Legacy Pairing in Just Works mode. What can a passive eavesdropper who records the pairing do?
-A. Nothing, BLE is always encrypted
+A. Nothing, because BLE is always encrypted
 B. Derive the keys, because Legacy Just Works uses an all-zero temporary key
 C. Only learn the lock's name
 D. Cause the lock to require Numeric Comparison
 
-*Answer:* B. Derive the keys, because Legacy Just Works uses an all-zero temporary key. NIST SP 800-121: in LE Legacy Pairing Just Works, the temporary key is zero, so an eavesdropper does not need to guess it. LE Secure Connections uses ECDH, which defeats passive eavesdroppers.
+*Answer:* B. Derive the keys, because Legacy Just Works uses an all-zero temporary key. NIST SP 800-121 says that in LE Legacy Pairing Just Works, the temporary key is zero. So an eavesdropper does not need to guess it. LE Secure Connections uses ECDH, which defeats passive eavesdroppers.
 
 **Quiz:** Why could the KNOB attack succeed even against devices using Bluetooth's strongest pairing mode?
-A. Because the key-length negotiation happens later, between the chips, over unauthenticated LMP messages the OS never sees
+A. Because the key-length negotiation happens later, between the chips, over unauthenticated LMP messages that the OS never sees
 B. Because the attacker knew the PIN
 C. Because KNOB broke ECDH
 D. Because Secure Connections uses short PINs
 
-*Answer:* A. Because the key-length negotiation happens later, between the chips, over unauthenticated LMP messages the OS never sees. Pairing was fine; the attacker shrank the *derived* encryption key's entropy afterwards. The fix enforces a minimum key length so a downgraded negotiation is rejected.
+*Answer:* A. Because the key-length negotiation happens later, between the chips, over unauthenticated LMP messages that the OS never sees. Pairing was fine. The attacker shrank the entropy of the *derived* encryption key afterwards. The fix enforces a minimum key length, so devices reject a downgraded negotiation.
 
 ## Lesson 11: iOS: code signing, sandbox, Secure Enclave and BlastDoor
 
-The rest of the course moves from the radio to the device in your pocket. A phone holds more about a person than any laptop: messages, photos, location history, banking, health data, and the codes that unlock everything else. Its threat model is also unusual: it is always on, always connected, and constantly parsing data that strangers send it (messages, calls, images).
+The rest of the course moves from the radio to the device in your pocket. A phone holds more about a person than any laptop. It holds messages, photos, location history, banking, health data, and the codes that unlock everything else. A phone also has an unusual threat model. It is always on and always connected. It constantly parses data that strangers send it (messages, calls, images).
 
-os-security-isolation already covered iOS sandboxing and entitlements at concept level. This lesson assembles the full iOS defence, using Apple's *Platform Security* guide, from the outside in.
+The os-security-isolation course already covered iOS sandboxing and entitlements at concept level. This lesson builds the full iOS defence from the outside in, using Apple's *Platform Security* guide.
 
-**1. Only signed code runs.** iOS requires "that all executable code be signed using an Apple-issued certificate". Developers join the Apple Developer Program, Apple verifies their real-world identity, and App Store apps are reviewed. At launch, the system checks the signature of every dynamic library a process links against: an app may load only system libraries or libraries carrying its own 10-character **Team ID**. This stops an app from loading someone else's code into itself or modifying its own code at run time.
+**1. Only signed code runs.** iOS requires "that all executable code be signed using an Apple-issued certificate". Developers join the Apple Developer Program, and Apple verifies their real-world identity. Apple also reviews App Store apps.
 
-**2. Every app is sandboxed.** "All third-party apps are sandboxed": each gets a randomly assigned home directory, runs as the unprivileged user `mobile`, and reaches other apps' data only through services iOS provides. The operating system partition is mounted read-only. **Entitlements**, signed key-value pairs, grant specific capabilities, and because they are signed "they can't be changed".
+At launch, the system checks the signature of every dynamic library that a process links against. An app may load only system libraries or libraries that carry its own 10-character **Team ID**. This rule stops an app from loading someone else's code into itself. It also stops an app from changing its own code at run time.
 
-**3. Memory protections.** Address Space Layout Randomization (ASLR) and ARM's Execute Never (XN) bit make memory-corruption bugs (code that reads or writes outside the memory it should, so crafted input can overwrite data the program relies on) harder to exploit; writable-and-executable memory requires an Apple-only entitlement (used by Safari's JavaScript compiler).
+**2. iOS sandboxes every app.** "All third-party apps are sandboxed". Each app gets a randomly assigned home directory and runs as the unprivileged user `mobile`. An app reaches other apps' data only through services that iOS provides. iOS mounts the operating system partition read-only. **Entitlements** are signed key-value pairs that grant specific capabilities. Because entitlements are signed, "they can't be changed".
 
-**4. The Secure Enclave.** A dedicated security subsystem inside Apple's chips, "isolated from the main processor" and "designed to keep sensitive user data secure even when the Application Processor kernel becomes compromised". It has its own processor (running an Apple-customised L4 microkernel), its own boot ROM, AES engine and random number generator, and encrypted, authenticated memory. Face ID and Touch ID data and the keys at the root of file encryption are protected there, not in iOS.
+**3. Memory protections.** A memory-corruption bug is code that reads or writes outside the memory it should. With such a bug, crafted input can overwrite data that the program relies on. Address Space Layout Randomization (ASLR) and ARM's Execute Never (XN) bit make these bugs harder to exploit. Memory that is both writable and executable requires an Apple-only entitlement. Safari's JavaScript compiler uses that entitlement.
 
-**5. Data Protection.** Every file gets its own 256-bit key, and each file belongs to a **protection class** that decides when its key is available: for example, only while unlocked, or after the first unlock since boot. In the strongest class, Complete Protection, the class key is protected by a key derived from the passcode and the device's hardware UID key, and the decrypted class key is discarded shortly after the device locks; a stolen, locked phone does not expose those files. Third-party apps "receive this protection automatically" (by default, files unlock after the first unlock since boot), and can choose Complete Protection.
+**4. The Secure Enclave.** The Secure Enclave is a dedicated security subsystem inside Apple's chips. It is "isolated from the main processor". It is also "designed to keep sensitive user data secure even when the Application Processor kernel becomes compromised".
+
+The Secure Enclave has its own processor, which runs an Apple-customised L4 microkernel. It also has its own boot ROM, AES engine and random number generator, and encrypted, authenticated memory. The Secure Enclave, not iOS, protects Face ID and Touch ID data. It also protects the keys at the root of file encryption.
+
+**5. Data Protection.** Every file gets its own 256-bit key. Each file also belongs to a **protection class**, which decides when its key is available. For example, a key may be available only while the device is unlocked, or only after the first unlock since boot.
+
+The strongest class is Complete Protection. A key derived from the passcode and the device's hardware UID key protects its class key. The device discards the decrypted class key shortly after the device locks. So a stolen, locked phone does not expose those files. Third-party apps "receive this protection automatically", and they can choose a stricter class.
 
 ```
 import Foundation
@@ -675,9 +833,14 @@ func saveReport(_ data: Data, to url: URL) throws {
     try data.write(to: url, options: .completeFileProtection)
 }
 ```
-*Swift, type-checked with swiftc. .completeFileProtection maps to the NSFileProtectionComplete class from Apple's Data Protection table; lesson 14 does the same for secrets in the Keychain.*
+*Swift, type-checked with swiftc. .completeFileProtection maps to the NSFileProtectionComplete class from Apple's Data Protection table. Lesson 14 does the same for secrets in the Keychain.*
 
-**6. BlastDoor: armour for the zero-click path.** Since iOS 14, "BlastDoor isolates, parses, transcodes, and validates untrusted data arriving in Messages" and Apple's identity services, using sandbox restrictions and memory-safe validation, specifically against "0-click" attacks. Samuel Gross of Google Project Zero (Google's team that hunts for unknown vulnerabilities in widely used software), who reverse engineered it in [A Look at iMessage in iOS 14](https://googleprojectzero.blogspot.com/2021/01/a-look-at-imessage-in-ios-14.html), found three changes: the new service is written mostly in Swift (memory-safe) and is the most tightly sandboxed step in the pipeline; the shared library region is re-randomised when an attack that probes it by crashing processes is detected; and crashed BlastDoor and imagent processes restart with exponentially growing delays, up to an apparent 20 minutes, turning a minutes-long brute force into hours.
+**6. BlastDoor: protection for the zero-click path.** A zero-click attack needs no action from the victim. Since iOS 14, "BlastDoor isolates, parses, transcodes, and validates untrusted data arriving in Messages" and Apple's identity services. BlastDoor uses sandbox restrictions and memory-safe validation, specifically against "0-click" attacks.
+
+Samuel Gross of Google Project Zero reverse engineered BlastDoor in [A Look at iMessage in iOS 14](https://googleprojectzero.blogspot.com/2021/01/a-look-at-imessage-in-ios-14.html). Project Zero is Google's team that hunts for unknown vulnerabilities in widely used software. Gross found three changes:
+- Apple wrote the new service mostly in Swift, which is memory-safe. The service is the most tightly sandboxed step in the pipeline.
+- iOS re-randomises the shared library region when it detects an attack that probes the region by crashing processes.
+- Crashed BlastDoor and imagent processes restart with exponentially growing delays, up to an apparent 20 minutes. The delays turn a minutes-long brute force into hours.
 
 **Animation: The iMessage receive path after BlastDoor (simplified)**
 1. A message from anyone who knows your number or Apple ID arrives through Apple's servers. Only a couple of processes in this chain (such as apsd) may use the network at all.
@@ -685,15 +848,24 @@ func saveReport(_ data: Data, to url: URL) throws {
 3. Every extra parser outside BlastDoor is attack surface. In 2021 Project Zero found GIF handling went to IMTranscoderAgent, outside BlastDoor: the door FORCEDENTRY used (lesson 17). Apple later moved GIF decoding into BlastDoor.
 4. Only validated, simplified results reach the user interface. The design goal: assume parsers have bugs, and make each bug worth as little as possible.
 
-> **key:** iOS security is layered: signed code only, every app sandboxed, entitlements signed in, memory mitigations, keys in a separate Secure Enclave, files encrypted per class, and the riskiest parsers isolated in BlastDoor. Real attacks (lesson 17) need a chain of bugs to get through several layers.
+> **key:** iOS security has layers:
+> - only signed code runs
+> - every app is sandboxed
+> - entitlements are signed
+> - memory mitigations make bugs harder to exploit
+> - keys stay in a separate Secure Enclave
+> - files are encrypted per protection class
+> - BlastDoor isolates the riskiest parsers
+> 
+> Real attacks (lesson 17) need a chain of bugs to get through several layers.
 
-**Quiz:** An attacker gains code execution inside the iOS kernel. According to Apple's design, what should still be protected?
+**Quiz:** An attacker gains code execution inside the iOS kernel. In Apple's design, what should still be protected?
 A. Only App Store apps
 B. Only files in the Documents folder
 C. Nothing; the kernel controls everything
 D. Keys held by the Secure Enclave, which is isolated from the application processor and designed for this case
 
-*Answer:* D. Keys held by the Secure Enclave, which is isolated from the application processor and designed for this case. Apple's guide states the Secure Enclave is designed to keep sensitive data secure even when the Application Processor kernel is compromised. The attacker may use the device, but cannot extract keys that never leave the enclave.
+*Answer:* D. Keys held by the Secure Enclave, which is isolated from the application processor and designed for this case. Apple's guide states that the Secure Enclave is designed to keep sensitive data secure even when the Application Processor kernel is compromised. The attacker may use the device. But the attacker cannot extract keys that never leave the enclave.
 
 **Quiz:** Why did Apple add exponential restart throttling to BlastDoor and imagent?
 A. Because Swift crashes more often
@@ -701,21 +873,20 @@ B. To save battery
 C. Because many zero-click exploits need to crash a service many times (for example to break ASLR); doubling the restart delay stretches minutes into hours
 D. To stop spam
 
-*Answer:* C. Because many zero-click exploits need to crash a service many times (for example to break ASLR); doubling the restart delay stretches minutes into hours. Project Zero's analysis: crash-oracle techniques learn memory layout by repeatedly crashing a service. With delays doubling up to about 20 minutes, such an exploit would need hours to roughly half a day.
+*Answer:* C. Because many zero-click exploits need to crash a service many times (for example to break ASLR); doubling the restart delay stretches minutes into hours. Project Zero's analysis: crash-oracle techniques learn the memory layout by crashing a service again and again. With delays that double up to about 20 minutes, such an exploit would need hours to roughly half a day.
 
 ## Lesson 12: Android: UID sandbox, SELinux, verified boot and Play Protect
 
-Android builds its sandbox from the oldest Unix mechanism there is. The AOSP (Android Open Source Project) documentation: "Android assigns a unique user ID (UID) to each Android app and runs it in its own process", and the kernel then enforces separation with ordinary user and group permissions. If app A tries to read app B's files, it fails exactly as one Linux user reading another's home directory would. Because the boundary is in the kernel, native code is "as sandboxed as interpreted code".
+Android builds its sandbox from the oldest Unix mechanism there is. The AOSP (Android Open Source Project) documentation says: "Android assigns a unique user ID (UID) to each Android app and runs it in its own process". The kernel then enforces separation with ordinary user and group permissions. If app A tries to read app B's files, the read fails exactly as one Linux user fails to read another user's home directory. Because the boundary is in the kernel, native code is "as sandboxed as interpreted code".
 
-A tiny example: a notes app runs as UID 10123 and a game as UID 10187. The notes app's files live in its private data directory, owned by 10123 with mode 700 (owner only; the default for apps targeting Android 7.0 and later). The game's process, running as 10187, gets "permission denied".
+Here is a tiny example. A notes app runs as UID 10123, and a game runs as UID 10187. The notes app keeps its files in its private data directory. UID 10123 owns that directory, with mode 700 (owner only; the default for apps targeting Android 7.0 and later). The game's process runs as 10187, so the game gets "permission denied".
 
-Over the years Android stacked further layers onto that base, per the same AOSP page:
+Over the years, Android stacked more layers onto that base, as the same AOSP page describes:
+- **SELinux** (Security-Enhanced Linux, the mandatory access control system from os-security-isolation) has enforced a default-deny policy since Android 5.0. Since Android 9, each non-privileged app that targets API level 28 or higher gets its own SELinux sandbox. The API level is Android's version number for developers; 28 is Android 9. With its own sandbox, even an app that tries to make its files world-readable cannot. Denials go to the `dmesg` and `logcat` logs.
+- **seccomp-bpf** (a system-call filter) has applied to all apps since Android 8.0. It shrinks the kernel attack surface.
+- **Scoped storage** (Android 10) means that apps no longer get a raw view of shared storage such as `/sdcard/DCIM`.
 
-- **SELinux** (Security-Enhanced Linux, the mandatory access control system from os-security-isolation) has been enforcing since Android 5.0, by default-deny policy. Since Android 9, each non-privileged app that targets API level 28 or higher (the API level is Android's version number for developers; 28 is Android 9) gets its own SELinux sandbox, so even an app that tries to make its files world-readable cannot. Denials are logged to `dmesg` and `logcat`.
-- **seccomp-bpf** (a system-call filter) has applied to all apps since Android 8.0, shrinking the kernel attack surface.
-- **Scoped storage** (Android 10): apps no longer get a raw view of shared storage such as `/sdcard/DCIM`.
-
-To share data, apps use a **content provider** (a component that serves data to other apps with checks), not world-readable files.
+To share data, apps use a **content provider**, not world-readable files. A content provider is a component that serves data to other apps, with checks.
 
 **Animation: Layers between one Android app and another app's data**
 1. The notes app reads its own private files freely: its process runs as their owner, UID 10123.
@@ -724,21 +895,21 @@ To share data, apps use a **content provider** (a component that serves data to 
 4. To break out the attacker needs a kernel bug, reached through the system calls seccomp still allows. That is why real Android chains end with a kernel or driver exploit (lesson 17).
 5. The legitimate path: ask a content provider, which checks the caller's permissions and shares only what it chooses.
 
-**Verified Boot** ensures "all executed code comes from a trusted source", building a chain of trust from a hardware root through the bootloader to the boot, system and vendor partitions: each stage checks the next before running it. Since Android 7.0 it is strictly enforced, so a corrupted device will not boot, and **rollback protection** stops an attacker from installing an older, vulnerable version to make an exploit persistent.
+**Verified Boot** ensures that "all executed code comes from a trusted source". It builds a chain of trust from a hardware root, through the bootloader, to the boot, system and vendor partitions. Each stage checks the next stage before running it. Since Android 7.0, Android strictly enforces Verified Boot, so a corrupted device will not boot. **Rollback protection** stops an attacker from installing an older, vulnerable version to make an exploit persistent.
 
-**Google Play Protect** scans apps for PHAs (potentially harmful applications), on the device and in Google's cloud, including apps from outside Google Play, and works to prevent the installation of harmful apps. Enterprises can query a device's Play Protect status through the Play Integrity API.
+**Google Play Protect** scans apps for PHAs (potentially harmful applications). It scans on the device and in Google's cloud, and it includes apps from outside Google Play. It also works to prevent the installation of harmful apps. Enterprises can query a device's Play Protect status through the Play Integrity API.
 
-**The Android update gap.** Unlike iOS, Android devices often get fixes through a chain: Google, component vendors (chips, codecs, drivers), then the phone maker. Since Android 10, Project Mainline lets Google update some core components, including parts of the media and network stacks, directly through Google Play, but kernels and drivers still come from the chain. Each phone reports a **security patch level**, a date, and that date (not the Android version number) tells you which published bulletins are fixed. Lesson 17's Pixel case shows how long that chain can be.
+**The Android update gap.** Unlike iOS devices, Android devices often get fixes through a chain. The chain goes from Google, to component vendors (chips, codecs, drivers), then to the phone maker. Each phone reports a **security patch level**, which is a date. That date, not the Android version number, tells you which published bulletins are fixed. Lesson 17's Pixel case shows how long that chain can be.
 
-> **warn:** Rooting a phone (gaining root, Unix's all-powerful user) or unlocking its bootloader deliberately removes layers described here: verified boot no longer vouches for the system, and root can override the UID sandbox. Fine for a lab device, a serious risk on one that holds work data; device management and attestation checks such as the Play Integrity API (lesson 16) let organisations detect it.
+> **warn:** Rooting a phone means gaining root, Unix's all-powerful user. Rooting a phone or unlocking its bootloader deliberately removes layers described here. Verified boot no longer vouches for the system, and root can override the UID sandbox. A rooted or unlocked phone is fine for a lab device, but a serious risk on a phone that holds work data. Organisations can detect such phones with device management and attestation checks such as the Play Integrity API (lesson 16).
 
-**Quiz:** App A and app B on Android are both malicious and collude. App A makes its private files world-readable so B can read them. On an Android 13 device, where A targets API 33, what stops this?
+**Quiz:** Android apps A and B are both malicious and work together. App A makes its private files world-readable so that B can read them. The device runs Android 13, and A targets API 33. What stops the plan?
 A. The per-app SELinux sandbox for apps targeting API 28+, which prevents apps from making their data world-accessible
 B. Play Protect deletes the files
 C. Verified boot
 D. Nothing; world-readable means everyone
 
-*Answer:* A. The per-app SELinux sandbox for apps targeting API 28+, which prevents apps from making their data world-accessible. AOSP: since Android 9, non-privileged apps targeting API 28+ run in individual SELinux sandboxes, which 'prevents apps from making their data world accessible'. Mandatory access control overrides the owner's choice.
+*Answer:* A. The per-app SELinux sandbox for apps targeting API 28+, which prevents apps from making their data world-accessible. AOSP says that since Android 9, non-privileged apps targeting API 28+ run in individual SELinux sandboxes. This sandbox 'prevents apps from making their data world accessible'. Mandatory access control overrides the owner's choice.
 
 **Quiz:** Why does verified boot include rollback protection?
 A. To make updates faster
@@ -750,17 +921,19 @@ D. To protect the user's photos
 
 ## Lesson 13: App permissions and the principle of least privilege
 
-The sandbox keeps apps apart. **Permissions** are how a sandboxed app is let back out, one capability at a time: the camera, the microphone, contacts, precise location. The principle behind good permission design is **least privilege** (from os-security-isolation: every component gets only the access it needs for its job, for as long as it needs it).
+The sandbox keeps apps apart. **Permissions** let a sandboxed app back out, one capability at a time: the camera, the microphone, contacts, precise location. Good permission design follows the principle of **least privilege**. Least privilege means that every component gets only the access it needs for its job, for as long as it needs it (see os-security-isolation).
 
-Apple's developer guidance puts it plainly: a navigation app needs location, but "doesn't need access to a person's health history, camera interface, or Bluetooth peripherals". iOS restricts protected resources by default; the first time an app touches one, the system shows a prompt with the app's **purpose string** (for the camera, the `NSCameraUsageDescription` key in Info.plist), and the user decides. For location, the user can choose "Allow Once".
+Apple's developer guidance says it plainly. A navigation app needs location, but "doesn't need access to a person's health history, camera interface, or Bluetooth peripherals". iOS restricts protected resources by default. The first time an app touches one, the system shows a prompt with the app's **purpose string**. For the camera, the purpose string is the `NSCameraUsageDescription` key in Info.plist. The user then decides, and for location the user can choose "Allow Once".
 
 Android sorts permissions by risk ([Permissions overview](https://developer.android.com/guide/topics/permissions/overview)):
+- **Install-time** permissions are granted automatically. They include *normal* ones (little risk, such as internet access) and *signature* ones. The system grants a signature permission only to apps signed with the same certificate as the app that defined it. Privileged services use signature permissions.
+- **Runtime** permissions, also called *dangerous*, give access to private data such as location, contacts, microphone and camera. The app must ask at runtime, and the user can refuse.
+- **Special** permissions cover powerful operations such as drawing over other apps. The user grants them in a separate settings page.
 
-- **Install-time** permissions, granted automatically: *normal* ones (little risk, such as internet access) and *signature* ones (granted only to apps signed with the same certificate as the app that defined them, used for privileged services).
-- **Runtime** permissions, also called *dangerous*: access to private data such as location, contacts, microphone and camera. The app must ask, at runtime, and the user can refuse.
-- **Special** permissions for powerful operations such as drawing over other apps, granted in a separate settings page.
-
-Android's own best practices: request the minimum; "request permissions as late into the flow of your app's use cases as possible", tied to the action that needs them; remember that libraries you include bring their permission requirements with them.
+Android's own best practices:
+- Request the minimum.
+- "request permissions as late into the flow of your app's use cases as possible", tied to the action that needs them.
+- Remember that libraries you include bring their permission requirements with them.
 
 **Animation: Asking for the microphone at the moment it is needed (Kotlin)**
 1. The manifest declares the one runtime permission this feature needs. Declaring is not granting: for a dangerous permission, nothing is allowed until the user agrees.
@@ -769,19 +942,24 @@ Android's own best practices: request the minimum; "request permissions as late 
 4. Not yet granted, so the system dialog appears. The user understands why: they just pressed Record.
 5. If granted, recording starts; if refused, the app explains and keeps working without the feature. Checking every time matters: users can revoke permissions in settings at any moment.
 
-**Least privilege as a security control, not just privacy.** Every permission an app holds is something an attacker inherits if they compromise the app. A flashlight app with contacts and SMS access is a better target than one without. For defenders reviewing apps (in an enterprise app review, or a mobile assessment following the testing guide from OWASP, the Open Worldwide Application Security Project, in lessons 14 and 15) the questions are: does each requested permission match a visible feature? Are dangerous ones requested in context? Do third-party SDKs (software development kits: libraries for advertising, analytics) pull in permissions or data the app's own features do not need?
+**Least privilege is a security control, not only privacy.** An attacker who compromises an app inherits every permission the app holds. A flashlight app with contacts and SMS access is a better target than one without.
 
-**Platform enforcement.** Both systems let users review and revoke access per app in settings; apps must handle refusal. Android's **signature** level and iOS's signed **entitlements** cover capabilities a user should never be asked about, such as acting as a VPN or reading another app's data.
+Defenders review apps in an enterprise app review, or in a mobile assessment. A mobile assessment follows the testing guide from OWASP, the Open Worldwide Application Security Project (lessons 14 and 15). The reviewer asks these questions:
+- Does each requested permission match a visible feature?
+- Does the app request dangerous permissions in context?
+- Do third-party SDKs (software development kits: libraries for advertising, analytics) pull in permissions or data that the app's own features do not need?
 
-> **tip:** Android's special permissions guard 'particularly powerful actions', such as drawing over other apps, and are granted on the Special app access settings page rather than through a prompt. When checking a phone you suspect is being monitored (lesson 18), review that page as well as ordinary permissions.
+**Platform enforcement.** Both systems let users review and revoke access per app in settings. Apps must handle refusal. Android's **signature** level and iOS's signed **entitlements** cover capabilities that a user should never be asked about. Examples are acting as a VPN or reading another app's data.
 
-**Quiz:** A to-do list app requests location, contacts and microphone at first launch, before showing any screen. Which least-privilege principle does this violate most directly?
+> **tip:** Android's special permissions guard 'particularly powerful actions', such as drawing over other apps. The user grants them on the Special app access settings page, not through a prompt. When you check a phone that you suspect is being monitored (lesson 18), review that page as well as ordinary permissions.
+
+**Quiz:** A to-do list app requests location, contacts and microphone at first launch, before it shows any screen. Which least-privilege principle does the app break most directly?
 A. Request permissions late, tied to the specific user action that needs them, and only those a feature actually uses
 B. All permissions must be install-time
 C. Apps must use signature permissions
 D. Apps must not use the internet
 
-*Answer:* A. Request permissions late, tied to the specific user action that needs them, and only those a feature actually uses. Android's guidance is to request runtime permissions as late as possible, in context, and to request the minimum. A to-do list has no obvious need for any of these at launch, which is also a red flag in app review.
+*Answer:* A. Request permissions late, tied to the specific user action that needs them, and only those a feature actually uses. Android's guidance is to request runtime permissions as late as possible, in context, and to request the minimum. A to-do list has no obvious need for any of these permissions at launch. Such requests are also a warning sign in app review.
 
 **Quiz:** Why does an app need to check a runtime permission each time before using it, even if the user granted it last week?
 A. It does not; one check is enough
@@ -789,15 +967,25 @@ B. Permissions expire every day
 C. Users can revoke permissions in settings at any time, so a past grant does not guarantee current access
 D. The check unlocks the Secure Enclave
 
-*Answer:* C. Users can revoke permissions in settings at any time, so a past grant does not guarantee current access. Android's documentation: don't assume permissions have been previously granted; check them before each access. Revocation is a user's control, and apps must handle it gracefully.
+*Answer:* C. Users can revoke permissions in settings at any time, so a past grant does not guarantee current access. Android's documentation says: do not assume that permissions have been previously granted; check them before each access. Revocation is a user's control, and apps must handle it gracefully.
 
 ## Lesson 14: Mobile app storage: secrets on disk and in the package
 
-Platform security protects apps from each other. It does not protect an app from its own mistakes. The **OWASP MASVS** (Mobile Application Security Verification Standard, from OWASP, the Open Worldwide Application Security Project) is the industry checklist for those mistakes, with the **MASTG** (Mobile Application Security Testing Guide) explaining how to test each one and **MASWE** (Mobile Application Security Weakness Enumeration) naming the weaknesses.
+Platform security protects apps from each other. It does not protect an app from its own mistakes. The **OWASP MASVS** (Mobile Application Security Verification Standard, from OWASP, the Open Worldwide Application Security Project) is the industry checklist for those mistakes. The **MASTG** (Mobile Application Security Testing Guide) explains how to test each one. **MASWE** (Mobile Application Security Weakness Enumeration) names the weaknesses.
 
-Its storage category starts from the fact that apps keep sensitive data ("personally identifiable information (PII), cryptographic material, secrets, and API keys") on the device, sometimes in places other apps or the user can reach, and sometimes by accident through "backups or logs". Two controls: MASVS-STORAGE-1, "The app securely stores sensitive data", and MASVS-STORAGE-2, "The app prevents leakage of sensitive data".
+The MASVS storage category starts from the fact that apps keep sensitive data on the device: "personally identifiable information (PII), cryptographic material, secrets, and API keys". Sometimes they keep it in places that other apps or the user can reach. Sometimes the data leaks by accident through "backups or logs". The category has two controls: MASVS-STORAGE-1, "The app securely stores sensitive data", and MASVS-STORAGE-2, "The app prevents leakage of sensitive data".
 
-Who can read an app's "private" files? Not other apps (lessons 11 and 12). But: anyone with the unlocked device and the right tools, a device backup, forensic extraction of a seized or stolen device, malware that gains root, and the app's own logs. Private storage is a good place for data that is not secret; it is not a safe for secrets. MASWE names the common failures, among them **MASWE-0001** sensitive data stored unencrypted in private storage, **MASWE-0003** cryptographic keys stored outside the platform keystore, and **MASWE-0004** sensitive data hardcoded in the app package.
+Who can read an app's "private" files? Other apps cannot (lessons 11 and 12). But these can:
+- anyone with the unlocked device and the right tools
+- a device backup
+- forensic extraction of a seized or stolen device
+- malware that gains root
+- the app's own logs
+
+Private storage is a good place for data that is not secret. It is not a safe for secrets. MASWE names the common failures, among them:
+- **MASWE-0001**: sensitive data stored unencrypted in private storage
+- **MASWE-0003**: cryptographic keys stored outside the platform keystore
+- **MASWE-0004**: sensitive data hardcoded in the app package
 
 ```
 // Vulnerable (MASWE-0001): session token in plaintext XML in the app's
@@ -809,7 +997,7 @@ prefs.edit().putString("auth_token", token).apply()
 // anyone who downloads the app can unpack it and search for strings like this.
 object Config { const val PAYMENTS_API_SECRET = "EXAMPLE-SECRET-1234" }
 ```
-*Kotlin, Android. Both mistakes pass every functional test; only a security review or a MASTG-style test finds them.*
+*Kotlin, Android. Both mistakes pass every functional test. Only a security review or a MASTG-style test finds them.*
 
 ```
 // Fixed: encrypt with an AES key that lives in the Android Keystore.
@@ -842,7 +1030,7 @@ fun saveToken(prefs: SharedPreferences, token: String) {
 // Fixed (secrets): ship no long-lived secret at all. The app signs the user in
 // and receives a short-lived, user-scoped token from your server.
 ```
-*Kotlin, Android Keystore APIs. The Jetpack EncryptedSharedPreferences library was deprecated in 2025 'in favour of existing platform APIs and direct use of Android Keystore', which is what this does. AES-GCM is authenticated encryption (lesson 3): it encrypts and adds a tag that detects tampering.*
+*Kotlin, Android Keystore APIs. The Jetpack EncryptedSharedPreferences library was deprecated in 2025 'in favour of existing platform APIs and direct use of Android Keystore'. This code uses those APIs. AES-GCM is authenticated encryption (lesson 3): it encrypts and adds a tag that detects tampering.*
 
 **Animation: What a backup or a rooted attacker finds in shared_prefs**
 1. Vulnerable version: the token sits in readable XML. Anyone who gets the file (backup, rooted phone, forensic copy) can replay it as the user.
@@ -872,35 +1060,42 @@ func saveToken(_ token: String) -> Bool {
     return SecItemAdd(item as CFDictionary, nil) == errSecSuccess
 }
 ```
-*Swift, type-checked with swiftc. Per Apple's guide, keychain items are encrypted with keys protected by the Secure Enclave, and 'ThisDeviceOnly' items are bound to the device's UID key, so a backup restored elsewhere cannot use them.*
+*Swift, type-checked with swiftc. Per Apple's guide, keys that the Secure Enclave protects encrypt keychain items. The device's UID key binds 'ThisDeviceOnly' items, so a backup restored elsewhere cannot use them.*
 
-> **warn:** Obfuscating a hardcoded secret (splitting it, XORing it, hiding it in native code) only slows an analyst down; the app must reconstruct it to use it, so an attacker with the app can too. If a value must stay secret from users, it must not be in the app.
+> **warn:** If you obfuscate a hardcoded secret (split it, XOR it, hide it in native code), you only slow an analyst down. The app must rebuild the secret to use it, so an attacker with the app can rebuild it too. If a value must stay secret from users, the value must not be in the app.
 
-**Defender view.** Prevent: decide per data item whether it needs to be stored at all; keep tokens short-lived; keys in the Keystore or Keychain; no secrets in the package; exclude sensitive files from backups; never log tokens. Detect: MASTG-style testing of your own builds: inspect the app's data directory on a test device after login, unpack the release package and search it for keys and URLs, read the logs during a session. Respond: a leaked hardcoded secret is a credential incident; rotate it server-side, because every installed copy of the app still contains it.
+**Defender view.**
+- **Prevent:** decide per data item whether the app needs to store it at all. Keep tokens short-lived. Keep keys in the Keystore or Keychain. Put no secrets in the package. Exclude sensitive files from backups. Never log tokens.
+- **Detect:** test your own builds in the MASTG style. Inspect the app's data directory on a test device after login. Unpack the release package and search it for keys and URLs. Read the logs during a session.
+- **Respond:** treat a leaked hardcoded secret as a credential incident. Rotate the secret server-side, because every installed copy of the app still contains it.
 
-**Quiz:** A banking app stores its refresh token in SharedPreferences with MODE_PRIVATE. The developer argues other apps cannot read it. Which threat does the argument miss?
+**Quiz:** A banking app stores its refresh token in SharedPreferences with MODE_PRIVATE. The developer argues that other apps cannot read the token. Which threat does the argument miss?
 A. Other apps on the same device
 B. Backups, forensic extraction of a lost device, and malware with root, all of which can read the app's private files
 C. The Play Store
 D. Network attackers
 
-*Answer:* B. Backups, forensic extraction of a lost device, and malware with root, all of which can read the app's private files. The UID sandbox does stop other apps. It does not stop someone who obtains the files by other routes. MASWE-0001 covers exactly this: sensitive data unencrypted in private storage.
+*Answer:* B. Backups, forensic extraction of a lost device, and malware with root, all of which can read the app's private files. The UID sandbox does stop other apps. It does not stop someone who gets the files by other routes. MASWE-0001 covers exactly this case: sensitive data unencrypted in private storage.
 
-**Quiz:** Why is the Keystore-based fix stronger than encrypting the token with an AES key stored in the same SharedPreferences file?
+**Quiz:** Why is the Keystore-based fix stronger than encryption with an AES key stored in the same SharedPreferences file?
 A. Because SharedPreferences cannot store keys
 B. It is not stronger
 C. AES in the Keystore is a different algorithm
 D. Because the Keystore key never enters the app process and cannot be exported, so copying the app's files does not copy the key
 
-*Answer:* D. Because the Keystore key never enters the app process and cannot be exported, so copying the app's files does not copy the key. Encrypting with a key stored next to the ciphertext only adds a step. The Android Keystore keeps key material outside the app's process (often in secure hardware) and enforces how it can be used, which is MASWE-0003's point.
+*Answer:* D. Because the Keystore key never enters the app process and cannot be exported, so copying the app's files does not copy the key. A key stored next to the ciphertext makes encryption only an extra step. The Android Keystore keeps key material outside the app's process (often in secure hardware). It also enforces how the key can be used. That is MASWE-0003's point.
 
 ## Lesson 15: Mobile app networking: cleartext, certificate checks and pinning
 
-Lesson 9 concluded that on hostile Wi-Fi, TLS with correct certificate validation is what protects you. Browsers get that right and show a warning when it fails. Apps are different: the developer writes the networking code, and there is no warning page. MASVS puts it this way: developers "may accidentally disable the platform secure defaults or bypass them entirely". Its controls: MASVS-NETWORK-1, "The app secures all network traffic according to the current best practices", and MASVS-NETWORK-2, "The app performs identity pinning for all remote endpoints under the developer's control".
+Lesson 9 concluded that on hostile Wi-Fi, TLS with correct certificate validation is what protects you. Browsers get validation right and show a warning when it fails. Apps are different. The developer writes the networking code, and there is no warning page. MASVS puts it this way: developers "may accidentally disable the platform secure defaults or bypass them entirely".
 
-Both platforms now ship safe defaults and a declarative file to adjust them. Android has the **Network Security Configuration** (an XML file referenced from the manifest); iOS has **App Transport Security** (ATS, settings in Info.plist).
+MASVS has two network controls. MASVS-NETWORK-1 says "The app secures all network traffic according to the current best practices". MASVS-NETWORK-2 says "The app performs identity pinning for all remote endpoints under the developer's control". Pinning means that the app accepts a server only if it presents a key or certificate that the app already expects.
 
-**Android defaults** (from the Network Security Configuration documentation): for apps targeting Android 9 (API 28) and higher, the base configuration is `cleartextTrafficPermitted="false"` and trusts only the **system** CA store. Apps targeting Android 6.0 and lower also trusted the **user** CA store, where anyone with brief access to the phone, or a confusing "install this profile" prompt, can add a certificate. The file can also pin keys, add a private CA for one domain, and allow extra CAs only in debug builds through `debug-overrides`, which apply only when the app is marked debuggable, something app stores do not accept.
+Both platforms now ship safe defaults and a declarative file to adjust them. Android has the **Network Security Configuration**, an XML file that the manifest references. iOS has **App Transport Security** (ATS, settings in Info.plist).
+
+**Android defaults** come from the Network Security Configuration documentation. For apps targeting Android 9 (API 28) and higher, the base configuration is `cleartextTrafficPermitted="false"`, and it trusts only the **system** CA store. Apps targeting Android 6.0 and lower also trusted the **user** CA store. Anyone with brief access to the phone can add a certificate to the user store, and so can a confusing "install this profile" prompt.
+
+The file can also pin keys and add a private CA for one domain. It can allow extra CAs only in debug builds through `debug-overrides`. These overrides apply only when the app is marked debuggable, and app stores do not accept debuggable apps.
 
 ```
 <!-- Vulnerable: res/xml/network_security_config.xml in a release build -->
@@ -935,9 +1130,9 @@ Both platforms now ship safe defaults and a declarative file to adjust them. And
     </debug-overrides>
 </network-security-config>
 ```
-*Both files validated with xmllint; the pin values are the documentation's examples. Android's docs advise always including a backup pin, and warn that a pin expiration date lets un-updated apps keep working but 'may enable attackers to bypass your pinned certificates'.*
+*We validated both files with xmllint; the pin values are the documentation's examples. Android's docs advise you to always include a backup pin. They warn that a pin expiration date lets un-updated apps keep working but 'may enable attackers to bypass your pinned certificates'.*
 
-The configuration file only governs the platform's own TLS stack. A developer can still override certificate checking in code, often to make a test server with a self-signed certificate work, and then ship it. This is the most common serious mobile networking bug: a **trust manager** (the Java object that decides whether a certificate chain is acceptable) that accepts everything.
+The configuration file governs only the platform's own TLS stack. A developer can still override certificate checks in code, and then ship that code. Developers often do so to make a test server with a self-signed certificate work. The result is the most common serious mobile networking bug: a **trust manager** that accepts everything. A trust manager is the Java object that decides whether a certificate chain is acceptable.
 
 **Animation: A trust-all app on hostile Wi-Fi, before and after the fix**
 1. Simplified. The phone is on a hostile hotspot (lesson 9). The app opens a TLS connection to its API; the hotspot intercepts it and answers itself.
@@ -962,7 +1157,7 @@ HttpsURLConnection.setDefaultHostnameVerifier { _, _ -> true }
 // Configuration adds pinning and a test CA for debug builds only.
 val conn = URL("https://api.example.com/v1/me").openConnection() as HttpsURLConnection
 ```
-*Kotlin. An empty checkServerTrusted never throws, so every chain 'passes'; the hostname verifier returning true accepts a valid certificate for any other site too. The fix is deleting code, not adding it.*
+*Kotlin. An empty checkServerTrusted never throws, so every chain 'passes'. A hostname verifier that returns true also accepts a valid certificate for any other site. The fix is to delete code, not to add it.*
 
 ```
 <!-- Vulnerable Info.plist: ATS switched off for every connection -->
@@ -987,21 +1182,25 @@ val conn = URL("https://api.example.com/v1/me").openConnection() as HttpsURLConn
     </dict>
 </dict>
 ```
-*Fragments of Info.plist, checked with plutil. Apple: ATS requires HTTPS with TLS 1.2 or later, forward secrecy and strong certificates, and setting NSAllowsArbitraryLoads to YES 'completely disable[s] ATS for all network connections'. Fix the server rather than add exceptions.*
+*Fragments of Info.plist, checked with plutil. Apple says that ATS requires HTTPS with TLS 1.2 or later, forward secrecy and strong certificates. Setting NSAllowsArbitraryLoads to YES 'completely disable[s] ATS for all network connections'. Fix the server rather than add exceptions.*
 
-On iOS the equivalent of the trust-all bug is a `URLSessionDelegate` that answers every server-trust challenge with `.useCredential` without evaluating the trust; the fix is again to delete the override and let the system evaluate. Apple notes that with ATS on you can no longer *loosen* trust evaluation that way, but you can tighten it, for example to pin.
+On iOS, the equivalent of the trust-all bug is a `URLSessionDelegate` that answers every server-trust challenge with `.useCredential` without evaluating the trust. The fix is again to delete the override and let the system evaluate. Apple notes that with ATS on, you can no longer *loosen* trust evaluation that way. But you can tighten it, for example to pin.
 
-**A platform bug, for contrast: goto fail (2014).** Sometimes the TLS library itself is wrong. Adam Langley of Google [explained](https://www.imperialviolet.org/2014/02/22/applebug.html) CVE-2014-1266 in Apple's SecureTransport: a duplicated `goto fail;` line skipped the check of the server's signature on the key exchange, so any server could present a valid certificate chain without proving it held the matching private key. Apple fixed it in iOS 7.0.6. App code could not fix that; only an OS update could, which is why device patch levels matter (lesson 16).
+**A platform bug, for contrast: goto fail (2014).** Sometimes the TLS library itself is wrong. Adam Langley of Google [explained](https://www.imperialviolet.org/2014/02/22/applebug.html) CVE-2014-1266 in Apple's SecureTransport. A duplicated `goto fail;` line skipped the check of the server's signature on the key exchange. So any server could present a valid certificate chain without proof that it held the matching private key.
 
-> **key:** Leave certificate validation to the platform. The bug is almost always code that disables it: an empty trust manager, an always-true hostname verifier, a delegate that trusts any server, or a blanket ATS or cleartext exception. Pin only endpoints you control, and always ship a backup pin. Pins outlive app releases: NIST IR 8547 deprecates RSA and elliptic-curve keys after 2030 and disallows them after 2035, so plan rotation to post-quantum keys.
+Apple fixed the bug in iOS 7.0.6. App code could not fix that bug; only an OS update could. For this reason, device patch levels matter (lesson 16).
 
-**Quiz:** A tester installs a proxy's CA certificate in the phone's user certificate store, then sees an Android app's HTTPS traffic in clear. The app targets API 34 and has no network security config. What does that indicate?
+> **key:** Leave certificate validation to the platform. The bug is almost always code that disables validation. Examples are an empty trust manager, an always-true hostname verifier, a delegate that trusts any server, or a blanket ATS or cleartext exception. Pin only endpoints you control, and always ship a backup pin.
+> 
+> Pins outlive app releases. NIST IR 8547 deprecates RSA and elliptic-curve keys after 2030, so plan rotation to post-quantum keys.
+
+**Quiz:** A tester installs a proxy's CA certificate in the phone's user certificate store. Then the tester sees an Android app's HTTPS traffic in clear. The app targets API 34 and has no network security config. What does that result indicate?
 A. The app's own code overrides validation (for example a trust-all trust manager or custom TLS stack), because the default config for API 28+ trusts only system CAs
 B. The proxy broke TLS 1.3
 C. The phone is rooted
 D. Normal behaviour for all apps
 
-*Answer:* A. The app's own code overrides validation (for example a trust-all trust manager or custom TLS stack), because the default config for API 28+ trusts only system CAs. Apps targeting Android 7.0 (API 24) or later do not trust user-added CAs by default, and for API 28+ the default base-config also forbids cleartext. If a user CA is accepted, something in the app changed the default.
+*Answer:* A. The app's own code overrides validation (for example a trust-all trust manager or custom TLS stack), because the default config for API 28+ trusts only system CAs. Apps targeting Android 7.0 (API 24) or later do not trust user-added CAs by default. For API 28+, the default base-config also forbids cleartext. If the app accepts a user CA, something in the app changed the default.
 
 **Quiz:** Why does Android's pinning documentation insist on a backup pin?
 A. To allow user CAs
@@ -1009,15 +1208,22 @@ B. To double the encryption strength
 C. Because if the pinned key must change (key rotation or a CA change), an app with only one pin cannot connect until users install an update
 D. Because Android requires exactly two pins
 
-*Answer:* C. Because if the pinned key must change (key rotation or a CA change), an app with only one pin cannot connect until users install an update. A pin is a hard rule in shipped code. If the server key changes and no other pinned key matches, every installed copy fails closed. A pre-generated backup key, pinned in advance, keeps you able to rotate.
+*Answer:* C. Because if the pinned key must change (key rotation or a CA change), an app with only one pin cannot connect until users install an update. A pin is a hard rule in shipped code. If the server key changes and no other pinned key matches, every installed copy fails closed. A backup key, generated and pinned in advance, keeps you able to rotate.
 
 ## Lesson 16: Managing fleets: MDM, BYOD and SIM swap defences
 
-An organisation with thousands of phones cannot configure each by hand. **MDM** (mobile device management) is the service that does it centrally: it pushes Wi-Fi and VPN profiles (lesson 5's CA and server-name settings), requires a passcode and encryption, installs and removes work apps, reports OS and patch versions, and can wipe a lost device. The harder question is ownership. On a company-owned phone the organisation can control a lot. On **BYOD** (bring your own device) the phone is the employee's, and both platforms now draw a line down the middle of it.
+An organisation with thousands of phones cannot configure each phone by hand. **MDM** (mobile device management) is the service that configures them from one central place. An MDM service can do these things:
+- push Wi-Fi and VPN profiles (lesson 5's CA and server-name settings)
+- require a passcode and encryption
+- install and remove work apps
+- report OS and patch versions
+- wipe a lost device
 
-**Android work profile.** Since Android 5.0 a device can carry a **work profile**: in Android's documentation, a profile "controlled by an IT admin" whose functionality "is set separately from the functionality of the user's primary profile". The two profiles have separate storage, intents (Android's messages asking another app or component to do something, such as open a link) do not cross between them by default, and the admin chooses which apps exist in the work side.
+The harder question is ownership. On a company-owned phone, the organisation can control a lot. On **BYOD** (bring your own device), the phone belongs to the employee. Both platforms now draw a line down the middle of a BYOD phone.
 
-**Apple User Enrollment.** Apple's account-driven **User Enrollment** is "designed for BYOD" where "the user, not the organization, owns the device". The organisation can apply "only a limited set of payloads and restrictions" and can manage "only an organization's accounts, settings, and information ... never a user's personal account". Organisations that need more control use Device Enrollment, and company-owned fleets use **Automated Device Enrollment**, set up through Apple Business or Apple School Manager.
+**Android work profile.** Since Android 5.0, a device can carry a **work profile**. Android's documentation describes it as a profile "controlled by an IT admin" whose functionality "is set separately from the functionality of the user's primary profile". The two profiles have separate storage. Intents (Android's messages that ask another app or component to do something, such as open a link) do not cross between the profiles by default. The admin chooses which apps exist on the work side.
+
+**Apple User Enrollment.** Apple's account-driven **User Enrollment** is "designed for BYOD" where "the user, not the organization, owns the device". The organisation can apply "only a limited set of payloads and restrictions". It can manage "only an organization's accounts, settings, and information ... never a user's personal account". Organisations that need more control use Device Enrollment. Company-owned fleets use **Automated Device Enrollment**, which they set up through Apple Business or Apple School Manager.
 
 **Animation: One BYOD phone, two worlds**
 1. The MDM server manages only the work side: apps, accounts, a VPN, Wi-Fi certificates. It can remove that side remotely, which is a selective wipe.
@@ -1038,43 +1244,69 @@ fun patchAgeDays(today: LocalDate = LocalDate.now()): Long =
 // Example policy: block work data on devices more than 90 days behind
 fun isCompliant(maxAgeDays: Long = 90): Boolean = patchAgeDays() <= maxAgeDays
 ```
-*Kotlin, simplified. A real compliance agent also checks attestation (for example Play Integrity) so a tampered device cannot simply report a fake date. The 90-day figure is an example policy, not a standard.*
+*Kotlin, simplified. A real compliance agent also checks attestation (for example Play Integrity). This check means that a tampered device cannot simply report a fake date. The 90-day figure is an example policy, not a standard.*
 
-**MDM is also an attack surface.** A management profile can install CA certificates, VPNs and app restrictions, so a malicious or abusive enrollment is powerful. Apple's Lockdown Mode (lesson 18) blocks installing configuration profiles and enrolling in MDM while it is on, and Apple's Safety Check notes that some options may not be available when an MDM profile is installed; reviewing installed profiles is part of checking a phone you suspect.
+**MDM is also an attack surface.** A management profile can install CA certificates, VPNs and app restrictions. So a malicious or abusive enrollment is powerful. Apple's Lockdown Mode (lesson 18) blocks two actions while it is on: installing configuration profiles and enrolling in MDM. Apple's Safety Check notes that some options may not be available when an MDM profile is installed. When you check a phone you suspect, review the installed profiles.
 
-**SIM swapping.** A **SIM swap** (persuading or bribing a mobile carrier to move a victim's number to a SIM, Subscriber Identity Module, that the attacker holds) defeats SMS codes: every code sent by text now reaches the attacker. The US Federal Bureau of Investigation's (FBI) 2022 [public service announcement](https://www.ic3.gov/PSA/2022/PSA220208) counted 1,611 SIM-swap complaints in 2021 with adjusted losses above USD 68 million, and lists the methods: social engineering, insider help, and phishing of carrier employees. The mobile-specific defences: a carrier account PIN or port-out lock; MDM-managed authenticator apps or passkeys instead of SMS for work accounts; and treating "my phone suddenly has no service" as a security alert.
+**SIM swapping.** In a **SIM swap**, the attacker persuades or bribes a mobile carrier. The carrier moves the victim's number to a SIM (Subscriber Identity Module) that the attacker holds. A SIM swap defeats SMS codes: every code sent by text now reaches the attacker.
 
-> **tip:** Write down which corporate systems still accept SMS codes or SMS-based account recovery. Every one of them is reachable by a SIM swap that never touches the phone or your MDM.
+The US Federal Bureau of Investigation (FBI) published a 2022 [public service announcement](https://www.ic3.gov/PSA/2022/PSA220208). It counted 1,611 SIM-swap complaints in 2021, with adjusted losses above USD 68 million. It lists three methods: social engineering, insider help, and phishing of carrier employees.
 
-**Quiz:** An employee enrolls a personal iPhone through account-driven User Enrollment. Which action is outside what the organisation can do?
+The mobile-specific defences are:
+- a carrier account PIN or port-out lock
+- MDM-managed authenticator apps or passkeys instead of SMS for work accounts
+- treating "my phone suddenly has no service" as a security alert
+
+> **tip:** Write down which corporate systems still accept SMS codes or SMS-based account recovery. A SIM swap can reach every one of those systems without touching the phone or your MDM.
+
+**Quiz:** An employee enrolls a personal iPhone through account-driven User Enrollment. Which action can the organisation not do?
 A. Configure the corporate Wi-Fi with a pinned CA
 B. Read the user's personal iCloud photos
 C. Remove its managed data
 D. Install a managed work app
 
-*Answer:* B. Read the user's personal iCloud photos. Apple's design: with User Enrollment, IT can manage only the organisation's accounts, settings and information, never the user's personal account. Selective removal of managed data is in scope; personal content is not.
+*Answer:* B. Read the user's personal iCloud photos. Apple designed User Enrollment so that IT can manage only the organisation's accounts, settings and information, never the user's personal account. Selective removal of managed data is in scope. Personal content is not.
 
-**Quiz:** A help-desk policy lets users reset their VPN password with a code sent by SMS. Which attack does this expose, regardless of how well the phone itself is managed?
+**Quiz:** A help-desk policy lets users reset their VPN password with a code sent by SMS. Which attack does this policy expose, regardless of how well the phone itself is managed?
 A. A SIM swap that diverts the SMS code to the attacker's SIM
 B. BlueBorne
 C. An evil twin
 D. KRACK
 
-*Answer:* A. A SIM swap that diverts the SMS code to the attacker's SIM. The attacker attacks the carrier, not the device: once the number moves, codes go to them. The FBI PSA describes exactly this use against account recovery. Move recovery to non-SMS factors.
+*Answer:* A. A SIM swap that diverts the SMS code to the attacker's SIM. The attacker attacks the carrier, not the device. After the number moves, the codes go to the attacker. The FBI PSA describes exactly this use against account recovery. Move recovery to factors that do not use SMS.
 
 ## Lesson 17: Zero-click attacks: from Trident to the Pixel 9 chain
 
-Everything so far assumed the attacker needs something from the victim: proximity, a password, a click. **Mercenary spyware** (commercial surveillance tools sold to governments) aims higher. Apple's threat notification page describes such attacks as costing "millions of dollars", deployed against a very small number of people, "often journalists, activists, politicians, and diplomats". The technical goal is a **zero-click** exploit chain: code execution from data the phone processes automatically, with no tap. Advisory level here: what was attacked, why it worked, how it was found and fixed.
+Every attack so far assumed the attacker needs something from the victim: proximity, a password or a click. **Mercenary spyware** (commercial surveillance tools sold to governments) aims higher. Apple's threat notification page says such attacks cost "millions of dollars". Attackers use them against a very small number of people, "often journalists, activists, politicians, and diplomats".
 
-Two terms. An **exploit chain** links several bugs, each crossing one layer from lessons 11 and 12: first code execution in a parser, then a **sandbox escape**, then the **kernel**, then an **implant** (the spyware that is installed and runs on the phone). **Zero-day** means the vendor did not know about the bug when it was used.
+The technical goal is a **zero-click** exploit chain. A zero-click chain gets code execution from data that the phone processes automatically, with no tap. We stay at advisory level here: what was attacked, why the attack worked, and how researchers found and fixed it.
 
-**2016, Trident: one click.** Ahmed Mansoor, a UAE human rights defender, received SMS messages promising "new secrets" about detainees. Instead of clicking, they sent them to the **Citizen Lab** (a research lab at the University of Toronto that investigates targeted surveillance), whose [report](https://citizenlab.ca/2016/08/million-dollar-dissident-iphone-zero-day-nso-group-uae/) with the security firm Lookout found three iOS zero-days: a Safari (WebKit) bug for code execution from a web page, a bug that disclosed kernel memory, and a kernel bug for code execution, together a remote **jailbreak** (removing iOS's restrictions so the attacker's code runs with full control) that would have installed **Pegasus** spyware from NSO Group, an Israeli company that sells surveillance tools to governments.
+First, two terms. An **exploit chain** links several bugs. Each bug crosses one layer from lessons 11 and 12:
+1. code execution in a parser
+2. a **sandbox escape**
+3. the **kernel**
+4. an **implant** (the spyware that is installed and runs on the phone)
 
-**2019, WhatsApp: a missed call.** Meta's [advisory](https://www.facebook.com/security/advisories/cve-2019-3568) for CVE-2019-3568: a buffer overflow in WhatsApp's VoIP (voice over IP, internet calling) stack "allowed remote code execution via specially crafted series of RTCP packets sent to a target phone number". Citizen Lab, helping WhatsApp identify victims, [found](https://citizenlab.ca/2019/10/nso-q-cyber-technologies-100-new-abuse-cases/) over 100 cases of abusive targeting of human rights defenders and journalists in at least 20 countries. RTCP (the RTP Control Protocol) carries control messages alongside a call's audio, and call setup runs before anyone answers: parsing without a click.
+**Zero-day** means that the vendor did not know about the bug when attackers used it.
 
-**2021, FORCEDENTRY.** Citizen Lab found files named `.gif` in the iMessage attachments of a Saudi activist's phone; they were really Adobe PSD and PDF files, and the PDFs carried the exploit. Apple patched CVE-2021-30860 on 13 September 2021 (iOS 14.8). Ian Beer and Samuel Gross of Project Zero later explained the path: iMessage passed anything ending in `.gif` to IMTranscoderAgent, *outside* BlastDoor, where the image library guessed the real format from the content, putting "over 20 image codecs" in reach. NSO targeted an integer overflow in the **JBIG2** decoder (a 1990s compression format for black-and-white scans) and used JBIG2's bit operations, over 70,000 segment commands, to build a small computer inside the decoder that ran the next stage. Apple then restricted the formats reachable there and moved GIF decoding into BlastDoor.
+**2016, Trident: one click.** Ahmed Mansoor, a UAE human rights defender, received SMS messages that promised "new secrets" about detainees. They did not click. They sent the messages to the **Citizen Lab** (a research lab at the University of Toronto that investigates targeted surveillance). Its [report](https://citizenlab.ca/2016/08/million-dollar-dissident-iphone-zero-day-nso-group-uae/) with the security firm Lookout found three iOS zero-days:
+- a Safari (WebKit) bug for code execution from a web page
+- a bug that disclosed kernel memory
+- a kernel bug for code execution
 
-**2023, Operation Triangulation.** [Kaspersky](https://securelist.com/operation-triangulation/109842/), a Russian security company, noticed suspicious traffic from staff iPhones on its own corporate Wi-Fi. A four-zero-day iMessage chain began with an attachment exploiting an undocumented TrueType font instruction (CVE-2023-41990) and ended by writing to unknown hardware registers, unused by Apple's own firmware, to bypass the kernel memory protection called PPL (Page Protection Layer, CVE-2023-38606). The implant deleted the original message and had no persistence: devices could be reinfected after reboot.
+Together they formed a remote **jailbreak** (removing iOS's restrictions so that the attacker's code runs with full control). The jailbreak would have installed **Pegasus** spyware from NSO Group. NSO Group is an Israeli company that sells surveillance tools to governments.
+
+**2019, WhatsApp: a missed call.** Meta published an [advisory](https://www.facebook.com/security/advisories/cve-2019-3568) for CVE-2019-3568. A buffer overflow in WhatsApp's VoIP (voice over IP, internet calling) stack "allowed remote code execution via specially crafted series of RTCP packets sent to a target phone number". Citizen Lab helped WhatsApp identify victims. It [found](https://citizenlab.ca/2019/10/nso-q-cyber-technologies-100-new-abuse-cases/) over 100 cases of abusive targeting of human rights defenders and journalists, in at least 20 countries.
+
+RTCP (the RTP Control Protocol) carries control messages alongside the audio of a call. Call setup runs before anyone answers. So the phone parses attacker data without a click.
+
+**2021, FORCEDENTRY.** Citizen Lab found files named `.gif` in the iMessage attachments on a Saudi activist's phone. The files were in fact Adobe PSD and PDF files, and the PDFs carried the exploit. Apple patched CVE-2021-30860 on 13 September 2021 (iOS 14.8).
+
+Later, Ian Beer and Samuel Gross of Project Zero explained the path. iMessage passed any file ending in `.gif` to IMTranscoderAgent, *outside* BlastDoor. There, the image library guessed the real format from the content. That guess put "over 20 image codecs" in reach of the attacker.
+
+NSO targeted an integer overflow in the **JBIG2** decoder. JBIG2 is a 1990s compression format for black-and-white scans. The exploit used JBIG2's bit operations, over 70,000 segment commands, to build a small computer inside the decoder. That small computer ran the next stage of the attack. Apple then restricted the formats that IMTranscoderAgent could reach, and moved GIF decoding into BlastDoor.
+
+**2023, [Operation Triangulation](https://securelist.com/operation-triangulation/109842/).** Kaspersky, a Russian security company, noticed suspicious traffic from staff iPhones on its own corporate Wi-Fi. The attack was an iMessage chain with four zero-days. It began with an attachment that exploited an undocumented TrueType font instruction (CVE-2023-41990). It ended by writing to unknown hardware registers that Apple's own firmware does not use. Those writes bypassed the kernel memory protection called PPL (Page Protection Layer, CVE-2023-38606). The implant deleted the original message and had no persistence, so devices could be reinfected after a reboot.
 
 **Animation: Anatomy of a zero-click chain (concept level)**
 1. Step 1: something arrives that the phone processes on its own: an iMessage attachment (FORCEDENTRY, Triangulation), call-setup packets (WhatsApp 2019), an audio message (Pixel 9).
@@ -1083,54 +1315,82 @@ Two terms. An **exploit chain** links several bugs, each crossing one layer from
 4. Step 4: the implant reports to its C2 (command and control) server. Triangulation's implant cleared the original message and did not survive a reboot.
 5. Every hop is a place to stop it: fewer auto-parsers, memory-safe parsing, tighter sandboxes, unreachable drivers, crash throttling, fast patches. Defenders raise the number of bugs a chain needs.
 
-**2026, the Pixel 9 chain, from defenders.** In January 2026 Google Project Zero published a working zero-click chain against Google's own Pixel 9, partly to answer doubts about whether such bugs are exploitable. Natalie Silvanovich, a Project Zero researcher, explained the entry point: Google Messages now decodes incoming SMS and RCS (Rich Communication Services, the successor to SMS) audio attachments for AI transcription "with no user interaction", so audio decoders became zero-click surface. A bug in the Dolby Unified Decoder (CVE-2025-54957) gave code execution in the `mediacodec` sandbox; a bug in the BigWave driver, reachable from that sandbox (CVE-2025-36934), gave the kernel. Two bugs were enough. Project Zero's lessons: the decoder process on the Pixel 9 lacked the seccomp policy AOSP specifies; they could not exploit the same Dolby bug on iPhone or Mac, where it was compiled with a bounds-checking compiler flag; and the fix took long to arrive. Reported to Dolby on 26 June 2025, it reached Pixel users on 5 January 2026.
+**2026, the Pixel 9 chain, from defenders.** In January 2026, Google Project Zero published a working zero-click chain against Google's own Pixel 9. One reason was to answer doubts about whether such bugs are exploitable.
 
-**Basebands.** The **baseband** is the separate processor running the cellular modem's own firmware. In 2023 Project Zero [reported](https://googleprojectzero.blogspot.com/2023/03/multiple-internet-to-baseband-remote-rce.html) four Samsung Exynos modem bugs allowing "Internet-to-baseband remote code execution" needing only the victim's phone number; until patched, turning off Wi-Fi calling and VoLTE (Voice over LTE) removed the exposure.
+Natalie Silvanovich, a Project Zero researcher, explained the entry point. Google Messages now decodes incoming SMS and RCS (Rich Communication Services, the successor to SMS) audio attachments for AI transcription "with no user interaction". So audio decoders became zero-click surface. The chain used two bugs, and two bugs were enough:
+- A bug in the Dolby Unified Decoder (CVE-2025-54957) gave code execution in the `mediacodec` sandbox.
+- A bug in the BigWave driver (CVE-2025-36934), which the sandbox could reach, gave the kernel.
 
-> **key:** Zero-click attack surface is every parser that runs on attacker-supplied data before the user acts. New convenience features (previews, transcription, search) add parsers. Defence is architectural: fewer and memory-safe parsers, tight sandboxes, unreachable drivers, and short patch times.
+Project Zero drew three lessons:
+- The decoder process on the Pixel 9 lacked the seccomp policy that AOSP specifies.
+- They could not exploit the same Dolby bug on iPhone or Mac. There, the decoder was compiled with a bounds-checking compiler flag.
+- The fix took a long time to arrive. Project Zero reported the bug to Dolby on 26 June 2025. The fix reached Pixel users on 5 January 2026.
 
-**Detection and response.** Kaspersky found Triangulation through network monitoring of its mobile Wi-Fi and then analysed device backups with **MVT**, the [Mobile Verification Toolkit](https://docs.mvt.re/en/latest/), released by Amnesty International's Security Lab in July 2021 alongside its Pegasus forensic methodology. MVT parses iOS backups and Android data for known indicators of compromise; its own documentation warns that public indicators "are insufficient to determine that a device is clean". Practical steps for people at risk: update immediately (most of these chains were fixed in emergency updates); reboot regularly (Triangulation's implant did not survive one); take Apple's [threat notifications](https://support.apple.com/en-us/102174) seriously; get expert help; consider Lockdown Mode (lesson 18).
+**Basebands.** The **baseband** is the separate processor that runs the cellular modem's own firmware. In 2023, Project Zero [reported](https://googleprojectzero.blogspot.com/2023/03/multiple-internet-to-baseband-remote-rce.html) four Samsung Exynos modem bugs. The bugs allowed "Internet-to-baseband remote code execution" and needed only the victim's phone number. Until the patch arrived, users could remove the exposure by turning off Wi-Fi calling and VoLTE (Voice over LTE).
 
-**Quiz:** Why did the Pixel 9 chain need only two bugs while iPhone zero-click chains like Triangulation needed four or more?
+> **key:** The zero-click attack surface is every parser that runs on attacker-supplied data before the user acts. New convenience features (previews, transcription, search) add parsers. The defence is architectural: fewer parsers, memory-safe parsers, tight sandboxes, unreachable drivers and short patch times.
+
+**Detection.** Kaspersky found Triangulation by monitoring the network traffic of its mobile Wi-Fi. Then it analysed device backups with **MVT**, the [Mobile Verification Toolkit](https://docs.mvt.re/en/latest/). Amnesty International's Security Lab released MVT in July 2021, together with its Pegasus forensic methodology. MVT parses iOS backups and Android data for known indicators of compromise. Its own documentation warns that public indicators "are insufficient to determine that a device is clean".
+
+**Response.** Practical steps for people at risk:
+- Update immediately. Vendors fixed most of these chains in emergency updates.
+- Reboot regularly. Triangulation's implant did not survive a reboot.
+- Take Apple's [threat notifications](https://support.apple.com/en-us/102174) seriously.
+- Get expert help.
+- Consider Lockdown Mode (lesson 18).
+
+**Quiz:** The Pixel 9 chain needed only two bugs. iPhone zero-click chains like Triangulation needed four or more. Why?
 A. Two-bug chains are impossible on iOS
 B. The Pixel used WEP
 C. Android has no sandbox
-D. On the Pixel 9 the decoder's sandbox could reach a vulnerable driver directly and lacked the AOSP seccomp policy, so one escape bug reached the kernel
+D. On the Pixel 9, the decoder's sandbox could reach a vulnerable driver directly and lacked the AOSP seccomp policy, so one escape bug reached the kernel
 
-*Answer:* D. On the Pixel 9 the decoder's sandbox could reach a vulnerable driver directly and lacked the AOSP seccomp policy, so one escape bug reached the kernel. Project Zero's part 3: few bugs were needed because the mediacodec context could reach the BigWave driver and the expected seccomp policy was missing. Longer chains are a sign of effective sandboxing; their recommendation was to reduce what media processes can reach.
+*Answer:* D. On the Pixel 9, the decoder's sandbox could reach a vulnerable driver directly and lacked the AOSP seccomp policy, so one escape bug reached the kernel. Project Zero's part 3 explains why few bugs were needed. The mediacodec context could reach the BigWave driver, and the expected seccomp policy was missing. Longer chains are a sign of effective sandboxing. Project Zero recommended reducing what media processes can reach.
 
 **Quiz:** A journalist's iPhone gets an Apple threat notification. Which first response best matches the guidance in this lesson's sources?
 A. Install an antivirus app from the App Store
 B. Ignore it; zero-click attacks leave no traces
-C. Update the OS, seek expert forensic help (MVT-based analysis by Amnesty's Security Lab or a similar helpline), consider Lockdown Mode, and do not rely on a public-indicator scan alone
+C. Update the OS, get expert forensic help (MVT-based analysis by Amnesty's Security Lab or a similar helpline), consider Lockdown Mode, and do not rely on a public-indicator scan alone
 D. Factory reset immediately and discard all backups
 
-*Answer:* C. Update the OS, seek expert forensic help (MVT-based analysis by Amnesty's Security Lab or a similar helpline), consider Lockdown Mode, and do not rely on a public-indicator scan alone. Apple says its notifications are high-confidence alerts to take very seriously. MVT's maintainers warn public indicators alone cannot show a device is clean and point to expert help. Wiping first would destroy the evidence analysts need.
+*Answer:* C. Update the OS, get expert forensic help (MVT-based analysis by Amnesty's Security Lab or a similar helpline), consider Lockdown Mode, and do not rely on a public-indicator scan alone. Apple says its notifications are high-confidence alerts to take very seriously. MVT's maintainers warn that public indicators alone cannot show a device is clean, and they point to expert help. A wipe first would destroy the evidence that analysts need.
 
 ## Lesson 18: Lockdown Mode, stalkerware and tracker abuse
 
-Lesson 17 ended with a choice for people at the highest risk: give up features to cut attack surface. Apple's **Lockdown Mode** (iOS 16 and later, macOS Ventura and later) is that trade made into a switch, "an optional, extreme protection" for "the very few individuals" personally targeted by sophisticated threats. With it on, per Apple's support page:
-
-- **Messages**: most attachment types are blocked except certain images, video and audio; links and link previews are unavailable.
+Lesson 17 ended with a choice for people at the highest risk: give up features to cut attack surface. Apple's **Lockdown Mode** (iOS 16 and later, macOS Ventura and later) turns that trade into a switch. Apple calls it "an optional, extreme protection" for "the very few individuals" personally targeted by sophisticated threats. Apple's support page lists what changes when it is on:
+- **Messages**: most attachment types are blocked, except certain images, video and audio. Links and link previews are unavailable.
 - **Web browsing**: certain complex web technologies are blocked.
-- **FaceTime**: incoming calls from people you have not called in the last 30 days are blocked.
-- **Wireless**: the device will not automatically join non-secure Wi-Fi networks, and 2G and 3G cellular support is turned off.
+- **FaceTime**: incoming calls are blocked from people you have not called in the last 30 days.
+- **Wireless**: the device does not automatically join non-secure Wi-Fi networks. 2G and 3G cellular support is off.
 - **Device connections**: accessories and computers need the device unlocked.
-- **Configuration profiles** cannot be installed and the device cannot be enrolled in MDM.
+- **Configuration profiles**: you cannot install them, and you cannot enroll the device in MDM.
 
-Read the list against lesson 17: it removes exactly the automatic parsers (attachments, previews, fonts, web features) and unsolicited channels that zero-click chains enter through. Android has an opt-in **Advanced Protection** mode too; Project Zero's Pixel post notes that on Pixel 8 and later, hardware memory tagging (MTE, Arm's Memory Tagging Extension, which catches many memory-safety bugs) is enabled only for users who opt into it.
+Compare the list with lesson 17. Lockdown Mode removes exactly the automatic parsers (attachments, previews, fonts, web features) and the unsolicited channels that zero-click chains enter through. Android also has an opt-in **Advanced Protection** mode. Project Zero's Pixel post notes a related point about Pixel 8 and later. There, hardware memory tagging (MTE, Arm's Memory Tagging Extension, which catches many memory-safety bugs) is on only for users who opt into it.
 
-**Stalkerware: the attacker close to home.** The opposite end of the threat spectrum is not a government but someone close to the victim. The Coalition Against Stalkerware (founded in November 2019) defines **stalkerware** as tools ("software programs, apps and devices") that "enable someone to secretly spy on another person's private life via their mobile device", monitoring messages, location, photos and calls while running hidden. The Coalition describes it as facilitating abuse such as partner surveillance and domestic violence: the attacker is usually someone close to the victim, not a remote hacker. The defences are the ones in this course, used deliberately: a passcode no one else knows, reviewing installed apps, special app access (lesson 13), configuration profiles and MDM enrollment (lesson 16), and account sessions.
+**Stalkerware: the attacker close to home.** At the opposite end of the threat spectrum, the attacker is not a government but someone close to the victim. The Coalition Against Stalkerware (founded in November 2019) defines **stalkerware** as tools ("software programs, apps and devices") that "enable someone to secretly spy on another person's private life via their mobile device". Stalkerware monitors messages, location, photos and calls while it runs hidden. The Coalition says stalkerware makes abuse easier, such as partner surveillance and domestic violence. The attacker is usually someone close to the victim, not a remote hacker.
 
-Apple's **Safety Check** (Settings, Privacy and Security, Safety Check, iOS 16 and later) lets a person review and stop sharing with people and apps, reset system privacy permissions and review devices on their account; its Emergency Reset stops all sharing at once. Apple's guide puts safety planning first: "Before making changes or deleting information, consider potential impacts to your safety and privacy", because an abuser may notice that monitoring stopped.
+The defences are the ones in this course, used deliberately:
+- a passcode that no one else knows
+- a review of installed apps
+- special app access (lesson 13)
+- configuration profiles and MDM enrollment (lesson 16)
+- account sessions
 
-**Item trackers.** Bluetooth trackers such as AirTag (lesson 10's BLE at work) let owners find keys and bags by having nearby phones relay the tracker's location. Slipped into someone's bag, the same device tracks a person. The defence is detection by the victim's own phone. In May 2024 Apple and Google shipped cross-platform alerts based on a joint specification, **Detecting Unwanted Location Trackers** (DULT), now being standardised at the IETF: iOS 17.5 and Android 6.0+ devices alert when an unknown compatible tracker "is seen moving with them over time".
+Apple's **Safety Check** (Settings, Privacy and Security, Safety Check, iOS 16 and later) lets a person do these things:
+- review and stop sharing with people and apps
+- reset system privacy permissions
+- review the devices on their account
 
-The IETF accessory draft describes the mechanics a tracker must follow:
+Its Emergency Reset stops all sharing at once. Apple's guide puts safety planning first: "Before making changes or deleting information, consider potential impacts to your safety and privacy". The reason is that an abuser may notice when the monitoring stops.
 
-- It advertises a **near-owner** state when its owner's device is close by, and must switch to **separated** after it has been away from the owner for more than 30 minutes; alerts are suppressed only in near-owner mode.
-- It advertises at least every 4 seconds, so detection works.
-- Its Bluetooth address rotates and looks random, so passers-by cannot track the *owner*; the victim's phone therefore watches for a separated tracker that keeps reappearing near them.
+**Item trackers.** Bluetooth trackers such as AirTag (lesson 10's BLE at work) help owners find keys and bags. Nearby phones relay the location of the tracker. If someone slips the same device into another person's bag, the tracker follows that person. The defence is detection by the victim's own phone.
+
+In May 2024, Apple and Google shipped cross-platform alerts based on a joint specification, **Detecting Unwanted Location Trackers** (DULT). The IETF is now standardising DULT. iOS 17.5 and Android 6.0+ devices alert when an unknown compatible tracker "is seen moving with them over time".
+
+The IETF accessory draft describes the mechanics that a tracker must follow:
+- The tracker advertises a **near-owner** state when its owner's device is close by. It must switch to **separated** after it has been away from the owner for more than 30 minutes. Phones suppress alerts only in near-owner mode.
+- The tracker advertises at least every 4 seconds, so detection works.
+- The tracker's Bluetooth address rotates and looks random, so passers-by cannot track the *owner*. So the victim's phone watches for a separated tracker that keeps reappearing near them.
 
 **Animation: How a planted tracker becomes an alert (simplified)**
 1. Minutes 0 to 20: the tracker is with its owner, advertising near-owner mode. Phones that hear it do not alert.
@@ -1138,16 +1398,21 @@ The IETF accessory draft describes the mechanics a tracker must follow:
 3. From minute 50 the tracker advertises separated mode. The victim's phone keeps hearing the same separated tracker as they move between places.
 4. After the tracker has been seen moving with the victim over time, the phone alerts: '[Item] Found Moving With You'. The exact timing is set by each platform, so this point is illustrative.
 
-**After an alert**, Apple's [support page](https://support.apple.com/en-us/119874) describes the options: play a sound on the tracker; use Precision Finding where supported; hold an NFC-capable phone to an AirTag to see its serial number and the last four digits of the registered owner's phone number (screenshot it as evidence); and follow the instructions to disable it, after which the owner stops receiving its location. Turning off Bluetooth or Location Services on your own phone "does not prevent the owner" from seeing the tracker's location; disabling the tracker does. If you feel unsafe, Apple advises going to a safe public place and contacting law enforcement, who can request owner information from Apple.
+**After an alert**, Apple's [support page](https://support.apple.com/en-us/119874) describes these options:
+- Play a sound on the tracker.
+- Use Precision Finding where supported.
+- Hold an NFC-capable phone to an AirTag. The phone shows its serial number and the last four digits of the registered owner's phone number. Take a screenshot as evidence.
+- Follow the instructions to disable the tracker. After that, the owner stops receiving its location.
 
-> **warn:** For someone being monitored by an abuser, every defensive step can also alert the abuser: monitoring stopping, a tracker going silent. Technical help here should follow the person's own safety plan, ideally with a domestic violence support service, not just maximise security.
+Turning off Bluetooth or Location Services on your own phone "does not prevent the owner" from seeing the tracker's location. Disabling the tracker does. If you feel unsafe, Apple advises you to go to a safe public place and contact law enforcement. Law enforcement can request owner information from Apple.
 
-**Practise legally.** Only on your own devices, your own networks, and platforms built for it:
+> **warn:** For someone whom an abuser monitors, every defensive step can also alert the abuser: the monitoring stops, or a tracker goes silent. Technical help here should follow the person's own safety plan, ideally with a domestic violence support service. The goal is not only to maximise security.
 
-- Decrypt the Wireshark project's sample WPA capture with its published passphrase, following [HowToDecrypt802.11](https://wiki.wireshark.org/HowToDecrypt802.11) and the [sample captures](https://wiki.wireshark.org/SampleCaptures) page, and find the four EAPOL handshake frames. It shows lesson 3's point: passphrase plus handshake equals plaintext.
-- Audit your own home network: list your BSSIDs and their security modes, turn on WPA3 or WPA3 transition with PMF where your devices support it, and check router firmware.
-- Work through the OWASP [MASTG](https://mas.owasp.org/MASTG/) and its deliberately vulnerable [crackme apps](https://mas.owasp.org/crackmes/) to find insecure storage and broken certificate checks.
-- Run MVT on a backup of your own phone using its [documentation](https://docs.mvt.re/en/latest/), and read the indicator lists it uses.
+**Practise legally.** Practise only on your own devices, your own networks, and platforms built for practice:
+- Decrypt the Wireshark project's sample WPA capture with its published passphrase. Follow [HowToDecrypt802.11](https://wiki.wireshark.org/HowToDecrypt802.11) and the [sample captures](https://wiki.wireshark.org/SampleCaptures) page, and find the four EAPOL handshake frames. The exercise shows lesson 3's point: passphrase plus handshake equals plaintext.
+- Audit your own home network. List your BSSIDs and their security modes. Turn on WPA3 or WPA3 transition with PMF where your devices support it. Check the router firmware.
+- Work through the OWASP [MASTG](https://mas.owasp.org/MASTG/) and its deliberately vulnerable [crackme apps](https://mas.owasp.org/crackmes/). Find insecure storage and broken certificate checks.
+- Run MVT on a backup of your own phone with its [documentation](https://docs.mvt.re/en/latest/). Read the indicator lists it uses.
 - Try the mobile and network forensics challenges on [Blue Team Labs Online](https://blueteamlabs.online/).
 
 **Quiz:** Which Lockdown Mode restriction most directly targets the zero-click entry points from lesson 17?
@@ -1156,7 +1421,7 @@ B. Game Center is disabled
 C. Location is removed from shared photos
 D. Shared albums are removed
 
-*Answer:* A. Most message attachment types are blocked and link previews are off, removing automatic parsing of attacker-sent content. FORCEDENTRY and Triangulation both entered through iMessage attachments parsed automatically. Blocking most attachment types and previews removes those parsers from the attack surface; the other restrictions serve privacy or other channels.
+*Answer:* A. Most message attachment types are blocked and link previews are off, removing automatic parsing of attacker-sent content. FORCEDENTRY and Triangulation both entered through iMessage attachments that the phone parsed automatically. Lockdown Mode blocks most attachment types and previews, so those parsers leave the attack surface. The other restrictions serve privacy or other channels.
 
 **Quiz:** Why must a DULT-compatible tracker rotate its Bluetooth address, and how can detection still work?
 A. Rotation saves battery; detection uses GPS
@@ -1164,7 +1429,7 @@ B. A fixed address would let strangers track the owner; the victim's phone inste
 C. Rotation hides the tracker from its owner
 D. Detection requires the owner's permission
 
-*Answer:* B. A fixed address would let strangers track the owner; the victim's phone instead watches for a tracker in separated mode that keeps appearing near it over time. The IETF draft requires a random-looking, rotating address to protect the legitimate owner's privacy. Unwanted-tracking detection relies on the separated-mode signal and on seeing it move with the person over time.
+*Answer:* B. A fixed address would let strangers track the owner; the victim's phone instead watches for a tracker in separated mode that keeps appearing near it over time. The IETF draft requires a random-looking, rotating address to protect the privacy of the legitimate owner. Unwanted-tracking detection relies on the separated-mode signal. It also relies on seeing the tracker move with the person over time.
 
 **Quiz:** A person finds an unknown AirTag in their bag and turns off Bluetooth on their iPhone. Does that stop the AirTag's owner from seeing where it is?
 A. No: other phones nearby still relay its location; Apple's guidance is to disable the tracker itself, with personal safety in mind
@@ -1172,7 +1437,7 @@ B. Yes, if Location Services is also off
 C. Only on Android
 D. Yes, AirTags need the victim's Bluetooth
 
-*Answer:* A. No: other phones nearby still relay its location; Apple's guidance is to disable the tracker itself, with personal safety in mind. Apple's support page says turning off Bluetooth or Location Services does not prevent the owner from seeing the location. The tracker must be disabled following the onscreen instructions, considering the safety implications.
+*Answer:* A. No: other phones nearby still relay its location; Apple's guidance is to disable the tracker itself, with personal safety in mind. Apple's support page says that turning off Bluetooth or Location Services does not prevent the owner from seeing the location. The person must disable the tracker with the onscreen instructions, and keep the safety implications in mind.
 
 ## Sources
 
