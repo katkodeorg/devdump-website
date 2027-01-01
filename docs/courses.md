@@ -1,6 +1,6 @@
 # DevDump courses
 
-396 free interactive courses. Full text of each: https://devdump.katkode.com/courses/<id>.md
+397 free interactive courses. Full text of each: https://devdump.katkode.com/courses/<id>.md
 
 ## Systems foundations
 
@@ -96,6 +96,7 @@
 - [Federated learning: training without moving the data](https://devdump.katkode.com/courses/federated-learning.md) (Core, 10 lessons): FedAvg worked through on three clients, compression and server optimizers, drift and its fixes, personalization, attacks, secure aggregation, DP, and a real non-IID Flower run.
 - [LoRA, QLoRA and parameter-efficient fine-tuning](https://devdump.katkode.com/courses/lora-peft.md) (Core, 8 lessons): Fine-tune big models by training a small low-rank update: LoRA's math, a LoRA built and trained in code, QLoRA's 4-bit base, the PEFT family, a training recipe, and merging adapters.
 - [Distributed training: data, tensor, pipeline parallelism, ZeRO, FSDP](https://devdump.katkode.com/courses/distributed-training-parallelism.md) (Advanced, 14 lessons): Why large models need many GPUs, and how training is split: data parallelism and DDP buckets, ZeRO stages and FSDP, checkpointing, offload, tensor and pipeline parallelism, and 3D/4D layouts.
+- [BERT and encoder-only models: masked pretraining to ModernBERT](https://devdump.katkode.com/courses/bert-encoder-models.md) (Core, 16 lessons): How BERT reads text in both directions: masked language modeling, next sentence prediction and fine-tuning. Then RoBERTa, ALBERT, ELECTRA, DeBERTa and ModernBERT, and when an encoder beats an LLM.
 
 ## Inference and serving
 
