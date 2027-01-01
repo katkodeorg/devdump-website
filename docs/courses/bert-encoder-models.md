@@ -1,8 +1,8 @@
 # BERT and encoder-only models: masked pretraining to ModernBERT
 
-How BERT reads text in both directions: masked language modeling, next sentence prediction and fine-tuning. Then RoBERTa, ALBERT, ELECTRA, DeBERTa and ModernBERT, and when an encoder beats an LLM.
+How BERT reads text in both directions: masked LM, next sentence prediction and fine-tuning. Then RoBERTa, ALBERT, ELECTRA, DeBERTa, ModernBERT, multilingual and domain encoders, and when an encoder beats an LLM.
 
-LLMs and training · Core · 16 lessons · about 175 minutes · https://devdump.katkode.com/courses/bert-encoder-models
+LLMs and training · Core · 18 lessons · about 215 minutes · https://devdump.katkode.com/courses/bert-encoder-models
 
 Why it matters: BERT made pretrain-then-fine-tune the default in NLP; encoders still power classification, NER, retrieval embeddings and rerankers, and knowing masked pretraining, [CLS] pooling and fine-tuning explains why they beat decoders on some tasks and not others.
 
@@ -14,7 +14,7 @@ Prerequisites: [Attention and the Transformer](https://devdump.katkode.com/cours
 - Apply BERT's 15% and 80-10-10 masking rule by hand and compute the masked LM loss
 - Build BERT's input with [CLS], [SEP], segment and position embeddings, and count its 110M parameters
 - Choose the right fine-tuning head for classification, sentence pairs, token tagging and span extraction
-- Compare RoBERTa, ALBERT, DistilBERT, ELECTRA, DeBERTa and ModernBERT by what each one changed
+- Compare RoBERTa, ALBERT, DistilBERT, ELECTRA, DeBERTa and ModernBERT, and choose multilingual or domain-adapted encoders
 - Explain why raw BERT vectors fail at cosine similarity and how Sentence-BERT fixes it
 - Diagnose failed fine-tuning runs and choose a learning rate, step count and truncation
 - Estimate the compute and latency of an encoder against a decoder LLM for a task
@@ -199,7 +199,7 @@ print(enc["token_type_ids"])
 
 > **tip:** The BERT paper's figure tokenizes "playing" as `play ##ing`. In the released bert-base-uncased vocabulary, "playing" is one token (id 2652). Figures in papers can use a different vocabulary from the released files, so check with the real tokenizer.
 
-> **warn:** The 512-token limit is a property of the trained position table. Change max_length in the tokenizer to 1,024 and the model has no position vectors for tokens 513 and later. Lesson 14 covers truncation, and lesson 12 shows how ModernBERT reaches 8,192 tokens.
+> **warn:** The 512-token limit is a property of the trained position table. Change max_length in the tokenizer to 1,024 and the model has no position vectors for tokens 513 and later. Lesson 16 covers truncation, and lesson 12 shows how ModernBERT reaches 8,192 tokens.
 
 > **key:** BERT input = [CLS] sentence A [SEP] (sentence B [SEP]). Each token's input vector is the sum of a token, a segment and a learned position embedding. The final [CLS] vector is the summary that classifiers read.
 
@@ -285,6 +285,24 @@ for index in shuffled_candidate_indexes[:num_to_predict]:
     masked_lms.append((index, tokens[index]))            # label = original
 ```
 *The random branch samples from the whole vocabulary. In our runs it once produced '[unused397]', a reserved slot in BERT's vocabulary.*
+
+**Span masking.** Whole word masking hides every piece of one word. SpanBERT ([Joshi et al., 2019](https://arxiv.org/abs/1907.10529)) hides runs of whole words. It keeps the 15% budget and the 80-10-10 rule. But it applies the rule to a whole span at once: all tokens of a span become `[MASK]`, or all become random tokens.
+
+To choose a span, SpanBERT draws a length $\ell$ in words from a **geometric distribution**, $P(\ell) = p(1-p)^{\ell-1}$, with $p = 0.2$. It clips $\ell$ at 10 words and starts the span at a random word. It repeats these draws until it has chosen 15% of the tokens. Short spans are the most likely, and the mean length is 3.8 words.
+
+**Animation: SpanBERT span lengths: geometric, p = 0.2, clipped at 10 words**
+1. Probability of each span length in words, computed from the formula and renormalized after the clip at 10. One word is the most likely length, at 22.4%.
+2. Yet most masked spans are longer than one word: lengths 2 to 10 hold 77.6% of the spans. The mean is 3.8 words, as the paper reports.
+
+**The span boundary objective (SBO).** SpanBERT adds a second loss. A 2-layer feed-forward network must also predict each token inside a masked span from three inputs only. Two are the output vectors of the tokens on either side of the span. The third is a position embedding for the token's place in the span.
+
+The goal is to store a summary of the span at its boundaries, where span-extraction heads look (lesson 8). SpanBERT also drops NSP and trains on single sequences.
+
+SpanBERT used BERT-Large's size and BERT's data. It scored 94.6 F1 on SQuAD 1.1 and 88.7 on SQuAD 2.0, against 91.3 and 83.3 for Google's BERT-Large. Part of that gain comes from better training: the authors' own BERT without NSP already reached 93.3 and 86.6. In their controlled tests, random spans beat whole word masking on SQuAD 2.0 dev (85.4 against 84.3 F1). SBO added 2.7 F1 on coreference resolution.
+
+**T5-style span corruption.** T5 ([Raffel et al., 2019](https://arxiv.org/abs/1910.10683)) is an encoder-decoder, so its pretraining target can be different text. It also corrupts 15% of the tokens, in spans with an average length of 3. Each corrupted span becomes a single **sentinel** token, a special id that is unique within the example. The decoder then writes only the dropped spans, each after its sentinel. The paper's example: the input `Thank you <X> me to your party <Y> week.` has the target `<X> for inviting <Y> last <Z>`.
+
+So the input gets shorter, because a whole span shrinks to one token, and the input does not show how many tokens each span had. An encoder-only model cannot train this way. It outputs exactly one prediction per input position, so it needs one `[MASK]` per hidden token. Lesson 11 shows ELECTRA, another change to what the encoder predicts.
 
 > **key:** 15% of positions become targets. Of those, 80% show [MASK], 10% a random token and 10% the real token. The loss uses only the targets, and the model predicts the original token at each one.
 
@@ -403,7 +421,7 @@ The total loss is the mean MLM loss plus the mean NSP loss. The final model reac
 3. The [CLS] vector C goes to the NSP head: 2 classes, IsNext or NotNext.
 4. Both losses are added and one backward pass updates all weights. After pretraining, both heads are usually thrown away; fine-tuning adds a new head.
 
-The paper's ablation found NSP "very beneficial" to question answering and entailment. Without it, BERT-Base lost 3.5 points on QNLI, a task that asks if a sentence answers a question (88.4 to 84.9), 0.5 on MNLI-m and 0.6 F1 on SQuAD, on dev sets. Lesson 10 shows that RoBERTa retested this and reached the opposite conclusion. The footnote is worth remembering too: "The vector C is not a meaningful sentence representation without fine-tuning, since it was trained with NSP." Lesson 13 returns to it.
+The paper's ablation found NSP "very beneficial" to question answering and entailment. Without it, BERT-Base lost 3.5 points on QNLI, a task that asks if a sentence answers a question (88.4 to 84.9), 0.5 on MNLI-m and 0.6 F1 on SQuAD, on dev sets. Lesson 10 shows that RoBERTa retested this and reached the opposite conclusion. The footnote is worth remembering too: "The vector C is not a meaningful sentence representation without fine-tuning, since it was trained with NSP." Lesson 15 returns to it.
 
 **The data.** BooksCorpus (800 million words) plus English Wikipedia (2,500 million words). From Wikipedia the authors kept only text passages, without lists, tables and headers. The paper stresses a **document-level** corpus: NSP and long sequences need contiguous text, so a corpus of shuffled single sentences would not work.
 
@@ -426,6 +444,12 @@ Attention cost grows with the square of sequence length, so long sequences are "
 Check the arithmetic. 128,000 tokens per batch times 1,000,000 steps is 128 billion tokens. Divided by 3.3 billion words, that is about 39 passes, the paper's "approximately 40 epochs". That figure counts every step at 512 tokens.
 
 With 90% of the steps at 128 tokens and the same 256 sequences per step, the model would process $0.9 \times 10^6 \times 256 \times 128 + 0.1 \times 10^6 \times 256 \times 512 \approx 42.6$ billion token positions. The paper does not say whether the batch grew in the short phase, so treat 42.6 billion as a lower bound. For scale, ELECTRA's authors estimate BERT-Base's pretraining at $6.4 \times 10^{19}$ floating point operations.
+
+**Predict:** In BERT's schedule, 90% of the steps use 128-token sequences and 10% use 512-token sequences, with 256 sequences per step. What share of all attention score entries, which grow with the square of the length, comes from the last 10% of the steps?
+
+*Answer:* About **64%**. One 512-token sequence has $512^2 = 262{,}144$ score entries per head, 16 times the 16,384 of a 128-token sequence. So the share is $\frac{0.1 \times 262{,}144}{0.9 \times 16{,}384 + 0.1 \times 262{,}144} = 0.64$.
+
+The same last phase holds only about 31% of all token positions (13.1 of 42.6 billion). Long sequences cost far more than their share of tokens, which is why the paper saved them for the end.
 
 One detail of the data script matters for lesson 10. Google's script applies the masks **once**, when it writes the training files. Its `dupe_factor` option writes each document several times with different masks. The RoBERTa authors describe BERT's setup as data "duplicated 10 times", so each sequence saw the same mask 4 times over the 40 epochs. They call this **static masking**.
 
@@ -490,6 +514,12 @@ print(bert_params(24, 1024))   # 335141888
 ```
 *Our counting script. The Base result equals the parameter count of the loaded bert-base-uncased model.*
 
+**Predict:** Multilingual BERT (mBERT, lesson 13) keeps L = 12 and H = 768 but has a 119,547-entry vocabulary. Use the counting function above. About how many parameters does it have, and what share sits in the embeddings?
+
+*Answer:* The embeddings hold $(119{,}547 + 512 + 2) \times 768 + 2 \times 768 = 92{,}208{,}384$ parameters. The 12 layers and the pooler do not change: 85,645,056. So the total is **177,853,440**, and the embeddings are 51.8% of it, against 21.8% in BERT-Base.
+
+A bigger vocabulary adds memory but almost no compute per token, because a lookup reads only one row of the table.
+
 Parameters set memory. Compute is a separate question. One forward pass costs about **2 floating point operations (FLOPs) per non-embedding parameter per token**, plus an attention term that grows with length. This is the estimate $C_{\text{forward}} \approx 2N$ from Kaplan et al. (2020). An embedding lookup is a table read, not a matrix multiply, so it adds almost nothing. For BERT-Base, $N \approx 85$M gives about 0.17 GFLOP per token; for Large, about 0.60 GFLOP.
 
 Did the extra size pay off? The paper trained six sizes with the same recipe and fine-tuned each 5 times. It reports the average dev accuracy. LM perplexity is the masked LM perplexity on held-out data (lower is better).
@@ -499,7 +529,7 @@ Did the extra size pay off? The paper trained six sizes with the same recipe and
 2. MRPC has only about 3,600 training examples, and it still gains: 79.8 to 87.8. The paper calls this the first convincing sign that size helps even very small tasks.
 3. Held-out masked LM perplexity falls from 5.84 to 3.23. Better pretraining loss went with better fine-tuned accuracy here.
 
-One caveat from the same paper: for BERT-Large, fine-tuning "was sometimes unstable on small datasets". The authors ran several random restarts and kept the best on the dev set. Lesson 14 explains what later work found about that instability.
+One caveat from the same paper: for BERT-Large, fine-tuning "was sometimes unstable on small datasets". The authors ran several random restarts and kept the best on the dev set. Lesson 16 explains what later work found about that instability.
 
 > **key:** One BERT layer holds 12H^2 + 13H parameters. BERT-Base = 23.8M embeddings + 12 x 7.09M layers + 0.59M pooler = 109.5M. Forward compute is about 2 FLOPs per non-embedding parameter per token.
 
@@ -558,6 +588,20 @@ SQuAD 2.0 adds questions with no answer in the passage. BERT treats "no answer" 
 
 *Answer:* $s_{\text{null}} = 1.5 + 1.2 = 2.7$. The best span scores 4.8, and $4.8 > 2.7 + 2.5 = 5.2$ is **false**. So the model answers "no answer", although "1889" is the right span. With $\tau = 2.0$ it would answer "1889". The threshold trades missed answers against invented ones. That is why it is tuned on dev data, not set to 0.
 
+**Passages longer than the input.** Many SQuAD passages do not fit in one input with their question. Google's `run_squad.py` uses `max_seq_length=384` and cuts the passage into overlapping **windows**. The script packs each window as `[CLS] question [SEP] passage piece [SEP]`, so a window holds 384 minus the question length minus 3 passage tokens.
+
+The model scores each window on its own. A candidate start token that appears in two windows counts only in the window where it has the most context on its shorter side. The answer is the best span over all windows. During training, a window that does not contain the gold answer gets `[CLS]` as its start and end label. We ran both window rules on a 1,265-token passage, the opening of the BERT paper:
+
+```
+passage: 1265 tokens, question: 6 tokens, max_seq_length 384
+passage tokens per window: 384 - 6 - 3 = 375
+run_squad.py, doc_stride=128 (step):  8 windows, starts [0, 128, 256, 384, 512, 640, 768, 896]
+tokenizer, stride=128 (overlap):     5 windows, starts [0, 247, 494, 741, 988]
+```
+*Output of our windowing script (bert-base-uncased tokenizer). Both settings say 128, but they mean different things.*
+
+> **warn:** `doc_stride=128` in Google's script is the step between window starts, so neighbouring windows here share 247 tokens. `stride=128` in a Hugging Face tokenizer is the overlap itself ([docs](https://huggingface.co/docs/transformers/main_classes/tokenizer)), so windows share 128 tokens. Check which meaning your code uses before you copy a setting.
+
 Multiple choice (the SWAG task) uses a fifth pattern. Each of the 4 candidate endings is packed with the context into its own sequence. One new vector scores each `[CLS]` output, and a softmax over the 4 scores picks the ending.
 
 **Hyperparameters.** For fine-tuning, the paper keeps dropout at 0.1 and searches a small grid:
@@ -572,7 +616,7 @@ Large datasets (100,000+ labeled examples) were "far less sensitive" to these ch
 
 > **key:** Classification reads the [CLS] vector with one new K x H layer. Tagging reads every token vector. Span extraction learns a start vector and an end vector and picks the best span with end >= start. All pretrained weights train together with the new head.
 
-> **warn:** The new head starts from random weights while the encoder starts pretrained. A large learning rate in the first steps can damage the pretrained weights before the head has learned anything. Use warmup and the small learning rates above; lesson 14 shows what goes wrong otherwise.
+> **warn:** The new head starts from random weights while the encoder starts pretrained. A large learning rate in the first steps can damage the pretrained weights before the head has learned anything. Use warmup and the small learning rates above; lesson 16 shows what goes wrong otherwise.
 
 **Quiz:** You fine-tune BERT-Base to sort support tickets into 12 categories. How many new parameters does the paper's recipe add?
 A. 12
@@ -623,9 +667,15 @@ Each question pair becomes `[CLS] q1 [SEP] q2 [SEP]` with segment ids 0 and 1, e
 2. 300 pairs, 3 epochs (30 steps): 63.25%. The model predicts 'not duplicate' for every pair, the same as the baseline.
 3. 4,000 pairs, 3 epochs: 71.9% accuracy, duplicate-class F1 0.686. 20,000 pairs: 78.5%, F1 0.742. More labeled data keeps helping.
 
-The 300-pair run is worth a closer look. With 300 pairs and batch 32, 3 epochs is only 30 optimizer steps, and 10% of them are warmup. The model never left its starting guess. Lesson 14 reruns this with 5 seeds and with more steps. It also shows what a larger learning rate does.
+The 300-pair run is worth a closer look. With 300 pairs and batch 32, 3 epochs is only 30 optimizer steps, and 10% of them are warmup. The model never left its starting guess. Lesson 16 reruns this with 5 seeds and with more steps. It also shows what a larger learning rate does.
 
 For scale: BERT-Base reached 71.2 F1 and BERT-Large 72.1 F1 on the official QQP test set, against 70.3 for GPT. These numbers are not comparable with ours. We use a tiny model, a different split, accuracy and 64-token inputs.
+
+**Predict:** Our test set is 63.25% 'not duplicate'. A model that always answers 'duplicate' gets what accuracy, and what F1 on the duplicate class?
+
+*Answer:* Accuracy is **36.75%**, the share of duplicates. The model finds every duplicate, so recall on the duplicate class is 1.0, and precision is 0.3675. F1 is $\frac{2 \times 0.3675 \times 1}{0.3675 + 1} = 0.537$.
+
+So a constant answer already reaches a duplicate-class F1 of 0.537. Our 4,000-pair run's 0.686 is a smaller step above trivial than it looks. Compute a trivial baseline for every metric you report, not only for accuracy.
 
 **What BERT reported.** GLUE (General Language Understanding Evaluation) bundles sentence and sentence-pair tasks. Labels for its test sets are hidden, and a server scores submissions. The BERT paper made one submission each for Base and Large, single model and single task.
 
@@ -741,6 +791,10 @@ If the generator samples the correct token by chance, that token counts as origi
 4. The discriminator labels all 5 tokens. Only 'ate' is replaced. Position 0 counts as original, because the sampled token equals the real one.
 5. The loss covers all 5 positions, not only the 2 masked ones. The discriminator never sees [MASK], so pretraining and fine-tuning inputs match.
 
+**Predict:** A 128-token sequence has 19 masked positions (15%). How many positions give a training loss to the model you keep, in BERT and in ELECTRA?
+
+*Answer:* BERT: **19** positions, the masked ones. ELECTRA's discriminator: all **128** positions, about 6.7 times as many. ELECTRA's generator also trains on the 19 masked positions, but you discard the generator after pretraining. The stepping-stone models below measure how much of ELECTRA's gain comes from this loss over every position.
+
 $$
 \min_{\theta_G, \theta_D} \sum_{x} \mathcal{L}_{\text{MLM}}(x, \theta_G) + \lambda\, \mathcal{L}_{\text{Disc}}(x, \theta_D), \qquad \lambda = 50
 $$
@@ -848,6 +902,26 @@ n      all-global (22 layers)   ModernBERT (8 global + 14 local)   ratio
 
 Sizes: ModernBERT-base has 22 layers, hidden size 768 and 149M parameters. ModernBERT-large has 28 layers, hidden size 1,024 and 395M parameters. The designers aimed to be "as Deep & Narrow as possible" without slowing inference.
 
+**No segment embeddings.** BERT adds a segment vector to every token (lesson 3). RoBERTa and ModernBERT do not use this signal.
+
+The released `roberta-base` config sets `type_vocab_size` to 1: one segment row, added to every token, so it cannot tell sentence A from sentence B. The [Hugging Face RoBERTa docs](https://huggingface.co/docs/transformers/model_doc/roberta) say it has no `token_type_ids` and tell you to separate segments with the separator token. ModernBERT has no segment table at all. Its embedding layer holds only the token table and a LayerNorm.
+
+In both models, only the separator tokens and the positions show where the second text starts:
+
+```
+bert-base-uncased: [CLS] my dog is cute [SEP] he likes playing [SEP]
+  inputs: input_ids, token_type_ids, attention_mask
+  token_type_ids: [0, 0, 0, 0, 0, 0, 1, 1, 1, 1]
+  segment table: (2, 768)
+roberta-base: <s> my Ġdog Ġis Ġcute </s> </s> he Ġlikes Ġplaying </s>
+  inputs: input_ids, attention_mask
+  segment table: (1, 768)
+ModernBERT-base: [CLS] my Ġdog Ġis Ġcute [SEP] he Ġlikes Ġplaying [SEP]
+  inputs: input_ids, attention_mask
+  segment table: none
+```
+*Output of our script: one sentence pair through each tokenizer, and the segment table counted from each model's config. In byte-level BPE, G-with-dot marks a leading space. RoBERTa joins two texts with two separator tokens.*
+
 **Animation: ModernBERT against older base encoders (ModernBERT Table 1)**
 1. GLUE (language understanding): BERT 84.7, RoBERTa 86.4, DeBERTaV3 88.1, ModernBERT 88.4. DeBERTaV3 is close behind.
 2. BEIR retrieval, single vector, nDCG@10: 38.9, 37.7, 20.2, 41.6. DeBERTaV3 falls far behind on retrieval in this setup.
@@ -877,7 +951,210 @@ D. Fixed-length inputs cannot use RoPE
 
 *Answer:* A. Fixed-length inputs have no [PAD] tokens to remove. With every input at 512 tokens there is nothing to remove. In the paper, ModernBERT-base runs at almost the same speed on fixed and variable inputs (148.1 and 147.3 thousand tokens per second). With mixed lengths, padding to the longest input wastes positions (70% in our 8-input example), and unpadding recovers them. The vocabulary and the mask type do not change.
 
-## Lesson 13: Sentence vectors: [CLS], mean pooling and why raw BERT fails
+## Lesson 13: Multilingual encoders: mBERT, XLM-R and cross-lingual transfer
+
+You have 20,000 labeled support tickets in English, and new tickets now arrive in Hindi and Swahili too. An English BERT is a poor start. We ran the `bert-base-uncased` tokenizer on 500 Hindi sentences from the XNLI benchmark (more on it below). It produced 1,191 `[UNK]` (unknown) tokens, because Google built its vocabulary from English text.
+
+This lesson covers encoders that read about 100 languages with one model. It also covers the result that made them popular: **zero-shot cross-lingual transfer**. You fine-tune on labeled data in one language, then use the model in another language with no labels at all.
+
+**Multilingual BERT (mBERT).** Google released it in late 2018 with the BERT-Base shape: 12 layers and hidden size 768. It is a masked language model pretrained on Wikipedia text in 104 languages. Three design choices matter ([README](https://github.com/google-research/bert/blob/master/multilingual.md)):
+
+- One **shared WordPiece vocabulary** for all languages. The released cased model has 119,547 entries.
+- **No parallel data.** No sentence is ever paired with its translation.
+- **No language marker.** The input does not say which language it is in, "so that zero-shot training can work".
+
+Wikipedia sizes differ by orders of magnitude, so raw text would drown small languages. mBERT samples each language with **exponential smoothing** (below). In the README's example, English has 1,000 times as much raw text as Icelandic. After smoothing, mBERT samples English only about 100 times as often. The exact factor is $1000^{0.7} \approx 126$. The same weights shaped the vocabulary.
+
+$$
+q_i = \frac{p_i^{\,S}}{\sum_j p_j^{\,S}}, \qquad S = 0.7 \text{ in mBERT}, \quad \alpha = 0.3 \text{ in XLM-R}
+$$
+*p_i is language i's share of the raw text and q_i its sampling probability. S = 1 keeps the raw shares; smaller values move toward equal sampling. XLM and XLM-R call the exponent alpha.*
+
+**Predict:** Pires et al. fine-tuned mBERT for part-of-speech tagging with Urdu labels only. Urdu uses the Arabic script. They then tested it on Hindi, which uses Devanagari, a script the fine-tuning data never showed. Guess the accuracy.
+
+*Answer:* **91.1%**, against 97.1% for a model fine-tuned on Hindi itself ([Pires et al., 2019](https://arxiv.org/abs/1906.01502), Table 4). The two scripts share no word pieces, so the transfer cannot come from shared vocabulary alone.
+
+But transfer is uneven. English labels gave 87.1% on Bulgarian and only 49.4% on Japanese. The authors point to word order: English and Bulgarian put subject, verb and object in the same order, and Japanese does not.
+
+**Animation: Zero-shot POS tagging across scripts (mBERT, Pires et al. Table 4)**
+1. Each label reads: fine-tuning language to test language. Hindi labels give 97.1% on Hindi. Urdu labels alone give 91.1% on Hindi, across two scripts with no shared word pieces.
+2. English labels: 96.8% on English and 87.1% on Bulgarian. Bulgarian uses the Cyrillic script but the same subject-verb-object order as English.
+3. English to Japanese: 49.4%. Japanese puts the verb last. mBERT maps words across languages better than it adapts to a different word order.
+
+Two 2019 studies tested this transfer widely. [Wu and Dredze](https://arxiv.org/abs/1904.09077) ran mBERT zero-shot on 5 tasks in 39 languages. They found it competitive with the best earlier cross-lingual methods, although its training had no cross-lingual signal. They also found that freezing mBERT's bottom layers during fine-tuning usually helped.
+
+Pires et al. compared mBERT with English BERT on NER. English BERT's transfer fell as the word-piece overlap between the two languages fell, and its F1 was near zero across scripts. By contrast, mBERT's score stayed flat over a wide range of overlap. So mBERT learns something deeper than shared spellings.
+
+**XLM** ([Lample and Conneau, 2019](https://arxiv.org/abs/1901.07291)) asked what parallel data adds. It keeps masked LM on monolingual text and adds **translation language modeling** (TLM). TLM joins a sentence and its translation into one input and masks words in both halves. To fill a gap in the English half, the model can look at the French half. The positions restart at 0 for the second sentence, and a **language embedding** tells each token which language it is in. On XNLI, TLM raised the 15-language average from 71.5% (masked LM alone) to 75.1%.
+
+**Animation: Translation language modeling: a toy pair in the style of XLM**
+1. The clean pair: an English sentence and its French translation, joined into one input with [/s] separators.
+2. TLM masks tokens in both halves (15% in real training). Here 'cat' in the English half and 'est' in the French half become [MASK]. The labels row holds the targets.
+3. To predict 'cat', the model can attend to 'chat' in the French half. To predict 'est', it can use 'is'. This pushes the two languages toward shared representations.
+4. The positions restart at 0 for the French half, and a language embedding (en or fr) is added to each token. XLM-R later drops the language embeddings.
+
+**XLM-R** ([Conneau et al., 2019](https://arxiv.org/abs/1911.02116)), short for XLM-RoBERTa, went back to masked LM alone, with no parallel data, and scaled it up:
+
+- **CC-100**: 2.5 TB of filtered CommonCrawl web text in 100 languages. For small languages this is far more text than Wikipedia.
+- A **SentencePiece** unigram vocabulary with 250,000 entries, built directly on raw text with no language-specific pre-tokenizer.
+- Language sampling with $\alpha = 0.3$, flatter than mBERT's 0.7, and no language embeddings.
+- Two sizes: Base (12 layers, H = 768) and Large (24 layers, H = 1,024). The paper lists 270M and 550M parameters.
+
+*Tokenization with Byte Pair Encoding (BPE)* covers SentencePiece and the unigram model in depth.
+
+**Measuring transfer: XNLI.** [XNLI](https://arxiv.org/abs/1809.05053) extends the MultiNLI entailment task to 15 languages, with 7,500 human-annotated development and test pairs in each one. The training set is English. Papers report three setups:
+
+- **Zero-shot** (cross-lingual transfer): fine-tune on English only, then test in each language.
+- **Translate-test**: machine-translate each test sentence into English, then use an English model.
+- **Translate-train**: machine-translate the English training set into each language and fine-tune on it. **Translate-train-all** fine-tunes one model on all the translated sets together.
+
+**Animation: XNLI test accuracy by language (XLM-R paper, Table 1)**
+1. The original mBERT, zero-shot: 82.1% on English but 50.4% on Swahili, a gap of 31.7 points. Small languages had little Wikipedia text.
+2. XLM-R, zero-shot: 89.1% on English and 73.9% on Swahili. The 15-language average rises from 66.3% to 80.9%, with no labeled data outside English.
+3. XLM-R, translate-train-all: 83.6% average. Translated training data helps most where zero-shot is weakest: Swahili gains 4.1 points, English none.
+
+**The curse of multilinguality.** A model of fixed size shares its capacity among all its languages. Adding languages helps at first, because related languages lend each other data. Then each language's share gets too small. The XLM-R authors call this the **curse of multilinguality**. In their controlled runs, the XNLI average fell from 71.8% with 7 languages to 67.7% with 100.
+
+A wider model helped a 30-language model catch up, but not a 100-language one. The authors blame **vocabulary dilution**: a fixed 150,000-entry vocabulary split among more languages. At a fixed total size, growing the vocabulary from 32,000 to 256,000 entries gained 2.8 points. The figure shows where that choice puts the parameters.
+
+**Animation: Token table versus everything else, in millions (counted from configs)**
+1. BERT-base: the token table is 23.4M of 109.5M parameters. mBERT has the same layers, but its 119,547-entry table holds 91.8M, 52% of the model.
+2. XLM-R base: a 250,002-entry table of 192.0M, 69% of the 278.0M we count (the paper says 270M). The part that does the reading is the same 86.0M in all three models.
+3. ModernBERT-base and mmBERT base share 110.3M of other parameters. mmBERT's 256,000-entry Gemma 2 vocabulary adds 196.6M, for 306.9M in total.
+
+A shared vocabulary also decides how many tokens each language costs. **Fertility** is the average number of tokens per word. *Tokenization with Byte Pair Encoding (BPE)* defines it and related measures. XNLI's sentences are translations of each other, so they make a fair test. We tokenized the first 500 distinct premises of each language's XNLI validation set and counted tokens per sentence. Thai does not separate words with spaces, so tokens per sentence is the safer comparison.
+
+**Animation: Tokens per sentence on 500 parallel XNLI premises (our run)**
+1. English-only BERT: 22.7 tokens for English, 87.7 for the same sentences in Russian. Thai gets only 5.0 because whole Thai phrases become [UNK] (1,388 of them). Hindi has 1,191.
+2. mBERT: 24.5 for English, 39.4 for Hindi and 57.4 for Thai. Its vocabulary covers the scripts, but small languages get shorter pieces and so more tokens.
+3. XLM-R's 250,002-entry vocabulary: every language lands between 25.0 and 30.5 tokens per sentence, with no [UNK] at all. A 512-token input holds about the same text in each language.
+4. mmBERT's Gemma 2 vocabulary (72.6% Latin-script entries by our count) is cheaper than XLM-R for English and French, and costlier for Hindi, Urdu and Thai.
+
+**mmBERT** ([Marone et al., 2025](https://arxiv.org/abs/2509.06888)) is a recent answer to the same problem. It uses ModernBERT's architecture (lesson 12) with the Gemma 2 tokenizer and trains on 3 trillion tokens.
+
+Its recipe fights the curse of multilinguality with a schedule. Training starts with 60 languages and grows to 110. It adds the rest of its 1,833 languages only in the final 100-billion-token decay phase. The sampling exponent falls from 0.7 to 0.5 to 0.3. The mask rate falls from 30% at the start to 5% in the decay phase. In the authors' XTREME evaluation, mmBERT base scored 77.1% on XNLI against 74.6% for XLM-R base.
+
+**Which model to use.** For classification or retrieval across many languages, start from XLM-R or mmBERT rather than mBERT. The XLM-R paper measured large gains over mBERT, and the mmBERT authors report gains over XLM-R.
+
+If you need only one high-resource language, a model trained for that language can be better. Google's README reports that multilingual BERT scored 81.4% on English XNLI, below the 84.2% of English-only BERT-Base on MultiNLI. For Chinese it reports 74.2% against 77.2% for the Chinese-only model. Evaluate every target language on its own, because an average can hide a weak one.
+
+> **key:** mBERT and XLM-R are BERT-style encoders trained on about 100 languages with one shared vocabulary and no language marker. Fine-tuned on English alone, they work in other languages (zero-shot transfer), best in languages close to the training one. A fixed-size model shares its capacity among languages, so more languages can mean worse results per language.
+
+> **warn:** Zero-shot transfer does not mean equal quality. Even XLM-R scored 15.2 points lower on Swahili than on English in XNLI. If a language matters, add training data in it, even machine-translated data. Translate-train-all raised Swahili by 4.1 points. Then measure that language on its own.
+
+**Quiz:** A team trains an encoder of fixed size on 7 languages, then trains the same size on 100 languages. The average XNLI score drops. What is the best explanation?
+A. The 93 new languages have no labeled XNLI training data
+B. Masked LM cannot train on more than about 50 languages
+C. The tokenizer stops working for the first 7 languages
+D. Each language gets a smaller share of the fixed model and vocabulary
+
+*Answer:* D. Each language gets a smaller share of the fixed model and vocabulary. This is the curse of multilinguality. In the XLM-R study the average fell from 71.8% to 67.7%. A wider model helped at 30 languages, but the 100-language model still lagged, partly because 100 languages had to share a fixed 150,000-entry vocabulary. XNLI's training labels are English-only for every model, so that is not the difference.
+
+**Quiz:** You classify Hindi documents with a 512-token encoder. In our XNLI counts, Hindi costs 39.4 tokens per sentence with mBERT and 29.4 with XLM-R. About how much more Hindi text fits in one XLM-R input?
+A. About 10% more
+B. About 34% more
+C. The same amount, because both limits are 512 tokens
+D. About 3 times as much
+
+*Answer:* B. About 34% more. mBERT fits about 512 / 39.4 = 13.0 sentences and XLM-R about 512 / 29.4 = 17.4, a ratio of 1.34. The limit is the same number of tokens, but XLM-R spends fewer tokens on the same Hindi text, so more of it fits.
+
+## Lesson 14: Domain and task adaptation: BioBERT, SciBERT, DAPT, TAPT and casing
+
+Give `bert-base-uncased` a sentence from a drug report and look at the word pieces. "rituximab", an antibody drug, becomes 5 pieces: `ri ##tu ##xi ##ma ##b`. "immunoglobulin" becomes 6. BERT's vocabulary and weights come from books and Wikipedia, so biomedical and scientific terms are rare for it.
+
+This lesson covers the fixes: continue pretraining on text from your domain, build a new vocabulary, or both. It ends with a smaller choice that also changes the input: a cased or an uncased model.
+
+```
+# The patient received 5 mg of rituximab for immunoglobulin deficiency.
+bert-base-uncased (20 tokens):
+  the patient received 5 mg of ri ##tu ##xi ##ma ##b for im ##mun ##og ##lo ##bu ##lin deficiency .
+biobert-v1.1 (21 tokens):
+  The patient received 5 mg of r ##it ##ux ##ima ##b for im ##mu ##no ##g ##lo ##bul ##in deficiency .
+scibert_scivocab_uncased (11 tokens):
+  the patient received 5 mg of rituximab for immunoglobulin deficiency .
+```
+*Output of our tokenizer script. BioBERT keeps BERT-Base's cased vocabulary, so it splits the terms as much as BERT does. SciBERT's own vocabulary holds both terms as single tokens.*
+
+There are two ways to adapt an encoder to a domain. Both end with ordinary fine-tuning (lesson 8).
+
+1. **Continued pretraining.** Start from BERT's weights and keep training the same masked LM on in-domain text. The vocabulary stays the same, so all the weights carry over.
+2. **Pretraining from scratch with a domain vocabulary.** Build a new WordPiece vocabulary from in-domain text and train all weights anew. Domain terms become single tokens, but you cannot reuse any of BERT's weights.
+
+**BioBERT** ([Lee et al., 2019](https://arxiv.org/abs/1901.08746)) took path 1. It starts from BERT-Base (cased) and continues pretraining on PubMed abstracts (4.5 billion words) and PubMed Central full-text articles (13.5 billion words). The authors kept BERT's vocabulary on purpose, so that BioBERT stays compatible with BERT models. They found the cased vocabulary slightly better.
+
+Pretraining ran for 23 days on eight V100 GPUs. Against the previous best biomedical systems, BioBERT gained 0.62 F1 on named entity recognition and 2.80 F1 on relation extraction. On question answering it gained 12.24 MRR (mean reciprocal rank).
+
+**SciBERT** ([Beltagy, Lo and Cohan, 2019](https://arxiv.org/abs/1903.10676)) took path 2. It trains on the full text of 1.14 million papers from Semantic Scholar: 18% computer science and 82% biomedical, 3.17 billion tokens in all.
+
+Its vocabulary, **SciVocab**, has about 30,000 entries like BERT's, built from this corpus with the SentencePiece library. The paper reports that the two vocabularies share only 42% of their tokens. We checked the released uncased files: 13,237 of SciVocab's 30,985 non-special entries, 42.7%, are also in `bert-base-uncased`.
+
+Which part helped more, the corpus or the vocabulary? The authors also trained SciBERT with BERT's vocabulary, starting from BERT's weights. SciVocab added only 0.60 F1 on average over that model. They suspect that SciBERT "benefits most from the scientific corpus pretraining".
+
+**Don't Stop Pretraining** ([Gururangan et al., 2020](https://arxiv.org/abs/2004.10964)) tested continued pretraining carefully. It starts from RoBERTa-base and covers 4 domains and 8 classification tasks. It compares two extra phases before fine-tuning:
+
+- **DAPT** (domain-adaptive pretraining): continue masked LM on a large domain corpus, 2.11 to 8.10 billion tokens, for 12.5K steps, about one pass.
+- **TAPT** (task-adaptive pretraining): continue masked LM on only the unlabeled text of the task's own training set. It runs 100 epochs with a new random mask each epoch.
+
+**Animation: Three phases: general pretraining, then domain, then task**
+1. Phase 1 is general pretraining. The study starts from RoBERTa-base, pretrained on 160 GB of general text.
+2. DAPT continues masked LM on a large domain corpus, such as 7.55 billion tokens of biomedical papers. No labels are needed.
+3. TAPT continues masked LM on the task's own unlabeled training text. This text is small, so TAPT is cheap.
+4. Fine-tune on the labeled examples as usual. One DAPT model can serve many tasks in its domain; each task then adds only its own TAPT phase.
+
+**Predict:** Before the figure: which task do you expect to gain more from DAPT, a news task or a task on computer science papers? RoBERTa's pretraining text already includes a lot of news.
+
+*Answer:* The computer science task. DAPT gave ACL-ARC (citation intent in computer science papers) **12.4 F1** and AGNews, a news task, **0.0**.
+
+The paper measured how much each domain's 10,000 most frequent words overlap with those of text like RoBERTa's: 54.1% for news, 34.5% for reviews, 27.3% for biomedical papers and 19.2% for computer science. The more distant the domain, the more DAPT can add. On news, RoBERTa's masked LM loss even rose after DAPT, from 1.08 to 1.16.
+
+**Animation: Gain over RoBERTa-base (Don't Stop Pretraining, Table 5, test sets)**
+1. DAPT gains are largest where the domain is far from RoBERTa's text: 12.4 F1 on ACL-ARC. On AGNews, a news task, the gain is 0.0.
+2. TAPT uses far less text, yet it helps every task. It beats DAPT on 5 of the 8 tasks, including both review tasks and HyperPartisan.
+3. DAPT then TAPT is best on 7 of the 8 tasks. On HyperPartisan, TAPT alone scored 0.4 higher. Each value averages 5 seeds.
+
+**Cost and when it pays.** TAPT trained nearly 60 times faster than DAPT on the paper's RCT setup. DAPT needs a large domain corpus, but one DAPT model serves every task in its domain. The same paper gives two warnings. DAPT on an unrelated domain usually made results worse than plain RoBERTa. TAPT on one task's text hurt other tasks in the same domain.
+
+A simple guide:
+
+- A domain close to general web and news text: fine-tune only, and try TAPT.
+- A distant domain with plenty of unlabeled text, such as biomedical, scientific or legal text: first look for an existing domain model. Otherwise run DAPT yourself, then TAPT.
+- A new vocabulary: only if you pretrain from scratch anyway. SciBERT gained 0.60 F1 from it.
+
+**Cased or uncased.** Google released BERT in two forms ([README](https://github.com/google-research/bert)). An uncased model lowercases the text before WordPiece tokenization, so "John Smith" becomes "john smith", and it also strips accent marks. A cased model keeps both. We ran both tokenizers on one sentence:
+
+```
+# Dr. Müller told Apple the résumé was fine, but the apple was not.
+uncased: dr . muller told apple the resume was fine , but the apple was not .
+cased:   Dr . Müller told Apple the r ##és ##um ##é was fine , but the apple was not .
+uncased ids: Apple [6207], apple [6207], résumé [13746], resume [13746]
+```
+*Output of our tokenizer script (bert-base-uncased and bert-base-cased). The uncased model cannot tell the company from the fruit, or the noun from the verb.*
+
+The README says the uncased model is "typically" better, unless case matters for your task, as in named entity recognition or part-of-speech tagging. In English, a capital letter often marks a name. In practice, the evidence points both ways. SciBERT's authors used cased models for NER, following BERT's authors, yet found uncased models slightly better in light tests, "even sometimes on NER". BioBERT's authors found the cased vocabulary slightly better.
+
+Accents can change meaning in other languages, and Google recommends its cased multilingual model. When case might carry signal, try both models on your dev set.
+
+> **key:** Continued masked LM on in-domain text (DAPT) helps most when the domain is far from the original training text. Masked LM on the task's own unlabeled text (TAPT) is cheap and usually helps. A new domain vocabulary adds little on top (SciBERT: 0.60 F1) and forces training from scratch.
+
+> **warn:** Pair each checkpoint with the tokenizer saved next to it. A different vocabulary maps the same text to different ids, and the model silently reads the wrong rows of its embedding table. Lowercasing the input for a cased model also removes the case signal it learned to use.
+
+**Quiz:** You classify clauses in legal contracts. You have 20 GB of unlabeled contracts, 3,000 labeled clauses and RoBERTa-base. Which plan fits the evidence in this lesson best?
+A. Continue masked LM on the contracts (DAPT), then on the task's text (TAPT), then fine-tune
+B. Fine-tune only, because extra pretraining never helps a strong model
+C. Build a new legal vocabulary and keep RoBERTa's trained weights
+D. Continue masked LM on news text, because more data always helps
+
+*Answer:* A. Continue masked LM on the contracts (DAPT), then on the task's text (TAPT), then fine-tune. Legal text is far from RoBERTa's general text, and you have a large domain corpus. DAPT then TAPT was best on 7 of 8 tasks in the study. A new vocabulary does not match RoBERTa's trained embedding rows, so it forces training from scratch. DAPT on an unrelated domain usually made results worse than plain RoBERTa.
+
+**Quiz:** You fine-tune an NER model on news, where 'Apple' the company and 'apple' the fruit both appear. With bert-base-uncased, what does the model receive for the two words?
+A. Two different ids, because the tokenizer keeps case
+B. [UNK] for the capitalized word
+C. The same id, but a different segment embedding
+D. The same token id, 6207, for both
+
+*Answer:* D. The same token id, 6207, for both. The uncased tokenizer lowercases first, so both words become apple with id 6207. Context can still separate them, but the model never sees the capital letter. This is why the README suggests the cased model when case matters, as in NER. Segment embeddings mark sentence A or B, not case.
+
+## Lesson 15: Sentence vectors: [CLS], mean pooling and why raw BERT fails
 
 BERT outputs one vector per token. Search, clustering and duplicate detection want **one vector per text**, so that two texts can be compared with a cosine. There are two obvious ways to get it from BERT:
 
@@ -935,7 +1212,7 @@ D. It removes the position embeddings
 
 *Answer:* B. Its loss compares two pooled sentence vectors directly, so the vector geometry is trained for meaning. The siamese loss is computed on the pooled vectors u and v, so training moves them until related sentences sit close together. MLM trains token vectors to predict hidden words, and NSP trains [CLS] to spot random next sentences. Neither one asks sentence vectors to be close in cosine.
 
-## Lesson 14: Fine-tuning pitfalls: learning rate, seeds, forgetting, 512 tokens
+## Lesson 16: Fine-tuning pitfalls: learning rate, seeds, forgetting, 512 tokens
 
 Fine-tuning BERT usually works. When it fails, it tends to fail in four known ways:
 
@@ -1008,7 +1285,7 @@ D. Split into chunks and train a small model to combine the chunk vectors
 
 *Answer:* C. Truncate to the first 510 word pieces. Truncation keeps about a quarter of each contract and drops any clause after word piece 510. Chunking with score or vector aggregation reads the whole document, and an 8,192-token encoder reads it in one pass. Head-plus-tail helped on IMDb, where the opinion is often at the ends, but a clause can sit in the middle.
 
-## Lesson 15: What BERT learns: attention heads and layer probes, read with care
+## Lesson 17: What BERT learns: attention heads and layer probes, read with care
 
 BERT was never told what a noun, a subject or a name is. Yet fine-tuned BERT tags names and parses questions well. What do the pretrained layers hold? Researchers asked this in three ways: which layers give the best features, where attention goes, and what small **probes** can read from the vectors. A probe is a small classifier trained on frozen vectors to predict a linguistic label.
 
@@ -1022,6 +1299,10 @@ The BERT paper itself gives the first clue. It froze BERT-Base and fed vectors f
 - Full fine-tuning, for comparison: 96.4
 
 Context adds 5 points over the embeddings alone. The best frozen features come from several upper layers together, and they come within 0.3 F1 of full fine-tuning.
+
+**Predict:** Someone freezes BERT-Base, feeds its last four layers to a small tagger, gets 96.1 dev F1 on CoNLL-2003 NER, and says 'pretraining taught BERT NER'. Which number in the list above do you check first, and what does it show?
+
+*Answer:* Check the input embeddings row: **91.0** F1 from BERT's context-free input embeddings, with the same BiLSTM tagger on top. Most of the score comes from word identity and the trained tagger. BERT's layers add 5.1 points (91.0 to 96.1), and full fine-tuning adds only 0.3 more. So the fair claim is narrower: the frozen layers add useful context for NER.
 
 **Where does attention go?** Clark, Khandelwal, Levy and Manning (2019, *What Does BERT Look At?*) studied all 144 heads of BERT-Base. They found broad patterns: heads that attend to the next or previous token, heads that attend broadly, and a surprising amount of attention on `[SEP]`. We measured the share of attention that lands on `[SEP]`, `[CLS]` and punctuation in each layer of bert-base-uncased. We averaged over 4 sentences, all heads and all query tokens.
 
@@ -1065,7 +1346,7 @@ D. Part-of-speech information can be decoded from layer 7's vectors
 
 *Answer:* D. Part-of-speech information can be decoded from layer 7's vectors. A successful probe shows that the information is present in a decodable form. It does not show that the model uses it, which needs an intervention. A probe on one layer also says nothing about the other layers. Tenney et al. state both limits.
 
-## Lesson 16: Encoder or decoder LLM? Cost, latency and task fit in numbers
+## Lesson 18: Encoder or decoder LLM? Cost, latency and task fit in numbers
 
 You have 1,000,000 support tickets of about 200 tokens each, and you must tag each one with one of 12 categories. Two options:
 
@@ -1088,6 +1369,12 @@ print(200 * 1_000_000 / 148.1e3 / 60)              # 22.5 minutes
 ```
 *Output of our cost script. The 22.5 minutes uses the paper's measured throughput on 512-token inputs, so treat it as a rough estimate.*
 
+**Predict:** Suppose option B serves its 300-token instruction from a prefix cache. Each ticket then costs only its 200 tokens plus 3 generated tokens at 8B parameters. About how many times the encoder's compute is that?
+
+*Answer:* $\frac{2 \times 8 \times 10^9 \times 203}{2 \times 110.3 \times 10^6 \times 200} \approx 73.6$. The gap shrinks from 182 times to about **74 times**, but it does not close. The ratio of model sizes alone, 8B against 110.3M non-embedding parameters, is about 73.
+
+A **prefix cache** keeps the key and value vectors of a shared prompt start ([vLLM docs](https://docs.vllm.ai/en/latest/features/automatic_prefix_caching.html)). A later request with the same start skips that part of the prompt pass.
+
 **Animation: Forward compute per token, by model size (2 FLOPs per parameter)**
 1. GFLOP per token: BERT-base (85M non-embedding) 0.17, ModernBERT-base 0.22, BERT-large 0.60. Encoders sit below 1 GFLOP.
 2. An 8B decoder: 16 GFLOP per token, and a 70B one: 140. The axis is logarithmic, and each grid line is 10 times the last.
@@ -1106,6 +1393,10 @@ A 3-token label costs at least 48 ms after the prompt is read. ModernBERT-base's
 
 The plot is a simplified model. Real systems add the prompt pass, batching and kernel overheads. Batching many requests raises throughput, but it does not make one request's generated tokens come out in parallel. The ratio is the point: generation adds one sequential step per output token, and an encoder label needs none.
 
+**A decoder does not have to generate its label.** Two common setups give the label in one forward pass. You can read the next-token scores at the last prompt position and compare only the first token of each label. Or you can fine-tune the decoder with a classification head. Hugging Face's [LlamaForSequenceClassification](https://huggingface.co/docs/transformers/model_doc/llama) does this: a linear layer scores the vector of the last non-padding token.
+
+With either setup, the label needs no sequential decode steps, so the latency argument above no longer applies. The compute argument still holds. Every input token still passes through all 8B parameters, about 73 times the encoder's work per token.
+
 **When an encoder is the better choice:**
 
 - A fixed set of labels, and enough labeled data to fine-tune (hundreds to thousands of examples).
@@ -1115,6 +1406,10 @@ The plot is a simplified model. Real systems add the prompt pass, batching and k
 - Small devices, or CPUs: a 0.3 GB model fits where a 16 GB one does not.
 
 A 2025 study backs the classification points. The [Ettin suite](https://arxiv.org/abs/2507.11412) (Weller et al.) trained encoders and decoders with one shared recipe. Its 400M encoder beat its 1B decoder on MNLI.
+
+**Decoder LLMs as embedding models.** The retrieval point above needs one qualification. Since 2024, embedding models built from decoder LLMs have started to beat BERT-style models on broad embedding benchmarks. E5-mistral ([Wang et al., 2024](https://arxiv.org/abs/2401.00368)) fine-tunes Mistral-7B with a contrastive loss and uses the last-layer vector of an appended `[EOS]` token. NV-Embed ([Lee et al., 2024](https://arxiv.org/abs/2405.17428)) also starts from Mistral-7B. It removes the causal mask during contrastive training, and its v1 and v2 models each took first place on the MTEB benchmark in 2024.
+
+These models often lead on accuracy, but every text passes through about 7 billion parameters. For embedding millions of passages at low cost, small encoders remain the usual choice. *Text embeddings and semantic search* covers how to train both kinds.
 
 **When a decoder LLM is the better choice:**
 
@@ -1134,7 +1429,7 @@ B. Fine-tune an encoder such as ModernBERT-base and serve it
 C. Train a 70B decoder from scratch
 D. Use a raw pretrained BERT's [CLS] vector with no training
 
-*Answer:* B. Fine-tune an encoder such as ModernBERT-base and serve it. A fixed 3-way label, plenty of labeled data and high volume is the encoder's best case: about 0.2 GFLOP per token and one pass per review. A 70B decoder would cost hundreds of times more compute per review. A raw [CLS] vector with no training was never trained for sentiment (lesson 13).
+*Answer:* B. Fine-tune an encoder such as ModernBERT-base and serve it. A fixed 3-way label, plenty of labeled data and high volume is the encoder's best case: about 0.2 GFLOP per token and one pass per review. A 70B decoder would cost hundreds of times more compute per review. A raw [CLS] vector with no training was never trained for sentiment (lesson 15).
 
 **Quiz:** Using the lower bound in this lesson (bf16 weights, 2,000 GB/s, batch 1), what is the minimum time for a 7B decoder to generate 50 tokens after the prompt?
 A. About 7 ms
