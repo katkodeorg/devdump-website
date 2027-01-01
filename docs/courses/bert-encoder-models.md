@@ -70,7 +70,7 @@ The catch is training. Next-token prediction needs a causal mask. The next lesso
 **Quiz:** You need a model that writes a reply to an email. Which family fits without extra machinery?
 A. Decoder-only, because its causal loop generates one token after another
 B. Encoder-only, because it sees the whole email at once
-C. Encoder-only with a larger [CLS] layer
+C. Encoder-only, because its full mask lets it write both ways at once
 D. Any family, because all three generate text the same way
 
 *Answer:* A. Decoder-only, because its causal loop generates one token after another. Generation needs the predict-append-repeat loop of a causal decoder (alone or after an encoder). An encoder outputs one vector per input token and has no loop to produce new tokens. Seeing the whole email helps understanding, but it does not write the reply.
@@ -129,7 +129,7 @@ D. The token reaches its own output through other positions, so the model learns
 **Quiz:** BERT-Base trained as a left-to-right model lost 10.1 F1 on SQuAD but only 1.8 accuracy points on MNLI. What best explains the larger SQuAD drop?
 A. Span extraction needs each token's vector to know the words to its right
 B. SQuAD has fewer training examples than MNLI
-C. MNLI uses [CLS] while SQuAD does not use any special tokens
+C. MNLI ignores word order, so reading direction cannot matter for it
 D. The left-to-right model was smaller
 
 *Answer:* A. Span extraction needs each token's vector to know the words to its right. SQuAD labels individual tokens as the answer start and end, so each token vector must reflect its full context. The paper says a left-to-right model's token-level hidden states "have no right-side context". The models had the same size, and MNLI is a sentence-level task that suffers less.
@@ -655,7 +655,7 @@ B. About 91, the paper's single-model dev F1 without TriviaQA
 C. About 85, because dev is harder than test
 D. About 88.5, BERT-Base's dev F1
 
-*Answer:* B. About 91, the paper's single-model dev F1 without TriviaQA. 93.2 comes from a 7-model ensemble with TriviaQA pre-fine-tuning on the test set. The paper reports 90.9 dev F1 for a single BERT-Large trained only on SQuAD. 88.5 is the single BERT-Base dev F1.
+*Answer:* B. About 91, the paper's single-model dev F1 without TriviaQA. 93.2 is a test-set score from a 7-model ensemble with TriviaQA pre-fine-tuning. The paper reports 90.9 dev F1 for a single BERT-Large trained only on SQuAD. 88.5 is the single BERT-Base dev F1.
 
 ## Lesson 10: RoBERTa, ALBERT and DistilBERT: train longer, share weights, distill
 
@@ -697,7 +697,7 @@ The paper's argument: a token embedding is context-independent, and the hidden s
 **Sentence-order prediction (SOP).** ALBERT replaces NSP. A positive example is two consecutive segments, as in NSP. A negative is the *same two segments in swapped order*. The paper argues NSP is too easy: a random segment usually has a different topic, so the model can predict from topic alone.
 
 **Animation: NSP learns topic, SOP learns order (ALBERT Table 5, ALBERT-base)**
-1. Accuracy on the NSP task: a model trained with NSP gets 90.5; a model trained with SOP also gets 78.9 on it.
+1. Accuracy on the NSP task: a model trained with NSP gets 90.5; a model trained with SOP still gets 78.9 on it.
 2. Accuracy on the SOP task: the NSP-trained model gets 52.0, no better than the 53.3 of the model with no sentence task. It learned topic, not order. The SOP model gets 86.5.
 3. Average downstream score: none 79.0, NSP 79.2, SOP 80.1. SOP helped, especially SQuAD 2.0 and RACE reading comprehension.
 
@@ -729,7 +729,7 @@ BERT learns from 15% of the positions in each sequence; the other 85% produce no
 
 **ELECTRA** (Clark, Luong, Le and Manning, 2020) trains two networks together:
 
-1. A small **generator**, an ordinary masked LM. It masks 15% of the tokens and fills each masked position with a token **sampled** from its own predictions.
+1. A small **generator**, an ordinary masked LM. It masks 15% of the tokens (25% for ELECTRA-Large) and fills each masked position with a token **sampled** from its own predictions.
 2. A **discriminator**, the model we keep. It reads the corrupted sequence and labels every token as *original* or *replaced*. The paper calls this **replaced token detection** (RTD).
 
 If the generator samples the correct token by chance, that token counts as original. The authors found this "moderately" improved results. After pretraining, the generator is thrown away and the discriminator is fine-tuned like BERT.
@@ -778,7 +778,7 @@ The relative distance $\delta(i, j)$ is clipped to a maximum $k$. Distances of $
 
 Relative positions lose one thing: absolute position. The paper's example is "a new store opened beside the new mall" with "store" and "mall" masked. The local contexts look alike, but "store" is the subject. DeBERTa's **enhanced mask decoder** adds absolute position embeddings only at the end, right before the layer that predicts masked tokens.
 
-Results: DeBERTa-Large, trained on half of RoBERTa-Large's data, scored higher on MNLI (91.1 against 90.2), SQuAD 2.0 (90.7 against 88.4) and RACE (86.8 against 83.2). A 48-layer, 1.5-billion-parameter DeBERTa beat the human baseline on the SuperGLUE benchmark, 89.9 against 89.8.
+Results: DeBERTa-Large, trained on half of RoBERTa-Large's data, scored higher on MNLI (91.1 against 90.2), SQuAD 2.0 (90.7 against 89.4) and RACE (86.8 against 83.2). A 48-layer, 1.5-billion-parameter DeBERTa beat the human baseline on the SuperGLUE benchmark, 89.9 against 89.8.
 
 **DeBERTaV3** (He, Gao and Chen, 2021) combined the two ideas of this lesson: DeBERTa's architecture with ELECTRA's replaced token detection. It also found that sharing one embedding table between generator and discriminator creates a "tug-of-war", because the two losses pull the embeddings in different directions. Its fix is **gradient-disentangled embedding sharing**. DeBERTaV3-Large scored 91.37 average on GLUE, 1.91 points above ELECTRA.
 
@@ -861,7 +861,7 @@ Later encoders reuse this recipe. [mmBERT](https://arxiv.org/abs/2509.06888) (Ma
 
 > **warn:** A long context window does not mean long inputs are free. The global layers still cost n squared. At 8,192 tokens, ModernBERT does about 37% of the attention score work of an all-global model, not 1%.
 
-**Quiz:** ModernBERT-base has 22 layers, and layer i is global when i is a multiple of 3. For very long inputs, about what share of the attention score work do the global layers do?
+**Quiz:** ModernBERT-base has 22 layers, and layer i is global when i is a multiple of 3. For very long inputs, about what share of ModernBERT's own attention score work do its global layers do?
 A. About 36%, since 8 of 22 layers are global
 B. Almost all of it, because global layers cost n squared and local layers cost about 129n
 C. About 50%, since half the layers alternate
@@ -984,7 +984,7 @@ Zhang et al. (2021, *Revisiting Few-sample BERT Fine-tuning*) reached a similar 
 
 **Predict:** A 900-token review goes into bert-base-uncased with truncation=True and max_length=512, single-sentence input. How many of the review's word pieces does the model read, and from which part?
 
-*Answer:* 510 word pieces, because `[CLS]` and `[SEP]` take 2 of the 512 positions. By default, the tokenizer keeps the **first** 510 and drops the last 390 without a warning. If the verdict is at the end ("...overall, avoid it"), the model never sees it. Sun et al.'s head + tail split keeps both ends.
+*Answer:* 510 word pieces, because `[CLS]` and `[SEP]` take 2 of the 512 positions. By default, truncation cuts from the right: the tokenizer keeps the **first** 510 and drops the last 390. If the verdict is at the end ("...overall, avoid it"), the model never sees it. Sun et al.'s head + tail split keeps both ends.
 
 **4. Forgetting what you need later.** Fine-tuning moves all weights toward one task. A model fine-tuned on sentiment is no longer a good general masked LM or a good starting point for an unrelated task. Keep the pretrained checkpoint and fine-tune a fresh copy per task, which is the BERT paper's setup. If many tasks must share one model in memory, parameter-efficient methods train a small set of added weights and freeze the rest. *LoRA, QLoRA and parameter-efficient fine-tuning* covers them.
 
